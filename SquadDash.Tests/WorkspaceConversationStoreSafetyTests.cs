@@ -61,7 +61,7 @@ internal sealed class WorkspaceConversationStoreSafetyTests {
         store.Save(repo, state);
         store.Save(repo, state with { PromptDraft = "updated draft" });
 
-        var workspaceDirectory = Directory.GetDirectories(root).Single();
+        var workspaceDirectory = GetDefaultWorkstreamDirectory(store, repo);
         var backupPath = Path.Combine(workspaceDirectory, "conversation.json.bak");
 
         Assert.That(File.Exists(backupPath), Is.True);
@@ -102,7 +102,7 @@ internal sealed class WorkspaceConversationStoreSafetyTests {
                 ClearedAt = DateTimeOffset.UtcNow
             });
 
-        var workspaceDirectory = Directory.GetDirectories(root).Single();
+        var workspaceDirectory = GetDefaultWorkstreamDirectory(store, repo);
         var rescueFiles = Directory.GetFiles(workspaceDirectory, "conversation.explicit-clear.*.json");
         var backupFiles = Directory.GetFiles(workspaceDirectory, "conversation.json.*")
             .Where(path => !string.Equals(Path.GetFileName(path), "conversation.json", StringComparison.OrdinalIgnoreCase))
@@ -161,7 +161,7 @@ internal sealed class WorkspaceConversationStoreSafetyTests {
         store.Save(repo, populated);
         var preserved = store.Save(repo, boundaryOnly);
 
-        var workspaceDirectory = Directory.GetDirectories(root).Single();
+        var workspaceDirectory = GetDefaultWorkstreamDirectory(store, repo);
         var rescueFiles = Directory.GetFiles(workspaceDirectory, "conversation.durable-drop.*.json");
 
         Assert.Multiple(() => {
@@ -179,7 +179,7 @@ internal sealed class WorkspaceConversationStoreSafetyTests {
         var repo = workspace.GetPath("repo");
         Directory.CreateDirectory(repo);
 
-        var workspaceDirectory = store.GetWorkspaceStateDirectory(repo);
+        var workspaceDirectory = GetDefaultWorkstreamDirectory(store, repo);
         Directory.CreateDirectory(workspaceDirectory);
         var primaryPath = Path.Combine(workspaceDirectory, "conversation.json");
         var backupPath = primaryPath + ".bak";
@@ -263,7 +263,7 @@ internal sealed class WorkspaceConversationStoreSafetyTests {
         var repo = workspace.GetPath("repo");
         Directory.CreateDirectory(repo);
 
-        var workspaceDirectory = store.GetWorkspaceStateDirectory(repo);
+        var workspaceDirectory = GetDefaultWorkstreamDirectory(store, repo);
         Directory.CreateDirectory(workspaceDirectory);
         var primaryPath = Path.Combine(workspaceDirectory, "conversation.json");
         var replaceTempPath = Path.Combine(workspaceDirectory, "conversation.json~RF3b379b.TMP");
@@ -319,7 +319,7 @@ internal sealed class WorkspaceConversationStoreSafetyTests {
         store.Save(repo, stateA with { PromptDraft = "updated draft" });
 
         // Corrupt the primary file.
-        var workspaceDirectory = Directory.GetDirectories(root).Single();
+        var workspaceDirectory = GetDefaultWorkstreamDirectory(store, repo);
         var primaryPath = Path.Combine(workspaceDirectory, "conversation.json");
         File.WriteAllText(primaryPath, "!! not valid json !!");
 
@@ -332,7 +332,7 @@ internal sealed class WorkspaceConversationStoreSafetyTests {
     }
 
     [Test]
-    public void Load_WhenPrimaryJsonCorrupt_AndNoBak_ReturnsEmpty() {
+    public void Load_WhenPrimaryJsonCorrupt_AndNoBak_ThrowsInvalidData() {
         using var workspace = new TestWorkspace();
         var root = workspace.GetPath("state");
         var store = new WorkspaceConversationStore(root);
@@ -358,13 +358,122 @@ internal sealed class WorkspaceConversationStoreSafetyTests {
         // Single save: produces conversation.json but no .bak.
         store.Save(repo, stateA);
 
-        var workspaceDirectory = Directory.GetDirectories(root).Single();
+        var workspaceDirectory = GetDefaultWorkstreamDirectory(store, repo);
         var primaryPath = Path.Combine(workspaceDirectory, "conversation.json");
         File.WriteAllText(primaryPath, "!! not valid json !!");
 
-        var result = store.Load(repo);
+        Assert.That(
+            () => store.Load(repo),
+            Throws.TypeOf<InvalidDataException>()
+                .With.Message.Contains("unreadable and unrecoverable"));
+    }
 
-        Assert.That(result.Turns, Is.Empty);
+    [Test]
+    public void Load_MigratesLegacyConversationIntoDefaultWorkstream() {
+        using var workspace = new TestWorkspace();
+        var root = workspace.GetPath("state");
+        var store = new WorkspaceConversationStore(root);
+        var repo = workspace.GetPath("repo");
+        Directory.CreateDirectory(repo);
+
+        var workspaceDirectory = store.GetWorkspaceStateDirectory(repo);
+        Directory.CreateDirectory(workspaceDirectory);
+        var legacyConversationPath = Path.Combine(workspaceDirectory, "conversation.json");
+        var legacy = new WorkspaceConversationState(
+            "legacy-session",
+            DateTimeOffset.UtcNow,
+            "legacy draft",
+            ["legacy prompt"],
+            [new TranscriptTurnRecord(
+                DateTimeOffset.UtcNow.AddMinutes(-1),
+                DateTimeOffset.UtcNow,
+                "legacy prompt",
+                string.Empty,
+                "legacy response",
+                false,
+                [])]);
+        File.WriteAllText(legacyConversationPath, JsonSerializer.Serialize(legacy));
+
+        var loaded = store.Load(repo);
+        var defaultId = store.GetDefaultWorkstreamStableId(repo);
+        var workstreamsRoot = Path.Combine(workspaceDirectory, "workstreams");
+        var markerPath = Path.Combine(workstreamsRoot, "migration.json");
+        var marker = JsonSerializer.Deserialize<WorkstreamMigrationMarker>(File.ReadAllText(markerPath));
+
+        Assert.Multiple(() => {
+            Assert.That(loaded.SessionId, Is.EqualTo("legacy-session"));
+            Assert.That(loaded.Turns, Has.Count.EqualTo(1));
+            Assert.That(loaded.WorkstreamStableId, Is.EqualTo(defaultId));
+            Assert.That(loaded.WorkstreamDisplayName, Is.EqualTo("Default"));
+            Assert.That(File.Exists(legacyConversationPath), Is.False);
+            Assert.That(marker, Is.Not.Null);
+            Assert.That(marker!.Stage, Is.EqualTo("completed"));
+            Assert.That(marker.DefaultWorkstreamId, Is.EqualTo(defaultId));
+        });
+    }
+
+    [Test]
+    public void DeleteWorkstream_CreatesTombstoneAndPreventsReload() {
+        using var workspace = new TestWorkspace();
+        var root = workspace.GetPath("state");
+        var store = new WorkspaceConversationStore(root);
+        var repo = workspace.GetPath("repo");
+        Directory.CreateDirectory(repo);
+
+        store.Save(repo, WorkspaceConversationState.Empty with { PromptDraft = "default" });
+        const string deletedStreamId = "8d4b8f53-9c68-4022-804e-57fd4d221e61";
+        store.SaveWorkstream(repo, deletedStreamId, WorkspaceConversationState.Empty with {
+            WorkstreamDisplayName = "Review",
+            PromptDraft = "secondary draft"
+        });
+
+        store.DeleteWorkstream(repo, deletedStreamId);
+        var deletedDirectory = store.GetWorkstreamStateDirectory(repo, deletedStreamId);
+
+        Assert.Multiple(() => {
+            Assert.That(
+                () => store.LoadWorkstream(repo, deletedStreamId),
+                Throws.TypeOf<InvalidOperationException>().With.Message.Contains("was deleted"));
+            Assert.That(Directory.Exists(deletedDirectory), Is.False);
+            Assert.That(File.Exists(Path.Combine(deletedDirectory, "conversation.json")), Is.False);
+            Assert.That(store.Load(repo).PromptDraft, Is.EqualTo("default"));
+        });
+    }
+
+    [Test]
+    public void FutureSchema_RefusesLoadAndSaveWithoutOverwrite() {
+        using var workspace = new TestWorkspace();
+        var root = workspace.GetPath("state");
+        var store = new WorkspaceConversationStore(root);
+        var repo = workspace.GetPath("repo");
+        Directory.CreateDirectory(repo);
+
+        var workspaceDirectory = store.GetWorkspaceStateDirectory(repo);
+        var workstreamsRoot = Path.Combine(workspaceDirectory, "workstreams");
+        Directory.CreateDirectory(workstreamsRoot);
+        var futureIndex = """
+            {
+              "SchemaVersion": 999,
+              "DefaultWorkstreamId": "future-default",
+              "Workstreams": [],
+              "MigrationCompletedAt": "2026-01-01T00:00:00Z",
+              "ActiveWorkstreamId": null,
+              "RunningWorkstreamIdentity": null,
+              "LastRunWorkstreamIdentity": null,
+              "DeletedWorkstreams": []
+            }
+            """;
+        File.WriteAllText(Path.Combine(workstreamsRoot, "index.json"), futureIndex);
+
+        Assert.That(
+            () => store.Load(repo),
+            Throws.TypeOf<InvalidDataException>().With.Message.Contains("newer than supported"));
+
+        Assert.That(() => store.SaveWorkstream(
+            repo, "53e5f02f-c309-4ef6-b63e-b8bfbe8ec30f",
+            WorkspaceConversationState.Empty with { PromptDraft = "must not overwrite" }),
+            Throws.TypeOf<InvalidDataException>());
+        Assert.That(File.ReadAllText(Path.Combine(workstreamsRoot, "index.json")), Is.EqualTo(futureIndex));
     }
 
     private static WorkspaceConversationState CreateCrashRecoveryState(
@@ -425,5 +534,10 @@ internal sealed class WorkspaceConversationStoreSafetyTests {
             turns,
             threads,
             new[] { sessionId });
+    }
+
+    private static string GetDefaultWorkstreamDirectory(WorkspaceConversationStore store, string workspacePath) {
+        var defaultId = store.GetDefaultWorkstreamStableId(workspacePath);
+        return store.GetWorkstreamStateDirectory(workspacePath, defaultId);
     }
 }

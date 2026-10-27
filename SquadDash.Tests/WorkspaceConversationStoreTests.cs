@@ -26,7 +26,7 @@ internal sealed class WorkspaceConversationStoreTests {
     [TestCase(4, false, true)]
     [TestCase(8, false, true)]
     [TestCase(1, true, true)]
-    public void CapturedEditPatch_RoundTripsOrDegradesWhenRetentionRemovesContent(
+    public void CapturedEditPatch_RoundTripsWithoutRetentionCompaction(
         int ageDays, bool oversized, bool canOpen) {
         var startedAt = DateTimeOffset.UtcNow.AddDays(-ageDays);
         var descriptor = new ToolTranscriptDescriptor("edit", DisplayText: "file.cs");
@@ -44,10 +44,7 @@ internal sealed class WorkspaceConversationStoreTests {
             ToolTranscriptFormatter.TryExtractEditUnifiedDiff(restored.Descriptor, liveOutput);
 
         Assert.That(extracted, canOpen ? Is.EqualTo(patch) : Is.Null);
-        if (ageDays > 3)
-            Assert.That(restored.OutputText, Is.Null);
-        if (ageDays > 7)
-            Assert.That(restored.ArgsJson, Is.Null);
+        Assert.That(restored.OutputText, Is.Not.Null);
     }
 
     [Test]
@@ -173,8 +170,8 @@ internal sealed class WorkspaceConversationStoreTests {
             Assert.That(loaded.Turns[0].Tools[0].Descriptor.Command, Is.EqualTo("git status"));
             Assert.That(loaded.Turns[0].Tools[0].Descriptor.DisplayText, Is.EqualTo("status"));
             Assert.That(loaded.Turns[0].Tools[0].ArgsJson, Is.EqualTo("{ \"command\": \"git status\" }"));
-            Assert.That(loaded.Turns[0].Tools[0].OutputText, Is.EqualTo("Clean"));
-            Assert.That(loaded.Turns[0].Tools[0].DetailContent, Is.EqualTo("details"));
+            Assert.That(loaded.Turns[0].Tools[0].OutputText, Is.EqualTo(" Clean "));
+            Assert.That(loaded.Turns[0].Tools[0].DetailContent, Is.EqualTo(" details "));
             Assert.That(loaded.Turns[0].Tools[0].ThinkingBlockSequence, Is.EqualTo(2));
         });
     }
@@ -314,7 +311,7 @@ internal sealed class WorkspaceConversationStoreTests {
     }
 
     [Test]
-    public void Save_PrunesTurnsOlderThanRetentionAndKeepsNewestTwoHundred() {
+    public void Save_PreservesAllTurnsWithoutRetentionPruning() {
         var now = DateTimeOffset.UtcNow;
         var turns = Enumerable.Range(0, 205)
             .Select(index => new TranscriptTurnRecord(
@@ -342,11 +339,9 @@ internal sealed class WorkspaceConversationStoreTests {
         var prompts = saved.Turns.Select(turn => turn.Prompt).ToArray();
 
         Assert.Multiple(() => {
-            Assert.That(saved.Turns, Has.Count.EqualTo(200));
-            Assert.That(prompts, Does.Not.Contain("stale"));
-            Assert.That(prompts, Does.Not.Contain("prompt-0"));
-            Assert.That(prompts, Does.Not.Contain("prompt-4"));
-            Assert.That(prompts[0], Is.EqualTo("prompt-5"));
+            Assert.That(saved.Turns, Has.Count.EqualTo(206));
+            Assert.That(prompts[0], Is.EqualTo("stale"));
+            Assert.That(prompts, Does.Contain("prompt-0"));
             Assert.That(prompts[^1], Is.EqualTo("prompt-204"));
         });
     }
@@ -392,7 +387,7 @@ internal sealed class WorkspaceConversationStoreTests {
     }
 
     [Test]
-    public void Save_ClearsExpiredSessionIdWhenNoTurnsRemain() {
+    public void Save_PreservesSessionIdentityWithoutRetentionExpiry() {
         var saved = _store.Save(
             _workspacePath,
             new WorkspaceConversationState(
@@ -403,8 +398,8 @@ internal sealed class WorkspaceConversationStoreTests {
                 Array.Empty<TranscriptTurnRecord>()));
 
         Assert.Multiple(() => {
-            Assert.That(saved.SessionId, Is.Null);
-            Assert.That(saved.SessionUpdatedAt, Is.Null);
+            Assert.That(saved.SessionId, Is.EqualTo("session-123"));
+            Assert.That(saved.SessionUpdatedAt, Is.Not.Null);
             Assert.That(saved.Turns, Is.Empty);
         });
     }
@@ -574,7 +569,7 @@ internal sealed class WorkspaceConversationStoreTests {
                         Array.Empty<TranscriptToolRecord>())
                 ]));
 
-        var workspaceDirectory = Directory.GetDirectories(_workspace.GetPath("store")).Single();
+        var workspaceDirectory = GetDefaultWorkstreamDirectory();
         var conversationPath = Path.Combine(workspaceDirectory, "conversation.json");
         var backupPath = conversationPath + ".bak";
 
@@ -611,7 +606,7 @@ internal sealed class WorkspaceConversationStoreTests {
                         Array.Empty<TranscriptToolRecord>())
                 ]));
 
-        var workspaceDirectory = Directory.GetDirectories(_workspace.GetPath("store")).Single();
+        var workspaceDirectory = GetDefaultWorkstreamDirectory();
         var conversationPath = Path.Combine(workspaceDirectory, "conversation.json");
 
         _store.Save(_workspacePath, meaningful with { PromptDraft = "updated" });
@@ -656,7 +651,7 @@ internal sealed class WorkspaceConversationStoreTests {
                         Array.Empty<TranscriptToolRecord>())
                 ]));
 
-        var workspaceDirectory = Directory.GetDirectories(_workspace.GetPath("store")).Single();
+        var workspaceDirectory = GetDefaultWorkstreamDirectory();
         var conversationPath = Path.Combine(workspaceDirectory, "conversation.json");
 
         _store.Save(_workspacePath, meaningful with { PromptDraft = "updated" });
@@ -751,6 +746,72 @@ internal sealed class WorkspaceConversationStoreTests {
             Assert.That(entries![2].SelectionStart, Is.EqualTo(5));
             Assert.That(entries![2].SelectionLength, Is.EqualTo(6));
             Assert.That(loaded.QueueLastChangedAt, Is.EqualTo(queueLastChangedAt));
+        });
+    }
+
+    [Test]
+    public void SaveAndLoad_RoundTripsQueueTargetsAndHolds() {
+        const string targetWorkstreamId = "b6a1f994-57c8-4185-a39b-19dbfca20c1c";
+        _store.SaveWorkstream(_workspacePath, targetWorkstreamId, WorkspaceConversationState.Empty);
+        _store.Save(
+            _workspacePath,
+            WorkspaceConversationState.Empty with {
+                QueuedPromptEntries = [
+                    new QueuedPromptEntry(
+                        "queued target",
+                        IsDictated: false,
+                        TargetWorkstreamStableId: targetWorkstreamId,
+                        HoldReason: "manual-review",
+                        IsHeld: true,
+                        SourceQueueItemId: "item-001")
+                ]
+            });
+
+        var loadedEntry = _store.Load(_workspacePath).QueuedPromptEntries!.Single();
+        Assert.Multiple(() => {
+            Assert.That(loadedEntry.TargetWorkstreamStableId, Is.EqualTo(targetWorkstreamId));
+            Assert.That(loadedEntry.HoldReason, Is.EqualTo("manual-review"));
+            Assert.That(loadedEntry.IsHeld, Is.True);
+            Assert.That(loadedEntry.SourceQueueItemId, Is.EqualTo("item-001"));
+        });
+    }
+
+    [Test]
+    public void SaveAndLoad_RoundTripsWorkstreamMetadataAndPaneSnapshots() {
+        var saved = _store.Save(
+            _workspacePath,
+            WorkspaceConversationState.Empty with {
+                WorkstreamDisplayName = "Default Stream",
+                CoordinatorSessionIdentity = "coordinator-123",
+                ProviderSessionIdentity = "provider-456",
+                ContextBoundaryId = "ctx-789",
+                ContextBoundaryOriginAt = DateTimeOffset.UtcNow.AddMinutes(-10),
+                CompletedCoordinatorTurnCount = 12,
+                RunningWorkstreamIdentity = "run-active",
+                LastRunWorkstreamIdentity = "run-last",
+                PromptDraftAttachments = [new FollowUpAttachmentDto("abc", "desc", "orig", "quote")],
+                HistoryDraft = "history draft",
+                HistoryDraftAttachments = [new FollowUpAttachmentDto("def", "desc2", "orig2", "quote2")],
+                InactiveSecondaryPanes = [
+                    new InactiveSecondaryPaneState("pane-2", 2, "right", 22.5, 1, 2),
+                    new InactiveSecondaryPaneState("pane-1", 1, "left", 11.5, 0, 1)
+                ]
+            });
+
+        var loaded = _store.Load(_workspacePath);
+        Assert.Multiple(() => {
+            Assert.That(saved.WorkstreamStableId, Is.Not.Null);
+            Assert.That(loaded.WorkstreamDisplayName, Is.EqualTo("Default Stream"));
+            Assert.That(loaded.CoordinatorSessionIdentity, Is.EqualTo("coordinator-123"));
+            Assert.That(loaded.ProviderSessionIdentity, Is.EqualTo("provider-456"));
+            Assert.That(loaded.ContextBoundaryId, Is.EqualTo("ctx-789"));
+            Assert.That(loaded.CompletedCoordinatorTurnCount, Is.EqualTo(12));
+            Assert.That(loaded.RunningWorkstreamIdentity, Is.EqualTo("run-active"));
+            Assert.That(loaded.LastRunWorkstreamIdentity, Is.EqualTo("run-last"));
+            Assert.That(loaded.PromptDraftAttachments, Has.Count.EqualTo(1));
+            Assert.That(loaded.HistoryDraftAttachments, Has.Count.EqualTo(1));
+            Assert.That(loaded.InactiveSecondaryPanes, Has.Count.EqualTo(2));
+            Assert.That(loaded.InactiveSecondaryPanes![0].PaneId, Is.EqualTo("pane-2"));
         });
     }
 
@@ -1214,7 +1275,7 @@ internal sealed class WorkspaceConversationStoreTests {
         var clearedAt = DateTimeOffset.UtcNow;
         _store.Save(_workspacePath, WorkspaceConversationState.Empty with { ClearedAt = clearedAt });
 
-        var workspaceDirectory = _store.GetWorkspaceStateDirectory(_workspacePath);
+        var workspaceDirectory = GetDefaultWorkstreamDirectory();
         var primaryPath = Path.Combine(workspaceDirectory, "conversation.json");
         var boundaryOnlyClear = WorkspaceConversationState.Empty with {
             ClearedAt = clearedAt,
@@ -1273,4 +1334,9 @@ internal sealed class WorkspaceConversationStoreTests {
             Array.Empty<TranscriptToolRecord>()) {
             IsSessionBoundary = true
         };
+
+    private string GetDefaultWorkstreamDirectory() {
+        var defaultId = _store.GetDefaultWorkstreamStableId(_workspacePath);
+        return _store.GetWorkstreamStateDirectory(_workspacePath, defaultId);
+    }
 }

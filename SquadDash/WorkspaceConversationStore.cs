@@ -12,18 +12,11 @@ using System.Security.Cryptography;
 namespace SquadDash;
 
 internal sealed class WorkspaceConversationStore {
-    private const int MaxTurns = 200;
-    private const int MaxAgentThreads = 80;
-    private const int MaxPromptHistoryEntries = 200;
-    private const int MaxRecentSessionIds = 12;
-    private const int MaxToolsPerTurn = 500;
-    private const int MaxToolOutputLength = 100_000;  // ~100 KB per tool output/detail field
-    private static readonly TimeSpan RetentionPeriod = TimeSpan.FromDays(14);
-    // Progressive tool compression: strip content at 3 days, collapse to stub at 7 days.
-    private static readonly TimeSpan ToolDetailRetentionPeriod = TimeSpan.FromDays(3);
-    private static readonly TimeSpan ToolExistenceRetentionPeriod = TimeSpan.FromDays(7);
+    private const int CurrentWorkstreamSchemaVersion = 1;
+    private const string DefaultWorkstreamName = "Default";
     private static readonly TimeSpan RecoveryCandidateStalenessTolerance = TimeSpan.FromHours(24);
     private readonly string _rootDirectory;
+    internal Action<string>? MigrationCheckpoint { get; set; }
 
     public WorkspaceConversationStore()
         : this(Path.Combine(SquadDashPaths.AppData, "workspaces")) {
@@ -41,7 +34,16 @@ internal sealed class WorkspaceConversationStore {
         var normalizedWorkspace = NormalizeWorkspaceFolder(workspaceFolder);
         using var mutex = AcquireMutex(normalizedWorkspace);
 
-        return LoadStateWithRecovery(normalizedWorkspace, repairPrimary: true);
+        var index = EnsureWorkstreamIndex(normalizedWorkspace);
+        var loaded = LoadStateWithRecovery(normalizedWorkspace, index.DefaultWorkstreamId, repairPrimary: true)
+            with { LastViewedAt = DateTimeOffset.UtcNow };
+        TouchWorkstreamIndex(
+            normalizedWorkspace,
+            index,
+            index.DefaultWorkstreamId,
+            loaded.WorkstreamDisplayName ?? DefaultWorkstreamName,
+            loaded, viewed: true);
+        return ApplyQueue(loaded, index.Queue);
     }
 
     public WorkspaceConversationState Save(
@@ -58,17 +60,46 @@ internal sealed class WorkspaceConversationStore {
         // Lets EmergencySave interrupt an in-flight background save cleanly.
         ct.ThrowIfCancellationRequested();
 
-        var normalized = NormalizeState(state);
-        var existing = LoadCore(normalizedWorkspace);
+        var index = EnsureWorkstreamIndex(normalizedWorkspace);
+        return SaveWorkstreamCore(normalizedWorkspace, index, state.WorkstreamStableId ?? index.DefaultWorkstreamId, state, ct);
+    }
+
+    private WorkspaceConversationState SaveWorkstreamCore(
+        string normalizedWorkspace, WorkstreamIndexState index, string workstreamId,
+        WorkspaceConversationState state, CancellationToken ct) {
+        ValidateWorkstreamId(workstreamId);
+        if (state.SchemaVersion != 0)
+            ValidateSchema(state.SchemaVersion);
+        if (index.Tombstones.Any(entry => entry.StableId == workstreamId))
+            throw new InvalidOperationException($"Workstream '{workstreamId}' was deleted.");
+        var descriptor = index.Workstreams.FirstOrDefault(stream => stream.StableId == workstreamId);
+        var normalized = NormalizeState(state) with {
+            SchemaVersion = CurrentWorkstreamSchemaVersion,
+            WorkstreamStableId = workstreamId,
+            WorkstreamDisplayName = string.IsNullOrWhiteSpace(state.WorkstreamDisplayName)
+                ? descriptor?.DisplayName ?? DefaultWorkstreamName
+                : state.WorkstreamDisplayName.Trim()
+        };
+        var existing = descriptor is null ? WorkspaceConversationState.Empty : LoadCore(normalizedWorkspace, workstreamId);
+        normalized = normalized with {
+            ContextBoundaryId = normalized.ContextBoundaryId ?? existing.ContextBoundaryId ?? Guid.NewGuid().ToString("D"),
+            ContextBoundaryOriginAt = normalized.ContextBoundaryOriginAt ?? existing.ContextBoundaryOriginAt ?? DateTimeOffset.UtcNow,
+            CoordinatorSessionIdentity = normalized.CoordinatorSessionIdentity ?? normalized.SessionId,
+            ProviderSessionIdentity = normalized.ProviderSessionIdentity ?? normalized.SessionId,
+            CompletedCoordinatorTurnCount = CompletedCoordinatorTurnCount(existing, normalized)
+        };
+        var queue = ExtractQueue(normalized, workstreamId);
+        ValidateQueue(queue, index.Workstreams.Select(stream => stream.StableId).Append(workstreamId));
+        normalized = ApplyQueue(normalized, WorkspaceQueueState.Empty);
 
         // Yield point 2: after reading the existing state but before writing.
         ct.ThrowIfCancellationRequested();
 
         if (WouldOverwriteNonEmptyState(existing, normalized)) {
-            CreateBackup(normalizedWorkspace, existing);
-            CreateRescueBackup(normalizedWorkspace, existing, "empty-overwrite");
-            SaveCore(normalizedWorkspace, existing);
-            return existing;
+            CreateBackup(normalizedWorkspace, workstreamId, existing);
+            CreateRescueBackup(normalizedWorkspace, workstreamId, existing, "empty-overwrite");
+            SaveCore(normalizedWorkspace, workstreamId, existing);
+            return ApplyQueue(existing, index.Queue);
         }
 
         if (WouldDropDurableTranscriptContent(existing, normalized)) {
@@ -78,34 +109,123 @@ internal sealed class WorkspaceConversationStore {
                 "Persistence",
                 $"ConversationStore.Save: blocked destructive transcript overwrite existingDurableTurns={existingDurable} incomingDurableTurns={incomingDurable} " +
                 $"existingTurns={existing.Turns.Count} incomingTurns={normalized.Turns.Count} existingThreads={existing.GetThreads().Count} incomingThreads={normalized.GetThreads().Count}");
-            CreateBackup(normalizedWorkspace, existing);
-            CreateRescueBackup(normalizedWorkspace, existing, "durable-drop");
-            SaveCore(normalizedWorkspace, existing);
-            return existing;
+            CreateBackup(normalizedWorkspace, workstreamId, existing);
+            CreateRescueBackup(normalizedWorkspace, workstreamId, existing, "durable-drop");
+            SaveCore(normalizedWorkspace, workstreamId, existing);
+            return ApplyQueue(existing, index.Queue);
         }
 
         if (IsExplicitClear(existing) && !HasMeaningfulContent(normalized) && !IsExplicitClear(normalized)) {
             SquadDashTrace.Write(
                 "Persistence",
                 $"ConversationStore.Save: blocked plain-empty overwrite of explicit clear existingClearedAt={existing.ClearedAt}");
-            return existing;
+            return ApplyQueue(existing, index.Queue);
         }
 
-        var isExplicitClear = IsExplicitClear(normalized);
+        var isExplicitClear = HasClearedTranscriptMarker(normalized);
+        if (isExplicitClear)
+            queue = queue with { Entries = queue.Entries.Where(entry => entry.TargetWorkstreamStableId != workstreamId).ToArray() };
         if (!isExplicitClear && HasMeaningfulContent(existing))
-            CreateBackup(normalizedWorkspace, existing);
+            CreateBackup(normalizedWorkspace, workstreamId, existing);
 
         var writeSw = Stopwatch.StartNew();
-        SaveCore(normalizedWorkspace, normalized);
+        if (isExplicitClear) {
+            // Commit a durable clear before removing recovery copies; a crash cannot expose the old transcript.
+            WriteClearCheckpoint(normalizedWorkspace, workstreamId, normalized);
+            SaveWorkstreamIndex(normalizedWorkspace, index with { Queue = queue });
+            PurgeConversationRecoveryFiles(normalizedWorkspace, workstreamId);
+            PurgeMigrationCopies(normalizedWorkspace, workstreamId);
+        }
+        SaveCore(normalizedWorkspace, workstreamId, normalized);
+        TouchWorkstreamIndex(
+            normalizedWorkspace,
+            index with { Queue = queue },
+            workstreamId,
+            normalized.WorkstreamDisplayName ?? DefaultWorkstreamName,
+            normalized);
         if (isExplicitClear)
-            PurgeConversationRecoveryFiles(normalizedWorkspace);
+            PurgeConversationRecoveryFiles(normalizedWorkspace, workstreamId);
+        File.Delete(GetClearCheckpointPath(normalizedWorkspace, workstreamId));
         writeSw.Stop();
         SquadDashTrace.Write(TraceCategory.Shutdown, $"ConversationStore.Save: written in {writeSw.ElapsedMilliseconds}ms.");
-        return normalized;
+        return ApplyQueue(normalized, queue);
     }
 
-    private WorkspaceConversationState LoadCore(string normalizedWorkspace) {
-        return LoadStateWithRecovery(normalizedWorkspace, repairPrimary: false);
+    public WorkspaceConversationState LoadWorkstream(
+        string workspaceFolder,
+        string stableWorkstreamId) {
+        var normalizedWorkspace = NormalizeWorkspaceFolder(workspaceFolder);
+        using var mutex = AcquireMutex(normalizedWorkspace);
+        var index = EnsureWorkstreamIndex(normalizedWorkspace);
+        EnsureWorkstreamExists(index, stableWorkstreamId);
+        var loaded = LoadStateWithRecovery(normalizedWorkspace, stableWorkstreamId, repairPrimary: true)
+            with { LastViewedAt = DateTimeOffset.UtcNow };
+        TouchWorkstreamIndex(
+            normalizedWorkspace,
+            index,
+            stableWorkstreamId,
+            loaded.WorkstreamDisplayName ?? index.Workstreams
+                .FirstOrDefault(stream => string.Equals(stream.StableId, stableWorkstreamId, StringComparison.OrdinalIgnoreCase))
+                ?.DisplayName ?? DefaultWorkstreamName,
+            loaded, viewed: true);
+        return ApplyQueue(loaded, index.Queue);
+    }
+
+    public WorkspaceConversationState SaveWorkstream(
+        string workspaceFolder,
+        string stableWorkstreamId,
+        WorkspaceConversationState state,
+        CancellationToken ct = default) {
+        var normalizedWorkspace = NormalizeWorkspaceFolder(workspaceFolder);
+        using var mutex = AcquireMutex(normalizedWorkspace);
+        var index = EnsureWorkstreamIndex(normalizedWorkspace);
+        ct.ThrowIfCancellationRequested();
+        // Stream-only saves do not replace the workspace queue. Queue mutation has its own API.
+        return SaveWorkstreamCore(normalizedWorkspace, index, stableWorkstreamId, ApplyQueue(state, index.Queue), ct);
+    }
+
+    public void DeleteWorkstream(
+        string workspaceFolder,
+        string stableWorkstreamId) {
+        var normalizedWorkspace = NormalizeWorkspaceFolder(workspaceFolder);
+        using var mutex = AcquireMutex(normalizedWorkspace);
+        var index = EnsureWorkstreamIndex(normalizedWorkspace);
+        EnsureWorkstreamExists(index, stableWorkstreamId);
+        // Validate before mutating, including future conversation schemas.
+        LoadCore(normalizedWorkspace, stableWorkstreamId);
+
+        var now = DateTimeOffset.UtcNow;
+        var remaining = index.Workstreams.Where(stream => stream.StableId != stableWorkstreamId).ToArray();
+        if (remaining.Length == 0) {
+            var replacementId = Guid.NewGuid().ToString("D");
+            SaveCore(normalizedWorkspace, replacementId, NewWorkstreamState(replacementId, WorkspaceConversationState.Empty, now));
+            remaining = [new WorkstreamDescriptor(replacementId, DefaultWorkstreamName, now, now, now, null)];
+        }
+        var updated = index with {
+            Workstreams = remaining,
+            DefaultWorkstreamId = index.DefaultWorkstreamId == stableWorkstreamId ? remaining[0].StableId : index.DefaultWorkstreamId,
+            ActiveWorkstreamId = index.ActiveWorkstreamId == stableWorkstreamId ? remaining[0].StableId : index.ActiveWorkstreamId,
+            RunningWorkstreamIdentity = index.RunningWorkstreamIdentity == stableWorkstreamId ? null : index.RunningWorkstreamIdentity,
+            LastRunWorkstreamIdentity = index.LastRunWorkstreamIdentity == stableWorkstreamId ? null : index.LastRunWorkstreamIdentity,
+            Queue = index.Queue with { Entries = index.Queue.Entries.Where(entry => entry.TargetWorkstreamStableId != stableWorkstreamId).ToArray() },
+            DeletedWorkstreams = MergeTombstones(index.Tombstones, stableWorkstreamId, now)
+        };
+        SaveWorkstreamIndex(normalizedWorkspace, updated);
+
+        var directory = GetWorkstreamDirectory(normalizedWorkspace, stableWorkstreamId);
+        PurgeMigrationCopies(normalizedWorkspace, stableWorkstreamId);
+        if (Directory.Exists(directory))
+            Directory.Delete(directory, recursive: true);
+    }
+
+    internal string GetDefaultWorkstreamStableId(string workspaceFolder) {
+        var normalizedWorkspace = NormalizeWorkspaceFolder(workspaceFolder);
+        using var mutex = AcquireMutex(normalizedWorkspace);
+        return EnsureWorkstreamIndex(normalizedWorkspace).DefaultWorkstreamId;
+    }
+
+    private WorkspaceConversationState LoadCore(string normalizedWorkspace, string stableWorkstreamId) {
+        return LoadStateWithRecovery(normalizedWorkspace, stableWorkstreamId, repairPrimary: false);
     }
 
     private sealed record ConversationRecoveryCandidate(
@@ -115,34 +235,431 @@ internal sealed class WorkspaceConversationStore {
         DateTimeOffset? StateActivityAt,
         DateTime LastWriteUtc);
 
+    private WorkstreamIndexState EnsureWorkstreamIndex(string normalizedWorkspace) {
+        var path = GetWorkstreamIndexPath(normalizedWorkspace);
+        var markerPath = GetMigrationMarkerPath(normalizedWorkspace);
+        var marker = File.Exists(markerPath) ? ReadRequired<WorkstreamMigrationMarker>(markerPath) : null;
+        if (marker is not null) {
+            ValidateSchema(marker.TargetSchemaVersion);
+            ValidateWorkstreamId(marker.DefaultWorkstreamId);
+            if (marker.Stage is not ("in-progress" or "completed"))
+                throw new InvalidDataException("Unknown workstream migration stage; originals retained.");
+        }
+        if (File.Exists(path)) {
+            var existing = ReadWorkstreamIndex(path);
+            if (marker is not null && marker.Stage != "completed") {
+                // The index is the commit point. Never re-import legacy content after it was published.
+                LoadStateWithRecovery(normalizedWorkspace, existing.DefaultWorkstreamId, repairPrimary: false);
+                JsonFileStorage.AtomicWritePreservingPrevious(markerPath, marker with { Stage = "completed", CompletedAt = existing.MigrationCompletedAt });
+                PurgeLegacyConversationFiles(normalizedWorkspace);
+            }
+            File.Delete(GetStagedIndexPath(normalizedWorkspace));
+            return CompletePendingRemovals(normalizedWorkspace, existing);
+        }
+        if (marker?.Stage == "completed" ||
+            (marker is null && Directory.Exists(GetWorkstreamsRootDirectory(normalizedWorkspace)) &&
+             Directory.EnumerateDirectories(GetWorkstreamsRootDirectory(normalizedWorkspace)).Any(directory => Guid.TryParse(Path.GetFileName(directory), out _))))
+            throw new InvalidDataException("Committed workstream index is missing. Legacy fallback is disabled to prevent resurrection.");
+        return MigrateLegacyConversation(normalizedWorkspace, marker);
+    }
+
+    private static WorkstreamIndexState ReadWorkstreamIndex(string path) {
+        var index = ReadRequired<WorkstreamIndexState>(path);
+        ValidateSchema(index.SchemaVersion);
+        if (index.Workstreams is not { Count: > 0 } || index.Queue is null || index.MigrationCompletedAt == default)
+            throw new InvalidDataException("Workstream index is incomplete; originals have been retained.");
+        foreach (var descriptor in index.Workstreams)
+            ValidateWorkstreamId(descriptor.StableId);
+        if (index.Workstreams.Select(stream => stream.StableId).Distinct().Count() != index.Workstreams.Count)
+            throw new InvalidDataException("Workstream index contains duplicate identities.");
+        EnsureWorkstreamExists(index, index.DefaultWorkstreamId);
+        foreach (var tombstone in index.Tombstones)
+            ValidateWorkstreamId(tombstone.StableId);
+        if (index.Workstreams.Any(stream => index.Tombstones.Any(deleted => deleted.StableId == stream.StableId)))
+            throw new InvalidDataException("Workstream index contains a deleted live identity.");
+        ValidateQueue(index.Queue, index.Workstreams.Select(stream => stream.StableId));
+        return index;
+    }
+
+    private WorkstreamIndexState MigrateLegacyConversation(string normalizedWorkspace, WorkstreamMigrationMarker? previous) {
+        // Refuse future representations before writing even a migration marker or backup.
+        var legacyPath = GetLegacyConversationPath(normalizedWorkspace);
+        foreach (var candidate in EnumerateConversationFiles(legacyPath))
+            TryLoadState(candidate, out _);
+        var workstreamsRoot = GetWorkstreamsRootDirectory(normalizedWorkspace);
+        Directory.CreateDirectory(workstreamsRoot);
+        var markerPath = GetMigrationMarkerPath(normalizedWorkspace);
+        var defaultWorkstreamId = previous?.DefaultWorkstreamId ?? BuildDeterministicWorkstreamId(normalizedWorkspace, "default");
+        ValidateWorkstreamId(defaultWorkstreamId);
+        var now = previous?.StartedAt ?? DateTimeOffset.UtcNow;
+
+        var marker = new WorkstreamMigrationMarker(
+            CurrentWorkstreamSchemaVersion,
+            "in-progress",
+            defaultWorkstreamId,
+            now,
+            null);
+        BackupLegacyConversationFiles(normalizedWorkspace);
+        JsonFileStorage.AtomicWritePreservingPrevious(markerPath, marker);
+        MigrationCheckpoint?.Invoke("backed-up");
+        var legacy = LoadLegacyStateWithRecovery(normalizedWorkspace);
+        var queue = ExtractQueue(legacy, defaultWorkstreamId);
+        ValidateQueue(queue, [defaultWorkstreamId]);
+        var migratedState = NewWorkstreamState(defaultWorkstreamId, ApplyQueue(legacy, WorkspaceQueueState.Empty), now);
+
+        var index = new WorkstreamIndexState(
+            CurrentWorkstreamSchemaVersion,
+            defaultWorkstreamId,
+            [
+                new WorkstreamDescriptor(
+                    defaultWorkstreamId,
+                    DefaultWorkstreamName,
+                    now,
+                    now,
+                    now,
+                    null)
+            ],
+            now,
+            null,
+            null,
+            null,
+            Array.Empty<WorkstreamDeletionTombstone>()) { Queue = queue };
+        SaveCore(normalizedWorkspace, defaultWorkstreamId, migratedState);
+        var stagedIndexPath = GetStagedIndexPath(normalizedWorkspace);
+        JsonFileStorage.AtomicWritePreservingPrevious(stagedIndexPath, index);
+        MigrationCheckpoint?.Invoke("staged");
+        var loadedForValidation = LoadStateWithRecovery(normalizedWorkspace, defaultWorkstreamId, repairPrimary: false);
+        var reloadedIndex = ReadWorkstreamIndex(stagedIndexPath);
+        if (!StatesEquivalent(migratedState, loadedForValidation) ||
+            JsonSerializer.Serialize(index) != JsonSerializer.Serialize(reloadedIndex)) {
+            SquadDashTrace.Write("Persistence", "Workstream migration validation failed; original conversation and backup retained.");
+            throw new InvalidDataException("Workstream migration validation failed. Legacy conversation files were preserved.");
+        }
+        MigrationCheckpoint?.Invoke("validated");
+        SaveWorkstreamIndex(normalizedWorkspace, reloadedIndex);
+        MigrationCheckpoint?.Invoke("published");
+
+        JsonFileStorage.AtomicWritePreservingPrevious(markerPath, marker with {
+            Stage = "completed",
+            CompletedAt = DateTimeOffset.UtcNow
+        });
+
+        PurgeLegacyConversationFiles(normalizedWorkspace);
+        File.Delete(stagedIndexPath);
+        return index;
+    }
+
+    private WorkspaceConversationState NewWorkstreamState(string id, WorkspaceConversationState state, DateTimeOffset origin) =>
+        NormalizeState(state) with {
+            SchemaVersion = CurrentWorkstreamSchemaVersion,
+            WorkstreamStableId = id,
+            WorkstreamDisplayName = DefaultWorkstreamName,
+            CoordinatorSessionIdentity = state.CoordinatorSessionIdentity ?? state.SessionId,
+            ProviderSessionIdentity = state.ProviderSessionIdentity ?? state.SessionId,
+            ContextBoundaryId = state.ContextBoundaryId ?? BuildDeterministicWorkstreamId(id, "context"),
+            ContextBoundaryOriginAt = state.ContextBoundaryOriginAt ?? state.Turns.FirstOrDefault(turn => !turn.IsSessionBoundary)?.StartedAt ?? state.SessionUpdatedAt ?? origin,
+            CompletedCoordinatorTurnCount = state.CompletedCoordinatorTurnCount ?? CountCompletedCoordinatorTurns(state)
+        };
+
+    private static int CountCompletedCoordinatorTurns(WorkspaceConversationState state) =>
+        state.Turns.Count(turn => !turn.IsSessionBoundary && !turn.IsTourInjected && !turn.IsSystemInjected && turn.CompletedAt is not null);
+
+    private static int CompletedCoordinatorTurnCount(WorkspaceConversationState existing, WorkspaceConversationState incoming) {
+        if (HasClearedTranscriptMarker(incoming))
+            return 0;
+        if (incoming.ContextBoundaryId is not null && incoming.ContextBoundaryId != existing.ContextBoundaryId)
+            return incoming.CompletedCoordinatorTurnCount ?? CountCompletedCoordinatorTurns(incoming);
+        var newlyCompleted = Math.Max(0, CountCompletedCoordinatorTurns(incoming) - CountCompletedCoordinatorTurns(existing));
+        return Math.Max(incoming.CompletedCoordinatorTurnCount ?? 0, (existing.CompletedCoordinatorTurnCount ?? 0) + newlyCompleted);
+    }
+
+    private void TouchWorkstreamIndex(
+        string normalizedWorkspace,
+        WorkstreamIndexState index,
+        string stableWorkstreamId,
+        string displayName,
+        WorkspaceConversationState? state = null,
+        bool viewed = false) {
+        var now = DateTimeOffset.UtcNow;
+        var entries = index.Workstreams.ToList();
+        var existing = entries.FindIndex(stream =>
+            string.Equals(stream.StableId, stableWorkstreamId, StringComparison.OrdinalIgnoreCase));
+        if (existing >= 0) {
+            entries[existing] = entries[existing] with {
+                DisplayName = displayName,
+                LastViewedAt = viewed ? state?.LastViewedAt ?? now : entries[existing].LastViewedAt,
+                UpdatedAt = now,
+                LastKnownCoordinatorSessionId = NormalizeSingleLine(state?.CoordinatorSessionIdentity)
+            };
+        } else {
+            entries.Add(new WorkstreamDescriptor(
+                stableWorkstreamId,
+                string.IsNullOrWhiteSpace(displayName) ? DefaultWorkstreamName : displayName,
+                now,
+                now,
+                state?.LastViewedAt ?? DateTimeOffset.MinValue,
+                NormalizeSingleLine(state?.CoordinatorSessionIdentity)));
+        }
+
+        SaveWorkstreamIndex(normalizedWorkspace, index with {
+            Workstreams = entries,
+            ActiveWorkstreamId = viewed ? stableWorkstreamId : index.ActiveWorkstreamId
+        });
+    }
+
+    private static IReadOnlyList<WorkstreamDeletionTombstone> MergeTombstones(
+        IReadOnlyList<WorkstreamDeletionTombstone>? existing,
+        string stableWorkstreamId,
+        DateTimeOffset deletedAt) {
+        var tombstones = (existing ?? Array.Empty<WorkstreamDeletionTombstone>())
+            .Where(entry => !string.Equals(entry.StableId, stableWorkstreamId, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        tombstones.Add(new WorkstreamDeletionTombstone(stableWorkstreamId, deletedAt.ToUniversalTime()));
+        return tombstones;
+    }
+
+    private static void EnsureWorkstreamExists(WorkstreamIndexState index, string stableWorkstreamId) {
+        ValidateWorkstreamId(stableWorkstreamId);
+        if (index.Tombstones.Any(entry => string.Equals(entry.StableId, stableWorkstreamId, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException($"Workstream '{stableWorkstreamId}' was deleted.");
+        if (!index.Workstreams.Any(stream => string.Equals(stream.StableId, stableWorkstreamId, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException($"Unknown workstream '{stableWorkstreamId}'.");
+    }
+
+    private void SaveWorkstreamIndex(string normalizedWorkspace, WorkstreamIndexState index) {
+        var path = GetWorkstreamIndexPath(normalizedWorkspace);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        JsonFileStorage.AtomicWritePreservingPrevious(path, index);
+    }
+
+    private static string BuildDeterministicWorkstreamId(string normalizedWorkspace, string seed) {
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes($"{normalizedWorkspace}|{seed}"));
+        return new Guid(bytes.Take(16).ToArray()).ToString("D");
+    }
+
+    private static T ReadRequired<T>(string path) {
+        try {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.SequentialScan);
+            return JsonSerializer.Deserialize<T>(stream) ?? throw new InvalidDataException($"Null persisted state: {path}");
+        }
+        catch (JsonException ex) {
+            throw new InvalidDataException($"Unreadable persisted state: {path}", ex);
+        }
+    }
+
+    private static void ValidateSchema(int version) {
+        if (version > CurrentWorkstreamSchemaVersion)
+            throw new InvalidDataException($"Workstream schema v{version} is newer than supported v{CurrentWorkstreamSchemaVersion}.");
+        if (version != CurrentWorkstreamSchemaVersion)
+            throw new InvalidDataException($"Unsupported workstream schema v{version}.");
+    }
+
+    private static void ValidateWorkstreamId(string id) {
+        if (!Guid.TryParseExact(id, "D", out var guid) || guid == Guid.Empty || guid.ToString("D") != id)
+            throw new ArgumentException("Workstream identity must be a canonical non-empty GUID.", nameof(id));
+    }
+
+    private static bool StatesEquivalent(WorkspaceConversationState left, WorkspaceConversationState right) {
+        return string.Equals(
+            JsonSerializer.Serialize(left),
+            JsonSerializer.Serialize(right),
+            StringComparison.Ordinal);
+    }
+
+    private void BackupLegacyConversationFiles(string normalizedWorkspace) {
+        var legacy = GetLegacyConversationPath(normalizedWorkspace);
+        var backupRoot = Path.Combine(GetWorkspaceStateDirectoryCore(normalizedWorkspace), "workstreams", "migration-backups");
+        Directory.CreateDirectory(backupRoot);
+        foreach (var path in EnumerateConversationFiles(legacy)) {
+            var backup = Path.Combine(backupRoot, Path.GetFileName(path));
+            if (!File.Exists(backup))
+                File.Copy(path, backup, overwrite: false);
+        }
+    }
+
+    private WorkspaceConversationState LoadLegacyStateWithRecovery(string normalizedWorkspace) {
+        var legacyPrimary = GetLegacyConversationPath(normalizedWorkspace);
+        var backupPrimary = Path.Combine(GetWorkstreamsRootDirectory(normalizedWorkspace), "migration-backups", "conversation.json");
+        var hadFiles = false;
+        foreach (var path in new[] { legacyPrimary, backupPrimary }) {
+            hadFiles |= EnumerateRecoveryCandidatePaths(path).Prepend(path).Any(File.Exists);
+            var hasPrimary = TryLoadState(path, out var primary);
+            var normalized = hasPrimary && primary is not null ? NormalizeState(primary) : null;
+            if (TryFindRecoveryCandidate(path, normalized, out var recovered) && recovered is not null) {
+                SquadDashTrace.Write("Persistence", $"Workstream migration recovered legacy state from {recovered.Path}.");
+                return recovered.State;
+            }
+            if (normalized is not null)
+                return normalized;
+        }
+        if (hadFiles)
+            throw new InvalidDataException("Legacy conversation is unreadable and unrecoverable. Originals and migration backups retained.");
+        return WorkspaceConversationState.Empty;
+    }
+
+    private void PurgeLegacyConversationFiles(string normalizedWorkspace) {
+        var legacyPrimary = GetLegacyConversationPath(normalizedWorkspace);
+        var paths = EnumerateConversationFiles(legacyPrimary).ToArray();
+        foreach (var path in paths) {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+    }
+
     public string GetSessionConfigDirectory(string workspaceFolder) {
         var normalizedWorkspace = NormalizeWorkspaceFolder(workspaceFolder);
-        var directory = Path.Combine(GetWorkspaceStateDirectoryCore(normalizedWorkspace), "sdk-config");
+        using var mutex = AcquireMutex(normalizedWorkspace);
+        var index = EnsureWorkstreamIndex(normalizedWorkspace);
+        return GetSessionConfigDirectoryCore(normalizedWorkspace, index.DefaultWorkstreamId);
+    }
+
+    public string GetSessionConfigDirectory(string workspaceFolder, string stableWorkstreamId) {
+        var normalized = NormalizeWorkspaceFolder(workspaceFolder);
+        using var mutex = AcquireMutex(normalized);
+        var index = EnsureWorkstreamIndex(normalized);
+        EnsureWorkstreamExists(index, stableWorkstreamId);
+        return GetSessionConfigDirectoryCore(normalized, stableWorkstreamId);
+    }
+
+    private string GetSessionConfigDirectoryCore(string normalized, string stableWorkstreamId) {
+        // Only the migrated Default shares the old provider session location.
+        var directory = stableWorkstreamId == BuildDeterministicWorkstreamId(normalized, "default")
+            ? Path.Combine(GetWorkspaceStateDirectoryCore(normalized), "sdk-config")
+            : Path.Combine(GetWorkstreamDirectory(normalized, stableWorkstreamId), "sdk-config");
         Directory.CreateDirectory(directory);
         return directory;
     }
 
-    private void SaveCore(string normalizedWorkspace, WorkspaceConversationState state) {
-        var path = GetConversationPath(normalizedWorkspace);
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        JsonFileStorage.AtomicWrite(path, state);
+    public WorkstreamIndexState LoadWorkstreams(string workspaceFolder) {
+        var normalized = NormalizeWorkspaceFolder(workspaceFolder);
+        using var mutex = AcquireMutex(normalized);
+        return EnsureWorkstreamIndex(normalized);
     }
 
-    private void PurgeConversationRecoveryFiles(string normalizedWorkspace) {
-        var primaryPath = GetConversationPath(normalizedWorkspace);
-        var directory = Path.GetDirectoryName(primaryPath)!;
-        var candidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
-            primaryPath + ".bak",
-            primaryPath + ".backup",
-            primaryPath + ".tmp"
+    public void SaveWorkspaceQueue(string workspaceFolder, WorkspaceQueueState queue) {
+        var normalized = NormalizeWorkspaceFolder(workspaceFolder);
+        using var mutex = AcquireMutex(normalized);
+        var index = EnsureWorkstreamIndex(normalized);
+        ValidateQueue(queue, index.Workstreams.Select(stream => stream.StableId));
+        SaveWorkstreamIndex(normalized, index with { Queue = queue });
+    }
+
+    public void SetRunIdentities(string workspaceFolder, string? runningWorkstreamId, string? lastRunWorkstreamId) {
+        var normalized = NormalizeWorkspaceFolder(workspaceFolder);
+        using var mutex = AcquireMutex(normalized);
+        var index = EnsureWorkstreamIndex(normalized);
+        if (runningWorkstreamId is not null)
+            EnsureWorkstreamExists(index, runningWorkstreamId);
+        if (lastRunWorkstreamId is not null)
+            EnsureWorkstreamExists(index, lastRunWorkstreamId);
+        SaveWorkstreamIndex(normalized, index with {
+            RunningWorkstreamIdentity = runningWorkstreamId,
+            LastRunWorkstreamIdentity = lastRunWorkstreamId
+        });
+    }
+
+    public void ClearWorkstream(string workspaceFolder, string stableWorkstreamId) {
+        var normalized = NormalizeWorkspaceFolder(workspaceFolder);
+        using var mutex = AcquireMutex(normalized);
+        var index = EnsureWorkstreamIndex(normalized);
+        EnsureWorkstreamExists(index, stableWorkstreamId);
+        var old = LoadCore(normalized, stableWorkstreamId);
+        var queue = index.Queue with { Entries = index.Queue.Entries.Where(entry => entry.TargetWorkstreamStableId != stableWorkstreamId).ToArray() };
+        var cleared = WorkspaceConversationState.Empty with {
+            WorkstreamDisplayName = old.WorkstreamDisplayName,
+            ClearedAt = DateTimeOffset.UtcNow,
+            ContextBoundaryId = Guid.NewGuid().ToString("D"),
+            ContextBoundaryOriginAt = DateTimeOffset.UtcNow,
+            CompletedCoordinatorTurnCount = 0
         };
-        if (Directory.Exists(directory)) {
-            foreach (var path in Directory.EnumerateFiles(directory, "conversation.json~RF*.TMP"))
-                candidates.Add(path);
-            foreach (var path in Directory.EnumerateFiles(directory, "conversation.*.json"))
-                if (!string.Equals(path, primaryPath, StringComparison.OrdinalIgnoreCase))
-                    candidates.Add(path);
+        SaveWorkstreamCore(normalized, index, stableWorkstreamId, ApplyQueue(cleared, queue), default);
+    }
+
+    private static WorkspaceQueueState ExtractQueue(WorkspaceConversationState state, string defaultId) =>
+        new((state.QueuedPromptEntries ?? state.QueuedPrompts?.Select(text => new QueuedPromptEntry(text, false)).ToArray() ?? [])
+            .Select(entry => entry with { TargetWorkstreamStableId = entry.TargetWorkstreamStableId ?? defaultId }).ToArray(),
+            state.QueueRightmostHeld, state.QueueRecoveryHold, state.QueueLastChangedAt, state.QueueActiveTabIndex,
+            state.QueueDayCounter, state.QueueCounterDate);
+
+    private static WorkspaceConversationState ApplyQueue(WorkspaceConversationState state, WorkspaceQueueState queue) =>
+        state with {
+            QueuedPrompts = null,
+            QueuedPromptEntries = queue.Entries.Count == 0 ? null : queue.Entries,
+            QueueRightmostHeld = queue.RightmostHeld,
+            QueueRecoveryHold = queue.RecoveryHold,
+            QueueLastChangedAt = queue.LastChangedAt,
+            QueueActiveTabIndex = queue.ActiveTabIndex,
+            QueueDayCounter = queue.DayCounter,
+            QueueCounterDate = queue.CounterDate
+        };
+
+    private static void ValidateQueue(WorkspaceQueueState queue, IEnumerable<string> workstreams) {
+        ArgumentNullException.ThrowIfNull(queue);
+        var ids = workstreams.ToHashSet(StringComparer.Ordinal);
+        if (queue.Entries is null || queue.Entries.Any(entry => entry is null || entry.TargetWorkstreamStableId is null || !ids.Contains(entry.TargetWorkstreamStableId)))
+            throw new InvalidDataException("Workspace queue contains an unknown workstream target.");
+    }
+
+    private string GetClearCheckpointPath(string workspace, string id) =>
+        Path.Combine(GetWorkstreamDirectory(workspace, id), "clear.json");
+
+    private void WriteClearCheckpoint(string workspace, string id, WorkspaceConversationState state) {
+        var path = GetClearCheckpointPath(workspace, id);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        JsonFileStorage.AtomicWritePreservingPrevious(path, state);
+    }
+
+    private WorkstreamIndexState CompletePendingRemovals(string workspace, WorkstreamIndexState index) {
+        foreach (var descriptor in index.Workstreams) {
+            var path = GetClearCheckpointPath(workspace, descriptor.StableId);
+            if (!File.Exists(path))
+                continue;
+            ValidateClearCheckpoint(ReadRequired<WorkspaceConversationState>(path), descriptor.StableId);
+            var primary = GetConversationPath(workspace, descriptor.StableId);
+            if (File.Exists(primary))
+                TryLoadState(primary, out _);
+            index = index with {
+                Queue = index.Queue with { Entries = index.Queue.Entries.Where(entry => entry.TargetWorkstreamStableId != descriptor.StableId).ToArray() }
+            };
+            SaveWorkstreamIndex(workspace, index);
+            LoadStateWithRecovery(workspace, descriptor.StableId, repairPrimary: true);
         }
+        foreach (var deleted in index.Tombstones) {
+            PurgeMigrationCopies(workspace, deleted.StableId);
+            var directory = GetWorkstreamDirectory(workspace, deleted.StableId);
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
+        return index;
+    }
+
+    private static void ValidateClearCheckpoint(WorkspaceConversationState state, string id) {
+        ValidateSchema(state.SchemaVersion);
+        if (state.WorkstreamStableId != id || state.Turns is null || state.PromptHistory is null || !HasClearedTranscriptMarker(state))
+            throw new InvalidDataException("Invalid workstream clear checkpoint; existing content retained.");
+    }
+
+    private void PurgeMigrationCopies(string workspace, string id) {
+        if (id != BuildDeterministicWorkstreamId(workspace, "default"))
+            return;
+        PurgeLegacyConversationFiles(workspace);
+        var backup = Path.Combine(GetWorkstreamsRootDirectory(workspace), "migration-backups");
+        if (Directory.Exists(backup))
+            Directory.Delete(backup, recursive: true);
+    }
+
+    private void SaveCore(string normalizedWorkspace, string stableWorkstreamId, WorkspaceConversationState state) {
+        var path = GetConversationPath(normalizedWorkspace, stableWorkstreamId);
+        if (File.Exists(path))
+            TryLoadState(path, out _);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        JsonFileStorage.AtomicWritePreservingPrevious(path, state);
+    }
+
+    private void PurgeConversationRecoveryFiles(string normalizedWorkspace, string stableWorkstreamId) {
+        var primaryPath = GetConversationPath(normalizedWorkspace, stableWorkstreamId);
+        var candidates = EnumerateConversationFiles(primaryPath)
+            .Where(path => !string.Equals(path, primaryPath, StringComparison.OrdinalIgnoreCase)).ToArray();
 
         foreach (var path in candidates) {
             try {
@@ -152,14 +669,29 @@ internal sealed class WorkspaceConversationStore {
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
                 SquadDashTrace.Write("Persistence",
                     $"ConversationStore.Clear: could not remove stale transcript recovery file {Path.GetFileName(path)}: {ex.Message}");
+                throw;
             }
         }
     }
 
-    private WorkspaceConversationState LoadStateWithRecovery(string normalizedWorkspace, bool repairPrimary) {
-        var path = GetConversationPath(normalizedWorkspace);
+    private WorkspaceConversationState LoadStateWithRecovery(string normalizedWorkspace, string stableWorkstreamId, bool repairPrimary) {
+        var path = GetConversationPath(normalizedWorkspace, stableWorkstreamId);
+        var clearPath = GetClearCheckpointPath(normalizedWorkspace, stableWorkstreamId);
+        if (File.Exists(clearPath)) {
+            var cleared = ReadRequired<WorkspaceConversationState>(clearPath);
+            ValidateClearCheckpoint(cleared, stableWorkstreamId);
+            if (repairPrimary) {
+                PurgeConversationRecoveryFiles(normalizedWorkspace, stableWorkstreamId);
+                PurgeMigrationCopies(normalizedWorkspace, stableWorkstreamId);
+                SaveCore(normalizedWorkspace, stableWorkstreamId, cleared);
+                File.Delete(clearPath);
+            }
+            return cleared;
+        }
         var phaseSw = Stopwatch.StartNew();
         if (TryLoadState(path, out var state)) {
+            if (state!.SchemaVersion != 0 && state.WorkstreamStableId != stableWorkstreamId)
+                throw new InvalidDataException("Conversation identity does not match its workstream directory.");
             var jsonMs = phaseSw.ElapsedMilliseconds;
             var normalized = NormalizeState(state ?? WorkspaceConversationState.Empty);
             var normalizeMs = phaseSw.ElapsedMilliseconds - jsonMs;
@@ -172,7 +704,7 @@ internal sealed class WorkspaceConversationStore {
                     $"turns={recoveryCandidate.State.Turns.Count} threads={recoveryCandidate.State.GetThreads().Count}");
 
                 if (repairPrimary)
-                    SaveCore(normalizedWorkspace, recoveryCandidate.State);
+                    SaveCore(normalizedWorkspace, stableWorkstreamId, recoveryCandidate.State);
 
                 return recoveryCandidate.State;
             }
@@ -181,7 +713,7 @@ internal sealed class WorkspaceConversationStore {
                 $"DESER_PHASES: json={jsonMs}ms normalize={normalizeMs}ms recovery={recoveryMs}ms turns={normalized.Turns.Count}");
 
             if (repairPrimary && !Equals(state, normalized))
-                SaveCore(normalizedWorkspace, normalized);
+                SaveCore(normalizedWorkspace, stableWorkstreamId, normalized);
 
             return normalized;
         }
@@ -195,17 +727,18 @@ internal sealed class WorkspaceConversationStore {
                 $"turns={missingPrimaryRecovery.State.Turns.Count} threads={missingPrimaryRecovery.State.GetThreads().Count}");
 
             if (repairPrimary && HasMeaningfulContent(missingPrimaryRecovery.State))
-                SaveCore(normalizedWorkspace, missingPrimaryRecovery.State);
+                SaveCore(normalizedWorkspace, stableWorkstreamId, missingPrimaryRecovery.State);
 
             return missingPrimaryRecovery.State;
         }
 
-        if (!TryLoadState(backupPath, out var backupState))
-            return WorkspaceConversationState.Empty;
+        if (!TryLoadState(backupPath, out var backupState)) {
+            throw new InvalidDataException($"Conversation state is unreadable and unrecoverable: {path}");
+        }
 
         var normalizedBackup = NormalizeState(backupState ?? WorkspaceConversationState.Empty);
         if (repairPrimary && HasMeaningfulContent(normalizedBackup))
-            SaveCore(normalizedWorkspace, normalizedBackup);
+            SaveCore(normalizedWorkspace, stableWorkstreamId, normalizedBackup);
 
         return normalizedBackup;
     }
@@ -316,6 +849,19 @@ internal sealed class WorkspaceConversationStore {
         }
     }
 
+    private static IEnumerable<string> EnumerateConversationFiles(string primaryPath) {
+        var directory = Path.GetDirectoryName(primaryPath)!;
+        if (!Directory.Exists(directory))
+            return [];
+        var filename = Path.GetFileName(primaryPath);
+        return new[] { primaryPath, primaryPath + ".bak", primaryPath + ".backup", primaryPath + ".tmp" }
+            .Where(File.Exists)
+            .Concat(Directory.EnumerateFiles(directory, filename + "~RF*.TMP"))
+            .Concat(Directory.EnumerateFiles(directory, filename + ".*.tmp"))
+            .Concat(Directory.EnumerateFiles(directory, "conversation.*.json"))
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+    }
+
     private static bool IsPlausibleRecoveryCandidate(string primaryPath, string candidatePath) {
         if (!File.Exists(candidatePath))
             return false;
@@ -356,29 +902,31 @@ internal sealed class WorkspaceConversationStore {
                 return false;
 
             state = JsonSerializer.Deserialize<WorkspaceConversationState>(stream);
-            return state is not null;
+            if (state is not null && state.SchemaVersion != 0)
+                ValidateSchema(state.SchemaVersion);
+            return state?.Turns is not null && state.PromptHistory is not null;
         }
-        catch {
+        catch (JsonException ex) {
+            SquadDashTrace.Write("Persistence", $"ConversationStore.Load: invalid JSON at {path}: {ex.Message}");
             state = null;
             return false;
         }
     }
 
-    private void CreateBackup(string normalizedWorkspace, WorkspaceConversationState state) {
+    private void CreateBackup(string normalizedWorkspace, string stableWorkstreamId, WorkspaceConversationState state) {
         if (!HasMeaningfulContent(state))
             return;
 
-        var backupPath = GetConversationPath(normalizedWorkspace) + ".bak";
+        var backupPath = GetConversationPath(normalizedWorkspace, stableWorkstreamId) + ".bak";
         Directory.CreateDirectory(Path.GetDirectoryName(backupPath)!);
-        var json = JsonSerializer.Serialize(state, JsonFileStorage.PrettyPrint);
-        File.WriteAllText(backupPath, json);
+        JsonFileStorage.AtomicWritePreservingPrevious(backupPath, state);
     }
 
-    private void CreateRescueBackup(string normalizedWorkspace, WorkspaceConversationState state, string reason) {
+    private void CreateRescueBackup(string normalizedWorkspace, string stableWorkstreamId, WorkspaceConversationState state, string reason) {
         if (!HasMeaningfulContent(state))
             return;
 
-        var conversationPath = GetConversationPath(normalizedWorkspace);
+        var conversationPath = GetConversationPath(normalizedWorkspace, stableWorkstreamId);
         var directory = Path.GetDirectoryName(conversationPath)!;
         Directory.CreateDirectory(directory);
         var safeReason = new string(reason
@@ -430,7 +978,10 @@ internal sealed class WorkspaceConversationStore {
                state.ActiveLoopExecution is not null ||
                state.PendingManualLoopResume is not null ||
                state.PendingPlanContinuation is not null ||
-               state.RejectedPlanRevisionRecovery is not null;
+               state.RejectedPlanRevisionRecovery is not null ||
+               state.PromptDraftAttachments is { Count: > 0 } ||
+               state.InactiveSecondaryPanes is { Count: > 0 } ||
+               state.HistoryDraft is not null;
     }
 
     private static bool IsExplicitClear(WorkspaceConversationState state) {
@@ -444,15 +995,13 @@ internal sealed class WorkspaceConversationStore {
 
     private WorkspaceConversationState NormalizeState(WorkspaceConversationState state) {
         var now = DateTimeOffset.UtcNow;
-        var cutoff = now - RetentionPeriod;
 
         var turns = state.Turns
-            .Where(turn => turn.Timestamp >= cutoff && !turn.IsTourInjected)
+            .Where(turn => !turn.IsTourInjected)
             .Select(turn => NormalizeTurn(turn, now))
             .OrderBy(turn => turn.StartedAt)
             .ThenBy(turn => turn.Timestamp)
             .ThenBy(turn => turn.Prompt, StringComparer.Ordinal)
-            .TakeLast(MaxTurns)
             .ToArray();
 
         var sessionId = string.IsNullOrWhiteSpace(state.SessionId)
@@ -461,19 +1010,9 @@ internal sealed class WorkspaceConversationStore {
         var sessionUpdatedAt = state.SessionUpdatedAt?.ToUniversalTime();
         var recentSessionIds = NormalizeRecentSessionIds(state.GetRecentSessionIds(), sessionId);
 
-        if (sessionUpdatedAt is { } updatedAt && updatedAt < cutoff && turns.Length == 0) {
-            sessionId = null;
-            sessionUpdatedAt = null;
-        }
-
         var threads = state.GetThreads()
-            .Select(thread => NormalizeThread(thread, cutoff, now))
-            .Where(thread => thread.Turns.Count > 0 ||
-                             !string.IsNullOrWhiteSpace(thread.Prompt) ||
-                             !string.IsNullOrWhiteSpace(thread.DetailText) ||
-                             !string.IsNullOrWhiteSpace(thread.LatestResponse))
+            .Select(thread => NormalizeThread(thread, now))
             .OrderBy(thread => thread.StartedAt)
-            .TakeLast(MaxAgentThreads)
             .ToArray();
 
         var hasDurableTranscriptContent =
@@ -484,17 +1023,17 @@ internal sealed class WorkspaceConversationStore {
             threads = Array.Empty<TranscriptThreadRecord>();
         }
 
-        return new WorkspaceConversationState(
-            sessionId,
-            sessionUpdatedAt,
-            NormalizePromptDraft(state.PromptDraft),
-            NormalizePromptHistory(state.PromptHistory),
-            turns,
-            threads,
-            recentSessionIds,
-            state.ClearedAt is not null && !hasDurableTranscriptContent
+        return state with {
+            SessionId = sessionId,
+            SessionUpdatedAt = sessionUpdatedAt,
+            PromptDraft = NormalizePromptDraft(state.PromptDraft),
+            PromptHistory = NormalizePromptHistory(state.PromptHistory),
+            Turns = turns,
+            Threads = threads,
+            RecentSessionIds = recentSessionIds,
+            ClearedAt = state.ClearedAt is not null && !hasDurableTranscriptContent
                 ? state.ClearedAt.Value.ToUniversalTime()
-                : null) {
+                : null,
             PromptDraftCaretIndex    = state.PromptDraftCaretIndex,
             PromptDraftSelectionStart  = state.PromptDraftSelectionStart,
             PromptDraftSelectionLength = state.PromptDraftSelectionLength,
@@ -502,13 +1041,15 @@ internal sealed class WorkspaceConversationStore {
             ForceStoppedPromptHeadCommit = string.IsNullOrWhiteSpace(state.ForceStoppedPromptHeadCommit)
                 ? null
                 : state.ForceStoppedPromptHeadCommit.Trim(),
-            QueuedPromptEntries      = state.QueuedPromptEntries is { Count: > 0 } qe ? qe : null,
+            SchemaVersion            = state.SchemaVersion,
+            QueuedPrompts            = state.QueuedPrompts,
+            QueuedPromptEntries      = state.QueuedPromptEntries,
             QueueRightmostHeld       = state.QueueRightmostHeld == true ? true : null,
             QueueRecoveryHold        = QueueRecoveryHoldState.Normalize(state.QueueRecoveryHold),
             QueueLastChangedAt       = state.QueueLastChangedAt?.ToUniversalTime(),
             QueueActiveTabIndex      = state.QueueActiveTabIndex,
             QueueDayCounter          = state.QueueDayCounter,
-            QueueCounterDate         = state.QueueCounterDate,
+            QueueCounterDate         = NormalizeSingleLine(state.QueueCounterDate),
             LoopQueuedToDequeue      = state.LoopQueuedToDequeue == true ? true : null,
             LoopMode                 = state.LoopMode,
             LoopContinuousContext    = state.LoopContinuousContext,
@@ -521,6 +1062,20 @@ internal sealed class WorkspaceConversationStore {
             RejectedPlanRevisionRecovery = state.RejectedPlanRevisionRecovery,
             ActiveDraftSimResponse   = state.ActiveDraftSimResponse,
             ActiveDraftSimDelaySeconds = state.ActiveDraftSimDelaySeconds,
+            WorkstreamStableId = NormalizeSingleLine(state.WorkstreamStableId),
+            WorkstreamDisplayName = NormalizeSingleLine(state.WorkstreamDisplayName),
+            CoordinatorSessionIdentity = NormalizeSingleLine(state.CoordinatorSessionIdentity),
+            ProviderSessionIdentity = NormalizeSingleLine(state.ProviderSessionIdentity),
+            ContextBoundaryId = NormalizeSingleLine(state.ContextBoundaryId),
+            ContextBoundaryOriginAt = state.ContextBoundaryOriginAt?.ToUniversalTime(),
+            CompletedCoordinatorTurnCount = state.CompletedCoordinatorTurnCount,
+            InactiveSecondaryPanes = state.InactiveSecondaryPanes,
+            PromptDraftAttachments = state.PromptDraftAttachments,
+            HistoryDraft = NormalizePromptDraft(state.HistoryDraft),
+            HistoryDraftAttachments = state.HistoryDraftAttachments,
+            LastViewedAt = state.LastViewedAt?.ToUniversalTime(),
+            RunningWorkstreamIdentity = NormalizeSingleLine(state.RunningWorkstreamIdentity),
+            LastRunWorkstreamIdentity = NormalizeSingleLine(state.LastRunWorkstreamIdentity),
         };
     }
 
@@ -551,12 +1106,6 @@ internal sealed class WorkspaceConversationStore {
             .Where(notice => !string.IsNullOrWhiteSpace(notice.Text))
             .ToArray();
 
-        var turnAge = now - turn.StartedAt;
-        var stripDetail = turnAge > ToolDetailRetentionPeriod;
-        var suppressAll = turnAge > ToolExistenceRetentionPeriod;
-
-        TranscriptToolRecord[] tools;
-        int? toolsSuppressedCount = null;
         var durableTools = turn.Tools
             .Select(tool => {
                 var captured = tool.CapturedEdits ?? ToolTranscriptFormatter.TryExtractCapturedEdits(
@@ -566,111 +1115,82 @@ internal sealed class WorkspaceConversationStore {
                 };
             })
             .ToArray();
+        var inferredTerminalToolSuccess = owningThreadStatus?.Trim() switch {
+            "Completed" => true,
+            "Failed" => false,
+            "Cancelled" => false,
+            _ => (bool?)null
+        };
+        var tools = durableTools
+            .Select(tool => {
+                var isCompleted = tool.IsCompleted;
+                var success = tool.Success;
+                var finishedAt = tool.FinishedAt?.ToUniversalTime();
+                var outputText = tool.OutputText;
+                var detailContent = tool.DetailContent;
+                var progressText = tool.ProgressText?.Trim();
+                var inferredCompletion = false;
 
-        if (suppressAll) {
-            // > 7 days: collapse ordinary tools to a count stub, but retain compact captured
-            // edits so file links keep working for the full lifetime of the transcript turn.
-            tools = durableTools
-                .Where(tool => tool.CapturedEdits is { Count: > 0 })
-                .Select(tool => new TranscriptToolRecord(
-                    tool.ToolCallId?.Trim(),
-                    NormalizeDescriptor(tool.Descriptor),
-                    null,
-                    tool.StartedAt.ToUniversalTime(),
-                    tool.FinishedAt?.ToUniversalTime(),
-                    null,
-                    null,
-                    null,
-                    true,
-                    tool.Success) {
-                    ThinkingBlockSequence = NormalizeSequence(tool.ThinkingBlockSequence),
-                    CapturedEdits = NormalizeCapturedEdits(tool.CapturedEdits)
-                })
-                .ToArray();
-            var suppressed = durableTools.Length - tools.Length + (turn.ToolsSuppressedCount ?? 0);
-            toolsSuppressedCount = suppressed > 0 ? suppressed : null;
-        } else {
-            var inferredTerminalToolSuccess = owningThreadStatus?.Trim() switch {
-                "Completed" => true,
-                "Failed" => false,
-                "Cancelled" => false,
-                _ => (bool?)null
-            };
-            tools = durableTools
-                .TakeLast(MaxToolsPerTurn)
-                .Select(tool => {
-                    var isCompleted = tool.IsCompleted;
-                    var success = tool.Success;
-                    var finishedAt = tool.FinishedAt?.ToUniversalTime();
-                    // 3–7 days: keep headers (name/args/timing/status) but strip large text blobs.
-                    var outputText = stripDetail ? null : TruncateText(tool.OutputText?.Trim(), MaxToolOutputLength);
-                    var detailContent = stripDetail ? null : TruncateText(tool.DetailContent?.Trim(), MaxToolOutputLength);
-                    var progressText = stripDetail ? null : tool.ProgressText?.Trim();
-                    var inferredCompletion = false;
+                if (!isCompleted && inferredTerminalToolSuccess is { } terminalSuccess) {
+                    isCompleted = true;
+                    success = terminalSuccess;
+                    finishedAt ??= owningThreadCompletedAt?.ToUniversalTime();
+                    inferredCompletion = true;
+                }
 
-                    if (!isCompleted && inferredTerminalToolSuccess is { } terminalSuccess) {
-                        isCompleted = true;
-                        success = terminalSuccess;
-                        finishedAt ??= owningThreadCompletedAt?.ToUniversalTime();
-                        inferredCompletion = true;
-                    }
+                // Incomplete tools on a completed turn were abandoned without a
+                // tool_complete event. An in-progress turn intentionally has CompletedAt
+                // unset and must remain pending while its background worker is still alive.
+                if (!isCompleted && turn.CompletedAt is not null) {
+                    isCompleted = true;
+                    success = false;
+                    inferredCompletion = true;
+                }
 
-                    // Incomplete tools on a completed turn were abandoned without a
-                    // tool_complete event. An in-progress turn intentionally has CompletedAt
-                    // unset and must remain pending while its background worker is still alive.
-                    if (!isCompleted && turn.CompletedAt is not null) {
-                        isCompleted = true;
-                        success = false;
-                        inferredCompletion = true;
-                    }
-
-                    if (inferredCompletion && !stripDetail) {
-                        // Build the persisted detail-content string via the data-layer helper,
-                        // not via ToolTranscriptFormatter, so the persistence layer stays free
-                        // of display-layer dependencies.  The formatter's BuildDetailContent
-                        // method delegates here for parity.
-                        detailContent = ToolTranscriptDetailContent.Build(new ToolTranscriptDetail(
-                            NormalizeDescriptor(tool.Descriptor),
-                            tool.ArgsJson?.Trim(),
-                            outputText,
-                            tool.StartedAt.ToUniversalTime(),
-                            finishedAt,
-                            progressText,
-                            isCompleted,
-                            success));
-                        detailContent = TruncateText(detailContent, MaxToolOutputLength);
-                    }
-
-                    return new TranscriptToolRecord(
-                        tool.ToolCallId?.Trim(),
+                if (inferredCompletion && string.IsNullOrWhiteSpace(detailContent)) {
+                    // Build the persisted detail-content string via the data-layer helper,
+                    // not via ToolTranscriptFormatter, so the persistence layer stays free
+                    // of display-layer dependencies. The formatter's BuildDetailContent
+                    // method delegates here for parity.
+                    detailContent = ToolTranscriptDetailContent.Build(new ToolTranscriptDetail(
                         NormalizeDescriptor(tool.Descriptor),
                         tool.ArgsJson?.Trim(),
+                        outputText,
                         tool.StartedAt.ToUniversalTime(),
                         finishedAt,
                         progressText,
-                        outputText,
-                        detailContent,
                         isCompleted,
-                        success) {
-                        ThinkingBlockSequence = NormalizeSequence(tool.ThinkingBlockSequence),
-                        CapturedEdits = NormalizeCapturedEdits(tool.CapturedEdits)
-                    };
-                })
-                .ToArray();
-        }
+                        success));
+                }
 
-        return new TranscriptTurnRecord(
-            turn.StartedAt.ToUniversalTime(),
-            turn.CompletedAt?.ToUniversalTime(),
-            turn.Prompt.Trim(),
-            turn.ThinkingText.Trim(),
-            TranscriptTextUtilities.RepairFusedProseBoundaries(turn.ResponseText).TrimEnd(),
-            turn.ThinkingCollapsed,
-            tools,
-            thoughts,
-            responseSegments,
-            hostNotices) {
-            ToolsSuppressedCount = toolsSuppressedCount,
+                return new TranscriptToolRecord(
+                    tool.ToolCallId?.Trim(),
+                    NormalizeDescriptor(tool.Descriptor),
+                    tool.ArgsJson?.Trim(),
+                    tool.StartedAt.ToUniversalTime(),
+                    finishedAt,
+                    progressText,
+                    outputText,
+                    detailContent,
+                    isCompleted,
+                    success) {
+                    ThinkingBlockSequence = NormalizeSequence(tool.ThinkingBlockSequence),
+                    CapturedEdits = NormalizeCapturedEdits(tool.CapturedEdits)
+                };
+            })
+            .ToArray();
+
+        return turn with {
+            StartedAt = turn.StartedAt.ToUniversalTime(),
+            CompletedAt = turn.CompletedAt?.ToUniversalTime(),
+            Prompt = turn.Prompt.Trim(),
+            ThinkingText = turn.ThinkingText.Trim(),
+            ResponseText = TranscriptTextUtilities.RepairFusedProseBoundaries(turn.ResponseText).TrimEnd(),
+            Tools = tools,
+            Thoughts = thoughts,
+            ResponseSegments = responseSegments,
+            HostNotices = hostNotices,
+            ToolsSuppressedCount = turn.ToolsSuppressedCount is > 0 ? turn.ToolsSuppressedCount : null,
             AgentReports        = turn.AgentReports is { Count: > 0 } ? turn.AgentReports : null,
             IsSystemInjected    = turn.IsSystemInjected,
             PlanId              = NormalizeSingleLine(turn.PlanId),
@@ -706,17 +1226,13 @@ internal sealed class WorkspaceConversationStore {
         };
     }
 
-    private TranscriptThreadRecord NormalizeThread(TranscriptThreadRecord thread, DateTimeOffset cutoff, DateTimeOffset now) {
+    private TranscriptThreadRecord NormalizeThread(TranscriptThreadRecord thread, DateTimeOffset now) {
         var turns = thread.Turns
-            .Where(turn => turn.Timestamp >= cutoff)
             .Select(turn => NormalizeTurn(turn, now, thread.StatusText, thread.CompletedAt))
-            .TakeLast(MaxTurns)
             .ToArray();
 
         var startedAt = thread.StartedAt.ToUniversalTime();
         var completedAt = thread.CompletedAt?.ToUniversalTime();
-        if (completedAt is { } finishedAt && finishedAt < cutoff && turns.Length == 0)
-            completedAt = null;
 
         return new TranscriptThreadRecord(
             string.IsNullOrWhiteSpace(thread.ThreadId)
@@ -795,13 +1311,6 @@ internal sealed class WorkspaceConversationStore {
             : value.Trim();
     }
 
-    private static string? TruncateText(string? value, int maxLength) {
-        if (value == null || value.Length <= maxLength)
-            return value;
-        var omitted = value.Length - maxLength;
-        return value[..maxLength] + $"\n… [{omitted:N0} chars truncated]";
-    }
-
     private static IReadOnlyList<string> NormalizePromptHistory(IReadOnlyList<string>? promptHistory) {
         if (promptHistory is null)
             return Array.Empty<string>();
@@ -809,7 +1318,6 @@ internal sealed class WorkspaceConversationStore {
         return promptHistory
             .Where(entry => !string.IsNullOrWhiteSpace(entry))
             .Select(entry => entry.Replace("\r\n", "\n").Replace('\r', '\n').Trim())
-            .TakeLast(MaxPromptHistoryEntries)
             .ToArray();
     }
 
@@ -834,9 +1342,7 @@ internal sealed class WorkspaceConversationStore {
             }
         }
 
-        return deduped
-            .Take(MaxRecentSessionIds)
-            .ToArray();
+        return deduped.ToArray();
     }
 
     private static IReadOnlyList<string> NormalizeRecentActivity(IReadOnlyList<string>? recentActivity) {
@@ -846,13 +1352,36 @@ internal sealed class WorkspaceConversationStore {
         return recentActivity
             .Where(entry => !string.IsNullOrWhiteSpace(entry))
             .Select(entry => entry.Trim())
-            .TakeLast(12)
             .ToArray();
     }
 
-    private string GetConversationPath(string normalizedWorkspace) {
+    private string GetConversationPath(string normalizedWorkspace, string stableWorkstreamId) {
+        return Path.Combine(GetWorkstreamDirectory(normalizedWorkspace, stableWorkstreamId), "conversation.json");
+    }
+
+    private string GetLegacyConversationPath(string normalizedWorkspace) {
         return Path.Combine(GetWorkspaceStateDirectoryCore(normalizedWorkspace), "conversation.json");
     }
+
+    private string GetWorkstreamDirectory(string normalizedWorkspace, string stableWorkstreamId) {
+        ValidateWorkstreamId(stableWorkstreamId);
+        return Path.Combine(GetWorkstreamsRootDirectory(normalizedWorkspace), stableWorkstreamId);
+    }
+
+    private string GetWorkstreamsRootDirectory(string normalizedWorkspace) {
+        return Path.Combine(GetWorkspaceStateDirectoryCore(normalizedWorkspace), "workstreams");
+    }
+
+    private string GetWorkstreamIndexPath(string normalizedWorkspace) {
+        return Path.Combine(GetWorkstreamsRootDirectory(normalizedWorkspace), "index.json");
+    }
+
+    private string GetMigrationMarkerPath(string normalizedWorkspace) {
+        return Path.Combine(GetWorkstreamsRootDirectory(normalizedWorkspace), "migration.json");
+    }
+
+    private string GetStagedIndexPath(string normalizedWorkspace) =>
+        Path.Combine(GetWorkstreamsRootDirectory(normalizedWorkspace), "index.staged.json");
 
     /// <summary>
     /// Returns the per-workspace state directory for the given workspace folder path.
@@ -861,6 +1390,11 @@ internal sealed class WorkspaceConversationStore {
     internal string GetWorkspaceStateDirectory(string workspaceFolder) {
         var normalized = NormalizeWorkspaceFolder(workspaceFolder);
         return GetWorkspaceStateDirectoryCore(normalized);
+    }
+
+    internal string GetWorkstreamStateDirectory(string workspaceFolder, string stableWorkstreamId) {
+        var normalized = NormalizeWorkspaceFolder(workspaceFolder);
+        return GetWorkstreamDirectory(normalized, stableWorkstreamId);
     }
 
     private string GetWorkspaceStateDirectoryCore(string normalizedWorkspace) {
@@ -908,6 +1442,50 @@ internal sealed class WorkspaceConversationStore {
     }
 }
 
+internal sealed record WorkstreamDescriptor(
+    string StableId,
+    string DisplayName,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt,
+    DateTimeOffset LastViewedAt,
+    string? LastKnownCoordinatorSessionId);
+
+internal sealed record WorkstreamDeletionTombstone(
+    string StableId,
+    DateTimeOffset DeletedAt);
+
+internal sealed record WorkstreamIndexState(
+    int SchemaVersion,
+    string DefaultWorkstreamId,
+    IReadOnlyList<WorkstreamDescriptor> Workstreams,
+    DateTimeOffset MigrationCompletedAt,
+    string? ActiveWorkstreamId,
+    string? RunningWorkstreamIdentity,
+    string? LastRunWorkstreamIdentity,
+    IReadOnlyList<WorkstreamDeletionTombstone>? DeletedWorkstreams = null) {
+    [JsonIgnore]
+    public IReadOnlyList<WorkstreamDeletionTombstone> Tombstones => DeletedWorkstreams ?? [];
+    public WorkspaceQueueState Queue { get; init; } = WorkspaceQueueState.Empty;
+}
+
+internal sealed record WorkspaceQueueState(
+    IReadOnlyList<QueuedPromptEntry> Entries,
+    bool? RightmostHeld = null,
+    QueueRecoveryHoldState? RecoveryHold = null,
+    DateTimeOffset? LastChangedAt = null,
+    int? ActiveTabIndex = null,
+    int? DayCounter = null,
+    string? CounterDate = null) {
+    public static WorkspaceQueueState Empty { get; } = new([]);
+}
+
+internal sealed record WorkstreamMigrationMarker(
+    int TargetSchemaVersion,
+    string Stage,
+    string DefaultWorkstreamId,
+    DateTimeOffset StartedAt,
+    DateTimeOffset? CompletedAt);
+
 internal sealed record WorkspaceConversationState(
     string? SessionId,
     DateTimeOffset? SessionUpdatedAt,
@@ -917,6 +1495,21 @@ internal sealed record WorkspaceConversationState(
     IReadOnlyList<TranscriptThreadRecord>? Threads = null,
     IReadOnlyList<string>? RecentSessionIds = null,
     DateTimeOffset? ClearedAt = null) {
+    public int SchemaVersion { get; init; }
+    public string? WorkstreamStableId { get; init; }
+    public string? WorkstreamDisplayName { get; init; }
+    public string? CoordinatorSessionIdentity { get; init; }
+    public string? ProviderSessionIdentity { get; init; }
+    public string? ContextBoundaryId { get; init; }
+    public DateTimeOffset? ContextBoundaryOriginAt { get; init; }
+    public int? CompletedCoordinatorTurnCount { get; init; }
+    public IReadOnlyList<InactiveSecondaryPaneState>? InactiveSecondaryPanes { get; init; }
+    public IReadOnlyList<FollowUpAttachmentDto>? PromptDraftAttachments { get; init; }
+    public string? HistoryDraft { get; init; }
+    public IReadOnlyList<FollowUpAttachmentDto>? HistoryDraftAttachments { get; init; }
+    public DateTimeOffset? LastViewedAt { get; init; }
+    public string? RunningWorkstreamIdentity { get; init; }
+    public string? LastRunWorkstreamIdentity { get; init; }
 
     public int? PromptDraftCaretIndex { get; init; }
     public int? PromptDraftSelectionStart { get; init; }
@@ -1279,7 +1872,22 @@ internal sealed record QueuedPromptEntry(
     int CaretIndex = 0,
     int SelectionStart = 0,
     int SelectionLength = 0,
-    bool IsEditing = false);
+    bool IsEditing = false,
+    string? TargetWorkstreamStableId = null,
+    string? HoldReason = null,
+    bool IsHeld = false,
+    string? SourceQueueItemId = null);
+
+internal sealed record InactiveSecondaryPaneState(
+    string PaneId,
+    int Order,
+    string? Layout = null,
+    double? ScrollOffset = null,
+    int? SelectionStart = null,
+    int? SelectionLength = null,
+    string? ThreadId = null,
+    double? HorizontalScrollOffset = null,
+    bool IsSelected = false);
 
 internal enum TranscriptThoughtPlacement {
     BeforeTools,

@@ -1,0 +1,14 @@
+{
+  "workstreamCount": 1,
+  "workstreamName": "Default",
+  "sessionId": "synthetic-provider-session",
+  "turnPrompts": ["First review prompt"],
+  "threadIds": ["review-agent-thread"],
+  "toolOutput": "  preserved tool output\n",
+  "promptHistory": ["First review prompt", "Second review prompt"],
+  "queueTexts": ["First queued review", "Second queued review"],
+  "queueNumbers": [11, 12],
+  "paneIds": ["review-pane"],
+  "completedCoordinatorTurnCount": 1,
+  "missingImplementationInputs": ["Supplied Workstream XAML resource identity", "Supplied Target XAML resource identity"]
+}

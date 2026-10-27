@@ -1,0 +1,53 @@
+ISOLATED WORKSTREAM MIGRATION REVIEW INPUTS
+
+legacy-review.json is entirely synthetic; session IDs and the commit hash do not
+identify real sessions or commits. It includes years-old content, an agent
+association, held ordered queue, attachments, caret and pane snapshots. Optional
+pane/attachment fields exercise the new persistence contract; older app versions
+did not persist all of those UI fields.
+
+Repeatable production-store exercise:
+  dotnet test .\SquadDash.Tests\SquadDash.Tests.csproj --filter "FullyQualifiedName~WorkspaceConversationStoreMigrationTests" --verbosity minimal
+
+The ReviewFixture_PreservesExpectedRecords test copies this fixture into an
+isolated TestWorkspace, constructs the production store with that temporary
+root, loads it, and asserts expected-review.json plus preserved metadata.
+It never changes a user's actual application-data directory.
+
+Safe setup/reset for the downstream UI harness:
+1. Create a NEW disposable directory with a randomly generated name beneath the
+   OS temp directory. Keep its exact path for cleanup. Use a dummy repository
+   folder and an explicit WorkspaceConversationStore(tempRoot) instance.
+2. Before any Load or GetSessionConfigDirectory call, obtain
+   GetWorkspaceStateDirectory(dummyRepo), create that directory, and copy
+   legacy-review.json there as conversation.json. Never copy into the actual
+   SquadDash app-data tree, a real workspace, or repository .squad.
+3. Load the dummy repository. Inspect LoadWorkstreams and LoadWorkstream. Expect
+   one GUID-named Default directory, the records in expected-review.json, queue
+   targets equal to that GUID, and a completed migration.json marker.
+4. Reset by disposing the test/harness and deleting ONLY the exact disposable
+   directory created in step 1. Refuse cleanup if it is outside OS temp, is a
+   reparse point, or lacks the harness's ownership record. For another run,
+   create a fresh disposable directory rather than overwriting existing state.
+
+Never reset migration markers in live data. A missing/corrupt committed index
+fails closed; this prevents resurrection after a clear or deletion. Store
+clear/delete APIs remove selected-stream recovery copies without touching peers.
+
+Downstream APIs:
+Load/Save preserve existing single-conversation callers. LoadWorkstreams lists
+identities, recency and the workspace queue. LoadWorkstream/SaveWorkstream handle
+individual GUIDs (SaveWorkstream creates a new GUID supplied by the caller).
+SaveWorkstream preserves the global queue; SaveWorkspaceQueue owns queue edits.
+ClearWorkstream/DeleteWorkstream remove only the selected stream's content/targets.
+SetRunIdentities permits explicit null to clear a running identity.
+GetSessionConfigDirectory(workspace, guid) retains the legacy Default provider
+configuration path for session continuity and isolates new stream configurations.
+The UI capture/restore and switching consumer must supply typed pane snapshots,
+attachments and context-boundary/counter updates; this step provides storage.
+
+MISSING INPUTS FOR DOWNSTREAM TASK 004:
+No supplied Workstream or Target XAML resource files/keys were present in the
+assignment or found in the repository. Obtain the authoritative resources and
+resource identities from the coordinator before visual implementation. No
+replacement icons, geometries or resource names have been invented.

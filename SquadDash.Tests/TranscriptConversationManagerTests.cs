@@ -415,6 +415,15 @@ internal sealed class TranscriptConversationManagerTests {
     }
 
     [Test, Apartment(ApartmentState.STA)]
+    public void CurrentSessionId_PreservesAllRememberedSessions() {
+        var manager = MakeManager();
+        for (var index = 0; index < 100; index++)
+            manager.CurrentSessionId = $"session-{index}";
+        Assert.That(manager.GetKnownSessionIds(), Has.Count.EqualTo(100));
+        Assert.That(manager.GetKnownSessionIds().Last(), Is.EqualTo("session-0"));
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
     public void StartFreshSessionPreservingTranscript_ClearsCurrentSessionButKeepsItRemembered() {
         var manager = MakeManager();
         manager.CurrentSessionId = "session-42";
@@ -1190,6 +1199,50 @@ internal sealed class TranscriptConversationManagerTests {
         var isStale = InvokePrivate<bool>(manager, "HasNewerConversationSaveRequest", staleVersion);
         Assert.That(isStale, Is.True,
             "Any save queued before ClearAndPersist should be considered stale after the call.");
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void ClearAndPersist_PreservesPeerQueueAndWorkstream() {
+        using var sandbox = new TestWorkspace();
+        var store = new WorkspaceConversationStore(sandbox.GetPath("store"));
+        var repo = sandbox.GetPath("repo");
+        var first = store.Load(repo);
+        var peerId = Guid.NewGuid().ToString("D");
+        store.SaveWorkstream(repo, peerId, WorkspaceConversationState.Empty with { PromptDraft = "peer" });
+        store.SaveWorkspaceQueue(repo, new WorkspaceQueueState([
+            new("first", false, TargetWorkstreamStableId: first.WorkstreamStableId),
+            new("peer", false, TargetWorkstreamStableId: peerId)
+        ]));
+        var manager = MakeManager();
+        typeof(TranscriptConversationManager).GetField("_conversationStore", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(manager, store);
+        manager.ConversationState = first;
+        var cleared = manager.ClearAndPersist(repo);
+        Assert.That(cleared.WorkstreamStableId, Is.EqualTo(first.WorkstreamStableId));
+        Assert.That(store.LoadWorkstreams(repo).Queue.Entries.Single().Text, Is.EqualTo("peer"));
+        Assert.That(store.LoadWorkstream(repo, peerId).PromptDraft, Is.EqualTo("peer"));
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void LoadVersionedEmptyWorkstream_DoesNotImportGlobalHistory() {
+        using var sandbox = new TestWorkspace();
+        Directory.CreateDirectory(sandbox.GetPath("repo"));
+        var workspace = SessionWorkspace.Create(sandbox.GetPath("repo"));
+        var store = new WorkspaceConversationStore(sandbox.GetPath("store"));
+        var manager = MakeManager(workspace: workspace);
+        typeof(TranscriptConversationManager).GetField("_conversationStore", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(manager, store);
+        var globalHistory = new PromptHistoryStore();
+        var historyPath = sandbox.GetPath("global-history.json");
+        File.WriteAllText(historyPath, "[\"must not resurrect\"]");
+        typeof(PromptHistoryStore).GetField("_historyPath", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(globalHistory, historyPath);
+        typeof(TranscriptConversationManager).GetField("_promptHistoryStore", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(manager, globalHistory);
+        var task = manager.LoadWorkspaceConversationAsync();
+        var dispatcher = Dispatcher.CurrentDispatcher;
+        var frame = new DispatcherFrame();
+        _ = task.ContinueWith(_ => dispatcher.BeginInvoke(() => frame.Continue = false), TaskScheduler.Default);
+        Dispatcher.PushFrame(frame);
+        task.GetAwaiter().GetResult();
+        Assert.That(manager.PromptHistory, Is.Empty);
+        Assert.That(File.ReadAllText(historyPath), Is.EqualTo("[\"must not resurrect\"]"));
     }
 
     [Test, Apartment(ApartmentState.STA)]

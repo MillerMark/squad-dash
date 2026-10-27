@@ -1,0 +1,72 @@
+{
+  "SessionId": "synthetic-provider-session",
+  "SessionUpdatedAt": "2020-01-02T10:00:00+00:00",
+  "PromptDraft": "Review draft\nsecond line",
+  "PromptHistory": ["First review prompt", "Second review prompt"],
+  "PromptDraftCaretIndex": 7,
+  "PromptDraftSelectionStart": 2,
+  "PromptDraftSelectionLength": 5,
+  "PromptDraftAttachments": [
+    {"CommitSha": null, "Description": "Synthetic attachment", "OriginalPrompt": null, "TranscriptQuote": "Review quote", "ContentBlock": "Review content", "Notes": "Keep this note"}
+  ],
+  "Turns": [
+    {
+      "StartedAt": "2020-01-01T10:00:00+00:00",
+      "CompletedAt": "2020-01-01T10:01:00+00:00",
+      "Prompt": "First review prompt",
+      "ThinkingText": "Synthetic reasoning",
+      "ResponseText": "Synthetic answer.",
+      "ThinkingCollapsed": true,
+      "Tools": [
+        {
+          "ToolCallId": "review-tool",
+          "Descriptor": {"ToolName": "view", "Description": "Synthetic read"},
+          "ArgsJson": "{\"path\":\"example.txt\"}",
+          "StartedAt": "2020-01-01T10:00:05+00:00",
+          "FinishedAt": "2020-01-01T10:00:06+00:00",
+          "OutputText": "  preserved tool output\n",
+          "DetailContent": "Synthetic detail",
+          "IsCompleted": true,
+          "Success": true
+        }
+      ],
+      "IsNewProjectOnboarding": true
+    }
+  ],
+  "Threads": [
+    {
+      "ThreadId": "review-agent-thread",
+      "Title": "Review agent",
+      "AgentId": "synthetic-agent",
+      "ToolCallId": "review-launch",
+      "AgentName": "reviewer",
+      "AgentDisplayName": "Review agent",
+      "AgentType": "general-purpose",
+      "AgentCardKey": "review-card",
+      "Prompt": "Inspect synthetic example",
+      "LatestResponse": "Example inspected.",
+      "LastCoordinatorAnnouncedResponse": "Example inspected.",
+      "RecentActivity": ["Read example"],
+      "StatusText": "Completed",
+      "DetailText": "Synthetic complete",
+      "StartedAt": "2020-01-01T10:00:00+00:00",
+      "CompletedAt": "2020-01-01T10:01:00+00:00",
+      "Turns": []
+    }
+  ],
+  "RecentSessionIds": ["synthetic-provider-session", "synthetic-older-session"],
+  "ForceStoppedPromptAt": "2020-01-02T10:00:00+00:00",
+  "ForceStoppedPromptHeadCommit": "0123456789012345678901234567890123456789",
+  "QueuedPromptEntries": [
+    {"Text": "First queued review", "IsDictated": true, "QueueNumber": 11, "IsLocked": true, "DisplayLabel": "Review hold", "CaretIndex": 4, "SelectionStart": 1, "SelectionLength": 3, "IsEditing": true, "SourceTag": "synthetic-review", "IsHeld": true, "HoldReason": "review-only"},
+    {"Text": "Second queued review", "IsDictated": false, "QueueNumber": 12}
+  ],
+  "QueueRightmostHeld": true,
+  "QueueLastChangedAt": "2020-01-02T10:00:00+00:00",
+  "QueueActiveTabIndex": 0,
+  "QueueDayCounter": 12,
+  "QueueCounterDate": "2020-01-02",
+  "InactiveSecondaryPanes": [
+    {"PaneId": "review-pane", "Order": 0, "Layout": "right", "ScrollOffset": 42.5, "SelectionStart": 2, "SelectionLength": 4, "ThreadId": "review-agent-thread", "HorizontalScrollOffset": 3.5, "IsSelected": true}
+  ]
+}

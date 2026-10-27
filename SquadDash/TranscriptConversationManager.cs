@@ -25,7 +25,6 @@ internal sealed record RestoredToolReconciliation(
 /// Extracted from MainWindow to keep conversation lifecycle concerns cohesive.
 /// </summary>
 internal sealed class TranscriptConversationManager {
-    private const int MaxRememberedSessionIds = 12;
     private const int QuickReplyHandoffCoordinatorTurnCount = 4;
     private const int QuickReplyHandoffAgentContextCount = 4;
 
@@ -320,7 +319,8 @@ internal sealed class TranscriptConversationManager {
         // If conversation state has no prompt history, load from the persistent PromptHistoryStore
         // as a fallback. This ensures that aborted prompts (saved directly to history store)
         // are not lost if background conversation persistence hasn't completed.
-        if (historyFromState.Count == 0) {
+        // Versioned workstreams are authoritative, including deliberately empty histories.
+        if (historyFromState.Count == 0 && _conversationState.SchemaVersion == 0 && _conversationState.ClearedAt is null) {
             var storedHistory = _promptHistoryStore.Load();
             historyFromState = storedHistory
                 .Where(text => !string.IsNullOrWhiteSpace(text))
@@ -2128,6 +2128,8 @@ internal sealed class TranscriptConversationManager {
         _currentSessionId = NormalizeSessionId(sessionId);
         _conversationState = _conversationState with {
             SessionId = _currentSessionId,
+            CoordinatorSessionIdentity = _currentSessionId,
+            ProviderSessionIdentity = _currentSessionId,
             RecentSessionIds = BuildRecentSessionIds(_conversationState.GetRecentSessionIds(), _currentSessionId)
         };
     }
@@ -2269,7 +2271,8 @@ internal sealed class TranscriptConversationManager {
     /// Must be called before ClearSessionView() resets the UI.
     /// </summary>
     internal WorkspaceConversationState ClearAndPersist(string workspaceFolderPath) {
-        var clearedState = WorkspaceConversationState.Empty with { ClearedAt = DateTimeOffset.UtcNow };
+        var id = _conversationState.WorkstreamStableId ?? _conversationStore.GetDefaultWorkstreamStableId(workspaceFolderPath);
+        var clearedState = WorkspaceConversationState.Empty with { ClearedAt = DateTimeOffset.UtcNow, WorkstreamStableId = id };
         // Bump the version so any pending background save becomes stale and is skipped.
         RegisterConversationSaveRequest();
         // Set in-memory state immediately so EmergencySave and SaveWorkspaceInputState
@@ -2277,7 +2280,11 @@ internal sealed class TranscriptConversationManager {
         _conversationState = clearedState;
         // Save directly (not via the background queue) to ensure the disk is updated
         // before ClearSessionView() returns.
-        return _conversationStore.Save(workspaceFolderPath, clearedState);
+        lock (_conversationStoreSaveGate) {
+            _conversationStore.ClearWorkstream(workspaceFolderPath, id);
+            _conversationState = _conversationStore.LoadWorkstream(workspaceFolderPath, id);
+            return _conversationState;
+        }
     }
 
     private long RegisterConversationSaveRequest() {
@@ -2327,7 +2334,7 @@ internal sealed class TranscriptConversationManager {
     private static IReadOnlyList<string> BuildRecentSessionIds(
         IReadOnlyList<string> existingIds,
         string? prioritizedSessionId) {
-        var ordered = new List<string>(MaxRememberedSessionIds);
+        var ordered = new List<string>();
 
         void Add(string? candidate) {
             var normalized = NormalizeSessionId(candidate);
@@ -2344,7 +2351,7 @@ internal sealed class TranscriptConversationManager {
         foreach (var existingId in existingIds)
             Add(existingId);
 
-        return ordered.Take(MaxRememberedSessionIds).ToArray();
+        return ordered.ToArray();
     }
 
     internal static string AbbreviateSessionId(string sessionId) {
