@@ -112,6 +112,25 @@ internal sealed class PendingRepairResultTests
             "The current step's implementation is finished. SquadDash is correcting its completion record. No implementation work will be repeated."));
     }
 
+    [Test]
+    public void PausedPlanRepair_HasPlanScopedDurableHoldIdentity()
+    {
+        var item = new PromptQueueItem
+        {
+            Text = "Authoritative identity: groupId `plan-1`.",
+            IsHeld = true,
+            SourceTag = PlanRepairReplayPolicy.TaskResultRepairSourceTag,
+            HoldReason = PlanRepairReplayPolicy.BuildPausedPlanHoldReason("plan-1"),
+        };
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(PlanRepairReplayPolicy.IsPausedPlanRepair(item, "plan-1"), Is.True);
+            Assert.That(PlanRepairReplayPolicy.IsPausedPlanRepair(item, "plan-2"), Is.False);
+            Assert.That(PlanRepairReplayPolicy.IsRepairForPlan(item, "plan-1"), Is.True);
+        });
+    }
+
     // ── 1. Normal consumption ──────────────────────────────────────────────────
 
     [Test]

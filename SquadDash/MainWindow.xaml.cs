@@ -2950,7 +2950,9 @@ public partial class MainWindow : Window
         bool isSystemInjected,
         bool forceAtTail = false,
         string? sourceTag = null,
-        bool drain = true)
+        bool drain = true,
+        bool isHeld = false,
+        string? holdReason = null)
     {
         if (string.IsNullOrWhiteSpace(text))
             return null;
@@ -2961,6 +2963,8 @@ public partial class MainWindow : Window
             QueueNumber      = NextQueueNumber(),
             IsSystemInjected = isSystemInjected,
             SourceTag        = sourceTag,
+            IsHeld           = isHeld,
+            HoldReason       = holdReason,
             IsLocked         = string.Equals(
                 sourceTag,
                 PlanRepairReplayPolicy.TaskResultRepairSourceTag,
@@ -3000,7 +3004,7 @@ public partial class MainWindow : Window
             $"Enqueued prompt {DescribeQueueItemForTrace(item)} queueCount={_promptQueue.Count}");
         SyncQueuePanel();
         if (_loopIsWaiting) _loopController.CancelLoopWait();
-        if (drain)
+        if (drain && !item.IsHeld)
             _ = DrainQueueIfNeededAsync();
         return item;
     }
@@ -8612,13 +8616,19 @@ public partial class MainWindow : Window
             : stoppedIteration;
         var stoppedExecution = _loopRoundExecutionIdentity;
         var stoppedPlanId = _activeDecomposeGroupId ?? stoppedExecution?.PlanId;
+        var pausedAfterStep = _pausePlanAfterCurrentStepRequested ||
+                              (stoppedPlanId is not null && _planStore?.Load(stoppedPlanId)?.IsPaused == true);
+        var pausedWithPendingRepair = pausedAfterStep && stoppedPlanId is not null &&
+                                      _promptQueue.Items.Any(item =>
+                                          PlanRepairReplayPolicy.IsPausedPlanRepair(item, stoppedPlanId));
         bool hasInterrupt = _loopInterruptedByQueue;
         var resumeDecision = LoopStopResumePolicy.Resolve(
             resumeSuppressed: _loopResumeSuppressed,
             restartPending: _restartPending,
             interruptedByQueue: hasInterrupt,
             queueHasReadyItems: HasReadyPromptQueueItems(),
-            loopAlreadyQueued: _loopQueued);
+            loopAlreadyQueued: _loopQueued,
+            preservePausedRepair: pausedWithPendingRepair);
         bool shouldResumeAfterQueue = resumeDecision.ResumeAfterQueue;
         bool shouldPreserveForRestart = resumeDecision.PreserveForRestart;
 
@@ -8630,8 +8640,6 @@ public partial class MainWindow : Window
         _loopRoundStartedAt = null;
 
         var interruptedTaskId = _CodeHealthGroupRunner?.CurrentStepId ?? stoppedExecution?.TaskId;
-        var pausedAfterStep = _pausePlanAfterCurrentStepRequested ||
-                              (stoppedPlanId is not null && _planStore?.Load(stoppedPlanId)?.IsPaused == true);
         if (pausedAfterStep && stoppedPlanId is not null)
             RemovePlanPauseRequestedEntries(stoppedPlanId);
         var abortedByUser = _planAbortRequestedByUser;
@@ -8646,7 +8654,9 @@ public partial class MainWindow : Window
                 stoppedPlanId,
                 interruptedTaskId,
                 providerWaitReason ?? (pausedAfterStep
-                    ? "Paused by user after the previous task was accepted."
+                    ? pausedWithPendingRepair
+                        ? "Paused by user after task work finished but before its completion record was accepted. The pending completion-record repair was preserved."
+                        : "Paused by user after the previous task was accepted."
                     : abortedByUser
                         ? "Current plan work was aborted by the user. Repository work was preserved for assessment."
                     : unacceptedStopReason),
@@ -8657,7 +8667,14 @@ public partial class MainWindow : Window
                 : interruptionResult.Plan?.InterruptionData?.InterruptedTaskId ?? interruptedTaskId;
         }
 
-        if (!resumeDecision.PreserveExecution)
+        if (pausedWithPendingRepair && resumeDecision.PreserveExecution)
+        {
+            _settingsManager.Replace(_settingsStore.SaveLoopActive(false));
+            _loopPlanStartedAt = null;
+            _loopTotalActiveTime = TimeSpan.Zero;
+            _loopInterruptedByQueue = false;
+        }
+        else if (!resumeDecision.PreserveExecution)
         {
             _settingsManager.Replace(_settingsStore.SaveLoopActive(false));
             if (interruptionResult.Outcome == PlanInterruptionPersistenceOutcome.Failed)
@@ -8701,7 +8718,9 @@ public partial class MainWindow : Window
                 interruptedTask?.Title ?? "the current step");
             ScheduleDecomposeSystemEntry(
                 pausedAfterStep
-                    ? $"Plan {newlyInterruptedPlan.Title} paused safely after the completed step. It can be resumed from the Plans panel."
+                    ? pausedWithPendingRepair
+                        ? $"Plan {newlyInterruptedPlan.Title} paused safely after the task work finished. Its pending completion-record correction is preserved and will run when the plan resumes; implementation work will not repeat."
+                        : $"Plan {newlyInterruptedPlan.Title} paused safely after the completed step. It can be resumed from the Plans panel."
                     : providerWaitReason is not null
                         ? $"Plan ‘{newlyInterruptedPlan.DisplayName}’ is preserved at {interruptedStepLabel} after provider recovery was exhausted. Resume it after provider access is available."
                     : abortedByUser
@@ -8732,6 +8751,17 @@ public partial class MainWindow : Window
                 (interruptionResult.Error ?? "Unknown persistence failure.");
             AppendLoopOutputLine($"⚠ {persistenceMessage}", LoopLifecycleBrush);
             ScheduleDecomposeSystemEntry(persistenceMessage);
+        }
+        else if (pausedWithPendingRepair && stoppedPlanId is not null)
+        {
+            var pausedPlan = _planStore?.Load(stoppedPlanId);
+            ScheduleDecomposeSystemEntry(
+                $"Plan {pausedPlan?.Title ?? stoppedPlanId} paused safely after the task work finished. " +
+                "Its pending completion-record correction and execution context are preserved. " +
+                "Resume the plan when you want SquadDash to finish accepting the step; implementation work will not repeat.",
+                stoppedPlanId,
+                stoppedExecution?.Revision,
+                interruptedTaskId);
         }
 
         if (_restartPending &&
@@ -14119,7 +14149,7 @@ public partial class MainWindow : Window
         string.Equals(item.SourceTag, QueuedPlanStartTag, StringComparison.Ordinal);
 
     private bool HasReadyPromptQueueItems() => _promptQueue.Items.Any(item =>
-        !item.IsEditing && !IsHostQueueItem(item));
+        !item.IsEditing && !item.IsHeld && !IsHostQueueItem(item));
 
     private bool HasQueuedWorkAheadOfNewLoop() =>
         HasReadyPromptQueueItems() ||
@@ -16908,6 +16938,8 @@ public partial class MainWindow : Window
                                             resultRequirements);
                     }
                 }
+                var holdRepairForPause = _pausePlanAfterCurrentStepRequested ||
+                                         canonicalPlan?.IsPaused == true;
                 if (assignmentEvidenceError is not null && expectedAssignments is { Count: > 0 })
                 {
                     var stepTitle = _CodeHealthGroupRunner.GetCurrentStepTitle() ?? taskId;
@@ -16923,8 +16955,9 @@ public partial class MainWindow : Window
                         canonicalBranch: canonicalPlan?.Branch);
                     repairPrompt = PlanAssignmentRepairPrompt.Build(
                         groupId, taskId, revision, expectedAssignments, routingContext, repairError);
-                    ScheduleDecomposeSystemEntry(
-                        $"⚙ SquadDash is requesting the missing verified agent assignment (reason: {repairError})");
+                    if (!holdRepairForPause)
+                        ScheduleDecomposeSystemEntry(
+                            $"⚙ SquadDash is requesting the missing verified agent assignment (reason: {repairError})");
                 }
                 else if (assignmentError is not null &&
                          expectedAssignments is { Count: > 0 } &&
@@ -16945,10 +16978,11 @@ public partial class MainWindow : Window
                     var workState = taskCommitEvidence is not null
                         ? $"{stepIdentity} work is committed but not yet accepted. "
                         : $"The assigned worker completed {stepIdentity}, but the step is not yet accepted. ";
-                    ScheduleDecomposeSystemEntry(
-                        workState +
-                        "SquadDash is validating the result envelope without relaunching workers. " +
-                        $"Technical detail: {repairError}");
+                    if (!holdRepairForPause)
+                        ScheduleDecomposeSystemEntry(
+                            workState +
+                            "SquadDash is validating the result envelope without relaunching workers. " +
+                            $"Technical detail: {repairError}");
                 }
                 else if (assignmentError is not null &&
                          string.Equals(persistedTask?.AgentRoutingMode, "generic", StringComparison.Ordinal) &&
@@ -16968,15 +17002,17 @@ public partial class MainWindow : Window
                             canonicalPlan?.Branch);
                         repairPrompt = PlanGenericAssignmentRepairPrompt.Build(
                             groupId, taskId, revision, repairError, routingContext);
-                        ScheduleDecomposeSystemEntry(
-                            $"⚙ SquadDash is requesting the missing generic primary worker (reason: {repairError})");
+                        if (!holdRepairForPause)
+                            ScheduleDecomposeSystemEntry(
+                                $"⚙ SquadDash is requesting the missing generic primary worker (reason: {repairError})");
                     }
                     else
                     {
                         repairPrompt += "\n\nDo not launch another primary worker; the host already observed it. " +
                                         $"Return `executionAttemptId`: `{executionAttempt.AttemptId}` and omit `agentExecutions`.";
-                        ScheduleDecomposeSystemEntry(
-                            $"⚙ SquadDash is repairing generic plan-execution wrap-up (reason: {repairError})");
+                        if (!holdRepairForPause)
+                            ScheduleDecomposeSystemEntry(
+                                $"⚙ SquadDash is repairing generic plan-execution wrap-up (reason: {repairError})");
                     }
                 }
                 else
@@ -16986,13 +17022,16 @@ public partial class MainWindow : Window
                         ? "The current step"
                         : PlanLoopTranscriptPresentation.BuildTaskIdentity(
                             repairPlan, taskId, _CodeHealthGroupRunner.GetCurrentStepTitle());
-                    ScheduleDecomposeSystemEntry(resultEnvelopeWasPresent
-                        ? "⚙ The task result JSON did not match the required schema. " +
-                          "SquadDash is asking the AI to correct it without repeating the work.\n\n" +
-                          $"Technical detail — {repairError}"
-                        : $"{stepIdentity} is not yet accepted. " +
-                          "SquadDash is requesting the missing result envelope without repeating the task.\n\n" +
-                           $"Technical detail — {repairError}");
+                    if (!holdRepairForPause)
+                    {
+                        ScheduleDecomposeSystemEntry(resultEnvelopeWasPresent
+                            ? "⚙ The task result JSON did not match the required schema. " +
+                              "SquadDash is asking the AI to correct it without repeating the work.\n\n" +
+                              $"Technical detail — {repairError}"
+                            : $"{stepIdentity} is not yet accepted. " +
+                              "SquadDash is requesting the missing result envelope without repeating the task.\n\n" +
+                              $"Technical detail — {repairError}");
+                    }
                 }
                 if (activeExecution.PendingInboxLinkRepairError is { } inboxLinkError)
                     repairPrompt += DecomposeEnvelopeRepairPrompt.BuildInboxLinkCorrection(inboxLinkError);
@@ -17021,7 +17060,22 @@ public partial class MainWindow : Window
                 EnqueuePrompt(
                     repairPrompt,
                     isSystemInjected: true,
-                    sourceTag: PlanRepairReplayPolicy.TaskResultRepairSourceTag);
+                    sourceTag: PlanRepairReplayPolicy.TaskResultRepairSourceTag,
+                    drain: !holdRepairForPause,
+                    isHeld: holdRepairForPause,
+                    holdReason: holdRepairForPause
+                        ? PlanRepairReplayPolicy.BuildPausedPlanHoldReason(groupId)
+                        : null);
+                if (holdRepairForPause)
+                {
+                    ScheduleDecomposeSystemEntry(
+                        "Plan pause took effect after the task work finished. SquadDash preserved " +
+                        "the pending completion-record correction and will run it when the plan resumes; " +
+                        $"implementation work will not repeat.\n\nTechnical detail — {repairError}",
+                        groupId,
+                        revision,
+                        taskId);
+                }
                 return;
             }
 
@@ -42720,6 +42774,8 @@ public partial class MainWindow : Window
                 restoredItem.SelectionStart = entry.SelectionStart;
                 restoredItem.SelectionLength = entry.SelectionLength;
                 restoredItem.IsEditing = entry.IsEditing;
+                restoredItem.IsHeld = entry.IsHeld;
+                restoredItem.HoldReason = entry.HoldReason;
                 if (entry.IsSimEntry)
                 {
                     restoredItem.IsSimEntry      = true;
@@ -62424,7 +62480,7 @@ public partial class MainWindow : Window
             return false;
         }
 
-        return PlanPauseTransitionCoordinator.TryApply(
+        var applied = PlanPauseTransitionCoordinator.TryApply(
             current,
             pause,
             candidate =>
@@ -62435,6 +62491,32 @@ public partial class MainWindow : Window
             RefreshOpenPlanViewersAfterPauseTransition,
             out persistedPlan,
             out error);
+        if (applied)
+            SetPlanResultRepairQueueHold(plan.PlanId, pause);
+        return applied;
+    }
+
+    private void SetPlanResultRepairQueueHold(string planId, bool hold)
+    {
+        var holdReason = PlanRepairReplayPolicy.BuildPausedPlanHoldReason(planId);
+        var changed = false;
+        foreach (var item in _promptQueue.Items.Where(item =>
+                     PlanRepairReplayPolicy.IsRepairForPlan(item, planId) &&
+                     (hold || string.Equals(item.HoldReason, holdReason, StringComparison.Ordinal))))
+        {
+            if (item.IsHeld == hold && (hold ? item.HoldReason == holdReason : item.HoldReason is null))
+                continue;
+
+            item.IsHeld = hold;
+            item.HoldReason = hold ? holdReason : null;
+            changed = true;
+        }
+
+        if (changed)
+        {
+            SquadDashTrace.Write("PlanPause", $"Plan result repair hold changed plan={planId} held={hold}.");
+            SyncQueuePanel();
+        }
     }
 
     /// <summary>

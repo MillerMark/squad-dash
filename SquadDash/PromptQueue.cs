@@ -29,6 +29,10 @@ internal sealed class PromptQueueItem {
     public string? DisplayLabel     { get; set; }
     /// <summary>Optional explanatory text shown instead of the operational payload while a locked item is selected.</summary>
     public string? ReadOnlyDisplayText { get; set; }
+    /// <summary>True when host policy has preserved this item but temporarily prevents dispatch.</summary>
+    public bool IsHeld               { get; set; }
+    /// <summary>Stable host-owned reason for <see cref="IsHeld"/>; persisted across restart.</summary>
+    public string? HoldReason        { get; set; }
     /// <summary>Text the item was created with; used to detect substantial user edits during a guided tour.</summary>
     public string? InitialText      { get; set; }
     /// <summary>
@@ -69,9 +73,9 @@ internal sealed class PromptQueue {
         ItemEnqueued?.Invoke(this, EventArgs.Empty);
     }
 
-    /// <summary>Removes and returns the first non-editing item, or null if none exists.</summary>
+    /// <summary>Removes and returns the first dispatchable item, or null if none exists.</summary>
     public PromptQueueItem? DequeueFirstReady() {
-        var item = _items.FirstOrDefault(i => !i.IsEditing && i.SourceTag != "guided-tour-dummy" && i.SourceTag != "guided-tour-type");
+        var item = _items.FirstOrDefault(i => !i.IsEditing && !i.IsHeld && i.SourceTag != "guided-tour-dummy" && i.SourceTag != "guided-tour-type");
         if (item is not null)
         {
             _items.Remove(item);
@@ -178,7 +182,7 @@ internal sealed class PromptQueue {
             ItemRemoved?.Invoke(item);
     }
 
-    public bool HasReadyItems => _items.Any(i => !i.IsEditing);
+    public bool HasReadyItems => _items.Any(i => !i.IsEditing && !i.IsHeld);
 
     /// <summary>
     /// Selects the next item that may dispatch automatically. Selecting an editable
@@ -200,6 +204,8 @@ internal sealed class PromptQueue {
 
         foreach (var item in _items)
         {
+            if (item.IsHeld)
+                continue;
             if (excludedSourceTags.Contains(item.SourceTag, StringComparer.Ordinal))
                 continue;
             if (string.Equals(item.Id, activeTabId, StringComparison.Ordinal) && !item.IsLocked)

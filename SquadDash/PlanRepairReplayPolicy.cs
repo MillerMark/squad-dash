@@ -7,6 +7,20 @@ namespace SquadDash;
 internal static class PlanRepairReplayPolicy
 {
     internal const string TaskResultRepairSourceTag = "plan-result-envelope-repair";
+    private const string PausedPlanHoldPrefix = "plan-paused:";
+
+    internal static string BuildPausedPlanHoldReason(string planId) =>
+        PausedPlanHoldPrefix + planId;
+
+    internal static bool IsRepairForPlan(PromptQueueItem item, string planId) =>
+        string.Equals(item.SourceTag, TaskResultRepairSourceTag, StringComparison.Ordinal) &&
+        (item.Text.Contains($"groupId `{planId}`", StringComparison.Ordinal) ||
+         item.Text.Contains($"\"groupId\": \"{planId}\"", StringComparison.Ordinal));
+
+    internal static bool IsPausedPlanRepair(PromptQueueItem item, string planId) =>
+        item.IsHeld &&
+        IsRepairForPlan(item, planId) &&
+        string.Equals(item.HoldReason, BuildPausedPlanHoldReason(planId), StringComparison.Ordinal);
 
     internal static string BuildQueueDescription(string repairPrompt) =>
         repairPrompt.Contains(

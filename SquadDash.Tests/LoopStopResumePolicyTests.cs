@@ -4,6 +4,20 @@ namespace SquadDash.Tests;
 internal sealed class LoopStopResumePolicyTests
 {
     [Test]
+    public void PausedCompletionRepair_PreservesContextWithoutDrainingOrResuming()
+    {
+        var result = LoopStopResumePolicy.Resolve(
+            resumeSuppressed: false,
+            restartPending: false,
+            interruptedByQueue: true,
+            queueHasReadyItems: false,
+            loopAlreadyQueued: false,
+            preservePausedRepair: true);
+
+        Assert.That(result, Is.EqualTo(new LoopStopResumeDecision(true, false, false)));
+    }
+
+    [Test]
     public void ExplicitStop_WithRestartPending_DoesNotPreserveOrResume()
     {
         var result = LoopStopResumePolicy.Resolve(

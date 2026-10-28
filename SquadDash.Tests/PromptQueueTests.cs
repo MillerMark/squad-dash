@@ -157,6 +157,53 @@ internal sealed class PromptQueueTests {
     }
 
     [Test]
+    public void HeldRepair_IsPreservedWhileLaterUserWorkCanDispatch()
+    {
+        var queue = new PromptQueue();
+        var heldRepair = new PromptQueueItem
+        {
+            Text = "repair completion record",
+            IsLocked = true,
+            IsHeld = true,
+            HoldReason = PlanRepairReplayPolicy.BuildPausedPlanHoldReason("plan-1"),
+            SourceTag = PlanRepairReplayPolicy.TaskResultRepairSourceTag,
+        };
+        var userWork = new PromptQueueItem { Text = "unrelated user prompt" };
+        queue.EnqueueItem(heldRepair);
+        queue.EnqueueItem(userWork);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(queue.HasReadyItems, Is.True);
+            Assert.That(queue.GetAutoDispatchCandidate(null, manuallyPaused: false), Is.SameAs(userWork));
+            Assert.That(queue.DequeueFirstReady(), Is.SameAs(userWork));
+            Assert.That(queue.Items, Does.Contain(heldRepair));
+            Assert.That(queue.HasReadyItems, Is.False);
+        });
+    }
+
+    [Test]
+    public void ReleasedRepair_BecomesDispatchableWithoutBeingRecreated()
+    {
+        var queue = new PromptQueue();
+        var repair = new PromptQueueItem
+        {
+            Text = "repair completion record",
+            IsLocked = true,
+            IsHeld = true,
+            SourceTag = PlanRepairReplayPolicy.TaskResultRepairSourceTag,
+        };
+        queue.EnqueueItem(repair);
+
+        Assert.That(queue.GetAutoDispatchCandidate(null, manuallyPaused: false), Is.Null);
+
+        repair.IsHeld = false;
+        repair.HoldReason = null;
+
+        Assert.That(queue.GetAutoDispatchCandidate(null, manuallyPaused: false), Is.SameAs(repair));
+    }
+
+    [Test]
     public void AutoDispatch_ActiveLockedHostItem_RemainsEligible()
     {
         var queue = new PromptQueue();

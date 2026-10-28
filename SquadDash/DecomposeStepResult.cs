@@ -184,14 +184,24 @@ internal static class DecomposeStepResultParser
         string? authoritativeRevision = null,
         string? authoritativeExecutionAttemptId = null)
     {
-        if (!StructuredJsonBlockParser.TryExtractProtocolObject<DecomposeStepResult>(text, Marker, out var extraction) ||
-            extraction is null)
+        var extractedMarkedObject = StructuredJsonBlockParser.TryExtractObject<DecomposeStepResult>(
+            text, Marker, out var extraction, out var schemaError);
+        if (!extractedMarkedObject && schemaError is null)
         {
+            extractedMarkedObject =
+                StructuredJsonBlockParser.TryExtractLabeledFenceObject<DecomposeStepResult>(text, Marker, out extraction) ||
+                StructuredJsonBlockParser.TryExtractSingleObject<DecomposeStepResult>(text, out extraction);
+        }
+        if (!extractedMarkedObject || extraction is null)
+        {
+            var message = string.IsNullOrWhiteSpace(schemaError)
+                ? $"The response did not contain a valid {Marker} payload."
+                : $"The {Marker} payload did not match the required schema. {schemaError}";
             return new DecomposeStepResultParseOutcome(
                 null,
                 [new(
                     DecomposeStepResultViolationCode.MissingOrInvalidEnvelope,
-                    $"The response did not contain a valid {Marker} payload.",
+                    message,
                     RepairOperation: "return the required result object")],
                 []);
         }
@@ -528,7 +538,7 @@ internal static class DecomposeStepResultParser
                 DecomposeStepResultViolationCode.ContinuationMissing,
                 "A partial or failed result requires an explicit continuation action.",
                 "/continuation",
-                "add retry-current-task, insert-prerequisite-tasks, or human-required"));
+                "add an object with action, originTaskId, summary, and the action-specific instructions or tasks; never use a string"));
             return;
         }
 

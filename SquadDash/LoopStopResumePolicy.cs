@@ -18,10 +18,14 @@ internal static class LoopStopResumePolicy
         bool restartPending,
         bool interruptedByQueue,
         bool queueHasReadyItems,
-        bool loopAlreadyQueued)
+        bool loopAlreadyQueued,
+        bool preservePausedRepair = false)
     {
         if (resumeSuppressed)
             return new(false, false, false);
+
+        if (preservePausedRepair)
+            return new(true, false, false);
 
         var resumeAfterQueue =
             interruptedByQueue || queueHasReadyItems || loopAlreadyQueued;

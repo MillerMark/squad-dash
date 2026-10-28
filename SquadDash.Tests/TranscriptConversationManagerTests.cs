@@ -1020,6 +1020,8 @@ internal sealed class TranscriptConversationManagerTests {
                 DisplayLabel = "Plan Step 4",
                 ReadOnlyDisplayText = "Read-only continuation details",
                 IsEditing = true,
+                IsHeld = true,
+                HoldReason = "plan-paused:plan-1",
             }
         ]);
 
@@ -1030,6 +1032,8 @@ internal sealed class TranscriptConversationManagerTests {
             Assert.That(entry.DisplayLabel, Is.EqualTo("Plan Step 4"));
             Assert.That(entry.ReadOnlyDisplayText, Is.EqualTo("Read-only continuation details"));
             Assert.That(entry.IsEditing, Is.True);
+            Assert.That(entry.IsHeld, Is.True);
+            Assert.That(entry.HoldReason, Is.EqualTo("plan-paused:plan-1"));
         });
     }
 

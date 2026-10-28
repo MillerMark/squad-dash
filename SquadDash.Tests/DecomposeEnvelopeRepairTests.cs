@@ -195,6 +195,29 @@ public class DecomposeEnvelopeRepairTests
     }
 
     [Test]
+    public void TryParse_StringContinuation_ReportsPreciseSchemaPath()
+    {
+        var text = """
+            DECOMPOSE_STEP_RESULT_JSON:
+            {
+              "groupId":"g1", "taskId":"t1", "revision":"r1",
+              "status":"partial", "summary":"some work finished",
+              "completedWork":["implemented the safe portion"],
+              "remainingWork":["finish validation"],
+              "continuation":"retry-current-task"
+            }
+            """;
+
+        Assert.That(DecomposeStepResultParser.TryParse(text, out _, out var error), Is.False);
+        Assert.Multiple(() =>
+        {
+            Assert.That(error, Does.Contain("required schema"));
+            Assert.That(error, Does.Contain("$.continuation"));
+            Assert.That(error, Does.Not.Contain("did not contain a valid"));
+        });
+    }
+
+    [Test]
     public void TryParse_NullInput_ReturnsFalse()
     {
         Assert.That(DecomposeStepResultParser.TryParse(null, out _, out var error), Is.False);
@@ -319,6 +342,27 @@ public class DecomposeEnvelopeRepairTests
             Assert.That(prompt, Does.Contain("\"status\": \"failed\""));
             Assert.That(prompt, Does.Not.Contain("\"completionKind\":"));
             Assert.That(prompt, Does.Contain("Do not re-run tools"));
+        });
+    }
+
+    [Test]
+    public void RepairPrompt_StringContinuation_ShowsRequiredObjectWithoutChangingPartialToComplete()
+    {
+        var prompt = DecomposeEnvelopeRepairPrompt.Build(
+            "g1",
+            "t1",
+            "r1",
+            "The DECOMPOSE_STEP_RESULT_JSON: payload did not match the required schema. Path: $.continuation",
+            envelopeWasPresent: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(prompt, Does.Contain("\"status\": \"partial\""));
+            Assert.That(prompt, Does.Contain("\"continuation\": {"));
+            Assert.That(prompt, Does.Contain("\"action\": \"retry-current-task\""));
+            Assert.That(prompt, Does.Contain("\"originTaskId\": \"t1\""));
+            Assert.That(prompt, Does.Contain("never a string"));
+            Assert.That(prompt, Does.Not.Contain("\"status\": \"complete\""));
         });
     }
 

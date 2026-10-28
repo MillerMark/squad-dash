@@ -17,8 +17,10 @@ internal static class DecomposeEnvelopeRepairPrompt
         IReadOnlyList<DecomposeStepResultViolation>? violations = null,
         DecomposeStepResult? previousResult = null)
     {
-        if (HasViolation(violations, DecomposeStepResultViolationCode.CompletionKindOnNonCompleteResult) ||
-            IsCompletionKindOnNonCompleteResult(reason, previousStatus))
+        if (previousStatus is "partial" or "failed" ||
+            HasViolation(violations, DecomposeStepResultViolationCode.CompletionKindOnNonCompleteResult) ||
+            IsCompletionKindOnNonCompleteResult(reason, previousStatus) ||
+            IsContinuationSchemaFailure(reason))
             return BuildNonCompleteCorrection(
                 groupId,
                 taskId,
@@ -105,7 +107,7 @@ internal static class DecomposeEnvelopeRepairPrompt
         var executionAttemptInstruction = BuildExecutionAttemptInstruction(executionAttemptId, assignments);
 
         return $$"""
-            SquadDash detected one completion-only field in a non-complete task result.
+            SquadDash detected an invalid non-complete task result envelope.
             Validation error: {{reason}}
 
             Correct only the result envelope. Do not re-run tools, re-examine files, repeat work, or
@@ -113,7 +115,7 @@ internal static class DecomposeEnvelopeRepairPrompt
             status and every truthful work, deferral, commit, and verification fact. Include the
             optional `commit` field only when the previous result safely created one. Remove
             `completionKind`, `evaluatedCommit`, and `noOpEvidence`; those fields are forbidden for
-            `partial` and `failed` results.
+            `partial` and `failed` results. `continuation` MUST be a JSON object, never a string.
 
             Authoritative identity for this execution attempt: groupId `{{groupId}}`, taskId
             `{{taskId}}`, revision `{{revision}}`.
@@ -134,10 +136,17 @@ internal static class DecomposeEnvelopeRepairPrompt
                 "status": "<passed or failed, matching what actually occurred>",
                 "command": "<exact command or inspection actually performed>",
                 "summary": "<truthful verification outcome>"
+              },
+              "continuation": {
+                "action": "retry-current-task",
+                "originTaskId": "{{taskId}}",
+                "summary": "<why the current task remains incomplete>",
+                "instructions": "<the exact remaining work to continue without repeating completed work>"
               }
             }
 
-            Return only the corrected envelope. Do not add any completion-only field.
+            Preserve a different valid prior continuation action and its action-specific fields when one
+            was already supplied. Return only the corrected envelope. Do not add any completion-only field.
             {{executionAttemptInstruction}}
             """;
     }
@@ -296,6 +305,10 @@ internal static class DecomposeEnvelopeRepairPrompt
     private static bool IsCompletionKindOnNonCompleteResult(string reason, string? previousStatus) =>
         previousStatus is "partial" or "failed" &&
         reason.Contains("completionKind is only valid for a complete result", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsContinuationSchemaFailure(string reason) =>
+        reason.Contains("$.continuation", StringComparison.OrdinalIgnoreCase) ||
+        reason.Contains("/continuation", StringComparison.OrdinalIgnoreCase);
 
     internal static string BuildProofEvidenceCorrection(
         IReadOnlyList<DecomposedTaskProofRequirement> requirements)
