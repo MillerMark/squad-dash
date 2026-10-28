@@ -1942,7 +1942,8 @@ internal sealed class TranscriptConversationManager {
                     i.Text, i.IsDictated, i.IsSystemInjected, dtos, i.IsSimEntry, i.SimResponse,
                     i.SimDelaySeconds, i.QueueNumber, i.SourceTag, i.IsLocked, i.DisplayLabel,
                     i.ReadOnlyDisplayText, i.CaretIndex, i.SelectionStart, i.SelectionLength,
-                    i.IsEditing, HoldReason: i.HoldReason, IsHeld: i.IsHeld);
+                    i.IsEditing, HoldReason: i.HoldReason, IsHeld: i.IsHeld,
+                    TargetPlanId: i.PlanScopeId);
             }).ToArray();
         }
         var previousState = _conversationState;
@@ -2016,6 +2017,7 @@ internal sealed class TranscriptConversationManager {
                 a.SelectionLength  != b.SelectionLength ||
                 a.HoldReason       != b.HoldReason ||
                 a.IsHeld           != b.IsHeld ||
+                a.TargetPlanId     != b.TargetPlanId ||
                 !FollowUpAttachmentDtosEqual(a.Attachments, b.Attachments))
                 return false;
         }

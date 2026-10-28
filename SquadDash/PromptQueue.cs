@@ -33,6 +33,8 @@ internal sealed class PromptQueueItem {
     public bool IsHeld               { get; set; }
     /// <summary>Stable host-owned reason for <see cref="IsHeld"/>; persisted across restart.</summary>
     public string? HoldReason        { get; set; }
+    /// <summary>Durable plan identity for host-managed plan queue items.</summary>
+    public string? PlanScopeId       { get; set; }
     /// <summary>Text the item was created with; used to detect substantial user edits during a guided tour.</summary>
     public string? InitialText      { get; set; }
     /// <summary>

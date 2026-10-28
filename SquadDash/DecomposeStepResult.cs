@@ -169,6 +169,18 @@ internal static class DecomposeStepResultParser
 {
     internal const string Marker = "DECOMPOSE_STEP_RESULT_JSON:";
 
+    internal static string? TryReadStatus(string? text)
+    {
+        if (!StructuredJsonBlockParser.TryExtractProtocolObject<JsonElement>(text, Marker, out var extraction) ||
+            extraction?.Payload.ValueKind != JsonValueKind.Object ||
+            !extraction.Payload.TryGetProperty("status", out var statusElement) ||
+            statusElement.ValueKind != JsonValueKind.String)
+            return null;
+
+        var status = statusElement.GetString()?.Trim().ToLowerInvariant();
+        return status is "complete" or "partial" or "failed" ? status : null;
+    }
+
     internal static bool TryParse(string? text, out DecomposeStepResult? result, out string? error)
     {
         var outcome = ParseDetailed(text);

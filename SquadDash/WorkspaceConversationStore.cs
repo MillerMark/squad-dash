@@ -1892,7 +1892,8 @@ internal sealed record QueuedPromptEntry(
     string? TargetWorkstreamStableId = null,
     string? HoldReason = null,
     bool IsHeld = false,
-    string? SourceQueueItemId = null);
+    string? SourceQueueItemId = null,
+    string? TargetPlanId = null);
 
 internal sealed record InactiveSecondaryPaneState(
     string PaneId,

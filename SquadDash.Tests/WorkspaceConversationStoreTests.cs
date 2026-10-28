@@ -763,7 +763,8 @@ internal sealed class WorkspaceConversationStoreTests {
                         TargetWorkstreamStableId: targetWorkstreamId,
                         HoldReason: "manual-review",
                         IsHeld: true,
-                        SourceQueueItemId: "item-001")
+                        SourceQueueItemId: "item-001",
+                        TargetPlanId: "plan-001")
                 ]
             });
 
@@ -773,6 +774,7 @@ internal sealed class WorkspaceConversationStoreTests {
             Assert.That(loadedEntry.HoldReason, Is.EqualTo("manual-review"));
             Assert.That(loadedEntry.IsHeld, Is.True);
             Assert.That(loadedEntry.SourceQueueItemId, Is.EqualTo("item-001"));
+            Assert.That(loadedEntry.TargetPlanId, Is.EqualTo("plan-001"));
         });
     }
 

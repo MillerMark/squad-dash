@@ -100,9 +100,9 @@ internal static class DecomposeEnvelopeRepairPrompt
         string? executionAttemptId,
         IReadOnlyList<DecomposedAgentAssignment>? assignments)
     {
-        var status = string.Equals(previousStatus, "failed", StringComparison.Ordinal)
-            ? "failed"
-            : "partial";
+        var status = previousStatus is "partial" or "failed"
+            ? previousStatus
+            : "<preserve partial or failed>";
         var executionAttemptJsonFields = BuildExecutionAttemptJsonFields(executionAttemptId, assignments);
         var executionAttemptInstruction = BuildExecutionAttemptInstruction(executionAttemptId, assignments);
 

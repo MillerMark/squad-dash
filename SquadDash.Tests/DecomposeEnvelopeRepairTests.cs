@@ -214,7 +214,24 @@ public class DecomposeEnvelopeRepairTests
             Assert.That(error, Does.Contain("required schema"));
             Assert.That(error, Does.Contain("$.continuation"));
             Assert.That(error, Does.Not.Contain("did not contain a valid"));
+            Assert.That(DecomposeStepResultParser.TryReadStatus(text), Is.EqualTo("partial"));
         });
+    }
+
+    [Test]
+    public void TryReadStatus_InvalidTypedEnvelope_PreservesFailedStatusForRepair()
+    {
+        var text = """
+            DECOMPOSE_STEP_RESULT_JSON:
+            {
+              "groupId":"g1", "taskId":"t1", "revision":"r1",
+              "status":"failed", "summary":"blocked",
+              "remainingWork":["resolve blocker"],
+              "continuation":"human-required"
+            }
+            """;
+
+        Assert.That(DecomposeStepResultParser.TryReadStatus(text), Is.EqualTo("failed"));
     }
 
     [Test]
@@ -353,7 +370,8 @@ public class DecomposeEnvelopeRepairTests
             "t1",
             "r1",
             "The DECOMPOSE_STEP_RESULT_JSON: payload did not match the required schema. Path: $.continuation",
-            envelopeWasPresent: true);
+            envelopeWasPresent: true,
+            previousStatus: "partial");
 
         Assert.Multiple(() =>
         {

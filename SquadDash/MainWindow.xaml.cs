@@ -2952,7 +2952,8 @@ public partial class MainWindow : Window
         string? sourceTag = null,
         bool drain = true,
         bool isHeld = false,
-        string? holdReason = null)
+        string? holdReason = null,
+        string? planScopeId = null)
     {
         if (string.IsNullOrWhiteSpace(text))
             return null;
@@ -2965,6 +2966,7 @@ public partial class MainWindow : Window
             SourceTag        = sourceTag,
             IsHeld           = isHeld,
             HoldReason       = holdReason,
+            PlanScopeId      = planScopeId,
             IsLocked         = string.Equals(
                 sourceTag,
                 PlanRepairReplayPolicy.TaskResultRepairSourceTag,
@@ -16924,7 +16926,8 @@ public partial class MainWindow : Window
                     resultEnvelopeWasPresent,
                     executionAttempt?.AttemptId,
                     expectedAssignments,
-                    result?.Status,
+                    result?.Status ?? DecomposeStepResultParser.TryReadStatus(
+                        _capturedTaskVerificationRawResponse),
                     verificationOnly,
                     resultViolations,
                     result);
@@ -17065,7 +17068,8 @@ public partial class MainWindow : Window
                     isHeld: holdRepairForPause,
                     holdReason: holdRepairForPause
                         ? PlanRepairReplayPolicy.BuildPausedPlanHoldReason(groupId)
-                        : null);
+                        : null,
+                    planScopeId: groupId);
                 if (holdRepairForPause)
                 {
                     ScheduleDecomposeSystemEntry(
@@ -42776,6 +42780,7 @@ public partial class MainWindow : Window
                 restoredItem.IsEditing = entry.IsEditing;
                 restoredItem.IsHeld = entry.IsHeld;
                 restoredItem.HoldReason = entry.HoldReason;
+                restoredItem.PlanScopeId = entry.TargetPlanId;
                 if (entry.IsSimEntry)
                 {
                     restoredItem.IsSimEntry      = true;

@@ -1022,6 +1022,7 @@ internal sealed class TranscriptConversationManagerTests {
                 IsEditing = true,
                 IsHeld = true,
                 HoldReason = "plan-paused:plan-1",
+                PlanScopeId = "plan-1",
             }
         ]);
 
@@ -1034,6 +1035,7 @@ internal sealed class TranscriptConversationManagerTests {
             Assert.That(entry.IsEditing, Is.True);
             Assert.That(entry.IsHeld, Is.True);
             Assert.That(entry.HoldReason, Is.EqualTo("plan-paused:plan-1"));
+            Assert.That(entry.TargetPlanId, Is.EqualTo("plan-1"));
         });
     }
 

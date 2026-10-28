@@ -14,8 +14,7 @@ internal static class PlanRepairReplayPolicy
 
     internal static bool IsRepairForPlan(PromptQueueItem item, string planId) =>
         string.Equals(item.SourceTag, TaskResultRepairSourceTag, StringComparison.Ordinal) &&
-        (item.Text.Contains($"groupId `{planId}`", StringComparison.Ordinal) ||
-         item.Text.Contains($"\"groupId\": \"{planId}\"", StringComparison.Ordinal));
+        string.Equals(item.PlanScopeId, planId, StringComparison.Ordinal);
 
     internal static bool IsPausedPlanRepair(PromptQueueItem item, string planId) =>
         item.IsHeld &&

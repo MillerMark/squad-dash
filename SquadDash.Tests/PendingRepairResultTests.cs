@@ -117,10 +117,10 @@ internal sealed class PendingRepairResultTests
     {
         var item = new PromptQueueItem
         {
-            Text = "Authoritative identity: groupId `plan-1`.",
             IsHeld = true,
             SourceTag = PlanRepairReplayPolicy.TaskResultRepairSourceTag,
             HoldReason = PlanRepairReplayPolicy.BuildPausedPlanHoldReason("plan-1"),
+            PlanScopeId = "plan-1",
         };
 
         Assert.Multiple(() =>
