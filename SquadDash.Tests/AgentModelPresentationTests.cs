@@ -252,7 +252,8 @@ internal sealed class AgentModelPresentationTests {
         var apply = SourceRegion(source,
             "private bool ApplyBridgeModelSettings(", "private void RestartBridgeForSettingsWhenIdle(");
         var request = SourceRegion(ReadSource("SquadSdkProcess.cs"),
-            "private async Task RunPromptOnceAsync(", "private async Task RunBridgeRequestOnceAsync");
+            "private async Task RunPromptOnceAsync(",
+            "private async Task<PendingBridgeRequest> RunBridgeRequestOnceAsync");
 
         Assert.Multiple(() => {
             Assert.That(dialog, Does.Contain("ResolveEffectiveProfileAliasWithoutOverride(agentHandle)"));

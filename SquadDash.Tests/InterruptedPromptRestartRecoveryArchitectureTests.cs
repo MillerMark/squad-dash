@@ -44,8 +44,8 @@ internal sealed class InterruptedPromptRestartRecoveryArchitectureTests
     public void ClearTranscript_AlsoClearsInterruptedPromptRecovery()
     {
         var source = File.ReadAllText(FindRepoFile("SquadDash", "PromptExecutionController.cs"));
-        var start = source.IndexOf("private bool HandleClearConfirmed", StringComparison.Ordinal);
-        var end = source.IndexOf("private void MaybeClearPromptAfterLocalCommand", start, StringComparison.Ordinal);
+        var start = source.IndexOf("private async Task RunClearSessionMutationAsync", StringComparison.Ordinal);
+        var end = source.IndexOf("private void ValidateSessionMutationTarget", start, StringComparison.Ordinal);
 
         Assert.That(start, Is.GreaterThanOrEqualTo(0));
         Assert.That(end, Is.GreaterThan(start));

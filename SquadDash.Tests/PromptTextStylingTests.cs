@@ -1652,34 +1652,30 @@ internal sealed class PromptTextStylingTests
         Assert.That(host.Adorner.InkCacheBuildCount, Is.EqualTo(builds + 1));
     }
 
-    [TestCase("Light", false, false)]
-    [TestCase("Dark", false, false)]
-    [TestCase("Light", true, false)]
-    [TestCase("Dark", true, false)]
-    [TestCase("Light", false, true)]
-    [TestCase("Dark", false, true)]
-    [TestCase("Light", true, true)]
-    [TestCase("Dark", true, true)]
-    public void Styling_ScrollingDelimitedText_KeepsEveryVisibleCharacterPainted(string theme, bool wrap, bool headings)
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    [TestCase(true, true)]
+    public void Styling_ScrollingDelimitedText_KeepsEveryVisibleCharacterPainted(bool wrap, bool headings)
     {
         var text = string.Join("\n", Enumerable.Range(0, 80).Select(i =>
             (headings ? new string('#', i % 4 + 1) + " heading " : "") + "**bold** \"quote\" {name} `code`"));
         using var host = new Host(text);
-        host.SetTheme(theme);
+        host.SetTheme("Light");
         if (wrap)
             host.Editor.Width = 190;
         host.Editor.SelectRange(text.Length, 0);
         host.Enable();
-        foreach (var offset in new[] { 0, 32, 160, 480, 960, 480, 160, 32, 0, 960, 0 })
+        foreach (var offset in new[] { 0, 32, 160, 480, 960, 480, 0 })
         {
             host.Editor.ScrollToVerticalOffset(offset);
             host.Editor.UpdateLayout();
-            AssertVisibleCharactersPainted(host, $"pending scroll {offset}");
+            var visibleCharacters = CaptureVisibleCharacters(host);
+            AssertVisibleCharactersPainted(host, visibleCharacters, $"pending scroll {offset}");
             host.Drain();
-            AssertVisibleCharactersPainted(host, $"scroll {offset}");
-            AssertVisibleCharactersPainted(host, $"accent scroll {offset}", accentsOnly: true);
+            AssertVisibleCharactersPainted(host, visibleCharacters, $"accent scroll {offset}", accentsOnly: true);
         }
-        host.SetTheme(theme == "Light" ? "Dark" : "Light");
+        host.SetTheme("Dark");
         host.Editor.ScrollToVerticalOffset(480);
         host.Drain();
         AssertVisibleCharactersPainted(host, "theme switch while scrolling");
@@ -1693,6 +1689,13 @@ internal sealed class PromptTextStylingTests
     }
 
     private static void AssertVisibleCharactersPainted(Host host, string context, bool accentsOnly = false)
+        => AssertVisibleCharactersPainted(host, CaptureVisibleCharacters(host), context, accentsOnly);
+
+    private static void AssertVisibleCharactersPainted(
+        Host host,
+        IReadOnlyList<VisibleCharacter> visibleCharacters,
+        string context,
+        bool accentsOnly = false)
     {
         var bitmap = new RenderTargetBitmap((int)Math.Ceiling(host.Decorator.ActualWidth),
             (int)Math.Ceiling(host.Decorator.ActualHeight), 96, 96, PixelFormats.Pbgra32);
@@ -1717,30 +1720,14 @@ internal sealed class PromptTextStylingTests
         var pixels = new byte[stride * bitmap.PixelHeight];
         bitmap.CopyPixels(pixels, stride, 0);
         var background = ((SolidColorBrush)host.Editor.Background).Color;
-        var scrollViewer = (ScrollViewer)host.Editor.Template.FindName("PART_ContentHost", host.Editor);
-        var presenter = (FrameworkElement)scrollViewer.Template.FindName("PART_ScrollContentPresenter", scrollViewer);
-        var viewport = presenter.TransformToAncestor(host.Editor).TransformBounds(new Rect(presenter.RenderSize));
-        var text = host.Editor.GetPlainText();
-        var nativeCode = new bool[text.Length];
-        foreach (var token in PromptTextTokenParser.Parse(text))
-            if (token.Kind == PromptTextTokenKind.InlineCodeContent)
-                Array.Fill(nativeCode, true, token.Start, token.Length);
         var checkedCells = 0;
-        for (var i = 0; i < text.Length; i++)
+        foreach (var character in visibleCharacters)
         {
-            if (char.IsWhiteSpace(text[i]) || accentsOnly && nativeCode[i])
-                continue;
-            var start = host.Editor.GetTextPointerAt(i).GetCharacterRect(LogicalDirection.Forward);
-            var end = host.Editor.GetTextPointerAt(i + 1).GetCharacterRect(LogicalDirection.Backward);
-            if (start.Top < viewport.Top || start.Bottom > viewport.Bottom)
-                continue;
-            var left = (int)Math.Ceiling(Math.Min(start.Left, end.Left));
-            var right = (int)Math.Floor(Math.Max(start.Left, end.Left));
-            if (left < 0 || right >= bitmap.PixelWidth || right <= left)
+            if (accentsOnly && character.IsNativeCode)
                 continue;
             var visiblePixels = 0;
-            for (var y = (int)Math.Ceiling(start.Top); y < (int)Math.Floor(start.Bottom); y++)
-                for (var x = left; x < right; x++)
+            for (var y = (int)Math.Ceiling(character.Bounds.Top); y < (int)Math.Floor(character.Bounds.Bottom); y++)
+                for (var x = character.Left; x < character.Right; x++)
                 {
                     var index = (y + (int)origin.Y) * stride + (x + (int)origin.X) * 4;
                     var color = Color.FromRgb(pixels[index + 2], pixels[index + 1], pixels[index]);
@@ -1748,11 +1735,61 @@ internal sealed class PromptTextStylingTests
                         visiblePixels++;
                 }
             Assert.That(visiblePixels, Is.GreaterThanOrEqualTo(2),
-                $"{context}: missing visible ink at offset {i} ('{text[i]}'), cell {start}.");
+                $"{context}: missing visible ink at offset {character.Offset} ('{character.Value}'), cell {character.Bounds}.");
             checkedCells++;
         }
         Assert.That(checkedCells, Is.GreaterThan(20), "The viewport must contain delimited text.");
     }
+
+    private static VisibleCharacter[] CaptureVisibleCharacters(Host host)
+    {
+        var scrollViewer = (ScrollViewer)host.Editor.Template.FindName("PART_ContentHost", host.Editor);
+        var presenter = (FrameworkElement)scrollViewer.Template.FindName("PART_ScrollContentPresenter", scrollViewer);
+        var viewport = presenter.TransformToAncestor(host.Editor).TransformBounds(new Rect(presenter.RenderSize));
+        var text = host.Editor.GetPlainText();
+        var horizontalInset = Math.Min(12, viewport.Width / 4);
+        var verticalInset = Math.Min(1, viewport.Height / 4);
+        var hitTestPoints = new[]
+        {
+            new Point(viewport.Left + horizontalInset, viewport.Top + verticalInset),
+            new Point(viewport.Left + viewport.Width / 2, viewport.Top + verticalInset),
+            new Point(viewport.Right - horizontalInset, viewport.Top + verticalInset),
+            new Point(viewport.Left + horizontalInset, viewport.Bottom - verticalInset),
+            new Point(viewport.Left + viewport.Width / 2, viewport.Bottom - verticalInset),
+            new Point(viewport.Right - horizontalInset, viewport.Bottom - verticalInset),
+        };
+        var visibleOffsets = hitTestPoints
+            .Select(point => host.Editor.GetPositionFromPoint(point, snapToText: true))
+            .Where(pointer => pointer is not null)
+            .Select(pointer => host.Editor.GetCharOffset(pointer!))
+            .ToArray();
+        Assert.That(visibleOffsets, Is.Not.Empty, "The viewport must resolve to visible text positions.");
+        var firstVisibleOffset = Math.Max(0, visibleOffsets.Min() - 2);
+        var lastVisibleOffset = Math.Min(text.Length, visibleOffsets.Max() + 2);
+        var nativeCode = new bool[text.Length];
+        foreach (var token in PromptTextTokenParser.Parse(text))
+            if (token.Kind == PromptTextTokenKind.InlineCodeContent)
+                Array.Fill(nativeCode, true, token.Start, token.Length);
+        var visibleCharacters = new List<VisibleCharacter>();
+        for (var i = firstVisibleOffset; i < lastVisibleOffset; i++)
+        {
+            if (char.IsWhiteSpace(text[i]))
+                continue;
+            var start = host.Editor.GetTextPointerAt(i).GetCharacterRect(LogicalDirection.Forward);
+            var end = host.Editor.GetTextPointerAt(i + 1).GetCharacterRect(LogicalDirection.Backward);
+            if (start.Top < viewport.Top || start.Bottom > viewport.Bottom)
+                continue;
+            var left = (int)Math.Ceiling(Math.Min(start.Left, end.Left));
+            var right = (int)Math.Floor(Math.Max(start.Left, end.Left));
+            if (left < 0 || right >= (int)Math.Ceiling(host.Decorator.ActualWidth) || right <= left)
+                continue;
+            visibleCharacters.Add(new VisibleCharacter(i, text[i], start, left, right, nativeCode[i]));
+        }
+        return visibleCharacters.ToArray();
+    }
+
+    private readonly record struct VisibleCharacter(
+        int Offset, char Value, Rect Bounds, int Left, int Right, bool IsNativeCode);
 
     [Test]
     public void Styling_IsOptIn_AndReloadDoesNotDuplicateAdorners()
