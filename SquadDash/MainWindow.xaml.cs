@@ -66771,6 +66771,60 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void ProviderSessionContinuityTestMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentWorkspace is null)
+        {
+            ShowTextWindow("Provider Session Continuity", "Open a workspace before running this diagnostic.");
+            return;
+        }
+
+        if (_isPromptRunning)
+        {
+            ShowTextWindow(
+                "Provider Session Continuity",
+                "Wait for the current prompt and its agents to finish before running this diagnostic. " +
+                "The probe uses real provider turns and should not compete with active work.");
+            return;
+        }
+
+        ProviderSessionContinuityTestMenuItem.IsEnabled = false;
+        try
+        {
+            var profile = _bridge.ActiveProfile;
+            var profileLabel = profile is null
+                ? $"Copilot ({_bridge.CopilotDefaultModel ?? "automatic model"})"
+                : $"{profile.Alias} ({profile.ProviderType}; {profile.Model ?? "automatic model"})";
+            var configDirectory = _conversationManager.ConversationStore
+                .GetSessionConfigDirectory(_currentWorkspace.FolderPath);
+
+            await using var diagnosticBridge = new SquadSdkProcess(_workspacePaths)
+            {
+                ActiveProfile = profile,
+                ByokProviderSettings = _bridge.ByokProviderSettings,
+                CopilotDefaultModel = _bridge.CopilotDefaultModel,
+                BridgeDiagnosticsEnabled = _bridge.BridgeDiagnosticsEnabled,
+            };
+
+            var result = await ProviderSessionContinuityDiagnostic.RunAsync(
+                diagnosticBridge,
+                _currentWorkspace.FolderPath,
+                configDirectory,
+                profileLabel);
+            ShowTextWindow(
+                "Provider Session Continuity",
+                ProviderSessionContinuityPresentation.Build(result));
+        }
+        catch (Exception ex)
+        {
+            HandleUiCallbackException(nameof(ProviderSessionContinuityTestMenuItem_Click), ex);
+        }
+        finally
+        {
+            ProviderSessionContinuityTestMenuItem.IsEnabled = true;
+        }
+    }
+
     private void RefreshBridgeDiagnosticsMenuCheckmark()
     {
         if (SquadBridgeDiagnosticsMenuItem is not null)

@@ -934,6 +934,9 @@
                               Header="Squad _Bridge Diagnostics"
                               IsCheckable="True"
                               Click="SquadBridgeDiagnosticsMenuItem_Click" />
+                    <MenuItem x:Name="ProviderSessionContinuityTestMenuItem"
+                              Header="Test Provider Session _Continuity..."
+                              Click="ProviderSessionContinuityTestMenuItem_Click" />
                     <Separator Style="{StaticResource ThemedMenuSeparatorStyle}" />
                      <MenuItem Header="_Simulation"
                                ItemContainerStyle="{StaticResource ThemedMenuItemStyle}"
