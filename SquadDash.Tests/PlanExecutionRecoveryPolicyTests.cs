@@ -227,6 +227,32 @@ internal sealed class PlanExecutionRecoveryPolicyTests
         });
     }
 
+    [Test]
+    public void InterruptedContinuation_RebasesOntoPendingLivePlanRevision()
+    {
+        var interrupted = Attempt();
+        var execution = new ActiveLoopExecutionState(
+            "loop.md",
+            "PLAN-1",
+            "PLAN-1",
+            "revision-1",
+            interrupted,
+            RecoveryTaskId: "PLAN-1-007",
+            RecoveryAttemptId: interrupted.AttemptId,
+            PendingDecomposeRevision: "revision-2");
+        var fresh = Attempt("attempt-fresh") with { Revision = "revision-2" };
+
+        var continued = PlanExecutionRecoveryPolicy.ReplaceInterruptedAttempt(execution, fresh);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(continued.DecomposeRevision, Is.EqualTo("revision-2"));
+            Assert.That(continued.PendingDecomposeRevision, Is.Null);
+            Assert.That(continued.PlanExecutionAttempt?.AttemptId, Is.EqualTo("attempt-fresh"));
+            Assert.That(continued.PreviousPlanExecutionAttempts![0].Status, Is.EqualTo("interrupted"));
+        });
+    }
+
     private static PlanExecutionAttemptState Attempt(string id = "attempt-old") =>
         new(
             id,

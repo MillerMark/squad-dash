@@ -104,10 +104,27 @@ internal static class PlanRepairReplayPolicy
         if (execution?.ActiveVerificationTaskId is not null || execution?.ActiveValidationId is not null)
             return false;
 
+        var resultRevision = ResolveResultRevision(execution, planId, revision, taskId);
         var pending = execution?.PendingRepairResult;
         return pending is not null &&
-               pending.Matches(planId, revision, execution?.PlanExecutionAttempt?.AttemptId) &&
+               pending.Matches(planId, resultRevision, execution?.PlanExecutionAttempt?.AttemptId) &&
                string.Equals(pending.TaskId, taskId, StringComparison.Ordinal);
+    }
+
+    internal static string ResolveResultRevision(
+        ActiveLoopExecutionState? execution,
+        string planId,
+        string currentRevision,
+        string taskId)
+    {
+        if (execution is not null &&
+            string.Equals(execution.DecomposeGroupId, planId, StringComparison.Ordinal) &&
+            string.Equals(execution.PendingDecomposeRevision, currentRevision, StringComparison.Ordinal) &&
+            string.Equals(execution.RecoveryTaskId, taskId, StringComparison.Ordinal) &&
+            !string.IsNullOrWhiteSpace(execution.DecomposeRevision))
+            return execution.DecomposeRevision!;
+
+        return currentRevision;
     }
 
     /// <summary>
@@ -126,7 +143,8 @@ internal static class PlanRepairReplayPolicy
             string.IsNullOrWhiteSpace(execution.RecoveryTaskId) ||
             !string.Equals(execution.DecomposeGroupId, planId, StringComparison.Ordinal) ||
             (!string.IsNullOrWhiteSpace(expectedRevision) &&
-             !string.Equals(execution.DecomposeRevision, expectedRevision, StringComparison.Ordinal)))
+             !string.Equals(execution.DecomposeRevision, expectedRevision, StringComparison.Ordinal) &&
+             !string.Equals(execution.PendingDecomposeRevision, expectedRevision, StringComparison.Ordinal)))
             return false;
 
         return HasMatchingTerminalResult(
@@ -195,4 +213,53 @@ internal static class PlanRepairReplayPolicy
         execution?.RecoveryTaskId is not null &&
         execution.ActiveVerificationTaskId is null &&
         execution.ActiveValidationId is null;
+}
+
+internal enum PlanRevisionDriftAction
+{
+    None,
+    ReplayCompletedTask,
+    ContinueInFlightReview,
+    RebaseToLatest,
+}
+
+/// <summary>
+/// Treats an edited durable plan as live input rather than corrupt resume state. Completed
+/// work may cross a revision boundary only when the active task contract is unchanged;
+/// otherwise execution rebases to the latest contract and rechecks the task.
+/// </summary>
+internal static class PlanRevisionDriftPolicy
+{
+    internal static PlanRevisionDriftAction Evaluate(
+        ActiveLoopExecutionState? execution,
+        string planId,
+        string currentRevision,
+        DecomposedSubTask? currentTask)
+    {
+        if (execution is null ||
+            !string.Equals(execution.DecomposeGroupId, planId, StringComparison.Ordinal) ||
+            string.Equals(execution.DecomposeRevision, currentRevision, StringComparison.Ordinal))
+            return PlanRevisionDriftAction.None;
+
+        if (currentTask is not null &&
+            string.Equals(execution.RecoveryTaskId, currentTask.Id, StringComparison.Ordinal) &&
+            PlanTaskContractFingerprint.Matches(execution.PlanExecutionAttempt, currentTask) &&
+            (execution.ActiveVerificationTaskId is not null ||
+             execution.PendingTaskVerification is not null))
+            return PlanRevisionDriftAction.ContinueInFlightReview;
+
+        if (currentTask is null ||
+            !string.Equals(execution.RecoveryTaskId, currentTask.Id, StringComparison.Ordinal) ||
+            !PlanTaskContractFingerprint.Matches(execution.PlanExecutionAttempt, currentTask) ||
+            string.IsNullOrWhiteSpace(execution.DecomposeRevision) ||
+            !PlanRepairReplayPolicy.HasMatchingTerminalResult(
+                execution,
+                planId,
+                execution.DecomposeRevision!,
+                currentTask.Id,
+                capturedResult: null))
+            return PlanRevisionDriftAction.RebaseToLatest;
+
+        return PlanRevisionDriftAction.ReplayCompletedTask;
+    }
 }

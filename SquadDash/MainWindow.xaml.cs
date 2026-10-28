@@ -4704,6 +4704,7 @@ public partial class MainWindow : Window
             ? _activeDecomposeGroupId ??
               _conversationManager.ConversationState.ActiveLoopExecution?.DecomposeGroupId
             : null;
+        var executionBeforeResume = _conversationManager.ConversationState.ActiveLoopExecution;
         int resumeFromIteration = Math.Max(_loopCurrentIteration, _loopQueuedResumeFromIteration);
         _loopQueued = false;
         _loopQueuedResumeFromIteration = 0;
@@ -4731,7 +4732,10 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            var execution = _conversationManager.ConversationState.ActiveLoopExecution;
+            // A lower-level resume check may have released its in-memory runner before
+            // reporting the failure. Retain the captured durable envelope so recovery does
+            // not misreport preserved state after accidentally clearing it.
+            var execution = _conversationManager.ConversationState.ActiveLoopExecution ?? executionBeforeResume;
             AppendLoopOutputLine($"⏸ Queued loop was not resumed: {ex.Message}", LoopLifecycleBrush);
             SquadDashTrace.Write("Loop", $"Queued loop resume refused: {ex}");
             if (!string.IsNullOrWhiteSpace(execution?.DecomposeGroupId))
@@ -8326,11 +8330,13 @@ public partial class MainWindow : Window
 
     private void HandleLoopError(SquadSdkEvent evt)
     {
+        var execution = _conversationManager.ConversationState.ActiveLoopExecution;
         CleanupActiveLoopCliProjection("loop-error");
         _pec.SetIsLoopRunning(false);
         ApplyPendingBridgeSettingsRestartIfIdle("loop-error");
         _settingsManager.Replace(_settingsStore.SaveLoopActive(false));
-        _conversationManager.UpdateActiveLoopExecutionState(null);
+        if (string.IsNullOrWhiteSpace(execution?.DecomposeGroupId))
+            _conversationManager.UpdateActiveLoopExecutionState(null);
         _loopCurrentIteration = 0;
         _loopInterruptedByQueue = false; // abort — don't auto-resume
         var errorLabel = string.IsNullOrWhiteSpace(evt.Message)
@@ -8339,6 +8345,10 @@ public partial class MainWindow : Window
         AppendLoopOutputLine(errorLabel, new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xFF, 0x88, 0x44)));
         AppendLine(errorLabel, ThemeBrush("SystemErrorText"));
         SquadDashTrace.Write("UI", $"Loop error message={evt.Message ?? "(none)"}");
+        if (!string.IsNullOrWhiteSpace(execution?.DecomposeGroupId))
+            InterruptPlanAfterFailedResume(
+                execution,
+                evt.Message ?? "The plan runner reported an unexpected error. Repository work and commits were preserved.");
         SyncLoopPanel();
     }
 
@@ -10642,12 +10652,33 @@ public partial class MainWindow : Window
                 $"promptRunning={_isPromptRunning} loopRunning={IsLoopRunning} queueDrain={_queueDrainActive}.");
             return false;
         }
-        // Resolve the durable contract before deciding whether any persisted state may bypass
-        // mutation preflight. Prior execution state is evidence about an earlier revision; it
-        // cannot authorize recovery for a plan that has since been edited.
+        // Resolve the durable contract before deciding whether completed work can cross a live
+        // plan edit. The active task contract determines whether to replay its result or rebase
+        // and recheck it; a revision mismatch alone is not a reason to stop the plan.
         var durablePlan = _planStore?.Load(groupId);
         var durableRevisionAtStart = durablePlan?.Revision;
         var priorExecution = _conversationManager.ConversationState.ActiveLoopExecution;
+        var revisionDriftAction = PlanRevisionDriftAction.None;
+        if (durablePlan is not null && !string.IsNullOrWhiteSpace(durableRevisionAtStart))
+        {
+            var driftGroup = PendingDecomposePlanAdapter.FromPlan(durablePlan).Group;
+            var driftTaskId = priorExecution?.RecoveryTaskId ?? durablePlan.Progress.ExecutingTaskId;
+            var driftTask = driftGroup.Tasks.FirstOrDefault(task =>
+                string.Equals(task.Id, driftTaskId, StringComparison.Ordinal));
+            revisionDriftAction = PlanRevisionDriftPolicy.Evaluate(
+                priorExecution,
+                groupId,
+                durableRevisionAtStart!,
+                driftTask);
+            if (revisionDriftAction is PlanRevisionDriftAction.ReplayCompletedTask or
+                                       PlanRevisionDriftAction.ContinueInFlightReview)
+            {
+                priorExecution = priorExecution! with
+                {
+                    PendingDecomposeRevision = durableRevisionAtStart,
+                };
+            }
+        }
         var requestedContinuationRevision = group?.HostRevision ?? expectedRevision;
         var hasRequestedRecoveryContinuation =
             !string.IsNullOrWhiteSpace(continuationTaskId) &&
@@ -10669,7 +10700,9 @@ public partial class MainWindow : Window
                                       priorExecution,
                                       groupId,
                                       durableRevisionAtStart);
-        if (!isConfirmedContinuation && !replayPendingResult)
+        var reclaimInFlightReview =
+            revisionDriftAction == PlanRevisionDriftAction.ContinueInFlightReview;
+        if (!isConfirmedContinuation && !replayPendingResult && !reclaimInFlightReview)
             await EnsurePlanWorktreeReadyAsync(_currentWorkspace.FolderPath, groupId);
         else if (replayPendingResult)
             SquadDashTrace.Write(
@@ -10756,17 +10789,10 @@ public partial class MainWindow : Window
 
         if (!string.IsNullOrWhiteSpace(expectedRevision) &&
             !string.Equals(expectedRevision, revision, StringComparison.Ordinal))
-        {
-            _CodeHealthGroupRunner = null;
-            _conversationManager.UpdateActiveLoopExecutionState(null);
             SquadDashTrace.Write(
                 "Loop",
-                $"Refused stale Executing Plan resume group={groupId} persistedRevision={expectedRevision} currentRevision={revision}.");
-            AppendLoopOutputLine(
-                $"⏹ Plan ‘{durablePlan.DisplayName}’ was not resumed because its revision changed.",
-                LoopLifecycleBrush);
-            return false;
-        }
+                $"Reconciling live plan revision group={groupId} persistedRevision={expectedRevision} " +
+                $"currentRevision={revision} action={revisionDriftAction}.");
 
         _loopResumeSuppressed = false;
         _planBranchLeasePausePending = false;
@@ -10790,15 +10816,18 @@ public partial class MainWindow : Window
         var executionBranch = executionGroup?.Branch?.Trim();
         if (string.IsNullOrWhiteSpace(executionBranch))
             throw new InvalidOperationException($"Plan {groupId} has no canonical branch.");
-        var branchLease = replayPendingResult &&
+        var executionRevision = replayPendingResult || reclaimInFlightReview
+            ? priorExecution?.DecomposeRevision ?? revision
+            : revision;
+        var branchLease = (replayPendingResult || reclaimInFlightReview) &&
                           priorExecution?.BranchLease is { } persistedLease &&
                           string.Equals(persistedLease.PlanId, groupId, StringComparison.Ordinal) &&
-                          string.Equals(persistedLease.Revision, revision, StringComparison.Ordinal) &&
+                          string.Equals(persistedLease.Revision, executionRevision, StringComparison.Ordinal) &&
                           string.Equals(persistedLease.CanonicalBranch, executionBranch, StringComparison.Ordinal)
             ? persistedLease
             : new PlanBranchLease(
                 groupId,
-                revision,
+                executionRevision,
                 executionBranch,
                 branchHead,
                 DateTimeOffset.UtcNow);
@@ -10819,16 +10848,40 @@ public partial class MainWindow : Window
         var resumeEnvelope = PlanExecutionResumeEnvelope.Create(
                 loopPath,
                 groupId,
-                revision,
+                executionRevision,
                 resumeFromIteration,
                 priorExecution,
-                reclaimPersistedExecution: !string.IsNullOrWhiteSpace(expectedRevision),
+                reclaimPersistedExecution: replayPendingResult || reclaimInFlightReview ||
+                                             !string.IsNullOrWhiteSpace(expectedRevision),
                 assessedRecoveryContinuation,
                 effectiveRecoveryContinuation) with
             {
                 BranchLease = branchLease,
+                PendingDecomposeRevision = replayPendingResult || reclaimInFlightReview
+                    ? revision
+                    : null,
             };
         _conversationManager.UpdateActiveLoopExecutionState(resumeEnvelope);
+        if (revisionDriftAction == PlanRevisionDriftAction.ReplayCompletedTask)
+        {
+            ScheduleDecomposeSystemEntry(
+                $"Plan ‘{durablePlan.DisplayName}’ changed while the current step was finishing. " +
+                "SquadDash preserved the completed work, is validating it against the latest plan, " +
+                "and will continue automatically.");
+        }
+        else if (revisionDriftAction == PlanRevisionDriftAction.ContinueInFlightReview)
+        {
+            ScheduleDecomposeSystemEntry(
+                $"Plan ‘{durablePlan.DisplayName}’ changed during verification. " +
+                "SquadDash preserved the completed work and verification state and will continue automatically.");
+        }
+        else if (revisionDriftAction == PlanRevisionDriftAction.RebaseToLatest)
+        {
+            ScheduleDecomposeSystemEntry(
+                $"Plan ‘{durablePlan.DisplayName}’ changed while work was in progress. " +
+                "SquadDash preserved the repository work and is continuing from the latest plan. " +
+                "The active step will be rechecked against its updated contract.");
+        }
 
         // A reconstructed verification envelope has no in-memory runner identity from the
         // implementation round. Re-track the same pending task before the verifier starts so
@@ -16104,7 +16157,8 @@ public partial class MainWindow : Window
                     _currentWorkspace.FolderPath,
                     _currentWorkspace.SquadFolderPath,
                     assignments,
-                    roster);
+                    roster,
+                    PlanTaskContractFingerprint.Compute(currentTask));
                 createdNewExecutionAttempt = true;
             }
         }
@@ -16122,7 +16176,8 @@ public partial class MainWindow : Window
                     _activeDecomposeGroupId,
                     currentTaskId!,
                     _CodeHealthGroupRunner.CurrentRevision ?? string.Empty,
-                    _currentWorkspace.FolderPath);
+                    _currentWorkspace.FolderPath,
+                    PlanTaskContractFingerprint.Compute(currentTask));
                 createdNewExecutionAttempt = true;
             }
         }
@@ -16351,7 +16406,8 @@ public partial class MainWindow : Window
                 _currentWorkspace.FolderPath,
                 _currentWorkspace.SquadFolderPath,
                 assignments,
-                roster);
+                roster,
+                PlanTaskContractFingerprint.Compute(task));
         }
 
         return string.Equals(task.AgentRoutingMode, "generic", StringComparison.Ordinal)
@@ -16359,7 +16415,8 @@ public partial class MainWindow : Window
                 groupId,
                 taskId,
                 revision,
-                _currentWorkspace.FolderPath)
+                _currentWorkspace.FolderPath,
+                PlanTaskContractFingerprint.Compute(task))
             : null;
     }
 
@@ -16371,7 +16428,12 @@ public partial class MainWindow : Window
         var groupId = _activeDecomposeGroupId;
         var activeExecution = _conversationManager.ConversationState.ActiveLoopExecution;
         var taskId = _CodeHealthGroupRunner.CurrentStepId ?? "unknown task";
-        var revision = _CodeHealthGroupRunner.CurrentRevision ?? string.Empty;
+        var currentRevision = _CodeHealthGroupRunner.CurrentRevision ?? string.Empty;
+        var revision = PlanRepairReplayPolicy.ResolveResultRevision(
+            activeExecution,
+            groupId,
+            currentRevision,
+            taskId);
         var hasTerminalResult = PlanRepairReplayPolicy.HasMatchingTerminalResult(
             activeExecution,
             groupId,
@@ -17248,8 +17310,10 @@ public partial class MainWindow : Window
                 taskCommitEvidence);
             return;
         }
+        var executionAfterAcceptance =
+            _conversationManager.ConversationState.ActiveLoopExecution ?? activeExecution;
         _conversationManager.UpdateActiveLoopExecutionState(
-            activeExecution with
+            executionAfterAcceptance with
             {
                 PlanExecutionAttempt = executionAttempt is null
                     ? null
@@ -17300,7 +17364,7 @@ public partial class MainWindow : Window
                 (state is DecomposeGroupExecutionState.Eligible or DecomposeGroupExecutionState.AwaitingApproval ||
                  HasReadyPendingApprovalGate(plan)))
             {
-                await ProcessPlanApprovalsAfterStepAsync(groupId, revision, result.TaskId, state, plan);
+                await ProcessPlanApprovalsAfterStepAsync(groupId, plan.Revision, result.TaskId, state, plan);
             }
         }
     }
@@ -17592,7 +17656,8 @@ public partial class MainWindow : Window
         var activeExecution = _conversationManager.ConversationState.ActiveLoopExecution;
         if (activeExecution?.ActiveVerificationTaskId is { } verificationTaskId &&
             string.Equals(activeExecution.DecomposeGroupId, groupId, StringComparison.Ordinal) &&
-            string.Equals(activeExecution.DecomposeRevision, plan.Revision, StringComparison.Ordinal))
+            (string.Equals(activeExecution.DecomposeRevision, plan.Revision, StringComparison.Ordinal) ||
+             string.Equals(activeExecution.PendingDecomposeRevision, plan.Revision, StringComparison.Ordinal)))
         {
             if (_CodeHealthGroupRunner.TryRestoreVerificationStep(
                     plan,
@@ -48810,16 +48875,20 @@ public partial class MainWindow : Window
         }
 
         var groupId = execution.DecomposeGroupId!;
-        var revision = execution.DecomposeRevision
+        var persistedRevision = execution.DecomposeRevision
             ?? throw new InvalidOperationException(
                 "SquadDash cannot continue the interrupted plan because its revision is unavailable.");
         var durablePlan = _planStore.Load(groupId)
             ?? throw new InvalidOperationException(
                 $"SquadDash cannot continue the interrupted plan because {groupId} is unavailable.");
-        if (!string.Equals(durablePlan.Revision, revision, StringComparison.Ordinal))
+        var revision = durablePlan.Revision;
+        var executionForContinuation = execution;
+        if (!string.Equals(revision, persistedRevision, StringComparison.Ordinal))
         {
-            throw new InvalidOperationException(
-                "SquadDash cannot continue the interrupted plan because its approved revision changed.");
+            executionForContinuation = execution with { PendingDecomposeRevision = revision };
+            ShowSystemTranscriptEntry(
+                $"Plan ‘{durablePlan.DisplayName}’ changed while its prompt was interrupted. " +
+                "SquadDash preserved the repository work and will continue against the latest plan contract.");
         }
 
         var taskId = interruptedAttempt.TaskId;
@@ -48854,7 +48923,7 @@ public partial class MainWindow : Window
                 : null,
             durablePlan.Branch);
         var continuedExecution = PlanExecutionRecoveryPolicy.ReplaceInterruptedAttempt(
-            execution,
+            executionForContinuation,
             freshAttempt);
         _conversationManager.UpdateActiveLoopExecutionState(continuedExecution);
         AppendPlanExecutionJournal(
@@ -62592,15 +62661,7 @@ public partial class MainWindow : Window
                 if (string.Equals(
                         resumableExecution?.DecomposeGroupId,
                         plan.PlanId,
-                        StringComparison.Ordinal) &&
-                    (string.Equals(
-                         resumableExecution?.DecomposeRevision,
-                         plan.Revision,
-                         StringComparison.Ordinal) ||
-                     string.Equals(
-                         resumableExecution?.PendingDecomposeRevision,
-                         plan.Revision,
-                         StringComparison.Ordinal)))
+                        StringComparison.Ordinal))
                     continue;
 
                 var interruptedTaskId = plan.Progress.ExecutingTaskId

@@ -22,16 +22,23 @@ internal sealed class PendingRepairResultTests
         string revision = "rev-abc",
         string? recoveryTaskId = "task-1",
         string? attemptId = "attempt-1",
-        PendingRepairResult? pendingResult = null) =>
+        PendingRepairResult? pendingResult = null,
+        string? taskContractFingerprint = null,
+        string? pendingRevision = null) =>
         new("loop.md", "*.cs",
             DecomposeGroupId: groupId,
             DecomposeRevision: revision,
             PlanExecutionAttempt: new PlanExecutionAttemptState(
                 attemptId ?? "attempt-1", groupId, "task-1", revision, @"C:\ws",
-                DateTimeOffset.UtcNow, Array.Empty<PlanExecutionAssignmentAttempt>()),
+                DateTimeOffset.UtcNow, Array.Empty<PlanExecutionAssignmentAttempt>(),
+                TaskContractFingerprint: taskContractFingerprint),
             RecoveryTaskId: recoveryTaskId,
             RecoveryAttemptId: attemptId,
-            PendingRepairResult: pendingResult);
+            PendingRepairResult: pendingResult,
+            PendingDecomposeRevision: pendingRevision);
+
+    private static DecomposedSubTask CreateTask(string description = "Do the work") =>
+        new("task-1", description, [], "high", Title: "Step one");
 
     private static PendingRepairResult CreatePending(
         string groupId = "group-1",
@@ -198,6 +205,90 @@ internal sealed class PendingRepairResultTests
 
         Assert.That(PlanRepairReplayPolicy.ShouldReplayBeforeMutationPreflight(
             execution, "group-1", "rev-abc"), Is.False);
+    }
+
+    [Test]
+    public void LaterPlanEdit_ReplaysCompletedUnchangedTaskAcrossRevisionBoundary()
+    {
+        var task = CreateTask();
+        var execution = CreateExecution(
+            pendingResult: CreatePending(result: CreateValidResult(attemptId: "attempt-1")),
+            taskContractFingerprint: PlanTaskContractFingerprint.Compute(task));
+
+        var action = PlanRevisionDriftPolicy.Evaluate(
+            execution, "group-1", "rev-new", task);
+        var reconciled = execution with { PendingDecomposeRevision = "rev-new" };
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(action, Is.EqualTo(PlanRevisionDriftAction.ReplayCompletedTask));
+            Assert.That(PlanRepairReplayPolicy.ShouldReplayBeforeMutationPreflight(
+                reconciled, "group-1", "rev-new"), Is.True);
+            Assert.That(PlanRepairReplayPolicy.ShouldFinalizeWithoutDispatch(
+                reconciled, "group-1", "rev-new", "task-1"), Is.True);
+            Assert.That(PlanRepairReplayPolicy.ResolveResultRevision(
+                reconciled, "group-1", "rev-new", "task-1"), Is.EqualTo("rev-abc"));
+        });
+    }
+
+    [Test]
+    public void ActiveTaskEdit_RebasesToLatestContractInsteadOfHalting()
+    {
+        var original = CreateTask();
+        var edited = CreateTask("Do the updated work");
+        var execution = CreateExecution(
+            pendingResult: CreatePending(result: CreateValidResult(attemptId: "attempt-1")),
+            taskContractFingerprint: PlanTaskContractFingerprint.Compute(original));
+
+        Assert.That(PlanRevisionDriftPolicy.Evaluate(
+            execution, "group-1", "rev-new", edited),
+            Is.EqualTo(PlanRevisionDriftAction.RebaseToLatest));
+    }
+
+    [Test]
+    public void MissingTaskContractEvidence_RebasesToLatestInsteadOfBlindlyAcceptingOldWork()
+    {
+        var task = CreateTask();
+        var execution = CreateExecution(
+            pendingResult: CreatePending(result: CreateValidResult(attemptId: null)),
+            attemptId: null) with
+        {
+            PlanExecutionAttempt = null,
+            RecoveryAttemptId = null,
+        };
+
+        Assert.That(PlanRevisionDriftPolicy.Evaluate(
+            execution, "group-1", "rev-new", task),
+            Is.EqualTo(PlanRevisionDriftAction.RebaseToLatest));
+    }
+
+    [Test]
+    public void RevisionDriftWithoutCompletedResult_RebasesToLatestInsteadOfHalting()
+    {
+        var task = CreateTask();
+        var execution = CreateExecution(
+            taskContractFingerprint: PlanTaskContractFingerprint.Compute(task));
+
+        Assert.That(PlanRevisionDriftPolicy.Evaluate(
+            execution, "group-1", "rev-new", task),
+            Is.EqualTo(PlanRevisionDriftAction.RebaseToLatest));
+    }
+
+    [Test]
+    public void RevisionDriftDuringVerification_PreservesInFlightReview()
+    {
+        var task = CreateTask();
+        var execution = CreateExecution(
+            taskContractFingerprint: PlanTaskContractFingerprint.Compute(task)) with
+        {
+            ActiveVerificationTaskId = "task-1",
+            PendingTaskVerification = new PendingTaskVerification(
+                "group-1", "task-1", "rev-abc", "{}", "abc0000", [], DateTimeOffset.UtcNow),
+        };
+
+        Assert.That(PlanRevisionDriftPolicy.Evaluate(
+            execution, "group-1", "rev-new", task),
+            Is.EqualTo(PlanRevisionDriftAction.ContinueInFlightReview));
     }
 
     [TestCase("other-group", "rev-abc", "task-1", "attempt-1")]

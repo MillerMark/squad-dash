@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 
 namespace SquadDash;
 
@@ -41,7 +42,8 @@ internal sealed record PlanExecutionAttemptState(
     string? GenericPrimaryToolCallId = null,
     IReadOnlyList<string>? GenericChildToolCallIds = null,
     DateTimeOffset? GenericCompletedAt = null,
-    bool? GenericSucceeded = null)
+    bool? GenericSucceeded = null,
+    string? TaskContractFingerprint = null)
 {
     internal static PlanExecutionAttemptState Create(
         string planId,
@@ -50,7 +52,8 @@ internal sealed record PlanExecutionAttemptState(
         string workspacePath,
         string squadFolderPath,
         IReadOnlyList<DecomposedAgentAssignment> assignments,
-        IReadOnlyList<RosterAgent> roster)
+        IReadOnlyList<RosterAgent> roster,
+        string? taskContractFingerprint = null)
     {
         var attemptId = Guid.NewGuid().ToString("N");
         var assignmentAttempts = assignments.Select(assignment =>
@@ -92,14 +95,16 @@ internal sealed record PlanExecutionAttemptState(
             revision,
             Path.GetFullPath(workspacePath),
             DateTimeOffset.UtcNow,
-            assignmentAttempts);
+            assignmentAttempts,
+            TaskContractFingerprint: taskContractFingerprint);
     }
 
     internal static PlanExecutionAttemptState CreateGeneric(
         string planId,
         string taskId,
         string revision,
-        string workspacePath) =>
+        string workspacePath,
+        string? taskContractFingerprint = null) =>
         new(
             Guid.NewGuid().ToString("N"),
             planId,
@@ -108,7 +113,8 @@ internal sealed record PlanExecutionAttemptState(
             Path.GetFullPath(workspacePath),
             DateTimeOffset.UtcNow,
             [],
-            AllowsGenericPrimary: true);
+            AllowsGenericPrimary: true,
+            TaskContractFingerprint: taskContractFingerprint);
 
     internal PlanExecutionAssignmentAttempt? FindAuthorization(
         string? attemptId,
@@ -292,6 +298,20 @@ internal sealed record PlanExecutionAttemptState(
 
     private static StringComparer PathComparer =>
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+}
+
+internal static class PlanTaskContractFingerprint
+{
+    internal static string Compute(DecomposedSubTask task) =>
+        PlanExecutionAttemptState.Sha256(JsonSerializer.Serialize(task));
+
+    internal static bool Matches(PlanExecutionAttemptState? attempt, DecomposedSubTask task) =>
+        attempt is not null &&
+        (string.IsNullOrWhiteSpace(attempt.TaskContractFingerprint) ||
+         string.Equals(
+             attempt.TaskContractFingerprint,
+             Compute(task),
+             StringComparison.Ordinal));
 }
 
 internal static class PlanExecutionAttemptPresentation

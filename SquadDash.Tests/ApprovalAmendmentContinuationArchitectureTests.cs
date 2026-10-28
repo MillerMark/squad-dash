@@ -177,7 +177,8 @@ internal sealed class ApprovalAmendmentContinuationArchitectureTests
         {
             Assert.That(replayDecision, Is.GreaterThanOrEqualTo(0));
             Assert.That(preflight, Is.GreaterThan(replayDecision));
-            Assert.That(method, Does.Contain("if (!isConfirmedContinuation && !replayPendingResult)"));
+            Assert.That(method, Does.Contain(
+                "if (!isConfirmedContinuation && !replayPendingResult && !reclaimInFlightReview)"));
             Assert.That(source, Does.Contain("skipWorktreePreflight: replayingPendingResult"));
         });
     }

@@ -105,12 +105,20 @@ internal static class PlanExecutionRecoveryPolicy
             ?? throw new ArgumentException(
                 "An interrupted execution must have an active attempt to replace.",
                 nameof(execution));
+        var sameRevision = string.Equals(
+            interruptedAttempt.Revision,
+            freshAttempt.Revision,
+            StringComparison.Ordinal);
+        var rebasingToPendingRevision = string.Equals(
+            execution.PendingDecomposeRevision,
+            freshAttempt.Revision,
+            StringComparison.Ordinal);
         if (!string.Equals(interruptedAttempt.PlanId, freshAttempt.PlanId, StringComparison.Ordinal) ||
             !string.Equals(interruptedAttempt.TaskId, freshAttempt.TaskId, StringComparison.Ordinal) ||
-            !string.Equals(interruptedAttempt.Revision, freshAttempt.Revision, StringComparison.Ordinal))
+            (!sameRevision && !rebasingToPendingRevision))
         {
             throw new ArgumentException(
-                "A fresh execution attempt must target the same plan task and revision.",
+                "A fresh execution attempt must target the same plan task and current or pending revision.",
                 nameof(freshAttempt));
         }
 
@@ -122,6 +130,8 @@ internal static class PlanExecutionRecoveryPolicy
 
         return execution with
         {
+            DecomposeRevision = freshAttempt.Revision,
+            PendingDecomposeRevision = null,
             PlanExecutionAttempt = freshAttempt,
             PreviousPlanExecutionAttempts = history,
             RecoveryTaskId = freshAttempt.TaskId,

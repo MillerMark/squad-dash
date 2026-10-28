@@ -505,6 +505,50 @@ internal sealed class PlanContinuationReliabilityArchitectureTests
         });
     }
 
+    [Test]
+    public void LivePlanEdits_ReconcileAndContinueInsteadOfInvalidatingExecutionOwnership()
+    {
+        var main = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        var queuedResume = Method(
+            main,
+            "private async Task MaybeFireQueuedLoopAsync()",
+            "private void AnnouncePlanQueueDrainPause()");
+        var start = Method(
+            main,
+            "private async Task<bool> StartDecomposeLoopAsync(",
+            "private void TryStartDecomposeGroupFromResponse");
+        var finalize = Method(
+            main,
+            "private async Task FinalizeExecutingPlanIterationAsync()",
+            "private async Task FinalizeTaskVerificationTurnAsync(");
+        var interruptedPrompt = Method(
+            main,
+            "private string? BuildInterruptedPlanContinuationPrompt(",
+            "private void EditInterruptedPrompt(");
+        var staleRepair = Method(
+            main,
+            "private void RepairStalePlanExecutingState()",
+            "private bool TryPublishPlanStarted(");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(start, Does.Contain("PlanRevisionDriftPolicy.Evaluate(")
+                .And.Contain("PlanRevisionDriftAction.ReplayCompletedTask")
+                .And.Contain("PlanRevisionDriftAction.ContinueInFlightReview")
+                .And.Contain("PlanRevisionDriftAction.RebaseToLatest")
+                .And.Contain("continuing from the latest plan")
+                .And.Not.Contain("Refused stale Executing Plan resume"));
+            Assert.That(finalize, Does.Contain("ResolveResultRevision(")
+                .And.Contain("executionAfterAcceptance"));
+            Assert.That(queuedResume, Does.Contain("executionBeforeResume")
+                .And.Contain("?? executionBeforeResume"));
+            Assert.That(interruptedPrompt, Does.Contain("PendingDecomposeRevision = revision")
+                .And.Not.Contain("approved revision changed"));
+            Assert.That(staleRepair, Does.Not.Contain("resumableExecution?.PendingDecomposeRevision"),
+                "matching plan ownership must survive a direct durable revision edit until reconciliation");
+        });
+    }
+
     private static string Method(string source, string startMarker, string endMarker)
     {
         var start = source.IndexOf(startMarker, StringComparison.Ordinal);
