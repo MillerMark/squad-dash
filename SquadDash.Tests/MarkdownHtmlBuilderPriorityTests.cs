@@ -7,8 +7,8 @@ internal sealed class MarkdownHtmlBuilderPriorityTests {
 
     // ── Task 1 helpers ───────────────────────────────────────────────────
 
-    private static string Build(string markdown, bool isDark = false)
-        => MarkdownHtmlBuilder.Build(markdown, "Test", isDark: isDark);
+    private static string Build(string markdown, bool isDark = false, double? bodyFontSizePx = null)
+        => MarkdownHtmlBuilder.Build(markdown, "Test", isDark: isDark, bodyFontSizePx: bodyFontSizePx);
 
     // ── Emoji → inline SVG replacements ─────────────────────────────────
 
@@ -94,5 +94,26 @@ internal sealed class MarkdownHtmlBuilderPriorityTests {
         var html = Build("sample", isDark: true);
         Assert.That(html, Does.Contain("body {"));
         Assert.That(html, Does.Contain("background:"));
+    }
+
+    [Test]
+    public void Build_UsesProvidedBodyFontSize_ForBodyRootAndCodeSizing() {
+        var html = Build("```txt\nhello\n```", bodyFontSizePx: 20.8);
+
+        Assert.Multiple(() => {
+            Assert.That(html, Does.Contain("font: 20.8px/1.55 \"Segoe UI\", sans-serif;"));
+            Assert.That(html, Does.Contain("html { background:"));
+            Assert.That(html, Does.Contain("font-size: 22.187px;"));
+            Assert.That(html, Does.Contain("font: 18.027px/1.45 Consolas, monospace;"));
+            Assert.That(html, Does.Contain("window.SquadDashSetBodyFontPx = function(px) {"));
+        });
+    }
+
+    [TestCase(double.NaN)]
+    [TestCase(double.PositiveInfinity)]
+    [TestCase(0)]
+    [TestCase(-1)]
+    public void Build_InvalidBodyFontSize_IsRejected(double size) {
+        Assert.Throws<ArgumentOutOfRangeException>(() => Build("sample", bodyFontSizePx: size));
     }
 }

@@ -42,6 +42,133 @@ internal sealed class PromptAttachmentViewerWindowTests
         }
     }
 
+    [Test]
+    public void ScaledFonts_PlainTextTracksResourceChanges_AndLongTextRemainsScrollable()
+    {
+        var text = string.Join("\n", Enumerable.Repeat("A long attachment line with enough words to wrap in the viewer.", 100));
+        var window = new PromptAttachmentViewerWindow([new("", "text", null, ContentBlock: text)], null);
+        _ownedViewers.Add(window);
+        window.Resources.MergedDictionaries.Add(new ResourceDictionary { ["FontSizeBody"] = 21.0 });
+        window.Show();
+        Pump();
+        var textBox = FindVisualDescendants<TextBox>(window).Single();
+        var scroll = FindVisualDescendants<ScrollViewer>(window).Single(viewer => ReferenceEquals(viewer.Content, textBox));
+        textBox.Select(2, 8);
+
+        foreach (var size in new[] { 21.0, 28.0, 14.0 })
+        {
+            window.Resources.MergedDictionaries[0] = new ResourceDictionary { ["FontSizeBody"] = size };
+            Pump();
+            window.UpdateLayout();
+            Assert.Multiple(() =>
+            {
+                Assert.That(window.FontSize, Is.EqualTo(size));
+                Assert.That(textBox.FontSize, Is.EqualTo(size));
+                Assert.That(textBox.Text, Is.EqualTo(text));
+                Assert.That(textBox.SelectedText, Is.EqualTo(text.Substring(2, 8)));
+                Assert.That(textBox.TextWrapping, Is.EqualTo(TextWrapping.Wrap));
+                Assert.That(scroll.ScrollableHeight, Is.GreaterThan(0));
+                Assert.That(scroll.ScrollableWidth, Is.Zero);
+                Assert.That(scroll.ViewportHeight, Is.GreaterThan(0));
+            });
+        }
+        scroll.ScrollToEnd();
+        Pump();
+        Assert.That(scroll.VerticalOffset, Is.EqualTo(scroll.ScrollableHeight));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void ScaledFonts_CodeAndMarkdownTrackResourcesWithoutRecreatingContent(bool mixed)
+    {
+        var code = new string('x', 300);
+        var text = mixed ? $"# Heading\nProse\n```cs\n{code}\n```\nAfter" : $"```cs\n{code}\n```";
+        var window = new PromptAttachmentViewerWindow([new("", "code", null, ContentBlock: text)], null);
+        _ownedViewers.Add(window);
+        window.Resources["FontSizeBody"] = 21.0;
+        window.Show();
+        Pump();
+        var editor = FindVisualDescendants<ICSharpCode.AvalonEdit.TextEditor>(window).Single();
+        var document = FindVisualDescendants<FlowDocumentScrollViewer>(window).SingleOrDefault()?.Document;
+        editor.Select(2, 8);
+
+        foreach (var size in new[] { 21.0, 28.0, 14.0 })
+        {
+            window.Resources["FontSizeBody"] = size;
+            Pump();
+            window.UpdateLayout();
+            Assert.Multiple(() =>
+            {
+                Assert.That(FindVisualDescendants<ICSharpCode.AvalonEdit.TextEditor>(window).Single(), Is.SameAs(editor));
+                Assert.That(editor.FontSize, Is.EqualTo(size * 0.9).Within(0.001));
+                Assert.That(editor.SelectedText, Is.EqualTo(code.Substring(2, 8)));
+                Assert.That(editor.WordWrap, Is.False);
+                Assert.That(editor.HorizontalScrollBarVisibility, Is.EqualTo(ScrollBarVisibility.Auto));
+                Assert.That(editor.ContextMenu!.FontSize, Is.EqualTo(size));
+                Assert.That(FindVisualDescendants<TextBlock>(window).Single(block => block.Text == (mixed ? "cs" : "C#")).FontSize,
+                    Is.EqualTo(size * 0.7).Within(0.001));
+                if (document is not null)
+                {
+                    Assert.That(document.FontSize, Is.EqualTo(size));
+                    Assert.That(document.Blocks.OfType<Paragraph>().First().FontSize,
+                        Is.EqualTo(MarkdownDocumentRenderer.HeadingFontSize(1, size)).Within(0.001));
+                    Assert.That(MarkdownVisibleContent.GetText(document), Does.Contain(code).And.Contain("After"));
+                }
+            });
+        }
+    }
+
+    [Test]
+    public void ScaledFonts_TabControlsPathsMessagesAndNotesUseEnvironmentTokens()
+    {
+        FollowUpAttachment[] attachments =
+        [
+            new("", "file", null, FileReferencePath: @"C:\missing\attachment.txt", Notes: "notes"),
+            new("", "image", null, ImagePath: @"C:\missing\attachment.png"),
+            new("", "inbox", null, ContentBlock: "<attachment type=\"inbox-excerpt\">body</attachment>",
+                InboxMessageId: "message", Notes: "notes"),
+        ];
+        var window = new PromptAttachmentViewerWindow(attachments, null, openInboxMessage: _ => { },
+            notesChanged: (attachment, notes) => attachment with { Notes = notes });
+        _ownedViewers.Add(window);
+        window.Show();
+        Pump();
+        var tabs = FindVisualDescendants<TabControl>(window).Single();
+        foreach (var size in new[] { 21.0, 28.0 })
+        {
+            window.Resources["FontSizeBody"] = size;
+            window.Resources["FontSizeSmall"] = size * 0.8;
+            for (var index = 0; index < attachments.Length; index++)
+            {
+                tabs.SelectedIndex = index;
+                Pump();
+                window.UpdateLayout();
+                Assert.Multiple(() =>
+                {
+                    Assert.That(tabs.FontSize, Is.EqualTo(size));
+                    Assert.That(tabs.Items.Cast<TabItem>().All(tab => tab.FontSize == size), Is.True);
+                    Assert.That(FindVisualDescendants<TextBox>(window).All(box => box.FontSize == size), Is.True);
+                    Assert.That(FindVisualDescendants<Button>(window).All(button => button.FontSize == size), Is.True);
+                    Assert.That(FindVisualDescendants<Label>(window).All(label => label.FontSize == size * 0.8), Is.True);
+                    Assert.That(FindVisualDescendants<TextBlock>(window)
+                        .Where(block => block.Text.Contains("expired")).All(block => block.FontSize == size), Is.True);
+                });
+            }
+        }
+        var confirmation = window.CreateDiscardNotesConfirmation();
+        try
+        {
+            confirmation.Resources["FontSizeBody"] = 28.0;
+            confirmation.Show();
+            Pump();
+            Assert.That(FindVisualDescendants<Button>(confirmation).All(button => button.FontSize == 28), Is.True);
+        }
+        finally
+        {
+            confirmation.Close();
+        }
+    }
+
     [TestCase("user", "2026-10-22T12:00:00Z", "From user \u2022 2m ago")]
     [TestCase("assistant", "2026-10-22T08:02:00-04:00", "From assistant \u2022 0s ago")]
     [TestCase("system", null, "From system")]

@@ -123,6 +123,7 @@ internal sealed class MarkdownDocumentWindow : ChromedWindow {
         // WPF WebBrowser (HwndHost) does not render inside AllowsTransparency=true windows.
         // Override the ChromedWindow default so the preview pane is visible.
         AllowsTransparency = false;
+        SetResourceReference(FontSizeProperty, "FontSizeBody");
 
         _baseTitle = title;
         _documents = documents
@@ -211,6 +212,7 @@ internal sealed class MarkdownDocumentWindow : ChromedWindow {
         };
         _statusTextBlock.SetResourceReference(TextBlock.ForegroundProperty, "BodyText");
         var statusContextMenu = new ContextMenu();
+        statusContextMenu.SetResourceReference(Control.FontSizeProperty, "FontSizeBody");
         statusContextMenu.SetResourceReference(ContextMenu.StyleProperty, "ThemedContextMenuStyle");
         var copyFilePathItem = new MenuItem { Header = "Copy" };
         copyFilePathItem.SetResourceReference(MenuItem.StyleProperty, "ThemedMenuItemStyle");
@@ -240,7 +242,6 @@ internal sealed class MarkdownDocumentWindow : ChromedWindow {
 
             var noteLabel = new TextBlock {
                 Text              = "Note:",
-                FontSize = (double)Application.Current.Resources["FontSizeBody"],
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin            = new Thickness(0, 0, 8, 0),
             };
@@ -489,6 +490,8 @@ internal sealed class MarkdownDocumentWindow : ChromedWindow {
             document.EditorTextBox.PreviewTextInput += EditorTextBox_PreviewTextInput;
             document.EditorTextBox.ContextMenuOpening += EditorTextBox_ContextMenuOpening;
             DataObject.AddPastingHandler(document.EditorTextBox, EditorTextBox_Pasting);
+            if (noteContext is not null)
+                document.EnableNoteImagePaste();
         }
 
         var sourceColumnPanel = new DockPanel { LastChildFill = true };
@@ -724,7 +727,7 @@ internal sealed class MarkdownDocumentWindow : ChromedWindow {
             if (mi.Command == ApplicationCommands.Cut   || mi.Command == ApplicationCommands.Copy)
                 mi.IsEnabled = tb.GetSelectionLength() > 0;
             if (mi.Command == ApplicationCommands.Paste)
-                mi.IsEnabled = Clipboard.ContainsText();
+                mi.IsEnabled = ApplicationCommands.Paste.CanExecute(null, tb);
             if (mi.Tag is "SmoothDictation")
                 mi.IsEnabled = tb.GetSelectionLength() > 0;
         }
@@ -920,6 +923,7 @@ internal sealed class MarkdownDocumentWindow : ChromedWindow {
 
     private static ContextMenu BuildSourceEditorContextMenu(RichTextBox tb) {
         var menu = new ContextMenu();
+        menu.SetResourceReference(Control.FontSizeProperty, "FontSizeBody");
         menu.SetResourceReference(ContextMenu.StyleProperty, "ThemedContextMenuStyle");
 
         var cutItem = new MenuItem {
@@ -1675,14 +1679,12 @@ internal sealed class MarkdownDocumentWindow : ChromedWindow {
             ? CaptureWebBrowserScroll(document.WebBrowser)
             : null;
 
-        document.FallbackViewer.Document = MarkdownFlowDocumentBuilder.Build(document.WorkingText);
+        document.RebuildFallbackDocument();
 
         try {
-            var html = MarkdownHtmlBuilder.Build(document.WorkingText, document.FileName, document.FilePath,
-                isDark: AgentStatusCard.IsDarkTheme);
             document.WebBrowser.Visibility = Visibility.Visible;
             document.FallbackViewer.Visibility = Visibility.Collapsed;
-            document.WebBrowser.NavigateToString(html);
+            document.NavigatePreview(AgentStatusCard.IsDarkTheme);
         }
         catch {
             document.WebBrowser.Visibility = Visibility.Collapsed;
@@ -1723,6 +1725,7 @@ internal sealed class MarkdownDocumentWindow : ChromedWindow {
 
     private void HandleShowScreenshotMenu(string imagePath) {
         var menu = new ContextMenu();
+        menu.SetResourceReference(Control.FontSizeProperty, "FontSizeBody");
         menu.SetResourceReference(ContextMenu.StyleProperty, "ThemedContextMenuStyle");
 
         var pasteItem = new MenuItem { Header = "Paste screenshot from clipboard" };
@@ -1743,6 +1746,7 @@ internal sealed class MarkdownDocumentWindow : ChromedWindow {
 
     private void HandleShowImageMenu(string imagePath) {
         var menu = new ContextMenu();
+        menu.SetResourceReference(Control.FontSizeProperty, "FontSizeBody");
         menu.SetResourceReference(ContextMenu.StyleProperty, "ThemedContextMenuStyle");
 
         var pasteItem = new MenuItem { Header = "Replace with clipboard image" };
@@ -2450,9 +2454,9 @@ internal sealed class MarkdownDocumentWindow : ChromedWindow {
 
         _editorFindMatchCount = new TextBlock {
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 8, 0),
-            FontSize = (double)Application.Current.Resources["FontSizeSmall"]
+            Margin = new Thickness(0, 0, 8, 0)
         };
+        _editorFindMatchCount.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeSmall");
         _editorFindMatchCount.SetResourceReference(TextBlock.ForegroundProperty, "LabelText");
 
         var closeBtn = new Button {

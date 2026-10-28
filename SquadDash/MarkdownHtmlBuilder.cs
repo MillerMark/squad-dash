@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -10,6 +11,10 @@ using System.Windows.Media;
 namespace SquadDash;
 
 internal static class MarkdownHtmlBuilder {
+    private const double DefaultBodyFontSizePx = 15.0;
+    private const double RootToBodyRatio = 16.0 / 15.0;
+    private const double PreToBodyRatio = 13.0 / 15.0;
+
     private static readonly Regex InlineCodeRegex = new("`([^`]+)`", RegexOptions.Compiled);
     private static readonly Regex ImageRegex = new(@"!\[([^\]]*)\]\(([^)]+)\)", RegexOptions.Compiled);
     private static readonly Regex LinkRegex = new(@"\[([^\]]+)\]\(([^)]+)\)", RegexOptions.Compiled);
@@ -17,14 +22,14 @@ internal static class MarkdownHtmlBuilder {
     private static readonly Regex ItalicRegex = new(@"(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)", RegexOptions.Compiled);
     private static readonly Regex BareUrlRegex = new(@"(?:https?|chrome|edge)://[^\s\[\]()'`""*_<>]+", RegexOptions.Compiled);
 
-    public static string Build(string markdown, string title, string? filePath = null, bool isDark = false) {
+    public static string Build(string markdown, string title, string? filePath = null, bool isDark = false, double? bodyFontSizePx = null) {
         var body = BuildBody(markdown ?? string.Empty);
         var baseTag = string.Empty;
         if (!string.IsNullOrEmpty(filePath)) {
             var dir = Path.GetDirectoryName(filePath);
             if (!string.IsNullOrEmpty(dir)) {
-                var normalized = dir.Replace('\\', '/').TrimEnd('/') + '/';
-                baseTag = $"\n<base href=\"file:///{normalized}\" />";
+                var directoryUri = new Uri(Path.GetFullPath(dir) + Path.DirectorySeparatorChar).AbsoluteUri;
+                baseTag = $"\n<base href=\"{EscapeHtml(directoryUri)}\" />";
             }
         }
 
@@ -47,6 +52,9 @@ internal static class MarkdownHtmlBuilder {
         var sbThumb      = BrushHex("ScrollBarThumbBrush")       ?? (isDark ? "#555555"  : "#aaaaaa");
         var sbThumbHov   = BrushHex("ScrollBarThumbHoverBrush")  ?? (isDark ? "#777777"  : "#888888");
         var sbThumbAct   = BrushHex("ScrollBarThumbPressedBrush")?? (isDark ? "#999999"  : "#666666");
+        var bodyFontPx   = NormalizeBodyFontSizePx(bodyFontSizePx);
+        var rootFontPx   = bodyFontPx * RootToBodyRatio;
+        var preFontPx    = bodyFontPx * PreToBodyRatio;
 
         // Substitute priority icon tokens emitted by ProcessInlineMarkdown with inline SVGs
         // so the markdown preview matches the WPF panel shapes (diamond/triangle/circle/chevron).
@@ -69,7 +77,7 @@ internal static class MarkdownHtmlBuilder {
     padding: 26px;
     background: {{bg}};
     color: {{fg}};
-    font: 15px/1.55 "Segoe UI", sans-serif;
+    font: {{FormatCssPx(bodyFontPx)}}/1.55 "Segoe UI", sans-serif;
   }
   h1,h2,h3,h4 { margin: 1.2em 0 0.45em; color: {{headingColor}}; }
   h1:first-child,h2:first-child,h3:first-child,h4:first-child { margin-top: 0; }
@@ -91,7 +99,7 @@ internal static class MarkdownHtmlBuilder {
     border: 1px solid {{line}};
     border-radius: 10px;
     overflow: auto;
-    font: 13px/1.45 Consolas, monospace;
+    font: {{FormatCssPx(preFontPx)}}/1.45 Consolas, monospace;
   }
   code {
     background: {{code}};
@@ -139,7 +147,7 @@ internal static class MarkdownHtmlBuilder {
   a:hover { text-decoration: underline; }
   a[href] { cursor: pointer; }
   /* Ensure transparent-corner images never show a black host-window background. */
-  html { background: {{bg}}; }
+  html { background: {{bg}}; font-size: {{FormatCssPx(rootFontPx)}}; }
   img { background-color: {{(isDark ? "#000000" : bg)}}; }
   /* Themed scrollbar — webkit, Firefox, IE */
   html, body {
@@ -177,6 +185,19 @@ internal static class MarkdownHtmlBuilder {
 <script>
 // Suppress IE script error dialogs — errors in our injected scripts are handled gracefully.
 window.onerror = function() { return true; };
+window.SquadDashSetBodyFontPx = function(px) {
+  var n = Number(px);
+  if (!isFinite(n) || n <= 0) return false;
+  var root = n * {{RootToBodyRatio.ToString("G17", CultureInfo.InvariantCulture)}};
+  var pre = n * {{PreToBodyRatio.ToString("G17", CultureInfo.InvariantCulture)}};
+  document.documentElement.style.fontSize = root + 'px';
+  if (document.body)
+    document.body.style.fontSize = n + 'px';
+  var blocks = document.getElementsByTagName('pre');
+  for (var i = 0; i < blocks.length; i++)
+    blocks[i].style.fontSize = pre + 'px';
+  return true;
+};
 document.addEventListener('click', function(e) {
   var a = e.target;
   while (a && a.tagName !== 'A') a = a.parentElement;
@@ -234,6 +255,17 @@ document.addEventListener('click', function(e) {
 </html>
 """;
     }
+
+    internal static double NormalizeBodyFontSizePx(double? bodyFontSizePx) {
+        if (bodyFontSizePx is not double parsed)
+            return DefaultBodyFontSizePx;
+        if (!double.IsFinite(parsed) || parsed <= 0)
+            throw new ArgumentOutOfRangeException(nameof(bodyFontSizePx));
+        return parsed;
+    }
+
+    private static string FormatCssPx(double value) =>
+        $"{value.ToString("0.###", CultureInfo.InvariantCulture)}px";
 
     private static string BuildBody(string markdown) {
         var lines = markdown.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');

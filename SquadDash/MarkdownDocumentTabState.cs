@@ -1,15 +1,27 @@
 using System.Collections.Generic;
 using System.IO;
+using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Documents;
 using System.Windows.Media;
 
 namespace SquadDash;
 
 internal sealed class MarkdownDocumentTabState {
+    private static readonly DependencyProperty PreviewBodyFontSizeProperty =
+        DependencyProperty.RegisterAttached("PreviewBodyFontSize", typeof(double), typeof(MarkdownDocumentTabState),
+            new PropertyMetadata(13.0, (sender, _) => {
+                var state = (MarkdownDocumentTabState)((FrameworkElement)sender).Tag;
+                state.ApplyPreviewBodyFontSize();
+            }));
+    private static readonly FractionConverter FontSizeRatioConverter = new();
+    private bool _previewLoaded;
+
     private MarkdownDocumentTabState(string tabTitle, string filePath, string text, bool useAvalonEdit = false) {
         TabTitle = tabTitle;
         FilePath = filePath;
@@ -31,11 +43,12 @@ internal sealed class MarkdownDocumentTabState {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             FontFamily = new FontFamily("Consolas, Segoe UI Emoji"),
-            FontSize = Application.Current?.Resources["FontSizeMedium"] is double fs ? fs : 12.0,
             BorderThickness = new Thickness(0),
             Visibility = Visibility.Collapsed
         };
         EditorTextBox.SetPlainText(stripped);
+        EditorTextBox.SetResourceReference(Control.FontSizeProperty, "FontSizeMedium");
+        EditorTextBox.Document.SetResourceReference(TextElement.FontSizeProperty, "FontSizeMedium");
         EditorTextBox.Document.Resources[typeof(Paragraph)] = new Style(typeof(Paragraph))
         {
             Setters = { new Setter(Block.MarginProperty, new Thickness(0)) }
@@ -46,23 +59,21 @@ internal sealed class MarkdownDocumentTabState {
         EditorTextBox.SetResourceReference(RichTextBox.SelectionOpacityProperty, "DocEditorSelectionOpacity");
         
         // Force plain-text paste — RichTextBox defaults to rich paste which would preserve formatting
-        DataObject.AddPastingHandler(EditorTextBox, (s, e) => {
-            if (e.FormatToApply != DataFormats.UnicodeText && e.FormatToApply != DataFormats.Text) {
-                if (Clipboard.ContainsText())
-                    e.FormatToApply = DataFormats.UnicodeText;
-                else
-                    e.CancelCommand();
-            }
-        });
+        DataObject.AddPastingHandler(EditorTextBox, PastePlainText);
 
         if (useAvalonEdit) {
             AvalonEditor = new AvalonEditMarkdownEditor { Visibility = Visibility.Collapsed };
             AvalonEditor.SetText(stripped);
         }
 
-        PreviewHost = new Grid();
+        PreviewHost = new Grid { Tag = this };
         PreviewHost.Children.Add(WebBrowser);
         PreviewHost.Children.Add(FallbackViewer);
+        PreviewHost.SetResourceReference(PreviewBodyFontSizeProperty, "FontSizeBody");
+        WebBrowser.LoadCompleted += (_, _) => {
+            _previewLoaded = true;
+            ApplyPreviewBodyFontSize();
+        };
     }
 
     public string TabTitle { get; }
@@ -78,6 +89,73 @@ internal sealed class MarkdownDocumentTabState {
     public AvalonEditMarkdownEditor? AvalonEditor { get; }
     public FrameworkElement EditorControl => AvalonEditor is { } editor ? editor : EditorTextBox;
     public string GetEditorText() => AvalonEditor?.GetText() ?? EditorTextBox.GetPlainText();
+    internal void NavigatePreview(bool isDarkTheme) {
+        var html = MarkdownHtmlBuilder.Build(WorkingText, FileName, FilePath,
+            isDark: isDarkTheme, bodyFontSizePx: PreviewBodyFontSize);
+        _previewLoaded = false;
+        WebBrowser.NavigateToString(html);
+    }
+
+    private double PreviewBodyFontSize => (double)PreviewHost.GetValue(PreviewBodyFontSizeProperty);
+
+    internal void RebuildFallbackDocument() {
+        var fontSize = PreviewBodyFontSize;
+        var document = MarkdownFlowDocumentBuilder.Build(WorkingText, fontSize);
+        BindFontSizes(document, fontSize);
+        FallbackViewer.Document = document;
+    }
+
+    private void BindFontSizes(DependencyObject element, double baseFontSize) {
+        // Bind explicit heading/table/detail sizes too, without rebuilding selection or changing spacing.
+        if (element.ReadLocalValue(TextElement.FontSizeProperty) is double size)
+            BindingOperations.SetBinding(element, TextElement.FontSizeProperty, new Binding {
+                Source = PreviewHost,
+                Path = new PropertyPath(PreviewBodyFontSizeProperty),
+                Converter = FontSizeRatioConverter,
+                ConverterParameter = (size / baseFontSize).ToString("R", CultureInfo.InvariantCulture)
+            });
+        foreach (var child in LogicalTreeHelper.GetChildren(element))
+            if (child is DependencyObject dependencyObject)
+                BindFontSizes(dependencyObject, baseFontSize);
+    }
+
+    private void ApplyPreviewBodyFontSize() {
+        // NavigateToString completes asynchronously; LoadCompleted applies the latest resource value.
+        if (!_previewLoaded)
+            return;
+        try {
+            if (WebBrowser.InvokeScript("SquadDashSetBodyFontPx", new object[] { PreviewBodyFontSize }) is not true)
+                throw new InvalidOperationException("The markdown preview rejected its font size.");
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException) {
+            SquadDashTrace.Write("MarkdownDocumentWindow", $"Preview font update failed; showing WPF preview: {ex.Message}");
+            WebBrowser.Visibility = Visibility.Collapsed;
+            FallbackViewer.Visibility = Visibility.Visible;
+        }
+    }
+
+    internal void EnableNoteImagePaste(System.Func<IDataObject?>? getClipboard = null) {
+        // Register after the window's revision-lock handler, so blocked pastes cannot write assets.
+        DataObject.RemovePastingHandler(EditorTextBox, PastePlainText);
+        DataObject.AddPastingHandler(EditorTextBox, (_, e) => {
+            if (!NoteImagePaste.TryPaste(EditorTextBox, FilePath, e))
+                PastePlainText(EditorTextBox, e);
+        });
+        NoteImagePaste.AttachCommandHandlers(EditorTextBox, getClipboard);
+    }
+
+    private static void PastePlainText(object sender, DataObjectPastingEventArgs e) {
+        if (e.CommandCancelled)
+            return;
+        if (e.FormatToApply != DataFormats.UnicodeText && e.FormatToApply != DataFormats.Text) {
+            if (e.SourceDataObject.GetDataPresent(DataFormats.UnicodeText))
+                e.FormatToApply = DataFormats.UnicodeText;
+            else if (e.SourceDataObject.GetDataPresent(DataFormats.Text))
+                e.FormatToApply = DataFormats.Text;
+            else
+                e.CancelCommand();
+        }
+    }
 
     public void UpdateWorkingText(string text) {
         WorkingText = text;
