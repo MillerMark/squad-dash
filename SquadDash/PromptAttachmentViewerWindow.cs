@@ -7,6 +7,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -22,6 +23,10 @@ namespace SquadDash;
 /// </summary>
 internal sealed class PromptAttachmentViewerWindow : ChromedWindow
 {
+    private static readonly DependencyProperty ContentFontSizeProperty =
+        DependencyProperty.RegisterAttached("ContentFontSize", typeof(double), typeof(PromptAttachmentViewerWindow),
+            new PropertyMetadata(0.0, OnContentFontSizeChanged));
+
     // Tracks open viewers by their attachment-list identity so repeated clicks on the
     // same attachment bring its window to front rather than stacking duplicate windows,
     // while clicks on different attachments correctly open separate windows.
@@ -133,6 +138,7 @@ internal sealed class PromptAttachmentViewerWindow : ChromedWindow
         : base(captionHeight: CloseButtonHeight, resizeMode: ResizeMode.CanResize)
     {
         Owner = owner;
+        SetResourceReference(FontSizeProperty, "FontSizeBody");
         _attachments      = attachments.ToArray();
         _notesChanged     = notesChanged;
         _baselineNotes = _attachments.Select(attachment => attachment.Notes).ToArray();
@@ -429,6 +435,7 @@ internal sealed class PromptAttachmentViewerWindow : ChromedWindow
             : base(captionHeight: CloseButtonHeight, resizeMode: ResizeMode.NoResize, resizeBorderThickness: 0)
         {
             Owner = owner;
+            SetResourceReference(FontSizeProperty, "FontSizeBody");
             Title = "Discard Notes?";
             Width = 420;
             SizeToContent = SizeToContent.Height;
@@ -756,6 +763,7 @@ internal sealed class PromptAttachmentViewerWindow : ChromedWindow
                 return new TextBlock
                 {
                     Text                = "This image has expired and been deleted.",
+                    TextWrapping        = TextWrapping.Wrap,
                     FontStyle           = FontStyles.Italic,
                     VerticalAlignment   = VerticalAlignment.Center,
                     HorizontalAlignment = HorizontalAlignment.Center,
@@ -875,8 +883,12 @@ internal sealed class PromptAttachmentViewerWindow : ChromedWindow
         var classification = AttachmentTextClassifier.Classify(text);
         var fontSize = (double)Application.Current.Resources["FontSizeBody"];
         if (classification.Mode == AttachmentTextRenderMode.WholeCode)
-            return ReadOnlyHighlightedEditorFactory.Build(
+        {
+            var code = ReadOnlyHighlightedEditorFactory.Build(
                 classification.Content, classification.Grammar, classification.LanguageLabel!, fontSize);
+            code.SetResourceReference(ContentFontSizeProperty, "FontSizeBody");
+            return code;
+        }
 
         if (classification.Mode == AttachmentTextRenderMode.MixedMarkdown)
         {
@@ -888,6 +900,7 @@ internal sealed class PromptAttachmentViewerWindow : ChromedWindow
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 Background = Brushes.Transparent,
             };
+            viewer.SetResourceReference(ContentFontSizeProperty, "FontSizeBody");
             ReadOnlyTextInputGuard.DisableInputMethod(viewer);
             DataObject.AddCopyingHandler(viewer, (_, e) =>
             {
@@ -913,11 +926,11 @@ internal sealed class PromptAttachmentViewerWindow : ChromedWindow
             AcceptsReturn                 = true,
             BorderThickness               = new Thickness(0),
             Background                    = Brushes.Transparent,
-            FontSize = (double)Application.Current.Resources["FontSizeBody"],
             Padding                       = new Thickness(2),
             VerticalScrollBarVisibility   = ScrollBarVisibility.Disabled,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
         };
+        textBox.SetResourceReference(Control.FontSizeProperty, "FontSizeBody");
         textBox.SetResourceReference(TextBox.ForegroundProperty, "LabelText");
 
         var textScroll2 = new ScrollViewer
@@ -927,6 +940,41 @@ internal sealed class PromptAttachmentViewerWindow : ChromedWindow
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
         };
         return textScroll2;
+    }
+
+    private static void OnContentFontSizeChanged(DependencyObject sender, DependencyPropertyChangedEventArgs e)
+    {
+        var fontSize = (double)e.NewValue;
+        if (sender is Grid code)
+        {
+            var editor = code.Children.OfType<ICSharpCode.AvalonEdit.TextEditor>().Single();
+            var label = code.Children.OfType<TextBlock>().Single();
+            var copyHost = code.Children.OfType<Grid>().Single();
+            editor.FontSize = fontSize * 0.9;
+            copyHost.Width = copyHost.Height = fontSize * 1.5;
+            foreach (var button in copyHost.Children.OfType<CopyButton>())
+                button.Width = button.Height = copyHost.Width;
+            editor.Padding = new Thickness(10, Math.Max(23.6, copyHost.Height + 2.6), 10, 8);
+            label.FontSize = fontSize * 0.7;
+            label.Margin = new Thickness(10, 7, copyHost.Width + 12, 0);
+            editor.ContextMenu!.FontSize = fontSize;
+        }
+        else if (sender is FlowDocumentScrollViewer viewer)
+        {
+            // Update in place so a resource change does not discard selection or lazy code editors.
+            var document = viewer.Document;
+            var ratio = fontSize / document.FontSize;
+            foreach (var paragraph in document.Blocks.OfType<Paragraph>())
+                if (paragraph.ReadLocalValue(TextElement.FontSizeProperty) is double size)
+                    paragraph.FontSize = size * ratio;
+            foreach (var block in document.Blocks.OfType<BlockUIContainer>())
+                if (block.Tag is TranscriptCodeBlockPreview preview)
+                {
+                    preview.UpdateFontSize(fontSize);
+                    preview.PlainTextBox.ContextMenu!.FontSize = fontSize;
+                }
+            document.FontSize = fontSize;
+        }
     }
 
     private static string SafeSha(string sha) => sha.Length >= 7 ? sha[..7] : sha;
