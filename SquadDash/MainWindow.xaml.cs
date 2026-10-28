@@ -4739,7 +4739,7 @@ public partial class MainWindow : Window
             AppendLoopOutputLine($"⏸ Queued loop was not resumed: {ex.Message}", LoopLifecycleBrush);
             SquadDashTrace.Write("Loop", $"Queued loop resume refused: {ex}");
             if (!string.IsNullOrWhiteSpace(execution?.DecomposeGroupId))
-                InterruptPlanAfterFailedResume(execution, ex.Message);
+                InterruptPlanAfterFailedContinuation(execution, ex.Message);
             else
                 ShowSystemTranscriptEntry(
                     $"Loop recovery paused: {ex.Message} The saved loop details were preserved.");
@@ -8346,7 +8346,7 @@ public partial class MainWindow : Window
         AppendLine(errorLabel, ThemeBrush("SystemErrorText"));
         SquadDashTrace.Write("UI", $"Loop error message={evt.Message ?? "(none)"}");
         if (!string.IsNullOrWhiteSpace(execution?.DecomposeGroupId))
-            InterruptPlanAfterFailedResume(
+            InterruptPlanAfterFailedContinuation(
                 execution,
                 evt.Message ?? "The plan runner reported an unexpected error. Repository work and commits were preserved.");
         SyncLoopPanel();
@@ -10621,7 +10621,7 @@ public partial class MainWindow : Window
             }
             else if (!string.IsNullOrWhiteSpace(execution?.DecomposeGroupId))
             {
-                InterruptPlanAfterFailedResume(execution, ex.Message);
+                InterruptPlanAfterFailedContinuation(execution, ex.Message);
             }
             else
             {
@@ -63034,7 +63034,7 @@ public partial class MainWindow : Window
         return repaired;
     }
 
-    private void InterruptPlanAfterFailedResume(
+    private void InterruptPlanAfterFailedContinuation(
         ActiveLoopExecutionState execution,
         string reason)
     {
@@ -63048,8 +63048,8 @@ public partial class MainWindow : Window
         if (plan is null)
         {
             ScheduleDecomposeSystemEntry(
-                $"Plan {execution.DecomposeGroupId} was not resumed after restart: {reason} " +
-                "Its saved execution details were preserved because the durable plan could not be loaded.");
+                $"Plan {execution.DecomposeGroupId} could not continue automatically: {reason} " +
+                "Its saved execution details remain available, and repository work was not discarded.");
             return;
         }
 
@@ -63061,7 +63061,7 @@ public partial class MainWindow : Window
                 ? PlanRecoveryResumePolicy.BuildAmendmentPreflightReason(reason)
                 : PlanRecoveryResumePolicy.HasPendingRework(plan)
                 ? PlanRecoveryResumePolicy.BuildReworkPreflightReason(reason)
-                : $"Automatic restart recovery failed: {reason}";
+                : $"Automatic plan continuation failed: {reason}";
             var interrupted = PlanStoreUpdater.ApplyInterrupted(
                 plan,
                 interruptionReason,
@@ -63076,7 +63076,8 @@ public partial class MainWindow : Window
             _settingsManager.Replace(_settingsStore.SaveLoopActive(false));
             ClearExecutingPlanState();
             ScheduleDecomposeSystemEntry(
-                $"Plan {interrupted.PlanId} was not resumed after restart: {reason} The plan and its recovery choices were preserved.",
+                $"Plan ‘{interrupted.DisplayName}’ paused because it could not continue automatically: {reason} " +
+                "Repository work and commits were preserved, and recovery choices are available.",
                 interrupted.PlanId,
                 interrupted.Revision,
                 interruptedTaskId);
@@ -63087,9 +63088,9 @@ public partial class MainWindow : Window
             // safer to retry ownership recovery than to orphan an executing plan silently.
             SquadDashTrace.Write(
                 "Loop",
-                $"Failed to persist restart interruption for plan {plan.PlanId}: {persistenceError}");
+                $"Failed to persist continuation interruption for plan {plan.PlanId}: {persistenceError}");
             ScheduleDecomposeSystemEntry(
-                $"Plan {plan.PlanId} could not resume, and SquadDash could not save its recovery state. " +
+                $"Plan {plan.PlanId} could not continue automatically, and SquadDash could not save its recovery state. " +
                 "The saved execution details remain intact. " + persistenceError.Message);
         }
     }

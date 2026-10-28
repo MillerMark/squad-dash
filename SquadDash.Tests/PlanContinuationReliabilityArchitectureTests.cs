@@ -529,6 +529,10 @@ internal sealed class PlanContinuationReliabilityArchitectureTests
             main,
             "private void RepairStalePlanExecutingState()",
             "private bool TryPublishPlanStarted(");
+        var failedContinuation = Method(
+            main,
+            "private void InterruptPlanAfterFailedContinuation(",
+            "private bool TryPublishPlanStepAccepted(");
 
         Assert.Multiple(() =>
         {
@@ -546,6 +550,9 @@ internal sealed class PlanContinuationReliabilityArchitectureTests
                 .And.Not.Contain("approved revision changed"));
             Assert.That(staleRepair, Does.Not.Contain("resumableExecution?.PendingDecomposeRevision"),
                 "matching plan ownership must survive a direct durable revision edit until reconciliation");
+            Assert.That(failedContinuation, Does.Contain("Repository work and commits were preserved")
+                .And.Contain("recovery choices are available")
+                .And.Not.Contain("after restart"));
         });
     }
 
