@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -36,6 +37,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
     private readonly object _stateLock = new();
     private readonly Queue<string> _recentErrorLines = new();
     private readonly Dictionary<string, PendingBridgeRequest> _pendingRequests = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _sessionPreparationRequestIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PendingBackgroundCancelRequest> _pendingBackgroundCancels = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TaskCompletionSource<bool>> _pendingBridgeHealthChecks = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TaskCompletionSource<SquadSdkSteerResult>> _pendingSteers = new(StringComparer.Ordinal);
@@ -151,6 +153,42 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
                 sessionId,
                 configDirectory,
                 planDelegationGuard).ConfigureAwait(false);
+        }
+        finally {
+            _promptLock.Release();
+        }
+    }
+
+    public async Task<string> PrepareSessionAsync(
+        string workingDirectory,
+        string? sessionId = null,
+        string? configDirectory = null) {
+        if (string.IsNullOrWhiteSpace(workingDirectory))
+            throw new ArgumentException("Working directory cannot be empty.", nameof(workingDirectory));
+
+        if (!await _promptLock.WaitAsync(0).ConfigureAwait(false))
+            throw new InvalidOperationException("Cannot prepare a provider session while another coordinator request is active. Retry after it finishes.");
+        try {
+            ThrowIfDisposed();
+            var requestId = Guid.NewGuid().ToString("N");
+            var request = new SquadSdkPrepareSessionRequest(
+                workingDirectory,
+                sessionId,
+                configDirectory,
+                requestId,
+                Model: ResolveRequestModel(ActiveProfile?.Model ?? CopilotDefaultModel),
+                ReasoningEffort: NormalizeReasoningEffort(ActiveProfile?.ReasoningEffort),
+                NamedAgentRoutes: NamedAgentRoutes,
+                TemporaryAgentRoute: TemporaryAgentRoute,
+                ProfileId: ActiveProfile?.Id);
+            var pending = await RunBridgeRequestOnceAsync(
+                request,
+                requestId,
+                sessionId,
+                allowRecoverableSessionReset: false).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(pending.PreparedSessionId))
+                throw new InvalidOperationException("Session preparation completed without a session_ready response.");
+            return pending.PreparedSessionId!;
         }
         finally {
             _promptLock.Release();
@@ -371,6 +409,10 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
                 $"handoffChars={namedAgentRequest.HandoffContext?.Length ?? 0} targetAgent={namedAgentRequest.TargetAgent} " +
                 $"cwd={namedAgentRequest.Cwd} sessionId={namedAgentRequest.SessionId ?? "(new)"} " +
                 $"profile={namedAgentRequest.AgentRoute?.ProfileAlias ?? "(coordinator-default)"} model={namedAgentRequest.Model ?? "(auto)"}",
+            SquadSdkPrepareSessionRequest prepareSessionRequest =>
+                $"Sent request type={prepareSessionRequest.Type} requestId={prepareSessionRequest.RequestId ?? "(none)"} " +
+                $"payloadChars={payload.Length} cwd={prepareSessionRequest.Cwd} sessionId={prepareSessionRequest.SessionId ?? "(new)"} " +
+                $"namedAgentRoutes={prepareSessionRequest.NamedAgentRoutes?.Count ?? 0}",
             SquadSdkSteerRequest steerRequest =>
                 $"Sent request type={steerRequest.Type} requestId={steerRequest.RequestId} " +
                 $"payloadChars={payload.Length} promptChars={steerRequest.Prompt.Length} " +
@@ -402,21 +444,17 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         catch (RecoverableSessionResetException ex) when (!string.IsNullOrWhiteSpace(effectiveSessionId)) {
             SquadDashTrace.Write(
                 "Bridge",
-                $"Resetting resumed session {effectiveSessionId} after recoverable provider error: {ex.Message}");
+                $"Session {effectiveSessionId} was rejected by provider; resetting bridge process without automatic fresh-session retry. {ex.Message}");
             ResetProcess();
 
             EventReceived?.Invoke(this, new SquadSdkEvent {
                 Type = SessionResetEventType,
-                Message = "Squad reset the previous session after the provider rejected its saved context. Retrying this prompt in a fresh session, so you may need to restate earlier context."
+                Message = "Squad reset the rejected provider session context. The prompt was not retried automatically; rerun with a fresh session if you want to continue."
             });
 
-            await RunPromptOnceAsync(
-                prompt,
-                workingDirectory,
-                sessionId: null,
-                configDirectory,
-                planDelegationGuard,
-                allowRecoverableSessionReset: false).ConfigureAwait(false);
+            throw new InvalidOperationException(
+                "The provider rejected the owned session context; automatic fresh-session fallback is disabled for this send.",
+                ex);
         }
     }
 
@@ -482,7 +520,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
             allowRecoverableSessionReset).ConfigureAwait(false);
     }
 
-    private async Task RunBridgeRequestOnceAsync<TRequest>(
+    private async Task<PendingBridgeRequest> RunBridgeRequestOnceAsync<TRequest>(
         TRequest request,
         string requestId,
         string? sessionId,
@@ -494,10 +532,13 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         var pendingRequest = new PendingBridgeRequest(
             completion,
             sessionId,
-            allowRecoverableSessionReset);
+            allowRecoverableSessionReset,
+            suppressSessionReadyPublication: request is SquadSdkPrepareSessionRequest);
 
         lock (_stateLock) {
             _pendingRequests[requestId] = pendingRequest;
+            if (request is SquadSdkPrepareSessionRequest)
+                _sessionPreparationRequestIds.Add(requestId);
             _activePromptRequestId = requestId;
         }
 
@@ -521,6 +562,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
 
             SquadDashTrace.Write("Bridge", "Prompt completed.");
             await WaitForInjectedBridgeToSettleAsync().ConfigureAwait(false);
+            return pendingRequest;
         }
         finally {
             lock (_stateLock) {
@@ -1077,21 +1119,39 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         var backgroundCancelHandled = TryCompleteBackgroundCancel(evt);
 
         var pendingRequest = ResolvePendingRequest(evt);
+        bool suppressPreparationPublication;
+        lock (_stateLock) {
+            suppressPreparationPublication = pendingRequest?.SuppressSessionReadyPublication == true ||
+                (evt.RequestId is not null && _sessionPreparationRequestIds.Contains(evt.RequestId));
+        }
         var isRecoverableSessionReset =
             pendingRequest is not null &&
             string.Equals(evt.Type, "error", StringComparison.Ordinal) &&
             pendingRequest.AllowRecoverableSessionReset &&
             ShouldResetSessionAndRetry(pendingRequest.SessionId, evt.Message);
+        string? sessionReadyMismatchMessage = null;
+        var hasSessionReadyMismatch =
+            pendingRequest is not null &&
+            TryBuildSessionReadyMismatchMessage(pendingRequest, evt, out sessionReadyMismatchMessage);
 
         if ((!backgroundCancelHandled || string.Equals(evt.Type, "background_task_cancelled", StringComparison.Ordinal)) &&
             !isRecoverableSessionReset &&
-            !string.Equals(evt.Type, "aborted", StringComparison.Ordinal))
+            !hasSessionReadyMismatch &&
+            !string.Equals(evt.Type, "aborted", StringComparison.Ordinal) &&
+            !suppressPreparationPublication)
             EventReceived?.Invoke(this, evt);
 
         if (pendingRequest is null)
             return;
 
         pendingRequest.MarkActivity();
+        if (hasSessionReadyMismatch) {
+            pendingRequest.Completion.TrySetException(new InvalidOperationException(sessionReadyMismatchMessage!));
+            return;
+        }
+
+        if (string.Equals(evt.Type, "session_ready", StringComparison.Ordinal))
+            pendingRequest.ObserveSessionReady(evt.SessionId);
 
         switch (evt.Type) {
             case "done":
@@ -1188,6 +1248,30 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
 
             return null;
         }
+    }
+
+    private static bool TryBuildSessionReadyMismatchMessage(
+        PendingBridgeRequest pendingRequest,
+        SquadSdkEvent evt,
+        [NotNullWhen(true)] out string? message) {
+        message = null;
+        if (!string.Equals(evt.Type, "session_ready", StringComparison.Ordinal))
+            return false;
+
+        var expectedSessionId = string.IsNullOrWhiteSpace(pendingRequest.SessionId)
+            ? null
+            : pendingRequest.SessionId.Trim();
+        if (string.IsNullOrWhiteSpace(expectedSessionId))
+            return false;
+
+        var observedSessionId = string.IsNullOrWhiteSpace(evt.SessionId)
+            ? null
+            : evt.SessionId.Trim();
+        if (string.Equals(expectedSessionId, observedSessionId, StringComparison.Ordinal))
+            return false;
+
+        message = $"Owned session mismatch: expected session_ready for '{expectedSessionId}' but received '{observedSessionId ?? "(none)"}'.";
+        return true;
     }
 
     private bool TryCompleteBackgroundCancel(SquadSdkEvent evt) {
@@ -2068,20 +2152,25 @@ internal enum BridgeRequestOutcome {
 
 internal sealed class PendingBridgeRequest {
     private long _lastActivityAtUtcTicks;
+    private string? _preparedSessionId;
 
     public PendingBridgeRequest(
         TaskCompletionSource<BridgeRequestOutcome> completion,
         string? sessionId,
-        bool allowRecoverableSessionReset) {
+        bool allowRecoverableSessionReset,
+        bool suppressSessionReadyPublication) {
         Completion = completion;
         SessionId = sessionId;
         AllowRecoverableSessionReset = allowRecoverableSessionReset;
+        SuppressSessionReadyPublication = suppressSessionReadyPublication;
         MarkActivity();
     }
 
     public TaskCompletionSource<BridgeRequestOutcome> Completion { get; }
     public string? SessionId { get; }
     public bool AllowRecoverableSessionReset { get; }
+    public bool SuppressSessionReadyPublication { get; }
+    public string? PreparedSessionId => Volatile.Read(ref _preparedSessionId);
 
     public void MarkActivity() =>
         Interlocked.Exchange(ref _lastActivityAtUtcTicks, DateTimeOffset.UtcNow.Ticks);
@@ -2091,6 +2180,12 @@ internal sealed class PendingBridgeRequest {
 
     public TimeSpan GetInactivityDuration(DateTimeOffset now) =>
         now - GetLastActivityAt();
+
+    public void ObserveSessionReady(string? sessionId) {
+        var normalized = string.IsNullOrWhiteSpace(sessionId) ? null : sessionId.Trim();
+        if (!string.IsNullOrWhiteSpace(normalized))
+            Volatile.Write(ref _preparedSessionId, normalized);
+    }
 }
 
 internal sealed class PendingBackgroundCancelRequest {
@@ -2132,6 +2227,18 @@ internal sealed record SquadSdkPromptRequest(
     [property: JsonPropertyName("namedAgentRoutes"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<SquadSdkNamedAgentRoute>? NamedAgentRoutes = null,
     [property: JsonPropertyName("temporaryAgentRoute"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SquadSdkNamedAgentRoute? TemporaryAgentRoute = null,
     [property: JsonPropertyName("planDelegationGuard"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SquadSdkPlanDelegationGuard? PlanDelegationGuard = null,
+    [property: JsonPropertyName("profileId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ProfileId = null);
+
+internal sealed record SquadSdkPrepareSessionRequest(
+    [property: JsonPropertyName("cwd")] string Cwd,
+    [property: JsonPropertyName("sessionId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SessionId = null,
+    [property: JsonPropertyName("configDir")] string? ConfigDirectory = null,
+    [property: JsonPropertyName("requestId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RequestId = null,
+    [property: JsonPropertyName("type")] string Type = "prepare_session",
+    [property: JsonPropertyName("model"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Model = null,
+    [property: JsonPropertyName("reasoningEffort"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReasoningEffort = null,
+    [property: JsonPropertyName("namedAgentRoutes"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<SquadSdkNamedAgentRoute>? NamedAgentRoutes = null,
+    [property: JsonPropertyName("temporaryAgentRoute"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SquadSdkNamedAgentRoute? TemporaryAgentRoute = null,
     [property: JsonPropertyName("profileId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ProfileId = null);
 
 public sealed record SquadSdkKnownPlanWork(

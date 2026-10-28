@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Documents;
@@ -424,25 +427,27 @@ internal sealed class TranscriptConversationManagerTests {
     }
 
     [Test, Apartment(ApartmentState.STA)]
-    public void StartFreshSessionPreservingTranscript_ClearsCurrentSessionButKeepsItRemembered() {
-        var manager = MakeManager();
+    public void StartFreshSessionPreservingTranscript_SwitchesToPreparedSessionAndKeepsHistoryRemembered() {
+        using var workspace = new TestWorkspace();
+        var manager = MakeManager(workspace: SessionWorkspace.Create(workspace.RootPath));
         manager.CurrentSessionId = "session-42";
 
-        var detached = manager.StartFreshSessionPreservingTranscript();
+        var detached = manager.StartFreshSessionPreservingTranscript("session-43");
 
         Assert.Multiple(() => {
             Assert.That(detached, Is.EqualTo("session-42"));
-            Assert.That(manager.CurrentSessionId, Is.Null);
-            Assert.That(manager.GetKnownSessionIds(), Is.EqualTo(new[] { "session-42" }));
+            Assert.That(manager.CurrentSessionId, Is.EqualTo("session-43"));
+            Assert.That(manager.GetKnownSessionIds(), Is.EqualTo(new[] { "session-43", "session-42" }));
         });
     }
 
     [Test, Apartment(ApartmentState.STA)]
     public void TryResumeSession_MatchesUniquePrefixAndMovesSelectionToFront() {
-        var manager = MakeManager();
+        using var workspace = new TestWorkspace();
+        var manager = MakeManager(workspace: SessionWorkspace.Create(workspace.RootPath));
         manager.CurrentSessionId = "abc123-session";
         manager.CurrentSessionId = "def456-session";
-        manager.StartFreshSessionPreservingTranscript();
+        manager.StartFreshSessionPreservingTranscript("fresh-session");
 
         var result = manager.TryResumeSession("abc");
 
@@ -450,23 +455,24 @@ internal sealed class TranscriptConversationManagerTests {
             Assert.That(result.Succeeded, Is.True);
             Assert.That(result.SelectedSessionId, Is.EqualTo("abc123-session"));
             Assert.That(manager.CurrentSessionId, Is.EqualTo("abc123-session"));
-            Assert.That(manager.GetKnownSessionIds(), Is.EqualTo(new[] { "abc123-session", "def456-session" }));
+            Assert.That(manager.GetKnownSessionIds(), Is.EqualTo(new[] { "abc123-session", "fresh-session", "def456-session" }));
         });
     }
 
     [Test, Apartment(ApartmentState.STA)]
     public void TryResumeSession_RejectsAmbiguousPrefix() {
-        var manager = MakeManager();
+        using var workspace = new TestWorkspace();
+        var manager = MakeManager(workspace: SessionWorkspace.Create(workspace.RootPath));
         manager.CurrentSessionId = "abc123-session";
         manager.CurrentSessionId = "abc999-session";
-        manager.StartFreshSessionPreservingTranscript();
+        manager.StartFreshSessionPreservingTranscript("fresh-session");
 
         var result = manager.TryResumeSession("abc");
 
         Assert.Multiple(() => {
             Assert.That(result.Succeeded, Is.False);
             Assert.That(result.ErrorMessage, Does.Contain("ambiguous"));
-            Assert.That(manager.CurrentSessionId, Is.Null);
+            Assert.That(manager.CurrentSessionId, Is.EqualTo("fresh-session"));
         });
     }
 
@@ -1374,7 +1380,176 @@ internal sealed class TranscriptConversationManagerTests {
         });
     }
 
+    [Test, Apartment(ApartmentState.STA)]
+    [Category("session-restart-production-evidence")]
+    public void SaveDisposeRecreateLoadResume_UsesOwnedSessionAndExcludesPreBoundaryHistory() {
+        using var workspace = new TestWorkspace();
+        var repoPath = workspace.GetPath("repo");
+        Directory.CreateDirectory(repoPath);
+        var storePath = workspace.GetPath("store");
+        var store = new WorkspaceConversationStore(storePath);
+        var sessionWorkspace = SessionWorkspace.Create(repoPath);
+        store.Load(repoPath); // A peer Default must never supply this stream's session.
+        var id = Guid.NewGuid().ToString("D");
+        var oldTurn = MakeTurn("PRE_BOUNDARY_RESPONSE") with { Prompt = "PRE_BOUNDARY_PROMPT" };
+        store.SaveWorkstream(repoPath, id, WorkspaceConversationState.Empty with {
+            SessionId = "provider-old",
+            CompletedCoordinatorTurnCount = 1,
+            Turns = [oldTurn]
+        });
+        var manager = MakeManager(workspace: sessionWorkspace, conversationStore: store);
+        CompleteDispatcherTask(manager.LoadWorkspaceConversationAsync(id));
+        var evidencePath = workspace.GetPath("sanitized-requests.jsonl");
+        var firstBridge = new SquadSdkProcess(() => BuildDeterministicProvider(evidencePath, 1));
+        try {
+            var prepared = firstBridge.PrepareSessionAsync(repoPath).GetAwaiter().GetResult();
+            manager.StartFreshSessionPreservingTranscript(prepared);
+        }
+        finally {
+            firstBridge.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        }
+        var saved = store.LoadWorkstream(repoPath, id);
+        Assert.That(saved.CompletedCoordinatorTurnCount, Is.EqualTo(0));
+        saved = store.SaveWorkstream(repoPath, id, saved with {
+            CompletedCoordinatorTurnCount = 1,
+            Turns = saved.Turns.Append(MakeTurn("POST_BOUNDARY_RESPONSE") with {
+                StartedAt = saved.ContextBoundaryOriginAt!.Value.AddSeconds(1),
+                CompletedAt = saved.ContextBoundaryOriginAt.Value.AddSeconds(2)
+            }).ToArray()
+        });
+        var recreatedStore = new WorkspaceConversationStore(storePath);
+        var restored = MakeManager(workspace: sessionWorkspace, conversationStore: recreatedStore);
+        CompleteDispatcherTask(restored.LoadWorkspaceConversationAsync(id));
+        var owner = new TranscriptThreadState("coordinator", TranscriptThreadKind.Coordinator, "Squad", oldTurn.StartedAt);
+        var source = new TranscriptTurnView(owner, oldTurn.Prompt, oldTurn.StartedAt, new Section(), []);
+        var handoff = restored.BuildQuickReplyHandoffContext(
+            new TranscriptResponseEntry(source, 1, new Section()), "EXPLICIT_USER_REPLY", "Worker", "direct", "worker");
+        var resumedBridge = new SquadSdkProcess(() => BuildDeterministicProvider(evidencePath, 2));
+        try {
+            var resumed = resumedBridge.PrepareSessionAsync(repoPath, restored.CurrentSessionId).GetAwaiter().GetResult();
+            resumedBridge.RunPromptAsync(handoff, repoPath, resumed).GetAwaiter().GetResult();
+        }
+        finally {
+            resumedBridge.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        }
+        var evidence = File.ReadAllLines(evidencePath).Select(line => JsonDocument.Parse(line)).ToArray();
+        try {
+            Assert.Multiple(() => {
+                Assert.That(restored.ConversationState.WorkstreamStableId, Is.EqualTo(id));
+                Assert.That(restored.CurrentSessionId, Is.EqualTo("provider-prepared"));
+                Assert.That(restored.ConversationState.ContextBoundaryId, Is.EqualTo(saved.ContextBoundaryId));
+                Assert.That(restored.ConversationState.ContextBoundaryOriginAt, Is.EqualTo(saved.ContextBoundaryOriginAt));
+                Assert.That(restored.ConversationState.CompletedCoordinatorTurnCount, Is.EqualTo(1));
+                Assert.That(restored.ConversationState.Turns[0].Prompt, Is.EqualTo(oldTurn.Prompt));
+                Assert.That(evidence, Has.Length.EqualTo(3));
+                Assert.That(evidence[1].RootElement.GetProperty("sessionId").GetString(), Is.EqualTo("provider-prepared"));
+                Assert.That(evidence[2].RootElement.GetProperty("sessionId").GetString(), Is.EqualTo("provider-prepared"));
+                Assert.That(evidence[2].RootElement.GetProperty("prompt").GetString(),
+                    Does.Contain("EXPLICIT_USER_REPLY").And.Not.Contain("PRE_BOUNDARY"));
+            });
+            TestContext.Out.WriteLine(string.Join(Environment.NewLine, File.ReadAllLines(evidencePath)));
+        }
+        finally {
+            foreach (var document in evidence)
+                document.Dispose();
+        }
+    }
+
+    [TestCase(false), TestCase(true), Apartment(ApartmentState.STA)]
+    [Category("session-restart-production-evidence")]
+    public void SessionMutation_PersistenceFailureKeepsPriorMemoryAndDiskState(bool clear) {
+        using var workspace = new TestWorkspace();
+        var repoPath = workspace.GetPath("repo");
+        Directory.CreateDirectory(repoPath);
+        var storePath = workspace.GetPath("store");
+        var store = new WorkspaceConversationStore(storePath);
+        var before = store.Save(repoPath, WorkspaceConversationState.Empty with {
+            SessionId = "provider-old", Turns = [MakeTurn("KEEP_HISTORY")]
+        });
+        var manager = MakeManager(workspace: SessionWorkspace.Create(repoPath), conversationStore: store);
+        CompleteDispatcherTask(manager.LoadWorkspaceConversationAsync());
+        var evidencePath = workspace.GetPath("sanitized-prepare.jsonl");
+        var bridge = new SquadSdkProcess(() => BuildDeterministicProvider(evidencePath, 1));
+        string prepared;
+        try {
+            prepared = bridge.PrepareSessionAsync(repoPath).GetAwaiter().GetResult();
+        }
+        finally {
+            bridge.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        }
+        Directory.Move(storePath, storePath + "-saved");
+        File.WriteAllText(storePath, "block durable storage");
+        try {
+            Assert.That(() => {
+                if (clear)
+                    manager.ClearAndPersist(repoPath, prepared);
+                else
+                    manager.StartFreshSessionPreservingTranscript(prepared);
+            }, Throws.InstanceOf<IOException>());
+            Assert.That(manager.CurrentSessionId, Is.EqualTo(before.SessionId));
+            Assert.That(manager.ConversationState.Turns.Single().ResponseText, Is.EqualTo("KEEP_HISTORY"));
+            Assert.That(manager.ConversationState.ContextBoundaryId, Is.EqualTo(before.ContextBoundaryId));
+        }
+        finally {
+            File.Delete(storePath);
+            Directory.Move(storePath + "-saved", storePath);
+        }
+        var restored = new WorkspaceConversationStore(storePath).Load(repoPath);
+        Assert.That(restored.SessionId, Is.EqualTo(before.SessionId));
+        Assert.That(restored.ContextBoundaryOriginAt, Is.EqualTo(before.ContextBoundaryOriginAt));
+        Assert.That(restored.CompletedCoordinatorTurnCount, Is.EqualTo(before.CompletedCoordinatorTurnCount));
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    [Category("session-boundary-evidence")]
+    public void Freshen_WhenStoreRejectsDestructiveSnapshot_DoesNotPublishPreparedSession() {
+        using var workspace = new TestWorkspace();
+        var repoPath = workspace.GetPath("repo");
+        Directory.CreateDirectory(repoPath);
+        var store = new WorkspaceConversationStore(workspace.GetPath("store"));
+        store.Save(repoPath, WorkspaceConversationState.Empty with {
+            SessionId = "provider-old", Turns = [MakeTurn("DURABLE_HISTORY")]
+        });
+        var manager = MakeManager(workspace: SessionWorkspace.Create(repoPath), conversationStore: store);
+        CompleteDispatcherTask(manager.LoadWorkspaceConversationAsync());
+        manager.ConversationState = manager.ConversationState with { Turns = [] };
+        Assert.That(() => manager.StartFreshSessionPreservingTranscript("provider-prepared"),
+            Throws.TypeOf<InvalidOperationException>().With.Message.Contains("rejected"));
+        Assert.That(manager.CurrentSessionId, Is.EqualTo("provider-old"));
+        Assert.That(store.Load(repoPath).Turns.Single().ResponseText, Is.EqualTo("DURABLE_HISTORY"));
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────
+
+    private static void CompleteDispatcherTask(Task task) {
+        var dispatcher = Dispatcher.CurrentDispatcher;
+        var frame = new DispatcherFrame();
+        _ = task.ContinueWith(_ => dispatcher.BeginInvoke(() => frame.Continue = false), TaskScheduler.Default);
+        Dispatcher.PushFrame(frame);
+        task.GetAwaiter().GetResult();
+    }
+
+    private static ProcessStartInfo BuildDeterministicProvider(string evidencePath, int requestCount) {
+        var script = $$"""
+            for ($i = 0; $i -lt {{requestCount}}; $i++) {
+                $request = [Console]::In.ReadLine() | ConvertFrom-Json
+                @{ type = $request.type; sessionId = $request.sessionId; prompt = $request.prompt } |
+                    ConvertTo-Json -Compress | Add-Content -LiteralPath '{{evidencePath.Replace("'", "''")}}' -Encoding UTF8
+                $session = if ($request.sessionId) { $request.sessionId } else { 'provider-prepared' }
+                @{ type = 'session_ready'; sessionId = $session; requestId = $request.requestId } | ConvertTo-Json -Compress
+                @{ type = 'done'; requestId = $request.requestId } | ConvertTo-Json -Compress
+            }
+            """;
+        return new ProcessStartInfo {
+            FileName = "powershell.exe",
+            Arguments = "-NoProfile -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(script)),
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+    }
 
     private static T InvokePrivate<T>(TranscriptConversationManager manager, string methodName, params object?[] args) {
         var method = typeof(TranscriptConversationManager).GetMethod(
@@ -1496,7 +1671,8 @@ internal sealed class TranscriptConversationManagerTests {
         SessionWorkspace? workspace = null,
         TranscriptThreadState? coordinatorThread = null,
         TranscriptTurnView? currentTurn = null,
-        Action<TranscriptThreadState, TranscriptTurnRecord, bool>? renderPersistedTurn = null) {
+        Action<TranscriptThreadState, TranscriptTurnRecord, bool>? renderPersistedTurn = null,
+        WorkspaceConversationStore? conversationStore = null) {
         var promptText = string.Empty;
         getPromptText ??= () => promptText;
         setPromptText ??= (t, _, _, _) => promptText = t;
@@ -1529,6 +1705,7 @@ internal sealed class TranscriptConversationManagerTests {
             getScrollableHeight:      () => 0.0,
             getVerticalOffset:        () => 0.0,
             scrollToAbsoluteOffset:   _ => { },
-            updateScrollLayout:       () => { });
+            updateScrollLayout:       () => { },
+            conversationStore:        conversationStore);
     }
 }

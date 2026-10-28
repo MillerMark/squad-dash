@@ -153,6 +153,17 @@ export type PlanDelegationGuard = {
     };
 };
 
+export type SquadPrepareSessionRequest = {
+    cwd: string;
+    sessionId?: string;
+    configDir?: string;
+    model?: string;
+    profileId?: string;
+    reasoningEffort?: string;
+    namedAgentRoutes?: SquadNamedAgentRoute[];
+    temporaryAgentRoute?: SquadNamedAgentRoute;
+};
+
 type SquadSessionRequest = SquadPromptRequest & {
     requireSameSession?: boolean;
     providerOverride?: SquadSessionConfig["provider"] | null;
@@ -450,6 +461,15 @@ export type SquadRunHandlers = {
         inputTokens?: number;
         outputTokens?: number;
         totalTokens?: number;
+    }) => void;
+    onContextUsage?: (usage: {
+        sessionId: string;
+        requestId?: string;
+        retainedTokens?: number;
+        maxContextWindowTokens?: number;
+        contextTelemetryAt?: string;
+        contextTelemetryAvailable: boolean;
+        contextTelemetryUnavailableReason?: string;
     }) => void;
     onToolStart?: (tool: ToolLifecycleEvent) => void;
     onToolProgress?: (tool: ToolLifecycleEvent) => void;
@@ -2874,9 +2894,12 @@ export class SquadBridgeService {
         handlers: SquadRunHandlers,
         request: SquadPromptRequest | string
     ) {
-        const options = typeof request === "string"
+        const options: SquadSessionRequest = typeof request === "string"
             ? { cwd: request }
-            : request;
+            : {
+                ...request,
+                requireSameSession: !!request.sessionId
+            };
 
         await this.runSessionRequest(prompt, handlers, options);
     }
@@ -2924,6 +2947,36 @@ export class SquadBridgeService {
                 temporaryAgentRoute: request.temporaryAgentRoute,
                 requireSameSession: false
             });
+    }
+
+    public async prepareSession(
+        request: SquadPrepareSessionRequest,
+        handlers: SquadRunHandlers
+    ): Promise<string> {
+        const options: SquadSessionRequest = {
+            cwd: request.cwd,
+            sessionId: request.sessionId,
+            configDir: request.configDir,
+            model: request.model,
+            profileId: request.profileId,
+            reasoningEffort: request.reasoningEffort,
+            namedAgentRoutes: request.namedAgentRoutes,
+            temporaryAgentRoute: request.temporaryAgentRoute,
+            requireSameSession: !!request.sessionId
+        };
+
+        const { state, sessionReady } = await this.getOrCreateSession(options);
+        await this.refreshBackgroundTasks(state);
+        if (state.currentRequest)
+            throw new Error("A prompt is already running for this Squad session.");
+
+        handlers.onSessionReady?.(this.buildSessionReadyInfo(
+            state,
+            sessionReady,
+            randomUUID()));
+
+        handlers.onDone?.({ kind: "completed" });
+        return state.session.sessionId;
     }
 
     private async runSessionRequest(
@@ -4404,6 +4457,11 @@ export class SquadBridgeService {
                     sessionId: options.sessionId
                 });
                 session = await this.resumeSessionWithReasoningFallback(client, options.sessionId, sessionConfig);
+                if (session.sessionId !== options.sessionId) {
+                    throw new Error(
+                        `Session restore returned provider session ${session.sessionId}, ` +
+                        `but exact session ${options.sessionId} was requested.`);
+                }
                 sessionResumeDurationMs = Date.now() - resumeStartedAt;
                 bridgeDiagnostic("getOrCreateSession:resume:done", {
                     sessionId: options.sessionId,
@@ -4420,7 +4478,7 @@ export class SquadBridgeService {
                 });
                 if (options.requireSameSession) {
                     throw new Error(
-                        `Named-agent delegation requires the existing coordinator session, but Squad could not resume session ${options.sessionId}: ${sessionResumeFailureMessage}`);
+                        `Session restore requires the exact existing provider session, but Squad could not resume session ${options.sessionId}: ${sessionResumeFailureMessage}`);
                 }
 
                 const createStartedAt = Date.now();
@@ -4724,6 +4782,50 @@ export class SquadBridgeService {
                 inputTokens,
                 outputTokens,
                 totalTokens
+            });
+        });
+
+        state.session.on("session.usage_info", (event: unknown) => {
+            const request = state.currentRequest;
+            if (!request)
+                return;
+
+            const sessionId = getEventStringValue(event, "sessionId") ?? state.session.sessionId;
+            const requestId = getEventStringValue(event, "requestId");
+            const retainedRaw = getEventNumberValue(event, "currentTokens");
+            const maxRaw = getEventNumberValue(event, "tokenLimit");
+            const retainedTokens = retainedRaw !== undefined && retainedRaw >= 0
+                ? retainedRaw
+                : undefined;
+            const maxContextWindowTokens = maxRaw !== undefined && maxRaw > 0
+                ? maxRaw
+                : undefined;
+            const contextTelemetryAt =
+                getEventRawStringValue(event, "timestamp") ??
+                toIsoTimestamp(getEventNumberValue(event, "timestamp"));
+            const missingRetained = retainedTokens === undefined;
+            const missingMax = maxContextWindowTokens === undefined;
+            const contextTelemetryAvailable = !missingRetained && !missingMax;
+            const contextTelemetryUnavailableReason = contextTelemetryAvailable
+                ? undefined
+                : missingRetained && missingMax
+                    ? "retainedTokens and maxContextWindowTokens unavailable"
+                    : missingRetained
+                        ? "retainedTokens unavailable"
+                        : "maxContextWindowTokens unavailable";
+
+            if (!sessionId)
+                return;
+
+            markRequestTreeActivity();
+            request.handlers.onContextUsage?.({
+                sessionId,
+                requestId,
+                retainedTokens,
+                maxContextWindowTokens,
+                contextTelemetryAt,
+                contextTelemetryAvailable,
+                contextTelemetryUnavailableReason
             });
         });
 

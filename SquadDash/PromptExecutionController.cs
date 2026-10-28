@@ -148,6 +148,7 @@ internal sealed class PromptExecutionController {
 
     // ── Injected — Bridge ─────────────────────────────────────────────────
     private readonly Func<string, string, string?, string?, Task> _runPromptAsync;
+    private readonly Func<string, string?, string?, Task<string>> _prepareSessionAsync;
     private readonly Func<string, string, string, string?, string?, Task> _runNamedAgentDelegationAsync;
     private readonly Func<string, string, string?, string, string?, string?, Task> _runNamedAgentDirectAsync;
 
@@ -229,6 +230,7 @@ internal sealed class PromptExecutionController {
     private InterruptedPromptDispatch? _activeRecoveryDispatch;
     private IReadOnlyList<FollowUpAttachment> _activeRecoveryAttachments = [];
     private bool _activePromptRestartCheckpointed;
+    private readonly SemaphoreSlim _sessionMutationGate = new(1, 1);
     /// When set, returns the HOST_COMMANDS catalog instruction to inject into every prompt.
     /// MainWindow sets this after constructing the HostCommandRegistry.
     /// </summary>
@@ -436,9 +438,12 @@ internal sealed class PromptExecutionController {
         Func<bool>? prepareBridgeForTurn = null,
         Action<InterruptedPromptRecoveryState>? onInterruptedPromptRecoverySaved = null,
         Action<string>? onInterruptedPromptRecoveryCleared = null,
-        Func<int>? getVisibleCoordinatorResponseLength = null) {
+        Func<int>? getVisibleCoordinatorResponseLength = null,
+        Func<string, string?, string?, Task<string>>? prepareSessionAsync = null) {
 
         _runPromptAsync                        = runPromptAsync;
+        _prepareSessionAsync                   = prepareSessionAsync ?? ((_, _, _) =>
+            Task.FromException<string>(new InvalidOperationException("PrepareSessionAsync delegate was not configured.")));
         _runNamedAgentDelegationAsync          = runNamedAgentDelegationAsync;
         _runNamedAgentDirectAsync              = runNamedAgentDirectAsync;
         _workspaceContext                      = workspaceContext;
@@ -985,6 +990,9 @@ internal sealed class PromptExecutionController {
 
         if (TryMatchCommandWithArguments(trimmed, "/session", out var sessionArgs))
             return HandleLocalSessionCommand(prompt, sessionArgs, addToHistory, clearPromptBox);
+
+        if (string.Equals(trimmed, "/freshen", StringComparison.OrdinalIgnoreCase))
+            return HandleLocalFreshSessionCommand(prompt, addToHistory, clearPromptBox);
 
         if (string.Equals(trimmed, "/tasks", StringComparison.OrdinalIgnoreCase))
             return HandleLocalTasksCommand(prompt, addToHistory, clearPromptBox);
@@ -1638,27 +1646,14 @@ internal sealed class PromptExecutionController {
     private bool HandleLocalFreshSessionCommand(string prompt, bool addToHistory, bool clearPromptBox) {
         SquadDashTrace.Write("UI", $"Local command intercepted prompt=/session fresh current={_conversationManager.CurrentSessionId ?? "(none)"}");
 
-        return ExecuteSessionMutationCommand(
+        if (TryRenderSessionMutationBusyMessage(prompt, addToHistory, clearPromptBox))
+            return true;
+
+        return ExecuteLocalUiCommand(
             prompt,
             addToHistory,
             clearPromptBox,
-            () => {
-                var previousSessionId = _conversationManager.StartFreshSessionPreservingTranscript();
-                _updateLeadAgent("Ready", string.Empty, "Ready to start a fresh SDK session.");
-                _updateSessionState("Ready");
-                _refreshAgentCards();
-                _refreshSidebar();
-
-                _transcriptSink.AppendLine("## Session", null);
-                if (previousSessionId is null) {
-                    _transcriptSink.AppendLine("There was no active SDK session to detach. The next prompt will start fresh.", null);
-                    return;
-                }
-
-                _transcriptSink.AppendLine($"Detached from `{previousSessionId}`.", null);
-                _transcriptSink.AppendLine("The transcript stayed in place. The next prompt will create a brand-new SDK session.", null);
-                _transcriptSink.AppendLine($"To return later, run `/resume {TranscriptConversationManager.AbbreviateSessionId(previousSessionId)}`.", null);
-            });
+            () => _ = RunFreshSessionMutationAsync());
     }
 
     private bool HandleLocalResumeCommand(string prompt, string arguments, bool addToHistory, bool clearPromptBox) {
@@ -1764,6 +1759,8 @@ internal sealed class PromptExecutionController {
 
     private bool HandleLocalClearCommand(string prompt, bool addToHistory, bool clearPromptBox) {
         SquadDashTrace.Write("UI", "Local command intercepted prompt=/clear");
+        if (TryRenderSessionMutationBusyMessage(prompt, addToHistory, clearPromptBox))
+            return true;
 
         var result = MessageBox.Show(
             "Are you sure you want to clear the transcript?",
@@ -1780,17 +1777,14 @@ internal sealed class PromptExecutionController {
 
     private bool HandleClearConfirmed(string prompt, bool clearPromptBox) {
         SquadDashTrace.Write("UI", "Clear transcript confirmed by user");
+        if (TryRenderSessionMutationBusyMessage(prompt, addToHistory: false, clearPromptBox))
+            return true;
 
-        if (clearPromptBox)
-            _promptBoxState.ClearPromptTextBox();
-
-        var workspace = _workspaceContext.GetCurrentWorkspace();
-        if (workspace is not null) {
-            _conversationManager.ClearAndPersist(workspace.FolderPath);
-            ClearInterruptedPromptRecovery(workspace, "transcript-cleared");
-        }
-
-        _clearSessionView();
+        ExecuteLocalUiCommand(
+            prompt,
+            addToHistory: false,
+            clearPromptBox,
+            () => _ = RunClearSessionMutationAsync());
         return true;
     }
 
@@ -1868,17 +1862,8 @@ internal sealed class PromptExecutionController {
         bool addToHistory,
         bool clearPromptBox,
         Action mutateSession) {
-        if (_getIsPromptRunning()) {
-            return ExecuteLocalCoordinatorCommand(
-                prompt,
-                addToHistory,
-                clearPromptBox,
-                () => {
-                    _transcriptSink.AppendLine("## Session", null);
-                    _transcriptSink.AppendLine("Wait for the current prompt to finish before switching SDK sessions.", ThemeBrush("SystemWarningText"));
-                },
-                refreshLeadAgentBackgroundStatusAfterCompletion: true);
-        }
+        if (TryRenderSessionMutationBusyMessage(prompt, addToHistory, clearPromptBox))
+            return true;
 
         return ExecuteLocalCoordinatorCommand(
             prompt,
@@ -1886,6 +1871,147 @@ internal sealed class PromptExecutionController {
             clearPromptBox,
             mutateSession,
             refreshLeadAgentBackgroundStatusAfterCompletion: true);
+    }
+
+    private async Task RunFreshSessionMutationAsync() {
+        if (!await _sessionMutationGate.WaitAsync(0).ConfigureAwait(true)) {
+            RenderSessionMutationMessage("Another session operation is already running.");
+            return;
+        }
+
+        try {
+            if (TryGetSessionMutationBusyMessage(out var busyMessage)) {
+                RenderSessionMutationMessage(busyMessage ?? "Session mutation is currently unavailable.");
+                return;
+            }
+
+            var workspace = _workspaceContext.GetCurrentWorkspace();
+            if (workspace is null) {
+                RenderSessionMutationMessage("Cannot freshen session without an active workspace.");
+                return;
+            }
+
+            var workstreamId = _conversationManager.ConversationState.WorkstreamStableId;
+            var sessionId = _conversationManager.CurrentSessionId;
+            var configDirectory = _conversationManager.ConversationStore.GetSessionConfigDirectory(workspace.FolderPath);
+            var preparedSessionId = await _prepareSessionAsync(workspace.FolderPath, null, configDirectory).ConfigureAwait(true);
+            ValidateSessionMutationTarget(workspace, workstreamId, sessionId);
+            var previousSessionId = _conversationManager.StartFreshSessionPreservingTranscript(preparedSessionId);
+
+            _updateLeadAgent("Ready", string.Empty, "Ready to start a fresh SDK session.");
+            _updateSessionState("Ready");
+            _refreshAgentCards();
+            _refreshSidebar();
+
+            if (previousSessionId is null) {
+                RenderSessionMutationMessage("Started a fresh SDK session for this workstream.");
+                return;
+            }
+
+            RenderSessionMutationMessage(
+                $"Detached from `{previousSessionId}`.",
+                "The transcript stayed in place, and subsequent sends use the new prepared SDK session.",
+                $"To return later, run `/resume {TranscriptConversationManager.AbbreviateSessionId(previousSessionId)}`.");
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or InvalidOperationException or OperationCanceledException or TimeoutException) {
+            RenderSessionMutationMessage(
+                $"Could not start a fresh SDK session. Keeping the current session and transcript. ({ex.Message})",
+                brushKey: "SystemErrorText");
+        }
+        finally {
+            _sessionMutationGate.Release();
+        }
+    }
+
+    private async Task RunClearSessionMutationAsync() {
+        if (!await _sessionMutationGate.WaitAsync(0).ConfigureAwait(true)) {
+            RenderSessionMutationMessage("Another session operation is already running.");
+            return;
+        }
+
+        try {
+            if (TryGetSessionMutationBusyMessage(out var busyMessage)) {
+                RenderSessionMutationMessage(busyMessage ?? "Session mutation is currently unavailable.");
+                return;
+            }
+
+            var workspace = _workspaceContext.GetCurrentWorkspace();
+            if (workspace is null) {
+                RenderSessionMutationMessage("Cannot clear transcript without an active workspace.");
+                return;
+            }
+            var workstreamId = _conversationManager.ConversationState.WorkstreamStableId;
+            var sessionId = _conversationManager.CurrentSessionId;
+            var configDirectory = _conversationManager.ConversationStore.GetSessionConfigDirectory(workspace.FolderPath);
+            var preparedSessionId = await _prepareSessionAsync(workspace.FolderPath, null, configDirectory).ConfigureAwait(true);
+            ValidateSessionMutationTarget(workspace, workstreamId, sessionId);
+            _conversationManager.ClearAndPersist(workspace.FolderPath, preparedSessionId);
+            ClearInterruptedPromptRecovery(workspace, "transcript-cleared");
+
+            _clearSessionView();
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or InvalidOperationException or OperationCanceledException or TimeoutException) {
+            RenderSessionMutationMessage(
+                $"Could not clear transcript safely. Keeping existing session and transcript. ({ex.Message})",
+                brushKey: "SystemErrorText");
+        }
+        finally {
+            _sessionMutationGate.Release();
+        }
+    }
+
+    private void ValidateSessionMutationTarget(SessionWorkspace workspace, string? workstreamId, string? sessionId) {
+        if (!ReferenceEquals(_workspaceContext.GetCurrentWorkspace(), workspace) ||
+            !string.Equals(_conversationManager.ConversationState.WorkstreamStableId, workstreamId, StringComparison.Ordinal) ||
+            !string.Equals(_conversationManager.CurrentSessionId, sessionId, StringComparison.Ordinal))
+            throw new InvalidOperationException("The selected workspace, workstream, or session changed during preparation. Retry on the intended workstream.");
+        if (TryGetSessionMutationBusyMessage(out var busyMessage))
+            throw new InvalidOperationException(busyMessage);
+    }
+
+    private void RenderSessionMutationMessage(string line1, string? line2 = null, string? line3 = null, string? brushKey = null) {
+        _transcriptSink.SelectTranscriptThread(_transcriptSink.CoordinatorThread);
+        _transcriptSink.AppendLine("## Session", null);
+        _transcriptSink.AppendLine(line1, string.IsNullOrWhiteSpace(brushKey) ? null : ThemeBrush(brushKey));
+        if (!string.IsNullOrWhiteSpace(line2))
+            _transcriptSink.AppendLine(line2, null);
+        if (!string.IsNullOrWhiteSpace(line3))
+            _transcriptSink.AppendLine(line3, null);
+    }
+
+    private bool TryRenderSessionMutationBusyMessage(string prompt, bool addToHistory, bool clearPromptBox) {
+        if (!TryGetSessionMutationBusyMessage(out var message))
+            return false;
+
+        return ExecuteLocalCoordinatorCommand(
+            prompt,
+            addToHistory,
+            clearPromptBox,
+            () => {
+                _transcriptSink.AppendLine("## Session", null);
+                _transcriptSink.AppendLine(message!, ThemeBrush("SystemWarningText"));
+            },
+            refreshLeadAgentBackgroundStatusAfterCompletion: true);
+    }
+
+    private bool TryGetSessionMutationBusyMessage(out string? message) {
+        if (_getIsPromptRunning()) {
+            message = "Wait for the current prompt to finish before switching SDK sessions.";
+            return true;
+        }
+
+        if (IsLoopRunning) {
+            message = "Stop the active loop before switching SDK sessions.";
+            return true;
+        }
+
+        if (_backgroundTaskPresenter.HasRestartBlockingBackgroundWork()) {
+            message = "Wait for active child agent or tool work to finish before switching SDK sessions.";
+            return true;
+        }
+
+        message = null;
+        return false;
     }
 
     private void MoveTranscriptTurnToDocumentEnd(TranscriptTurnView turn) {

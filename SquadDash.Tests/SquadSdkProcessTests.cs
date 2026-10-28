@@ -414,6 +414,106 @@ internal sealed class SquadSdkProcessTests {
     }
 
     [Test]
+    [Category("session-boundary-evidence")]
+    public async Task PrepareSessionAsync_BuildsPrepareOnlyRequestWithoutPromptReplay()
+    {
+        var requestLogPath = Path.Combine(_workspace.RootPath, "requests.jsonl");
+        await using var sut = new SquadSdkProcess(() => BuildPowerShellScriptStartInfo($$"""
+            $requestLog = {{PowerShellSingleQuoted(requestLogPath)}}
+            $line = [Console]::In.ReadLine()
+            Add-Content -LiteralPath $requestLog -Value $line -Encoding UTF8
+            $request = $line | ConvertFrom-Json
+            Write-Output ('{"type":"session_ready","sessionId":"resume-session-1","sessionResumed":true,"requestId":"' + $request.requestId + '"}')
+            Write-Output ('{"type":"done","requestId":"' + $request.requestId + '"}')
+            """));
+
+        var publishedEvents = new List<string?>();
+        sut.EventReceived += (_, evt) => publishedEvents.Add(evt.Type);
+        var preparedSession = await sut.PrepareSessionAsync(
+            _workspace.RootPath,
+            sessionId: "resume-session-1",
+            configDirectory: Path.Combine(_workspace.RootPath, "sdk-config"));
+
+        using var request = JsonDocument.Parse(FindLoggedRequestLine(requestLogPath, "prepare_session"));
+        Assert.Multiple(() =>
+        {
+            Assert.That(preparedSession, Is.EqualTo("resume-session-1"));
+            Assert.That(request.RootElement.GetProperty("type").GetString(), Is.EqualTo("prepare_session"));
+            Assert.That(request.RootElement.GetProperty("sessionId").GetString(), Is.EqualTo("resume-session-1"));
+            Assert.That(request.RootElement.TryGetProperty("prompt", out _), Is.False);
+            Assert.That(request.RootElement.TryGetProperty("promptHistory", out _), Is.False);
+            Assert.That(publishedEvents, Is.Empty, "Preparation must not finalize or publish a coordinator turn.");
+        });
+    }
+
+    [TestCase("another-session")]
+    [TestCase("RESUME-session-1")]
+    [Category("session-boundary-evidence")]
+    public async Task PrepareSessionAsync_RejectsMismatchedProviderIdentity(string observedSessionId) {
+        await using var sut = new SquadSdkProcess(() => BuildPowerShellScriptStartInfo($$"""
+            $request = [Console]::In.ReadLine() | ConvertFrom-Json
+            Write-Output ('{"type":"session_ready","sessionId":"{{observedSessionId}}","requestId":"' + $request.requestId + '"}')
+            Write-Output ('{"type":"done","requestId":"' + $request.requestId + '"}')
+            """));
+        var publishedSessions = new List<string?>();
+        sut.EventReceived += (_, evt) => {
+            if (evt.Type == "session_ready")
+                publishedSessions.Add(evt.SessionId);
+        };
+
+        var error = Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await sut.PrepareSessionAsync(_workspace.RootPath, sessionId: "resume-session-1"));
+
+        Assert.Multiple(() => {
+            Assert.That(error!.Message, Does.Contain("Owned session mismatch"));
+            Assert.That(publishedSessions, Is.Empty);
+        });
+    }
+
+    [Test]
+    [Category("session-boundary-evidence")]
+    public async Task PrepareSessionAsync_RejectsActiveCoordinatorWithoutQueuing() {
+        var releasePath = Path.Combine(_workspace.RootPath, "release-prompt");
+        await using var sut = new SquadSdkProcess(() => BuildPowerShellScriptStartInfo($$"""
+            $request = [Console]::In.ReadLine() | ConvertFrom-Json
+            Write-Output ('{"type":"thinking","requestId":"' + $request.requestId + '"}')
+            while (-not (Test-Path -LiteralPath {{PowerShellSingleQuoted(releasePath)}})) {
+                Start-Sleep -Milliseconds 25
+            }
+            Write-Output ('{"type":"done","requestId":"' + $request.requestId + '"}')
+            """));
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        sut.EventReceived += (_, evt) => {
+            if (evt.Type == "thinking")
+                started.TrySetResult();
+        };
+        var prompt = sut.RunPromptAsync("synthetic current turn", _workspace.RootPath);
+        try {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var preparation = sut.PrepareSessionAsync(_workspace.RootPath);
+            Assert.That(preparation.IsCompleted, Is.True, "Preparation must reject rather than queue behind the active turn.");
+            Assert.ThrowsAsync<InvalidOperationException>(async () => await preparation);
+        }
+        finally {
+            File.WriteAllText(releasePath, "release");
+            await prompt;
+        }
+    }
+
+    [Test]
+    [Category("session-restart-production-evidence")]
+    public async Task PrepareSessionAsync_ProcessStartupFailure_ThrowsInvalidOperationException()
+    {
+        await using var sut = new SquadSdkProcess(BuildStartInfo("exit /b 0"));
+        var ex = Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await sut.PrepareSessionAsync(
+                _workspace.RootPath,
+                sessionId: "resume-session-1",
+                configDirectory: Path.Combine(_workspace.RootPath, "sdk-config")));
+        Assert.That(ex!.Message, Does.Contain("process exited"));
+    }
+
+    [Test]
     public async Task RunNamedAgentDelegationAsync_EmptySessionId_ThrowsArgumentException() {
         await using var sut = new SquadSdkProcess(BuildStartInfo("@echo off"));
 
@@ -1382,7 +1482,7 @@ internal sealed class SquadSdkProcessTests {
     }
 
     [Test]
-    public async Task RunPromptAsync_ResumedSessionNotFound_RetriesWithFreshSession() {
+    public async Task RunPromptAsync_ResumedSessionNotFound_DoesNotRetryWithFreshSession() {
         var events = new List<SquadSdkEvent>();
         var scriptQueue = new Queue<string>(new[] {
             """
@@ -1405,26 +1505,28 @@ internal sealed class SquadSdkProcessTests {
         await using var sut = new SquadSdkProcess(Factory);
         sut.EventReceived += (_, e) => events.Add(e);
 
-        await sut.RunPromptAsync(
+        var ex = Assert.ThrowsAsync<InvalidOperationException>(() => sut.RunPromptAsync(
             "hello",
             _workspace.RootPath,
             sessionId: "stale-session",
-            configDirectory: Path.Combine(_workspace.RootPath, "sdk-config"));
+            configDirectory: Path.Combine(_workspace.RootPath, "sdk-config")));
 
         Assert.Multiple(() => {
-            Assert.That(processStarts, Is.EqualTo(2));
+            Assert.That(processStarts, Is.EqualTo(1));
+            Assert.That(ex, Is.Not.Null);
+            Assert.That(ex!.Message, Does.Contain("automatic fresh-session fallback is disabled"));
             Assert.That(
                 events.Select(e => e.Type).ToArray(),
-                Is.EqualTo(new[] { "session_ready", "session_reset", "session_ready", "response", "done" }));
+                Is.EqualTo(new[] { "session_ready", "session_reset" }));
             Assert.That(events.Any(e => string.Equals(e.Type, "error", StringComparison.Ordinal)), Is.False);
             Assert.That(
                 events.Single(e => string.Equals(e.Type, "session_reset", StringComparison.Ordinal)).Message,
-                Does.Contain("fresh session"));
+                Does.Contain("not retried automatically"));
         });
     }
 
     [Test]
-    public async Task RunPromptAsync_ResumedSession400_RetriesWithFreshSession() {
+    public async Task RunPromptAsync_ResumedSession400_DoesNotRetryWithFreshSession() {
         var events = new List<SquadSdkEvent>();
         var scriptQueue = new Queue<string>(new[] {
             """
@@ -1447,26 +1549,28 @@ internal sealed class SquadSdkProcessTests {
         await using var sut = new SquadSdkProcess(Factory);
         sut.EventReceived += (_, e) => events.Add(e);
 
-        await sut.RunPromptAsync(
+        var ex = Assert.ThrowsAsync<InvalidOperationException>(() => sut.RunPromptAsync(
             "hello",
             _workspace.RootPath,
             sessionId: "poisoned-session",
-            configDirectory: Path.Combine(_workspace.RootPath, "sdk-config"));
+            configDirectory: Path.Combine(_workspace.RootPath, "sdk-config")));
 
         Assert.Multiple(() => {
-            Assert.That(processStarts, Is.EqualTo(2));
+            Assert.That(processStarts, Is.EqualTo(1));
+            Assert.That(ex, Is.Not.Null);
+            Assert.That(ex!.Message, Does.Contain("automatic fresh-session fallback is disabled"));
             Assert.That(
                 events.Select(e => e.Type).ToArray(),
-                Is.EqualTo(new[] { "session_ready", "session_reset", "session_ready", "response", "done" }));
+                Is.EqualTo(new[] { "session_ready", "session_reset" }));
             Assert.That(events.Any(e => string.Equals(e.Type, "error", StringComparison.Ordinal)), Is.False);
             Assert.That(
                 events.Single(e => string.Equals(e.Type, "session_reset", StringComparison.Ordinal)).Message,
-                Does.Contain("fresh session"));
+                Does.Contain("not retried automatically"));
         });
     }
 
     [Test]
-    public async Task RunPromptAsync_ResumedSessionMissingAuthOrCustomProvider_RetriesWithFreshSession() {
+    public async Task RunPromptAsync_ResumedSessionMissingAuthOrCustomProvider_DoesNotRetryWithFreshSession() {
         var events = new List<SquadSdkEvent>();
         var scriptQueue = new Queue<string>(new[] {
             """
@@ -1489,21 +1593,23 @@ internal sealed class SquadSdkProcessTests {
         await using var sut = new SquadSdkProcess(Factory);
         sut.EventReceived += (_, e) => events.Add(e);
 
-        await sut.RunPromptAsync(
+        var ex = Assert.ThrowsAsync<InvalidOperationException>(() => sut.RunPromptAsync(
             "hello",
             _workspace.RootPath,
             sessionId: "copilot-born-session",
-            configDirectory: Path.Combine(_workspace.RootPath, "sdk-config"));
+            configDirectory: Path.Combine(_workspace.RootPath, "sdk-config")));
 
         Assert.Multiple(() => {
-            Assert.That(processStarts, Is.EqualTo(2));
+            Assert.That(processStarts, Is.EqualTo(1));
+            Assert.That(ex, Is.Not.Null);
+            Assert.That(ex!.Message, Does.Contain("automatic fresh-session fallback is disabled"));
             Assert.That(
                 events.Select(e => e.Type).ToArray(),
-                Is.EqualTo(new[] { "session_ready", "session_reset", "session_ready", "response", "done" }));
+                Is.EqualTo(new[] { "session_ready", "session_reset" }));
             Assert.That(events.Any(e => string.Equals(e.Type, "error", StringComparison.Ordinal)), Is.False);
             Assert.That(
                 events.Single(e => string.Equals(e.Type, "session_reset", StringComparison.Ordinal)).Message,
-                Does.Contain("fresh session"));
+                Does.Contain("not retried automatically"));
         });
     }
 

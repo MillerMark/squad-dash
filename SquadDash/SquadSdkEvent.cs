@@ -94,6 +94,11 @@ public sealed class SquadSdkEvent {
     public int? TotalOutputTokens { get; set; }
     public string? WorkingDirectory { get; set; }
     public int? TotalTokens { get; set; }
+    public int? RetainedTokens { get; set; }
+    public int? MaxContextWindowTokens { get; set; }
+    public string? ContextTelemetryAt { get; set; }
+    public bool? ContextTelemetryAvailable { get; set; }
+    public string? ContextTelemetryUnavailableReason { get; set; }
     public int? DurationMs { get; set; }
     public int? RetryCount { get; set; }
     public int? RetryDelayMs { get; set; }

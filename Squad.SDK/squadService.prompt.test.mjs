@@ -729,6 +729,101 @@ test("Azure Responses does not retry a summary rejection after visible activity"
     assert.equal(fallbackCreates, 0);
 });
 
+test("context usage telemetry forwards exact provider values and reports unavailable data", async () => {
+    const contextUsage = [];
+    const listeners = new Map();
+    const service = new SquadBridgeService();
+    service.clientCwd = "D:\\Drive\\Source\\SquadDash-public";
+    service.client = {
+        createSession: async () => ({
+            sessionId: "context-session-1",
+            on(eventName, handler) { listeners.set(eventName, handler); },
+            getBackgroundTasks: async () => [],
+            sendAndWait: async () => {
+                listeners.get("session.usage_info")?.({
+                    data: {
+                        currentTokens: 512,
+                        tokenLimit: 8192
+                    },
+                    timestamp: "2026-08-01T12:34:56.000Z"
+                });
+                listeners.get("session.usage_info")?.({
+                    requestId: "provider-request-17",
+                    data: {
+                        currentTokens: -1,
+                        tokenLimit: 0
+                    },
+                    timestamp: 1762051200000
+                });
+                return { content: "done" };
+            }
+        })
+    };
+
+    await service.runPrompt("Inspect context telemetry.", {
+        onContextUsage: usage => contextUsage.push(usage)
+    }, {
+        cwd: "D:\\Drive\\Source\\SquadDash-public"
+    });
+
+    assert.equal(contextUsage.length, 2);
+    assert.deepEqual(contextUsage[0], {
+        sessionId: "context-session-1",
+        requestId: undefined,
+        retainedTokens: 512,
+        maxContextWindowTokens: 8192,
+        contextTelemetryAt: "2026-08-01T12:34:56.000Z",
+        contextTelemetryAvailable: true,
+        contextTelemetryUnavailableReason: undefined
+    });
+    assert.equal(contextUsage[1].sessionId, "context-session-1");
+    assert.equal(contextUsage[1].requestId, "provider-request-17");
+    assert.equal(contextUsage[1].retainedTokens, undefined);
+    assert.equal(contextUsage[1].maxContextWindowTokens, undefined);
+    assert.equal(contextUsage[1].contextTelemetryAt, new Date(1762051200000).toISOString());
+    assert.equal(contextUsage[1].contextTelemetryAvailable, false);
+    assert.equal(
+        contextUsage[1].contextTelemetryUnavailableReason,
+        "retainedTokens and maxContextWindowTokens unavailable");
+});
+
+test("runPrompt enforces exact provider session identity for supplied session ids", async () => {
+    let resumeCalls = 0;
+    let createCalls = 0;
+    const service = new SquadBridgeService();
+    service.clientCwd = "D:\\Drive\\Source\\SquadDash-public";
+    service.client = {
+        resumeSession: async sessionId => {
+            resumeCalls++;
+            assert.equal(sessionId, "expected-session");
+            return {
+                sessionId: "different-session",
+                on() {},
+                getBackgroundTasks: async () => [],
+                sendAndWait: async () => ({ content: "unexpected" })
+            };
+        },
+        createSession: async () => {
+            createCalls++;
+            return {
+                sessionId: "created-session",
+                on() {},
+                getBackgroundTasks: async () => [],
+                sendAndWait: async () => ({ content: "unexpected" })
+            };
+        }
+    };
+
+    await assert.rejects(
+        service.runPrompt("Resume exactly.", {}, {
+            cwd: "D:\\Drive\\Source\\SquadDash-public",
+            sessionId: "expected-session"
+        }),
+        /exact session expected-session was requested/);
+    assert.equal(resumeCalls, 1);
+    assert.equal(createCalls, 0);
+});
+
 test("named roster tool preserves max reasoning effort in delegated session config", async () => {
     const configs = [];
     let sessionNumber = 0;

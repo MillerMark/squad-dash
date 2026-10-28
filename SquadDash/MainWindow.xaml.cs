@@ -1733,6 +1733,10 @@ public partial class MainWindow : Window
                     configDir,
                     BuildPlanDelegationGuard());
             },
+            prepareSessionAsync: (cwd, sessionId, configDir) => {
+                RefreshBridgeNamedAgentRoutes();
+                return _bridge.PrepareSessionAsync(cwd, sessionId, configDir);
+            },
             runNamedAgentDelegationAsync: (selectedOption, targetAgentHandle, cwd, sessionId, configDir) => {
                 RefreshBridgeNamedAgentRoutes();
                 return _bridge.RunNamedAgentDelegationAsync(
@@ -1878,7 +1882,7 @@ public partial class MainWindow : Window
             setInstallStatus: msg => SetInstallStatus(msg),
             canShowOwnedWindow: () => CanShowOwnedWindow(),
             showTextWindow: (title, content) => ShowTextWindow(title, content),
-            clearSessionView: () => ClearSessionView(clearAgentReports: true),
+            clearSessionView: () => ClearSessionView(clearAgentReports: true, preserveCurrentSessionIdentity: true),
             showTasksStatusWindow: () => ShowTasksStatusWindow(),
             hideTasksStatusWindow: () => HideTasksStatusWindow(),
             showApprovalWindow: () => ShowApprovalPanel(),
@@ -7288,12 +7292,15 @@ public partial class MainWindow : Window
             SquadDashTrace.Write("Routing", "Delegation outcome rollup reset for fresh coordinator session.");
         }
 
-        _conversationManager.CurrentSessionId = evt.SessionId;
-        _conversationManager.PersistConversationState(_conversationManager.ConversationState with
+        if (!_conversationManager.TryPersistSessionReady(evt.SessionId, out var sessionReadyError))
         {
-            SessionId = _conversationManager.CurrentSessionId,
-            SessionUpdatedAt = DateTimeOffset.UtcNow
-        });
+            var warning = string.IsNullOrWhiteSpace(sessionReadyError)
+                ? "Could not persist the prepared provider session. Keeping the previous session pointer."
+                : $"Could not persist the prepared provider session. Keeping the previous session pointer. ({sessionReadyError})";
+            AppendLine("[warning] " + warning, ThemeBrush("SystemWarningText"));
+            SquadDashTrace.Write("Persistence", $"Session ready persistence failed sessionId={evt.SessionId}: {sessionReadyError ?? "(no details)"}");
+            return;
+        }
 
         SquadDashTrace.Write(
             "UI",
@@ -7319,24 +7326,23 @@ public partial class MainWindow : Window
             _recentDelegationOutcomes.Clear();
             SquadDashTrace.Write("Routing", "Delegation outcome rollup cleared after session reset.");
         }
-        _conversationManager.CurrentSessionId = null;
-
-        if (_currentWorkspace is not null)
+        if (!_conversationManager.TryPersistSessionReset(out var sessionResetError))
         {
-            _conversationManager.PersistConversationState(_conversationManager.ConversationState with
-            {
-                SessionId = null,
-                SessionUpdatedAt = DateTimeOffset.UtcNow
-            });
+            var warning = string.IsNullOrWhiteSpace(sessionResetError)
+                ? "Could not persist the requested provider-session reset. Keeping the current session pointer."
+                : $"Could not persist the requested provider-session reset. Keeping the current session pointer. ({sessionResetError})";
+            AppendLine("[warning] " + warning, ThemeBrush("SystemWarningText"));
+            SquadDashTrace.Write("Persistence", $"Session reset persistence failed: {sessionResetError ?? "(no details)"}");
+            return;
         }
 
         AppendLine(
             "[info] " + (string.IsNullOrWhiteSpace(evt.Message)
-                ? "Squad reset the previous session after a provider error and is retrying your prompt in a fresh session."
+                ? "Squad reset the rejected provider session context. The prompt was not retried automatically."
                 : evt.Message),
             ThemeBrush("SystemInfoText"));
-        UpdateLeadAgent("Recovering", string.Empty, "Resetting the active Squad session and retrying the prompt.");
-        UpdateSessionState("Recovering");
+        UpdateLeadAgent("Ready", string.Empty, "Provider session was reset; rerun to continue with a fresh session.");
+        UpdateSessionState("Ready");
 
         if (_remoteAccessActive)
             _pendingRcRestartAfterReset = true;
@@ -51646,12 +51652,13 @@ public partial class MainWindow : Window
         return existingOutput.TrimEnd() + Environment.NewLine + newOutput.TrimEnd();
     }
 
-    private void ClearSessionView(bool clearAgentReports = false)
+    private void ClearSessionView(bool clearAgentReports = false, bool preserveCurrentSessionIdentity = false)
     {
         DisposeInboxWatcher();
         DisposeTeamFileWatcher();
         DisposeCodeHealthMdWatcher();
-        _conversationManager.CurrentSessionId = null;
+        if (!preserveCurrentSessionIdentity)
+            _conversationManager.CurrentSessionId = null;
         _hasAuthoritativeBackgroundTaskSnapshot = false;
         _workspaceConversationHydrated = false;
         SquadDashTrace.Write("Persistence", $"Coordinator CurrentTurn cleared reason=ClearSessionView currentTurnWasPresent={_currentTurn is not null}");
@@ -51688,9 +51695,11 @@ public partial class MainWindow : Window
         _announcedRoutingIssueFingerprint = null;
         _pendingSupplementalPromptInstruction = null;
         _pendingRoutingRepairRecheck = false;
-        _conversationManager.ConversationState = WorkspaceConversationState.Empty with {
-            ClearedAt = _conversationManager.ConversationState.ClearedAt
-        };
+        if (!preserveCurrentSessionIdentity) {
+            _conversationManager.ConversationState = WorkspaceConversationState.Empty with {
+                ClearedAt = _conversationManager.ConversationState.ClearedAt
+            };
+        }
         _conversationManager.ResetVirtualWindow();
         _toolSpinnerTimer.Stop();
         _toolSpinnerFrame = 0;
@@ -55346,19 +55355,15 @@ public partial class MainWindow : Window
 
     private void DetachCurrentSessionForModelSettingsChange(string reason)
     {
-        var previousSessionId = _conversationManager.StartFreshSessionPreservingTranscript();
+        if (_currentWorkspace is null)
+            return;
+
+        var previousSessionId = _conversationManager.CurrentSessionId;
+        if (!_conversationManager.TryPersistSessionReset(out var error))
+            throw new InvalidOperationException($"Could not detach the provider session for changed model settings: {error}");
         SquadDashTrace.Write(
             "Routing",
             $"Detached current session for model settings change reason={reason} previousSessionId={previousSessionId ?? "(none)"}");
-
-        if (_currentWorkspace is not null)
-        {
-            _conversationManager.PersistConversationState(_conversationManager.ConversationState with
-            {
-                SessionId = null,
-                SessionUpdatedAt = DateTimeOffset.UtcNow
-            });
-        }
 
         UpdateSessionState("Ready");
         RefreshSidebar();

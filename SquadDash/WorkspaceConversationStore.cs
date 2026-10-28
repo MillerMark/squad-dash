@@ -81,11 +81,13 @@ internal sealed class WorkspaceConversationStore {
                 : state.WorkstreamDisplayName.Trim()
         };
         var existing = descriptor is null ? WorkspaceConversationState.Empty : LoadCore(normalizedWorkspace, workstreamId);
+        var normalizedSessionIdentity = NormalizeSingleLine(normalized.SessionId);
         normalized = normalized with {
+            SessionId = normalizedSessionIdentity,
             ContextBoundaryId = normalized.ContextBoundaryId ?? existing.ContextBoundaryId ?? Guid.NewGuid().ToString("D"),
             ContextBoundaryOriginAt = normalized.ContextBoundaryOriginAt ?? existing.ContextBoundaryOriginAt ?? DateTimeOffset.UtcNow,
-            CoordinatorSessionIdentity = normalized.CoordinatorSessionIdentity ?? normalized.SessionId,
-            ProviderSessionIdentity = normalized.ProviderSessionIdentity ?? normalized.SessionId,
+            CoordinatorSessionIdentity = normalized.CoordinatorSessionIdentity ?? normalizedSessionIdentity,
+            ProviderSessionIdentity = normalized.ProviderSessionIdentity ?? normalizedSessionIdentity,
             CompletedCoordinatorTurnCount = CompletedCoordinatorTurnCount(existing, normalized)
         };
         var queue = ExtractQueue(normalized, workstreamId);
@@ -558,21 +560,35 @@ internal sealed class WorkspaceConversationStore {
         });
     }
 
-    public void ClearWorkstream(string workspaceFolder, string stableWorkstreamId) {
+    public WorkspaceConversationState ClearWorkstream(
+        string workspaceFolder,
+        string stableWorkstreamId,
+        string? sessionId = null,
+        string? contextBoundaryId = null,
+        DateTimeOffset? contextBoundaryOriginAt = null) {
         var normalized = NormalizeWorkspaceFolder(workspaceFolder);
         using var mutex = AcquireMutex(normalized);
         var index = EnsureWorkstreamIndex(normalized);
         EnsureWorkstreamExists(index, stableWorkstreamId);
         var old = LoadCore(normalized, stableWorkstreamId);
+        var normalizedSessionId = NormalizeSingleLine(sessionId);
+        var now = DateTimeOffset.UtcNow;
         var queue = index.Queue with { Entries = index.Queue.Entries.Where(entry => entry.TargetWorkstreamStableId != stableWorkstreamId).ToArray() };
         var cleared = WorkspaceConversationState.Empty with {
             WorkstreamDisplayName = old.WorkstreamDisplayName,
-            ClearedAt = DateTimeOffset.UtcNow,
-            ContextBoundaryId = Guid.NewGuid().ToString("D"),
-            ContextBoundaryOriginAt = DateTimeOffset.UtcNow,
-            CompletedCoordinatorTurnCount = 0
+            ClearedAt = now,
+            SessionId = normalizedSessionId,
+            SessionUpdatedAt = normalizedSessionId is null ? null : now,
+            ContextBoundaryId = NormalizeSingleLine(contextBoundaryId) ?? old.ContextBoundaryId ?? Guid.NewGuid().ToString("D"),
+            ContextBoundaryOriginAt = contextBoundaryOriginAt?.ToUniversalTime() ?? old.ContextBoundaryOriginAt ?? now,
+            CoordinatorSessionIdentity = normalizedSessionId,
+            ProviderSessionIdentity = normalizedSessionId,
+            CompletedCoordinatorTurnCount = 0,
+            RecentSessionIds = normalizedSessionId is null
+                ? old.GetRecentSessionIds()
+                : old.GetRecentSessionIds().Prepend(normalizedSessionId).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()
         };
-        SaveWorkstreamCore(normalized, index, stableWorkstreamId, ApplyQueue(cleared, queue), default);
+        return SaveWorkstreamCore(normalized, index, stableWorkstreamId, ApplyQueue(cleared, queue), default);
     }
 
     private static WorkspaceQueueState ExtractQueue(WorkspaceConversationState state, string defaultId) =>

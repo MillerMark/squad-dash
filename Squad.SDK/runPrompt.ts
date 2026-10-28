@@ -30,6 +30,19 @@ type PromptRequest = {
     planDelegationGuard?: PlanDelegationGuard;
 };
 
+type PrepareSessionRequest = {
+    type: "prepare_session";
+    requestId?: string;
+    cwd: string;
+    sessionId?: string;
+    configDir?: string;
+    model?: string;
+    profileId?: string;
+    reasoningEffort?: string;
+    namedAgentRoutes?: SquadNamedAgentRoute[];
+    temporaryAgentRoute?: SquadNamedAgentRoute;
+};
+
 type DelegateRequest = {
     type: "delegate";
     requestId?: string;
@@ -72,7 +85,7 @@ function extractUnavailableSessionModel(message: string): string | undefined {
 }
 
 function buildPromptFailureContext(
-    request: PromptRequest | DelegateRequest | NamedAgentRequest,
+    request: PromptRequest | PrepareSessionRequest | DelegateRequest | NamedAgentRequest,
     error?: unknown
 ): Record<string, unknown> {
     const route = request.type === "named_agent" ? request.agentRoute : undefined;
@@ -194,7 +207,7 @@ type PersonalInitRequest = {
     requestId?: string;
 };
 
-type BridgeRequest = PromptRequest | DelegateRequest | NamedAgentRequest | SteerRequest | AbortRequest | CancelBackgroundTaskRequest | ShutdownRequest | HealthCheckRequest | RunLoopRequest | RunLoopStopRequest | RcStartRequest | RcStopRequest | RcStatusBroadcastRequest | RcAgentRosterBroadcastRequest | RcCommitBroadcastRequest | RcPromptBroadcastRequest | SubSquadsListRequest | SubSquadsActivateRequest | PersonalListRequest | PersonalInitRequest;
+type BridgeRequest = PromptRequest | PrepareSessionRequest | DelegateRequest | NamedAgentRequest | SteerRequest | AbortRequest | CancelBackgroundTaskRequest | ShutdownRequest | HealthCheckRequest | RunLoopRequest | RunLoopStopRequest | RcStartRequest | RcStopRequest | RcStatusBroadcastRequest | RcAgentRosterBroadcastRequest | RcCommitBroadcastRequest | RcPromptBroadcastRequest | SubSquadsListRequest | SubSquadsActivateRequest | PersonalListRequest | PersonalInitRequest;
 
 let activeRemoteBridge: RemoteBridge | null = null;
 let activeTunnelProc: ReturnType<typeof spawn> | null = null;
@@ -597,6 +610,28 @@ function tryParsePromptRequest(parsed: Partial<PromptRequest>): PromptRequest | 
     };
 }
 
+function tryParsePrepareSessionRequest(parsed: Partial<PrepareSessionRequest>): PrepareSessionRequest | null {
+    if (typeof parsed.cwd !== "string")
+        return null;
+
+    const cwd = parsed.cwd.trim();
+    if (!cwd)
+        return null;
+
+    return {
+        type: "prepare_session",
+        requestId: extractRequiredOrUUID(parsed.requestId),
+        cwd,
+        sessionId: extractOptionalString(parsed.sessionId),
+        configDir: extractOptionalString(parsed.configDir),
+        model: extractOptionalString(parsed.model),
+        profileId: extractOptionalString(parsed.profileId),
+        reasoningEffort: extractOptionalString(parsed.reasoningEffort),
+        namedAgentRoutes: parseNamedAgentRoutes(parsed.namedAgentRoutes),
+        temporaryAgentRoute: tryParseNamedAgentRoute(parsed.temporaryAgentRoute) ?? undefined
+    };
+}
+
 function tryParseDelegateRequest(parsed: Partial<DelegateRequest>): DelegateRequest | null {
     if (typeof parsed.selectedOption !== "string" ||
         typeof parsed.targetAgent !== "string" ||
@@ -751,6 +786,9 @@ function tryParseRequest(line: string): BridgeRequest | null {
 
         if (parsed.type === "delegate")
             return tryParseDelegateRequest(parsed as Partial<DelegateRequest>);
+
+        if (parsed.type === "prepare_session")
+            return tryParsePrepareSessionRequest(parsed as Partial<PrepareSessionRequest>);
 
         if (parsed.type === "named_agent")
             return tryParseNamedAgentRequest(parsed as Partial<NamedAgentRequest>);
@@ -916,6 +954,18 @@ function buildRunHandlers(requestId: string | undefined, remoteBridge?: RemoteBr
                 totalInputTokens: usage.inputTokens,
                 totalOutputTokens: usage.outputTokens,
                 totalTokens: usage.totalTokens
+            });
+        },
+        onContextUsage(usage) {
+            emit({
+                type: "context_usage",
+                requestId: requestId ?? usage.requestId,
+                sessionId: usage.sessionId,
+                retainedTokens: usage.retainedTokens,
+                maxContextWindowTokens: usage.maxContextWindowTokens,
+                contextTelemetryAt: usage.contextTelemetryAt,
+                contextTelemetryAvailable: usage.contextTelemetryAvailable,
+                contextTelemetryUnavailableReason: usage.contextTelemetryUnavailableReason
             });
         },
         onToolStart(tool) {
@@ -1182,6 +1232,29 @@ async function handlePrompt(request: PromptRequest) {
     });
     await bridge.runPrompt(request.prompt, buildRunHandlers(request.requestId, activeRemoteBridge ?? undefined, "coordinator", "Coordinator"), request);
     bridgeDiagnostic("handlePrompt:done", {
+        requestId: request.requestId
+    });
+}
+
+async function handlePrepareSession(request: PrepareSessionRequest) {
+    bridgeDiagnostic("handlePrepareSession:start", {
+        requestId: request.requestId,
+        sessionId: request.sessionId ?? "(new)",
+        model: request.model ?? "(default)"
+    });
+
+    await bridge.prepareSession({
+        cwd: request.cwd,
+        sessionId: request.sessionId,
+        configDir: request.configDir,
+        model: request.model,
+        profileId: request.profileId,
+        reasoningEffort: request.reasoningEffort,
+        namedAgentRoutes: request.namedAgentRoutes,
+        temporaryAgentRoute: request.temporaryAgentRoute
+    }, buildRunHandlers(request.requestId));
+
+    bridgeDiagnostic("handlePrepareSession:done", {
         requestId: request.requestId
     });
 }
@@ -1990,6 +2063,8 @@ async function main() {
 
         activePromptTask = (request.type === "named_agent"
             ? handleNamedAgent(request)
+            : request.type === "prepare_session"
+                ? handlePrepareSession(request)
             : request.type === "delegate"
                 ? handleDelegate(request)
                 : handlePrompt(request))

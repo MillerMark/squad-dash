@@ -516,6 +516,19 @@ internal sealed class PromptExecutionControllerTests {
         });
     }
 
+    [TestCase("/freshen")]
+    [TestCase(" /FRESHEN ")]
+    public void TryHandleLocalCommand_FreshenAlias_IsHandled(string command) {
+        var transcriptLines = new List<string>();
+        var controller = BuildPromptExecutionControllerForLocalCommandTests(
+            showCastAgentWindow: () => null,
+            transcriptLines: transcriptLines);
+
+        var handled = controller.TryHandleLocalCommand(command, addToHistory: false, clearPromptBox: false);
+
+        Assert.That(handled, Is.True);
+    }
+
     // ── LocalPromptSubmissionPolicy.CanSubmitWhilePromptRunning ──────────────
     // This method is tested independently of ShouldRetainPromptAfterLocalSubmit.
 
