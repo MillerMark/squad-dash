@@ -13,7 +13,7 @@ internal sealed record ApprovalAnchorPresentation(
     string PrimaryAnchor,
     /// <summary>Gate IDs of equivalent controls (rendered at half-opacity).</summary>
     IReadOnlyList<string> EquivalentGateIds,
-    /// <summary>The "Human approval requirements" sentence text derived from the primary anchor.</summary>
+    /// <summary>The "Approval requirements" sentence text derived from the primary anchor.</summary>
     string RequirementsSentence,
     /// <summary>Summary items — one per logical gate.</summary>
     IReadOnlyList<ApprovalAnchorSummaryItem> SummaryItems);

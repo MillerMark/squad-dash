@@ -102,7 +102,7 @@ internal static class ApprovalAnchorInferenceEngine
     }
 
     /// <summary>
-    /// Builds the human-readable "Human approval requirements" sentence from the primary anchor.
+    /// Builds the human-readable "Approval requirements" sentence from the primary anchor.
     /// </summary>
     internal static string BuildRequirementsSentence(
         string anchor,
@@ -113,29 +113,29 @@ internal static class ApprovalAnchorInferenceEngine
             int.TryParse(anchor["stage:".Length..], out var stageNum))
         {
             var stageCount = levels.Count == 0 ? 0 : levels.Values.Max() + 1;
-            return $"Human approval required between stage {stageNum} and stage {stageNum + 1} of {stageCount}.";
+            return $"Approval required between stage {stageNum} and stage {stageNum + 1} of {stageCount}.";
         }
 
         if (anchor.StartsWith("all:", StringComparison.Ordinal))
         {
             var taskIds = anchor["all:".Length..].Split('|');
             var names = taskIds.Select(id => ResolveTaskTitle(plan, id)).ToArray();
-            return $"Human approval required at ALL join before {string.Join(", ", names)}.";
+            return $"Approval required at ALL join before {string.Join(", ", names)}.";
         }
 
         if (anchor.StartsWith("task-after:", StringComparison.Ordinal))
         {
             var taskId = anchor["task-after:".Length..];
-            return $"Human approval required after {ResolveTaskTitle(plan, taskId)} completes.";
+            return $"Approval required after {ResolveTaskTitle(plan, taskId)} completes.";
         }
 
         if (anchor.StartsWith("task-before:", StringComparison.Ordinal))
         {
             var taskId = anchor["task-before:".Length..];
-            return $"Human approval required before {ResolveTaskTitle(plan, taskId)} starts.";
+            return $"Approval required before {ResolveTaskTitle(plan, taskId)} starts.";
         }
 
-        return "Human approval required at gate boundary.";
+        return "Approval required at gate boundary.";
     }
 
     private static string ResolveTaskTitle(Plan plan, string taskId)

@@ -13,7 +13,7 @@ internal static class ApprovalResolvedTooltipPresentation
 
     internal static string Build(PlanApprovalGate? gate, string location, DateTimeOffset now)
     {
-        var text = $"Human approval was granted {location}.";
+        var text = $"Approval was granted {location}.";
         if (!string.IsNullOrWhiteSpace(gate?.ResolvedBy))
             text += $"\nApproved by {gate.ResolvedBy}.";
         if (gate?.ResolvedAt is { } resolvedAt)

@@ -273,7 +273,7 @@ internal sealed class ApprovalResolvedTooltipPresentationTests
     public void Build_NullGate_ShowsLocationOnly()
     {
         var text = ApprovalResolvedTooltipPresentation.Build(null, "this stage milestone", Now);
-        Assert.That(text, Is.EqualTo("Human approval was granted this stage milestone."));
+        Assert.That(text, Is.EqualTo("Approval was granted this stage milestone."));
     }
 
     [Test]
@@ -318,7 +318,7 @@ internal sealed class ApprovalResolvedTooltipPresentationTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(text, Does.StartWith("Human approval was granted this ALL join."));
+            Assert.That(text, Does.StartWith("Approval was granted this ALL join."));
             Assert.That(text, Does.Contain("Approved by Bob (@bob)."));
             Assert.That(text, Does.Contain("2 minutes ago"));
             Assert.That(text, Does.Contain("Note: Ship it"));

@@ -267,7 +267,7 @@ internal sealed class DisposableLiveControlSoakTests
         {
             Assert.That(tooltip, Does.Contain("Mark (@MillerMark)"));
             Assert.That(tooltip, Does.Contain("LGTM"));
-            Assert.That(tooltip, Does.Contain("Human approval was granted before step 3."));
+            Assert.That(tooltip, Does.Contain("Approval was granted before step 3."));
             // Relative time should be present (5 minutes ago)
             var expectedTiming = StatusTimingPresentation.FormatRelativeTimestamp(resolvedAt, now);
             Assert.That(tooltip, Does.Contain(expectedTiming));
