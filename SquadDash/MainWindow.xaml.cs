@@ -10903,7 +10903,12 @@ public partial class MainWindow : Window
             }
         }
 
-        if (!TryPublishPlanStarted(groupId, executionGroup, revision, out var planStartError))
+        if (!TryPublishPlanStarted(
+                groupId,
+                executionGroup,
+                revision,
+                branchHead,
+                out var planStartError))
         {
             _planExecutionLog.Append(new PlanExecutionLogEntry(
                 Kind: "plan_start_failed",
@@ -23760,7 +23765,8 @@ public partial class MainWindow : Window
         string? taskId = null)
     {
         var baselineCandidate = durable.InterruptionData?.TaskCommitEvidence?.BaselineCommit
-            ?? durable.InterruptionData?.LastCommit;
+            ?? durable.InterruptionData?.LastCommit
+            ?? durable.ExecutionBaselineCommit;
         if (string.IsNullOrWhiteSpace(baselineCandidate) &&
             !string.IsNullOrWhiteSpace(taskId) &&
             PlanVerificationRecoveryPolicy.TryGetAtomicCandidateCommit(
@@ -62954,6 +62960,7 @@ public partial class MainWindow : Window
         string groupId,
         DecomposedTaskGroup? group,
         string revision,
+        string executionBaselineCommit,
         out string? error)
     {
         error = null;
@@ -62984,13 +62991,15 @@ public partial class MainWindow : Window
             var updated = existing is not null
                 ? PlanStoreUpdater.ApplyExecutionStarted(
                     existing,
-                    _CodeHealthGroupRunner?.CurrentStepId)
+                    _CodeHealthGroupRunner?.CurrentStepId,
+                    executionBaselineCommit)
                 : PlanStoreUpdater.ApplyExecutionStarted(
                     null,
                     resolvedGroup,
                     revision,
                     [],
-                    _CodeHealthGroupRunner?.CurrentStepId);
+                    _CodeHealthGroupRunner?.CurrentStepId,
+                    executionBaselineCommit);
             if (existing is null && !PendingDecomposePlanAdapter.RevisionIsValid(updated))
             {
                 error =
@@ -67294,15 +67303,46 @@ public partial class MainWindow : Window
                 plan.Tasks
                     .Where(task => task.Status == PlanTaskStatus.Complete)
                     .Select(task => task.Commit))
-                ?? throw new InvalidOperationException(
-                    "SquadDash does not have a reliable accepted-task commit from before this step.");
+                ?? string.Empty;
+
+            if (string.IsNullOrWhiteSpace(baseline) &&
+                !string.IsNullOrWhiteSpace(plan.ExecutionBaselineCommit))
+            {
+                try
+                {
+                    baseline = (await RunGitAsync(
+                        workspace,
+                        $"rev-parse --verify \"{plan.ExecutionBaselineCommit}^{{commit}}\"")).Trim();
+                    await RunGitAsync(
+                        workspace,
+                        $"merge-base --is-ancestor \"{baseline}\" \"{head}\"");
+                }
+                catch (Exception ex)
+                {
+                    SquadDashTrace.Write(
+                        "PlanRecovery",
+                        $"Stored execution baseline is unavailable for plan={plan.PlanId}; trying captured task evidence: {ex.Message}");
+                    baseline = string.Empty;
+                }
+            }
 
             terminal = head;
-            var capturedResults = InterruptedPlanEvidenceResolver.FindTaskResults(
+            var exactRevisionResults = InterruptedPlanEvidenceResolver.FindTaskResults(
                 _conversationManager.ConversationState.Turns,
                 plan.PlanId,
                 plan.Revision,
                 taskId);
+            // A user may safely revise a later plan step while an earlier task is running. That
+            // changes the plan revision but not the identity of the captured task result. Prefer
+            // exact-revision evidence, then try older evidence if the exact commit is unusable.
+            var capturedResults = exactRevisionResults
+                .Concat(InterruptedPlanEvidenceResolver.FindTaskResultsAcrossRevisions(
+                    _conversationManager.ConversationState.Turns,
+                    plan.PlanId,
+                    taskId))
+                .DistinctBy(result => result.Commit, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
             foreach (var result in capturedResults)
             {
                 try
@@ -67310,12 +67350,23 @@ public partial class MainWindow : Window
                     var resolved = (await RunGitAsync(
                         workspace,
                         $"rev-parse --verify \"{result.Commit}^{{commit}}\"")).Trim();
+                    var candidateBaseline = baseline;
+                    if (string.IsNullOrWhiteSpace(candidateBaseline))
+                    {
+                        // Older plans did not persist the pre-execution HEAD. A captured complete
+                        // result still gives us a narrow, reviewable first-step range: its parent
+                        // through the reported task commit. The user remains the acceptance authority.
+                        candidateBaseline = (await RunGitAsync(
+                            workspace,
+                            $"rev-parse --verify \"{resolved}^\"")).Trim();
+                    }
                     await RunGitAsync(
                         workspace,
-                        $"merge-base --is-ancestor \"{baseline}\" \"{resolved}\"");
+                        $"merge-base --is-ancestor \"{candidateBaseline}\" \"{resolved}\"");
                     await RunGitAsync(
                         workspace,
                         $"merge-base --is-ancestor \"{resolved}\" \"{head}\"");
+                    baseline = candidateBaseline;
                     terminal = resolved;
                     break;
                 }
@@ -67324,6 +67375,12 @@ public partial class MainWindow : Window
                     // Try the next captured result. A later envelope repair may have recorded
                     // an unrelated HEAD, while an earlier handoff still identifies the range.
                 }
+            }
+
+            if (string.IsNullOrWhiteSpace(baseline))
+            {
+                throw new InvalidOperationException(
+                    "SquadDash does not have a reliable plan baseline or captured task commit for this step.");
             }
         }
 

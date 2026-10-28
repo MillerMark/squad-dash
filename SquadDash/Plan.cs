@@ -778,7 +778,15 @@ internal sealed record Plan(
     /// <summary>The exact lifecycle to restore after archiving; absent on legacy archives.</summary>
     [property: JsonPropertyName("preArchiveLifecycleStatus")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-                                                    string? PreArchiveLifecycleStatus = null)
+                                                    string? PreArchiveLifecycleStatus = null,
+
+    /// <summary>
+    /// Branch HEAD recorded before the plan began its first implementation task. This is runtime
+    /// provenance, not approved plan content, and remains stable across content revisions.
+    /// </summary>
+    [property: JsonPropertyName("executionBaselineCommit")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+                                                    string? ExecutionBaselineCommit = null)
 {
     [JsonIgnore]
     internal string DisplayName =>

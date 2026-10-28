@@ -38,6 +38,30 @@ internal sealed class InterruptedPlanEvidenceResolverTests
     }
 
     [Test]
+    public void FindTaskResultsAcrossRevisions_RecoversTaskEvidenceAfterPlanEdit()
+    {
+        var turns = new[]
+        {
+            Turn(ResultJson("PLAN-1", "TASK-1", "REV-OLD", "aaaaaaa", "attempt-1")),
+            Turn(ResultJson("PLAN-1", "TASK-1", "REV-NEW", "bbbbbbb", "attempt-2")),
+            Turn(ResultJson("PLAN-1", "TASK-2", "REV-OLD", "ccccccc", "attempt-3")),
+            Turn(ResultJson("OTHER", "TASK-1", "REV-OLD", "ddddddd", "attempt-4")),
+        };
+
+        var exact = InterruptedPlanEvidenceResolver.FindTaskResults(
+            turns, "PLAN-1", "REV-NEW", "TASK-1");
+        var acrossRevisions = InterruptedPlanEvidenceResolver.FindTaskResultsAcrossRevisions(
+            turns, "PLAN-1", "TASK-1");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(exact.Select(result => result.Commit), Is.EqualTo(new[] { "bbbbbbb" }));
+            Assert.That(acrossRevisions.Select(result => result.Commit),
+                Is.EqualTo(new[] { "aaaaaaa", "bbbbbbb" }));
+        });
+    }
+
+    [Test]
     public void FindTaskResults_RecoversProtocolNamedFenceFromPersistedRawTextAfterRestart()
     {
         var rawResponse = $$"""

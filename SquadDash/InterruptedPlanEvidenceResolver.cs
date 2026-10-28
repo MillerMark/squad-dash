@@ -11,7 +11,20 @@ internal static class InterruptedPlanEvidenceResolver
         IReadOnlyList<TranscriptTurnRecord> turns,
         string planId,
         string revision,
-        string taskId)
+        string taskId) =>
+        FindTaskResultsCore(turns, planId, taskId, revision);
+
+    internal static IReadOnlyList<DecomposeStepResult> FindTaskResultsAcrossRevisions(
+        IReadOnlyList<TranscriptTurnRecord> turns,
+        string planId,
+        string taskId) =>
+        FindTaskResultsCore(turns, planId, taskId, revision: null);
+
+    private static IReadOnlyList<DecomposeStepResult> FindTaskResultsCore(
+        IReadOnlyList<TranscriptTurnRecord> turns,
+        string planId,
+        string taskId,
+        string? revision)
     {
         var results = new List<DecomposeStepResult>();
         var seenCommits = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -54,7 +67,7 @@ internal static class InterruptedPlanEvidenceResolver
         {
             if (result is not null &&
                 string.Equals(result.GroupId, planId, StringComparison.Ordinal) &&
-                string.Equals(result.Revision, revision, StringComparison.Ordinal) &&
+                (revision is null || string.Equals(result.Revision, revision, StringComparison.Ordinal)) &&
                 string.Equals(result.TaskId, taskId, StringComparison.Ordinal) &&
                 string.Equals(result.Status, "complete", StringComparison.Ordinal) &&
                 !string.IsNullOrWhiteSpace(result.Commit) &&

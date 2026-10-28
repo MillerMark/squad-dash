@@ -116,6 +116,44 @@ internal sealed class PlanStoreUpdaterTests
     }
 
     [Test]
+    public void ApplyExecutionStarted_PersistsInitialExecutionBaseline()
+    {
+        var group = MakeGroup(1);
+        var items = new[] { MakeItem("GROUP-001-001") };
+
+        var plan = PlanStoreUpdater.ApplyExecutionStarted(
+            null,
+            group,
+            "rev1",
+            items,
+            "GROUP-001-001",
+            executionBaselineCommit: "baseline-commit");
+
+        Assert.That(plan.ExecutionBaselineCommit, Is.EqualTo("baseline-commit"));
+    }
+
+    [Test]
+    public void ApplyExecutionStarted_ResumePreservesOriginalBaselineAndDoesNotInventLegacyBaseline()
+    {
+        var group = MakeGroup(1);
+        var items = new[] { MakeItem("GROUP-001-001") };
+        var withBaseline = PlanStoreUpdater.ApplyExecutionStarted(
+            null, group, "rev1", items, "GROUP-001-001", "original-baseline");
+        var resumed = PlanStoreUpdater.ApplyExecutionStarted(
+            withBaseline, group, "rev1", items, "GROUP-001-001", "later-head");
+        var legacyWithoutBaseline = withBaseline with { ExecutionBaselineCommit = null };
+        var resumedLegacy = PlanStoreUpdater.ApplyExecutionStarted(
+            legacyWithoutBaseline, group, "rev1", items, "GROUP-001-001", "later-head");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(resumed.ExecutionBaselineCommit, Is.EqualTo("original-baseline"));
+            Assert.That(resumedLegacy.ExecutionBaselineCommit, Is.Null,
+                "A resume must not mislabel the current HEAD as the original execution baseline.");
+        });
+    }
+
+    [Test]
     public void ApplyExecutionStarted_FreshApprovalPlan_PreservesGateAndApprovedRevision()
     {
         var group = MakeApprovalWindowGroup();

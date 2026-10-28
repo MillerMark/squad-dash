@@ -52,7 +52,8 @@ internal static class PlanStoreUpdater
         DecomposedTaskGroup      group,
         string                   revision,
         IReadOnlyList<TaskItem>  items,
-        string?                  executingTaskId)
+        string?                  executingTaskId,
+        string?                  executionBaselineCommit = null)
     {
         var now      = DateTimeOffset.UtcNow;
         var tasks    = existing is null
@@ -85,6 +86,8 @@ internal static class PlanStoreUpdater
                 Progress         = progress,
                 InterruptionData = null,
                 HostRevision     = group.HostRevision ?? revision,
+                ExecutionBaselineCommit = existing.ExecutionBaselineCommit ??
+                    (existing.Timestamps.StartedAt is null ? executionBaselineCommit : null),
                 Timestamps       = existing.Timestamps with
                 {
                     StartedAt = existing.Timestamps.StartedAt ?? now,
@@ -109,14 +112,18 @@ internal static class PlanStoreUpdater
                 StartedAt: now,
                 LastRunAt: now),
             HostRevision:    group.HostRevision ?? revision,
-            Validations:     projectedValidations);
+            Validations:     projectedValidations,
+            ExecutionBaselineCommit: executionBaselineCommit);
     }
 
     /// <summary>
     /// Resumes an existing canonical plan without consulting its Markdown projection.
     /// Definition and task status both remain sourced from the durable record.
     /// </summary>
-    internal static Plan ApplyExecutionStarted(Plan existing, string? executingTaskId)
+    internal static Plan ApplyExecutionStarted(
+        Plan existing,
+        string? executingTaskId,
+        string? executionBaselineCommit = null)
     {
         var now = DateTimeOffset.UtcNow;
         return existing with
@@ -124,6 +131,8 @@ internal static class PlanStoreUpdater
             LifecycleStatus = PlanLifecycleStatus.Executing,
             Progress = BuildProgress(existing.Tasks, executingTaskId),
             InterruptionData = null,
+            ExecutionBaselineCommit = existing.ExecutionBaselineCommit ??
+                (existing.Timestamps.StartedAt is null ? executionBaselineCommit : null),
             Timestamps = existing.Timestamps with
             {
                 StartedAt = existing.Timestamps.StartedAt ?? now,

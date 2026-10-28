@@ -7,6 +7,25 @@ namespace SquadDash.Tests;
 internal sealed class PlanContinuationReliabilityArchitectureTests
 {
     [Test]
+    public void InterruptedFirstStepReview_UsesPersistedOrCapturedBaselineAcrossPlanRevisions()
+    {
+        var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        var review = Method(
+            source,
+            "private async Task<InterruptedTaskReviewRange> ResolveInterruptedTaskReviewRangeAsync(",
+            "private async Task<string?> RecoverBroadenedInterruptedTaskBaselineAsync(");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(review, Does.Contain("plan.ExecutionBaselineCommit"));
+            Assert.That(review, Does.Contain("FindTaskResultsAcrossRevisions("));
+            Assert.That(review, Does.Contain("$\"rev-parse --verify \\\"{resolved}^\\\"\""));
+            Assert.That(review, Does.Not.Contain(
+                "does not have a reliable accepted-task commit from before this step"));
+        });
+    }
+
+    [Test]
     public void DeferredPlanContinuation_IsPersistedReclaimedAndClearedOnlyAfterStart()
     {
         var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
