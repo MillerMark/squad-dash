@@ -48,6 +48,7 @@
     <Compile Include="..\SquadDash\GuidedTourCoordinator.cs" Link="Source\GuidedTourCoordinator.cs" />
     <Compile Include="..\SquadDash\GuidedTours\GuidedTourCommandRegistry.cs" Link="Source\GuidedTourCommandRegistry.cs" />
     <Compile Include="..\SquadDash\GuidedTours\GuidedTourSelectionTarget.cs" Link="Source\GuidedTourSelectionTarget.cs" />
+    <Compile Include="..\SquadDash\GuidedTours\GuidedTourInlineRegionTarget.cs" Link="Source\GuidedTourInlineRegionTarget.cs" />
     <Compile Include="..\SquadDash\GuidedTours\GuidedTourPromptIntelliSenseCommands.cs" Link="Source\GuidedTourPromptIntelliSenseCommands.cs" />
     <Compile Include="..\SquadDash\GuidedTours\GuidedTourAdvanceTriggerRegistry.cs" Link="Source\GuidedTourAdvanceTriggerRegistry.cs" />
     <Compile Include="..\SquadDash\GuidedTours\GuidedTourContextRegistry.cs" Link="Source\GuidedTourContextRegistry.cs" />

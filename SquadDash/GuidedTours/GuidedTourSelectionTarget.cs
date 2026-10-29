@@ -25,8 +25,10 @@ internal static class GuidedTourSelectionTarget
 
     /// <summary>Returns selection bounds in screen DIPs, with +N padding in editor-local DIPs.</summary>
     internal static Rect ComputeScreenRect(TextBoxBase editor, int padding)
+        => ComputeScreenRect(editor, ComputeLocalRect(editor), padding);
+
+    internal static Rect ComputeScreenRect(FrameworkElement editor, Rect localRect, int padding)
     {
-        Rect localRect = ComputeLocalRect(editor);
         if (localRect.IsEmpty || localRect.Height <= 0)
             return Rect.Empty;
 

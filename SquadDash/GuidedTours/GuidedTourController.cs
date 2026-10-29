@@ -584,12 +584,16 @@ internal sealed class GuidedTourController
             return;
         }
 
-        // Check for ControlName:Selection+N syntax
+        // Sub-control targets share the same callout and base-element fallback path.
         var targetId = step.TargetControlId;
-        if (GuidedTourSelectionTarget.TryParse(targetId, out string baseName, out int padding))
+        bool isInlineRegion = GuidedTourInlineRegionTarget.TryParse(targetId, out string inlineBaseName);
+        if (GuidedTourSelectionTarget.TryParse(targetId, out string baseName, out int padding) || isInlineRegion)
         {
+            if (isInlineRegion)
+                baseName = inlineBaseName;
+            string targetKind = isInlineRegion ? GuidedTourInlineRegionTarget.Suffix : "Selection";
             SquadDashTrace.Write(TraceCategory.Callouts,
-                $"ShowStepCallout: detected :Selection syntax — baseName=\"{baseName}\", padding={padding}");
+                $"ShowStepCallout: detected :{targetKind} syntax — baseName=\"{baseName}\", padding={padding}");
 
             var selElement = _elementLocator(baseName);
             if (selElement is TextBoxBase textBox)
@@ -599,11 +603,15 @@ internal sealed class GuidedTourController
                                   || (textBox.ActualWidth > 0 && presSourceSel != null);
                 if (isRenderedSel)
                 {
-                    var selRect = GuidedTourSelectionTarget.ComputeScreenRect(textBox, padding);
+                    var selRect = isInlineRegion
+                        ? textBox is RichTextBox richTextBox
+                            ? GuidedTourInlineRegionTarget.ComputeScreenRect(richTextBox)
+                            : Rect.Empty
+                        : GuidedTourSelectionTarget.ComputeScreenRect(textBox, padding);
                     if (!selRect.IsEmpty && selRect.Width > 0 && selRect.Height > 0)
                     {
                         SquadDashTrace.Write(TraceCategory.Callouts,
-                            $"ShowStepCallout: :Selection rect=({selRect.X:F1},{selRect.Y:F1} {selRect.Width:F1}×{selRect.Height:F1}) for \"{step.Title}\"");
+                            $"ShowStepCallout: :{targetKind} rect=({selRect.X:F1},{selRect.Y:F1} {selRect.Width:F1}×{selRect.Height:F1}) for \"{step.Title}\"");
                         _activeCallout = FrmUltimateCallout.ShowCalloutBesideRect(
                             step.MarkdownText,
                             selRect,
@@ -617,12 +625,12 @@ internal sealed class GuidedTourController
                         return;
                     }
                     SquadDashTrace.Write(TraceCategory.Callouts,
-                        $"ShowStepCallout: :Selection rect empty/zero-area — falling back to element targeting for \"{step.Title}\"");
+                        $"ShowStepCallout: :{targetKind} rect empty/zero-area — falling back to element targeting for \"{step.Title}\"");
                 }
                 else
                 {
                     SquadDashTrace.Write(TraceCategory.Callouts,
-                        $"ShowStepCallout: :Selection base element not visible — falling back for \"{step.Title}\"");
+                        $"ShowStepCallout: :{targetKind} base element not visible — falling back for \"{step.Title}\"");
                 }
                 // Fall through to normal element-based targeting using baseName
                 targetId = baseName;
@@ -630,8 +638,7 @@ internal sealed class GuidedTourController
             else
             {
                 SquadDashTrace.Write(TraceCategory.Callouts,
-                    $"ShowStepCallout: :Selection base \"{baseName}\" not found or not a TextBoxBase — falling back to full targetId for \"{step.Title}\"");
-                // Fall through using original targetId (whole control if it exists)
+                    $"ShowStepCallout: :{targetKind} base \"{baseName}\" not found or not a TextBoxBase — falling back to base element for \"{step.Title}\"");
                 targetId = baseName;
             }
         }

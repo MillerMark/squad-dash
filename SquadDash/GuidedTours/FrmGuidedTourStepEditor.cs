@@ -2796,7 +2796,7 @@ internal sealed class FrmGuidedTourStepEditor : ChromedWindow
                     // User has typed "SomeElement:" — offer known suffixes.
                     var baseName = filter[..colonIdx];
                     var suffix   = filter[(colonIdx + 1)..];
-                    var knownSuffixes = new[] { "Selection" };
+                    var knownSuffixes = new[] { "Selection", GuidedTourInlineRegionTarget.Suffix };
                     return knownSuffixes
                         .Where(s => suffix.Length == 0
                                     || s.Contains(suffix, StringComparison.OrdinalIgnoreCase))
