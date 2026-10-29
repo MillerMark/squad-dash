@@ -1031,6 +1031,8 @@ public partial class MainWindow : Window
                 }
             });
         InitializeComponent();
+        TranscriptAnnotationShortcut.RegisterPasteCommandHandlers(
+            this, IsAnnotationTranscript, StartTranscriptPasteAnnotation);
         PromptTextBox.AddHandler(
             UIElement.PreviewMouseLeftButtonDownEvent,
             new MouseButtonEventHandler(PromptTextBox_PreviewMouseLeftButtonDown),
@@ -1040,6 +1042,8 @@ public partial class MainWindow : Window
         // let formatted clipboard content creep into the plain-text prompt editor.
         DataObject.AddPastingHandler(PromptTextBox, (s, e) =>
         {
+            if (InlineRegionClipboard.TryPaste(PromptTextBox, _promptUndoHistory, e))
+                return;
             RichTextBoxExtensions.PreparePlainTextPaste(e, Clipboard.ContainsText());
         });
         // Mirror GetPlainText's block-walk on the copy/cut path so a RichTextBox-level
@@ -1051,8 +1055,7 @@ public partial class MainWindow : Window
         // WPF's normal copy so Shift+Enter breaks, etc. are unaffected. This fires for both
         // Copy and Cut (Cut copies then deletes), so Cut keeps WPF's default deletion of the
         // selected blocks while still placing the correct fenced text on the clipboard. The
-        // inside-a-region content-box Ctrl+C/X handler sets e.Handled and is a distinct case,
-        // so the two paths never double-handle.
+        // inside-a-region copy handler stamps source metadata and is a distinct case.
         DataObject.AddCopyingHandler(PromptTextBox, PromptTextBox_DataObjectCopying);
         CommandBindings.Add(new CommandBinding(
             ApplicationCommands.Cut,
@@ -28707,7 +28710,7 @@ public partial class MainWindow : Window
     // DataObject, letting WPF's default plain-text copy proceed unchanged.
     private void PromptTextBox_DataObjectCopying(object sender, DataObjectCopyingEventArgs e)
     {
-        if (e.IsDragDrop)
+        if (e.IsDragDrop || !ReferenceEquals(e.OriginalSource, PromptTextBox))
             return;
 
         var fencedText = PromptTextBox.GetSelectionFencedText(out var containsRegion);
@@ -30152,6 +30155,16 @@ public partial class MainWindow : Window
                     return;
                 }
                 ShowScreenshotOverlay();
+                e.Handled = true;
+                return;
+            }
+
+            // Run before fullscreen's prompt fallback; menu commands use the same annotation route.
+            if (((e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control) ||
+                 (e.Key == Key.Insert && Keyboard.Modifiers == ModifierKeys.Shift)) &&
+                TranscriptAnnotationShortcut.TryPaste(
+                    Keyboard.FocusedElement as RichTextBox, IsAnnotationTranscript, StartTranscriptPasteAnnotation))
+            {
                 e.Handled = true;
                 return;
             }
@@ -59977,13 +59990,11 @@ public partial class MainWindow : Window
             e.Handled = true;
     }
 
-    private bool TryStartTranscriptAnnotation(string? typedText, bool startDictation)
+    private bool TryStartTranscriptAnnotation(
+        string? typedText, bool startDictation, RichTextBox? transcript = null, bool isPaste = false)
     {
-        var transcript = Keyboard.FocusedElement as RichTextBox;
-        if (transcript is null ||
-            !(ReferenceEquals(transcript, OutputTextBox) ||
-              _primaryAgentTranscriptHosts.Values.Any(host => ReferenceEquals(host.TranscriptBox, transcript)) ||
-              _secondaryTranscripts.Any(host => ReferenceEquals(host.TranscriptBox, transcript))))
+        transcript ??= Keyboard.FocusedElement as RichTextBox;
+        if (transcript is null || !IsAnnotationTranscript(transcript))
             return false;
 
         List<FollowUpAttachment>? list = null;
@@ -60000,8 +60011,17 @@ public partial class MainWindow : Window
                 attachment, Window.GetWindow(transcript) ?? (CanShowOwnedWindow() ? this : null),
                 (current, notes) => UpdateAttachmentNotes(list!, current, notes), text, dictate,
                 discardNewAttachment: wasAdded ? current => RemoveCancelledTranscriptAttachment(list!, current) : null,
-                restorePromptFocus: CreateAttachmentPromptFocusReturn()));
+                restorePromptFocus: CreateAttachmentPromptFocusReturn()),
+            isPaste: isPaste);
     }
+
+    private bool IsAnnotationTranscript(RichTextBox transcript) =>
+        ReferenceEquals(transcript, OutputTextBox) ||
+        _primaryAgentTranscriptHosts.Values.Any(host => ReferenceEquals(host.TranscriptBox, transcript)) ||
+        _secondaryTranscripts.Any(host => ReferenceEquals(host.TranscriptBox, transcript));
+
+    private bool StartTranscriptPasteAnnotation(RichTextBox transcript, string text) =>
+        TryStartTranscriptAnnotation(text, startDictation: false, transcript: transcript, isPaste: true);
 
     private Action<Window> CreateAttachmentPromptFocusReturn()
     {

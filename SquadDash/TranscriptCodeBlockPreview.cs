@@ -52,9 +52,10 @@ internal sealed class TranscriptCodeBlockPreview : ICopyable
             try { _editor.Select(_plain.SelectionStart, _plain.SelectionLength); }
             finally { _syncingSelection = false; }
         };
-        if (!string.IsNullOrWhiteSpace(language))
+        var languageLabel = string.IsNullOrWhiteSpace(language) ? _grammar : language;
+        if (!string.IsNullOrWhiteSpace(languageLabel))
         {
-            _label = ReadOnlyHighlightedEditorFactory.CreateLanguageLabel(language, plain.FontSize / 0.9, copyHost.Width);
+            _label = ReadOnlyHighlightedEditorFactory.CreateLanguageLabel(languageLabel, plain.FontSize / 0.9, copyHost.Width);
             container.Children.Add(_label);
         }
 
@@ -73,8 +74,9 @@ internal sealed class TranscriptCodeBlockPreview : ICopyable
 
     internal static string? ResolveGrammar(string? language, string text, RegionHighlightingEngine? engine = null)
     {
-        if (string.IsNullOrWhiteSpace(language) || text.Length > MaximumCharacters ||
-            RegionLanguagePicker.GetMode(language) != RegionLanguageMode.ExplicitLanguage)
+        if (text.Length > MaximumCharacters ||
+            (!string.IsNullOrWhiteSpace(language) &&
+             RegionLanguagePicker.GetMode(language) != RegionLanguageMode.ExplicitLanguage))
             return null;
         var lines = 1;
         for (var i = 0; i < text.Length; i++)
@@ -83,8 +85,13 @@ internal sealed class TranscriptCodeBlockPreview : ICopyable
                 if (++lines > MaximumLines)
                     return null;
         }
-        // Never call Resolve here: an absent transcript language must not auto-detect.
-        return (engine ?? RegionHighlightingEngine.Default).ResolveFenceToken(language);
+        engine ??= RegionHighlightingEngine.Default;
+        // Only error traces opt into detection; unlabelled source code remains plain.
+        if (string.IsNullOrWhiteSpace(language))
+            return engine.Resolve("", text) == RegionGrammarResolver.ErrorMessageGrammarName
+                ? RegionGrammarResolver.ErrorMessageGrammarName
+                : null;
+        return engine.ResolveFenceToken(language);
     }
 
     public string GetCopyText() => GetCopyText(false);

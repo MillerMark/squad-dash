@@ -63,7 +63,7 @@ internal sealed class TranscriptCodeBlockPreviewTests
     }
 
     [Test]
-    public void ResolveGrammar_ReturnsNull_ForAbsentPlainAndUnknownTokens()
+    public void ResolveGrammar_ReturnsNull_ForUnlabelledSourcePlainAndUnknownTokens()
     {
         var engine = new RegionHighlightingEngine();
 
@@ -75,6 +75,56 @@ internal sealed class TranscriptCodeBlockPreviewTests
             Assert.That(TranscriptCodeBlockPreview.ResolveGrammar(RegionLanguagePicker.PlainTextToken, "x", engine), Is.Null);
             Assert.That(TranscriptCodeBlockPreview.ResolveGrammar("not-a-real-language", "x", engine), Is.Null);
         });
+    }
+
+    [TestCase(RegionGrammarAutoDetectTests.DotNetTraceSample)]
+    [TestCase(RegionGrammarAutoDetectTests.NodeTraceSample)]
+    [TestCase(RegionGrammarAutoDetectTests.PythonTraceSample)]
+    public void ResolveGrammar_ReportedTracesDetectOnlyWhenUnlabelledAndWithinBudget(string content)
+    {
+        foreach (var token in new string?[] { null, "", "   ", "error" })
+            Assert.That(TranscriptCodeBlockPreview.ResolveGrammar(token, content), Is.EqualTo("Error message"));
+        foreach (var token in new[] { "text", "unknown" })
+            Assert.That(TranscriptCodeBlockPreview.ResolveGrammar(token, content), Is.Null);
+        Assert.That(TranscriptCodeBlockPreview.ResolveGrammar("js", content), Is.EqualTo("JavaScript"));
+        Assert.That(TranscriptCodeBlockPreview.ResolveGrammar("", content +
+            new string(' ', TranscriptCodeBlockPreview.MaximumCharacters)), Is.Null);
+        Assert.That(TranscriptCodeBlockPreview.ResolveGrammar("", content +
+            new string('\n', TranscriptCodeBlockPreview.MaximumLines)), Is.Null);
+    }
+
+    [TestCase(RegionGrammarAutoDetectTests.DotNetTraceSample, "Program.cs", "15")]
+    [TestCase(RegionGrammarAutoDetectTests.NodeTraceSample, "userService.js", "34")]
+    [TestCase(RegionGrammarAutoDetectTests.PythonTraceSample, "main.py", "24")]
+    public void Renderer_UnlabelledReportedTracesUpgradeWithFileAndLineColors(string content, string fileName, string lineNumber)
+    {
+        EnsureApplicationResources();
+        var renderer = MakeRenderer();
+        var thread = new TranscriptThreadState("trace", TranscriptThreadKind.Coordinator, "Test", DateTimeOffset.Now);
+        var section = new Section();
+        var turn = new TranscriptTurnView(thread, "prompt", DateTimeOffset.Now, section, []);
+        var entry = new TranscriptResponseEntry(turn, 1, section, allowQuickReplies: false);
+        var block = renderer.BuildResponseBlocks(entry, "```\n" + content + "\n```", allowQuickReplies: false)
+            .OfType<BlockUIContainer>().Single();
+        var container = (Grid)block.Child;
+        var preview = (TranscriptCodeBlockPreview)block.Tag;
+        container.Measure(new Size(600, double.PositiveInfinity));
+        container.Arrange(new Rect(0, 0, 600, container.DesiredSize.Height));
+        typeof(TranscriptCodeBlockPreview).GetMethod("Upgrade", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(preview, null);
+        var editor = (TextEditor)preview.Surface;
+        Assert.That(editor.SyntaxHighlighting.Name, Is.EqualTo("Error message"));
+        Assert.That(container.Children.OfType<TextBlock>().Single().Text, Is.EqualTo("Error message"));
+        Assert.That(preview.GetCopyText(), Is.EqualTo(content.Replace("\r\n", "\n")));
+        using var highlighter = new DocumentHighlighter(editor.Document, editor.SyntaxHighlighting);
+        var sections = editor.Document.Lines.SelectMany(line => highlighter.HighlightLine(line.LineNumber).Sections).ToArray();
+        foreach (var (token, role) in new[] { (fileName, "FileName"), (lineNumber, "LineNumber") })
+        {
+            var offset = editor.Text.IndexOf(token, StringComparison.Ordinal);
+            Assert.That(sections.Any(section => section.Offset <= offset &&
+                section.Offset + section.Length >= offset + token.Length &&
+                section.Color.Name == role), Is.True, $"{token} must use {role}");
+        }
     }
 
     [Test]

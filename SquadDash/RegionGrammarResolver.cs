@@ -101,8 +101,19 @@ public static class RegionGrammarResolver
     private static readonly Regex YamlBlockRoot = Make(@"(?:^|\n)[A-Za-z_][\w.-]*:[ \t]*(#[^\r\n]*)?\r?\n");
     private static readonly Regex RustStandardLibraryImport = Make(
         @"(?:^|\n)[ \t]*(pub[ \t]+)?use[ \t]+std::");
-    private static readonly Regex DotNetStackFrameLine = Make(
-        @"(?m:^[ \t]+at[ \t]+(?:[\p{L}_<>$][\p{L}\p{N}_<>`$+|,\[\]-]*\.)+\.?[\p{L}_<>$][\p{L}\p{N}_<>`$+|,\[\]-]*\([^\r\n()]*\)(?:[ \t]+in[ \t]+[^ \t\r\n][^\r\n]*:line[ \t]+[0-9]+)?[ \t]*\r?$)");
+    private const string DotNetFrameCall =
+        @"at[ \t]+(?:[\p{L}_<>$][\p{L}\p{N}_<>`$+|,\[\]-]*\.)+\.?[\p{L}_<>$][\p{L}\p{N}_<>`$+|,\[\]-]*\([^\r\n()]*\)";
+    private const string DotNetFrameSource = @"[ \t]+in[ \t]+[^ \t\r\n][^\r\n]*:line[ \t]+[0-9]+";
+    private const string NodeFrameSource = @"[^ \t\r\n():][^\r\n()]*\.(?:[cm]?[jt]s|[jt]sx):[0-9]+(?::[0-9]+)?";
+    private static readonly Regex[] ErrorStackFrameLines =
+    {
+        // Without indentation, require a source location to distinguish a frame from prose.
+        Make(@"(?m:^(?:[ \t]+" + DotNetFrameCall + "(?:" + DotNetFrameSource + ")?|" +
+            DotNetFrameCall + DotNetFrameSource + @")[ \t]*\r?$)"),
+        Make(@"(?m:^[ \t]*at[ \t]+(?:[^ \t\r\n()][^\r\n()]*[ \t]+\(" + NodeFrameSource +
+            @"\)|" + NodeFrameSource + @")[ \t]*\r?$)"),
+        Make(@"(?m:^[ \t]*File[ \t]+""[^""\r\n]+"",[ \t]+line[ \t]+[0-9]+(?:,[ \t]+in[ \t]+[^ \t\r\n][^\r\n]*)?[ \t]*\r?$)"),
+    };
     // Score language markers after unmistakable document signatures.
     private static readonly LanguageMarkers[] ScoredLanguages =
     {
@@ -347,12 +358,17 @@ public static class RegionGrammarResolver
             return Available("XML");
         if (IsMatch(BashSignature, sample))
             return Available("Bash");
-        var hasDotNetStackFrame = IsMatch(DotNetStackFrameLine, sample);
         // Frame callables and arguments are data, not independent source-language signals.
-        var scoringSample = hasDotNetStackFrame
-            ? DotNetStackFrameLine.Replace(sample, "\n")
-            : sample;
-        var errorCandidate = hasDotNetStackFrame
+        var scoringSample = sample;
+        var hasStackFrame = false;
+        foreach (var framePattern in ErrorStackFrameLines)
+        {
+            if (!IsMatch(framePattern, scoringSample))
+                continue;
+            hasStackFrame = true;
+            scoringSample = framePattern.Replace(scoringSample, "\n");
+        }
+        var errorCandidate = hasStackFrame
             ? Available(ErrorMessageGrammarName)
             : null;
         var sqlGrammar = IsMatch(TsqlSpecificMarker, scoringSample) || !isGrammarAvailable("SQL") ? "TSQL" : "SQL";

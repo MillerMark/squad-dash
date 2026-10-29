@@ -711,6 +711,231 @@ internal sealed class PromptAttachmentViewerWindowTests
         }
     }
 
+    [TestCase(null, "command", "pasted\r\ntext")]
+    [TestCase("queued", "command", "pasted\r\ntext")]
+    [TestCase(null, "menu", "\u00e9\u4e2d")]
+    [TestCase("queued", "menu", "\u00e9\u4e2d")]
+    [TestCase(null, "targeted-menu", "pasted\r\ntext")]
+    [TestCase("queued", "targeted-menu", "pasted\r\ntext")]
+    [TestCase(null, "gesture", "pasted\r\ntext")]
+    [TestCase("queued", "gesture", "pasted\r\ntext")]
+    [TestCase(null, "command", "\r\n\t")]
+    [TestCase("queued", "command", "\r\n\t")]
+    public void TranscriptAnnotation_PasteUsesSelectedTargetAndExistingEditorUndo(
+        string? activeTabId, string route, string pasted)
+    {
+        WithAnnotationClipboard(new DataObject(DataFormats.UnicodeText, pasted), () =>
+        {
+            var transcript = CreateSelectedTranscript();
+            var owner = ShowTranscript(transcript);
+            var lists = new Dictionary<string, List<FollowUpAttachment>>
+            {
+                [""] = [],
+                ["queued"] = [],
+            };
+            var target = lists[activeTabId ?? ""];
+            try
+            {
+                bool Start(RichTextBox box, string text) =>
+                    TranscriptAnnotationShortcut.TryStart(box, text, false,
+                        selected => EnsureQuote(selected, target),
+                        (attachment, seed, dictate) => PromptAttachmentViewerWindow.ShowForAnnotation(
+                            attachment, owner, (current, notes) => SaveNotes(target, current, notes), seed, dictate),
+                        isPaste: true);
+                TranscriptAnnotationShortcut.RegisterPasteCommandHandlers(
+                    owner, box => ReferenceEquals(box, transcript), Start);
+                InvokablePasteMenuItem? pasteItem = null;
+                if (route is "menu" or "targeted-menu")
+                {
+                    pasteItem = new InvokablePasteMenuItem
+                    {
+                        Header = "Paste",
+                        Command = ApplicationCommands.Paste,
+                        CommandTarget = route == "targeted-menu" ? transcript : null,
+                    };
+                    var editItem = new MenuItem { Header = "Edit", Items = { pasteItem } };
+                    var menu = new Menu { Items = { editItem } };
+                    var root = new DockPanel();
+                    DockPanel.SetDock(menu, Dock.Top);
+                    owner.Content = null;
+                    root.Children.Add(menu);
+                    root.Children.Add(transcript);
+                    owner.Content = root;
+                    Pump();
+                    Keyboard.Focus(transcript);
+                    editItem.IsSubmenuOpen = true;
+                    Pump();
+                    pasteItem.Focus();
+                    Pump();
+                    Assert.That(pasteItem.IsKeyboardFocusWithin, Is.True);
+                    Assert.That(pasteItem.IsEnabled, Is.True);
+                }
+
+                Assert.That(ApplicationCommands.Paste.CanExecute(null, transcript), Is.True,
+                    "The read-only transcript must expose Paste for its annotation.");
+                if (pasteItem is not null)
+                {
+                    pasteItem.Invoke();
+                    Pump();
+                }
+                else if (route == "gesture")
+                    Assert.That(TranscriptAnnotationShortcut.TryPaste(
+                        transcript, box => ReferenceEquals(box, transcript), Start), Is.True);
+                else
+                    ApplicationCommands.Paste.Execute(null, transcript);
+
+                var viewer = GetOpenViewerWindows().Single();
+                var editor = FindNotesEditor(viewer);
+                Assert.That(editor.Text, Is.EqualTo(pasted), "Paste must seed the editor synchronously.");
+                Pump();
+                AssertFocusedNotesEditor(viewer, "Notes for quote");
+                Assert.Multiple(() =>
+                {
+                    Assert.That(target, Has.Count.EqualTo(1));
+                    Assert.That(target[0].TranscriptQuote, Is.EqualTo("selected quote"));
+                    Assert.That(target[0].Notes, Is.EqualTo(pasted));
+                    Assert.That(lists[activeTabId is null ? "queued" : ""], Is.Empty);
+                    Assert.That(editor.CaretIndex, Is.EqualTo(pasted.Length));
+                    Assert.That(editor.SelectionLength, Is.Zero);
+                    Assert.That(transcript.Selection.Text, Is.EqualTo("selected quote"));
+                });
+                Assert.That(editor.CanUndo, Is.True);
+                editor.Undo();
+                Assert.That(editor.Text, Is.Empty);
+                editor.Redo();
+                Assert.That(editor.Text, Is.EqualTo(pasted));
+                var pasteRedoSelection = (editor.CaretIndex, editor.SelectionStart, editor.SelectionLength);
+                editor.Undo();
+                viewer.BeginAnnotation(pasted, startDictation: false);
+                Pump();
+                editor.Undo();
+                editor.Redo();
+                Assert.That((editor.CaretIndex, editor.SelectionStart, editor.SelectionLength),
+                    Is.EqualTo(pasteRedoSelection), "Paste and typing must share the annotation editor's native undo/caret behavior.");
+
+                // Re-pasting the same snippet reuses the attachment and appends just like typing.
+                RetryAnnotationClipboard(() =>
+                {
+                    Clipboard.SetDataObject(new DataObject(DataFormats.UnicodeText, pasted), false);
+                    return true;
+                });
+                owner.Activate();
+                Keyboard.Focus(transcript);
+                editor.SelectAll();
+                ApplicationCommands.Paste.Execute(null, transcript);
+                Pump();
+                Assert.That(GetOpenViewerWindows().Single(), Is.SameAs(viewer));
+                Assert.That(target, Has.Count.EqualTo(1));
+                Assert.That(target[0].Notes, Is.EqualTo(pasted + pasted));
+                Assert.That(editor.CaretIndex, Is.EqualTo(editor.Text.Length));
+            }
+            finally
+            {
+                CloseViewerWindows();
+                owner.Close();
+            }
+        });
+    }
+
+    private sealed class InvokablePasteMenuItem : MenuItem
+    {
+        internal void Invoke() => OnClick();
+    }
+
+    [TestCase("no-selection")]
+    [TestCase("non-text")]
+    [TestCase("not-transcript")]
+    [TestCase("attachment-limit")]
+    public void TranscriptAnnotation_InapplicablePasteLeavesExistingCommandUntouched(string scenario)
+    {
+        var data = scenario == "non-text"
+            ? new DataObject(DataFormats.FileDrop, new[] { @"C:\example.txt" })
+            : new DataObject(DataFormats.UnicodeText, "pasted");
+        WithAnnotationClipboard(data, () =>
+        {
+            var transcript = CreateSelectedTranscript();
+            var owner = ShowTranscript(transcript);
+            var attachments = scenario == "attachment-limit"
+                ? Enumerable.Range(0, 15).Select(i =>
+                    new FollowUpAttachment("", $"other {i}", null, TranscriptQuote: $"other {i}")).ToList()
+                : [];
+            var ensured = 0;
+            var fallback = 0;
+            try
+            {
+                if (scenario == "no-selection")
+                    transcript.Selection.Select(transcript.Document.ContentStart, transcript.Document.ContentStart);
+                // Stand in for the existing downstream paste handler; the new preview route must not consume it.
+                transcript.CommandBindings.Add(new CommandBinding(ApplicationCommands.Paste,
+                    (_, e) => { fallback++; e.Handled = true; },
+                    (_, e) => { e.CanExecute = true; e.Handled = true; }));
+                TranscriptAnnotationShortcut.RegisterPasteCommandHandlers(owner,
+                    box => ReferenceEquals(box, transcript) && scenario != "not-transcript",
+                    (box, text) => TranscriptAnnotationShortcut.TryStart(box, text, false,
+                        selected => { ensured++; return EnsureQuote(selected, attachments); },
+                        (_, _, _) => Assert.Fail("Should not open an annotation."), isPaste: true));
+
+                Assert.That(ApplicationCommands.Paste.CanExecute(null, transcript), Is.True);
+                ApplicationCommands.Paste.Execute(null, transcript);
+                Assert.Multiple(() =>
+                {
+                    Assert.That(fallback, Is.EqualTo(1));
+                    Assert.That(ensured, Is.EqualTo(scenario == "attachment-limit" ? 1 : 0));
+                    Assert.That(attachments, Has.Count.EqualTo(scenario == "attachment-limit" ? 15 : 0));
+                    Assert.That(GetOpenViewerWindows(), Is.Empty);
+                });
+            }
+            finally { owner.Close(); }
+        });
+    }
+
+    private static void WithAnnotationClipboard(IDataObject data, Action action)
+    {
+        IDataObject? original;
+        try
+        {
+            original = RetryAnnotationClipboard(Clipboard.GetDataObject);
+            RetryAnnotationClipboard(() => { Clipboard.SetDataObject(data, false); return true; });
+        }
+        catch (COMException ex) when (ex.HResult == unchecked((int)0x800401D0))
+        {
+            Assert.Ignore("Windows clipboard is locked; annotation paste integration could not be exercised.");
+            return;
+        }
+        try { action(); }
+        finally
+        {
+            try
+            {
+                RetryAnnotationClipboard(() =>
+                {
+                    if (original is null)
+                        Clipboard.Clear();
+                    else
+                        Clipboard.SetDataObject(original, true);
+                    return true;
+                });
+            }
+            catch (COMException ex) when (ex.HResult == unchecked((int)0x800401D0))
+            {
+                TestContext.Progress.WriteLine(
+                    "Clipboard remained busy during annotation test cleanup; the original clipboard could not be restored.");
+            }
+        }
+    }
+
+    private static T RetryAnnotationClipboard<T>(Func<T> operation)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try { return operation(); }
+            catch (COMException ex) when (ex.HResult == unchecked((int)0x800401D0) && attempt < 4)
+            {
+                Thread.Sleep(25 * attempt);
+            }
+        }
+    }
+
     [Test]
     public void TranscriptAnnotation_ExistingQuoteAndViewerAreReusedAfterNotesReplacement()
     {

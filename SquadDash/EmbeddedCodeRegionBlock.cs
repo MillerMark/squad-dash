@@ -276,34 +276,12 @@ public sealed class EmbeddedCodeRegionBlock : Border
             AnyRegionContentEdited?.Invoke(this, EventArgs.Empty);
         };
 
-        // Handle Ctrl+C (Copy) and Ctrl+X (Cut) to provide fenced text to clipboard
-        _editorControl.PreviewKeyDown += (_, e) =>
+        // Keep clipboard text literal; the destination decides whether fencing is appropriate.
+        DataObject.AddCopyingHandler(_editorControl, (_, e) =>
         {
-            // When user selects all or partial content and copies/cuts, provide the fenced representation
-            if ((e.Key == Key.C || e.Key == Key.X) && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
-            {
-                if (_editor.SelectionLength > 0)
-                {
-                    // User selected text within the region. Get the selected text and wrap in fences.
-                    var selectedText = _editor.SelectedText;
-                    var fencedText = EmbeddedFenceDetector.BuildFencedText(selectedText, Language);
-                    if (!TrySetClipboardText(fencedText))
-                    {
-                        e.Handled = true;
-                        return;
-                    }
-
-                    if (e.Key == Key.X)
-                    {
-                        // For Cut, delete the selection after copying to clipboard.
-                        _editor.RemoveSelectedText();
-                    }
-
-                    e.Handled = true;
-                    return;
-                }
-            }
-        };
+            if (!e.IsDragDrop && _editor.SelectionLength > 0)
+                e.DataObject.SetData(InlineRegionClipboard.LanguageFormat, Language);
+        });
 
         // Allow navigation exits from the region: Tab, arrow keys to move focus out
         _editorControl.PreviewKeyDown += (_, e) =>
@@ -1281,18 +1259,4 @@ public sealed class EmbeddedCodeRegionBlock : Border
     }
 
     private static void Trace(string message) => SquadDashTrace.Write("UI", message);
-
-    private static bool TrySetClipboardText(string text)
-    {
-        try
-        {
-            Clipboard.SetDataObject(text, copy: true);
-            return true;
-        }
-        catch (System.Runtime.InteropServices.COMException ex)
-        {
-            Trace($"EMBEDDED_CODE_CLIPBOARD skipped reason={ex.GetType().Name}:{ex.Message}");
-            return false;
-        }
-    }
 }

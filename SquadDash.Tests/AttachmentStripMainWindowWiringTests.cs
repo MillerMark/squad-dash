@@ -212,6 +212,26 @@ internal sealed class AttachmentStripMainWindowWiringTests
     }
 
     [Test]
+    public void TranscriptAnnotation_PasteCommandsAndGesturesUseSharedDraftOrQueueAttachmentRoute()
+    {
+        var source = ReadSource("MainWindow.xaml.cs");
+        var start = SourceRegion(source, "private bool StartTranscriptPasteAnnotation(", "private Action<Window> CreateAttachmentPromptFocusReturn(");
+        var keyboard = SourceRegion(source, "private void Window_PreviewKeyDown(", "private void TryStartPushToTalkFromFocusedTarget(");
+        var gesture = keyboard.IndexOf("TranscriptAnnotationShortcut.TryPaste(", StringComparison.Ordinal);
+        var fullscreenFallback = keyboard.IndexOf("// \u2500\u2500 Fullscreen: paste clipboard text to prompt", StringComparison.Ordinal);
+        Assert.Multiple(() =>
+        {
+            Assert.That(source, Does.Contain("TranscriptAnnotationShortcut.RegisterPasteCommandHandlers(\n            this, IsAnnotationTranscript, StartTranscriptPasteAnnotation);")
+                .Or.Contain("TranscriptAnnotationShortcut.RegisterPasteCommandHandlers(\r\n            this, IsAnnotationTranscript, StartTranscriptPasteAnnotation);"));
+            Assert.That(start, Does.Contain("TryStartTranscriptAnnotation(text, startDictation: false, transcript: transcript, isPaste: true)"));
+            Assert.That(gesture, Is.GreaterThanOrEqualTo(0));
+            Assert.That(fullscreenFallback, Is.GreaterThan(gesture));
+            Assert.That(keyboard, Does.Contain("e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control"));
+            Assert.That(keyboard, Does.Contain("e.Key == Key.Insert && Keyboard.Modifiers == ModifierKeys.Shift"));
+        });
+    }
+
+    [Test]
     public void ViewerCloseHandoff_SourceRunsAfterClosingHandlers_WithForegroundAndOwnerSafetyGuards()
     {
         var source = ReadSource("PromptAttachmentViewerWindow.cs");

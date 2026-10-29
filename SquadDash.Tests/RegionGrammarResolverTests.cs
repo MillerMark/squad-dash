@@ -18,6 +18,64 @@ public sealed class RegionGrammarAutoDetectTests
 {
     private const string ErrorMessageGrammar = "Error message";
 
+    internal const string DotNetTraceSample = """
+        System.InvalidOperationException: Something went wrong.
+           at MyApp.Program.Main(String[] args) in C:\Projects\MyApp\Program.cs:line 15
+        """;
+    internal const string NodeTraceSample = """
+        TypeError: Cannot read properties of undefined
+            at getUserName (/app/services/userService.js:34:17)
+            at /app/server.js:42:5
+        """;
+    internal const string PythonTraceSample = """
+        Traceback (most recent call last):
+          File "/app/main.py", line 24, in <module>
+            result = 1 / 0
+        ZeroDivisionError: division by zero
+        """;
+
+    [TestCase(DotNetTraceSample)]
+    [TestCase(NodeTraceSample)]
+    [TestCase(PythonTraceSample)]
+    [TestCase(@"at MyApp.Program.Main(String[] args) in C:\Projects\MyApp\Program.cs:line 15")]
+    [TestCase("    at getUserName (/app/services/userService.js:34:17)")]
+    [TestCase("at /app/server.js:42:5")]
+    [TestCase("at getUserName (userService.js:34:17)")]
+    [TestCase(@"    at getUserName (C:\My App\userService.js:34:17)")]
+    [TestCase("    at async getUserName (file:///app/userService.mjs:34:17)")]
+    [TestCase("  File \"/app/main.py\", line 24, in <module>\nZeroDivisionError: division by zero")]
+    public void Detect_ErrorMessageCandidate_RecognizesReportedTraceFormats(string content)
+    {
+        foreach (var newline in new[] { "\n", "\r\n" })
+        {
+            var sample = content.Replace("\r\n", "\n").Replace("\n", newline);
+            Assert.That(RegionGrammarResolver.Detect(sample, _ => true), Is.EqualTo(ErrorMessageGrammar));
+            Assert.That(RegionGrammarResolver.Detect(sample, name => name != ErrorMessageGrammar), Is.Null);
+        }
+    }
+
+    [TestCase("TypeError: Cannot read properties of undefined")]
+    [TestCase("ZeroDivisionError: division by zero")]
+    [TestCase("Look at getUserName (/app/services/userService.js:34:17)")]
+    [TestCase("    at getUserName (/app/services/userService.js:34:nope)")]
+    [TestCase("    at getUserName (/app/services/userService.js:34:17) is an example")]
+    [TestCase("    at getUserName (/app/services/userService.js:34:17")]
+    [TestCase("    at /app/server.js:42:5)")]
+    [TestCase("File \"/app/main.py\", line nope, in <module>")]
+    [TestCase("File \"/app/main.py\", line 24x, in <module>")]
+    [TestCase("Traceback (most recent call last):")]
+    public void Detect_ErrorMessageCandidate_RejectsTraceLookalikes(string content)
+    {
+        Assert.That(RegionGrammarResolver.Detect(content, name => name == ErrorMessageGrammar), Is.Null);
+    }
+
+    [TestCase(NodeTraceSample, "console.log('hello');")]
+    [TestCase(PythonTraceSample, "def unrelated():\n    pass")]
+    public void Detect_ErrorMessageCandidate_TraceWithIndependentSourceStaysAmbiguous(string trace, string code)
+    {
+        Assert.That(RegionGrammarResolver.Detect(trace + "\n" + code, _ => true), Is.Null);
+    }
+
     [TestCase("", true)]
     [TestCase("text", false)]
     [TestCase("TEXT", false)]

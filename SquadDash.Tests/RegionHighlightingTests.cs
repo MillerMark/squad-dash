@@ -197,6 +197,9 @@ public sealed partial class RegionHighlightingTests
     [TestCase(RegionGrammarAutoDetectTests.BashSample, "Bash")]
     [TestCase(RegionGrammarAutoDetectTests.MarkdownSample, "Markdown")]
     [TestCase(RegionGrammarAutoDetectTests.ReviewerErrorMessageSample, "Error message")]
+    [TestCase(RegionGrammarAutoDetectTests.DotNetTraceSample, "Error message")]
+    [TestCase(RegionGrammarAutoDetectTests.NodeTraceSample, "Error message")]
+    [TestCase(RegionGrammarAutoDetectTests.PythonTraceSample, "Error message")]
     [TestCase(RegionGrammarAutoDetectTests.XamlSample, "XAML")]
     public void AutoDetect_ResolvesAndAppliesExpectedGrammarInBothThemes(string content, string expected)
     {
@@ -1104,6 +1107,85 @@ public sealed partial class RegionHighlightingTests
         AssertErrorSections("   at Example.Worker.Run(String value) in " + path + ":line 214",
             ("at", "Subtle"), ("Run", "Method"), ("(", "Subtle"), (")", "Subtle"),
             ("in", "Subtle"), (fileName, "FileName"), (":line", "Subtle"), ("214", "LineNumber"));
+    }
+
+    [TestCase("15")]
+    [TestCase("42")]
+    public void ErrorMessage_ReportedDotNetSourceUsesExistingColors(string lineNumber)
+    {
+        foreach (var indent in new[] { "", "   " })
+        {
+            var content = "System.InvalidOperationException: Something went wrong.\n" +
+                indent + @"at MyApp.Program.Main(String[] args) in C:\Projects\MyApp\Program.cs:line " + lineNumber;
+            Assert.That(new RegionHighlightingEngine().Resolve("", content), Is.EqualTo("Error message"));
+            AssertErrorSections(content,
+                ("InvalidOperationException", "ExceptionType"), ("Something went wrong.", "Message"),
+                ("at", "Subtle"), ("Main", "Method"), ("(", "Subtle"), (")", "Subtle"),
+                ("in", "Subtle"), ("Program.cs", "FileName"), (":line", "Subtle"), (lineNumber, "LineNumber"));
+        }
+    }
+
+    [TestCase("\n")]
+    [TestCase("\r\n")]
+    public void ErrorMessage_ReportedNodeTraceHasExactColoredBoundaries(string newline)
+    {
+        AssertErrorSections(RegionGrammarAutoDetectTests.NodeTraceSample.Replace("\r\n", "\n").Replace("\n", newline),
+            ("TypeError", "ExceptionType"), (":", "Subtle"), ("Cannot read properties of undefined", "Message"),
+            ("at", "Subtle"), ("getUserName", "Method"), ("(", "Subtle"),
+            ("/app/services/userService.js", "FileName"), (":", "Subtle"), ("34", "LineNumber"),
+            (":", "Subtle"), ("17", "LineNumber"), (")", "Subtle"),
+            ("at", "Subtle"), ("/app/server.js", "FileName"), (":", "Subtle"), ("42", "LineNumber"),
+            (":", "Subtle"), ("5", "LineNumber"));
+    }
+
+    [TestCase("userService.js")]
+    [TestCase(@"C:\My App\userService.js")]
+    [TestCase("file:///app/userService.mjs")]
+    [TestCase("/app/userService.ts")]
+    public void ErrorMessage_NodeSourcePathsPreserveLineAndColumnBoundaries(string path)
+    {
+        AssertErrorSections($"    at getUserName ({path}:34:17)",
+            ("at", "Subtle"), ("getUserName", "Method"), ("(", "Subtle"), (path, "FileName"),
+            (":", "Subtle"), ("34", "LineNumber"), (":", "Subtle"), ("17", "LineNumber"), (")", "Subtle"));
+    }
+
+    [Test]
+    public void ErrorMessage_NodeOptionalColumnAndAsyncFrameRemainScoped()
+    {
+        AssertErrorSections("Error: failed\n    at async getUserName (file:///app/server.mjs:34)\n" +
+            "unrelated at File line 42 (/app/main.py:12:3)",
+            ("Error", "ExceptionType"), (":", "Subtle"), ("failed", "Message"),
+            ("at", "Subtle"), ("async getUserName", "Method"), ("(", "Subtle"),
+            ("file:///app/server.mjs", "FileName"), (":", "Subtle"), ("34", "LineNumber"), (")", "Subtle"));
+    }
+
+    [TestCase("\n")]
+    [TestCase("\r\n")]
+    public void ErrorMessage_ReportedPythonTraceHasExactColoredBoundaries(string newline)
+    {
+        AssertErrorSections(RegionGrammarAutoDetectTests.PythonTraceSample.Replace("\r\n", "\n").Replace("\n", newline),
+            ("Traceback (most recent call last):", "Subtle"),
+            ("File", "Subtle"), ("\"", "Subtle"), ("/app/main.py", "FileName"), ("\",", "Subtle"),
+            ("line", "Subtle"), ("24", "LineNumber"), (",", "Subtle"), ("in", "Subtle"),
+            ("ZeroDivisionError", "ExceptionType"), (":", "Subtle"), ("division by zero", "Message"));
+    }
+
+    [Test]
+    public void ErrorMessage_PythonFrameDoesNotColorDigitsOrKeywordsInFunctionName()
+    {
+        AssertErrorSections("  File \"C:\\My App\\main.py\", line 24, in worker42\nZeroDivisionError",
+            ("File", "Subtle"), ("\"", "Subtle"), ("C:\\My App\\main.py", "FileName"), ("\",", "Subtle"),
+            ("line", "Subtle"), ("24", "LineNumber"), (",", "Subtle"), ("in", "Subtle"),
+            ("ZeroDivisionError", "ExceptionType"));
+    }
+
+    [TestCase("at getUserName (/app/server.js:34:nope)")]
+    [TestCase("at getUserName (/app/server.js:34:17) is an example")]
+    [TestCase("See File \"/app/main.py\", line 24, in <module>")]
+    [TestCase("File \"/app/main.py\", line 24x, in <module>")]
+    public void ErrorMessage_TraceLookalikesStayNeutral(string content)
+    {
+        AssertErrorSections(content);
     }
 
     [TestCase("com.example.shop.PaymentService.processPayment", "processPayment", "PaymentService.java", "76")]
