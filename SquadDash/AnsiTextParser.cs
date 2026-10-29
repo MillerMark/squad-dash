@@ -49,10 +49,15 @@ internal static class AnsiTextParser {
     private const char Escape = '\x1b';
 
     public static IReadOnlyList<AnsiTextSpan> Parse(string input) {
+        var style = AnsiStyle.Default;
+        return Parse(input, ref style);
+    }
+
+    public static IReadOnlyList<AnsiTextSpan> Parse(string input, ref AnsiStyle style) {
         var spans = new List<AnsiTextSpan>();
         if (string.IsNullOrEmpty(input)) return spans;
 
-        var style = AnsiStyle.Default;
+        var currentStyle = style;
         var text = new StringBuilder();
         var i = 0;
         while (i < input.Length) {
@@ -69,10 +74,10 @@ internal static class AnsiTextParser {
                 var final = input[end];
                 if (final == 'm') {
                     if (text.Length > 0) {
-                        spans.Add(new AnsiTextSpan(text.ToString(), style));
+                        spans.Add(new AnsiTextSpan(text.ToString(), currentStyle));
                         text.Clear();
                     }
-                    style = ApplySgr(style, parameters);
+                    currentStyle = ApplySgr(currentStyle, parameters);
                 }
                 // Any other final byte (cursor movement, clear-line, etc.) is discarded unchanged;
                 // only SGR (color/style) sequences are interpreted.
@@ -82,7 +87,8 @@ internal static class AnsiTextParser {
             text.Append(ch);
             i++;
         }
-        if (text.Length > 0) spans.Add(new AnsiTextSpan(text.ToString(), style));
+        if (text.Length > 0) spans.Add(new AnsiTextSpan(text.ToString(), currentStyle));
+        style = currentStyle;
         return spans;
     }
 

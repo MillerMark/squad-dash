@@ -20,6 +20,7 @@ internal sealed class ButtonEditorWindow : ChromedWindow {
     private readonly TextBox _directory;
     private readonly CheckBox _runAsAdministrator;
     private readonly RadioButton[] _commandTypes;
+    private readonly RadioButton[] _executionPresentations;
     private readonly Dictionary<string, (Control Control, TextBlock Error)> _fieldErrors = [];
     private readonly PttTextBoxAttachment _dictation;
     private readonly TextBlock _error;
@@ -27,6 +28,7 @@ internal sealed class ButtonEditorWindow : ChromedWindow {
     private readonly ListBox _tokenList;
     private int _tokenStart = -1;
     private bool _closed;
+    private bool _presentationExplicitlySelected;
 
     internal ButtonEditorWindow(MainWindow owner, ButtonEditorSession session, Action onSaved,
         Func<ApplicationSettingsSnapshot> getSettings) : base(captionHeight: CloseButtonHeight) {
@@ -72,12 +74,29 @@ internal sealed class ButtonEditorWindow : ChromedWindow {
         fields.Children.Add(Label("Command type"));
         var types = new WrapPanel();
         fields.Children.Add(types);
+        var selectedCommandType = content?.CommandType ?? ButtonCommandType.PowerShell;
         _commandTypes = new[] {
-            MakeCommandType("PowerShell", ButtonCommandType.PowerShell),
-            MakeCommandType("Raw command", ButtonCommandType.RawCommand),
+            MakeCommandType("PowerShell 7 (pwsh.exe)", ButtonCommandType.PowerShell),
+            MakeCommandType("Raw command (cmd.exe)", ButtonCommandType.RawCommand),
             MakeCommandType("URL", ButtonCommandType.Url)
         };
         foreach (var radio in _commandTypes) types.Children.Add(radio);
+        fields.Children.Add(Label("Execution mode"));
+        var executionModes = new WrapPanel();
+        fields.Children.Add(executionModes);
+        var defaultPresentation = content?.ExecutionPresentation ?? GetDefaultPresentation(selectedCommandType);
+        _executionPresentations = new[] {
+            MakeExecutionPresentation("Monitor output window", ButtonExecutionPresentation.Monitor,
+                "Runs hidden and streams output into SquadDash's command output window."),
+            MakeExecutionPresentation("Open shell console", ButtonExecutionPresentation.Console,
+                "Runs in a real shell console and leaves it open for interaction. Close the console to finish the run."),
+            MakeExecutionPresentation("Run hidden (no window)", ButtonExecutionPresentation.Background,
+                "Runs without a monitor or console window. Failures still appear in SquadDash; elevation may show a UAC prompt.")
+        };
+        foreach (var radio in _executionPresentations) {
+            radio.IsChecked = defaultPresentation == (ButtonExecutionPresentation)radio.Tag;
+            executionModes.Children.Add(radio);
+        }
         _command = Input(content?.CommandText ?? string.Empty);
         _command.AcceptsReturn = true;
         _command.AcceptsTab = true;
@@ -97,8 +116,8 @@ internal sealed class ButtonEditorWindow : ChromedWindow {
         _runAsAdministrator.SetResourceReference(Control.ForegroundProperty, "LabelText");
         fields.Children.Add(_runAsAdministrator);
         foreach (var radio in _commandTypes)
-            radio.Checked += (_, _) => UpdateElevationAvailability();
-        UpdateElevationAvailability();
+            radio.Checked += (_, _) => UpdateTypeDependentOptions();
+        UpdateTypeDependentOptions();
         fields.Children.Add(Label("Tokens resolve when you run the saved button, in its originating workspace.\n" +
             ButtonPlaceholders.SubstitutionRule));
         foreach (var placeholder in ButtonPlaceholders.Catalog) {
@@ -189,10 +208,20 @@ internal sealed class ButtonEditorWindow : ChromedWindow {
         RadioButton MakeCommandType(string label, ButtonCommandType type) {
             var radio = new RadioButton {
                 Content = label, Tag = type, GroupName = "CommandType",
-                IsChecked = (content?.CommandType ?? ButtonCommandType.PowerShell) == type,
+                IsChecked = selectedCommandType == type,
                 Margin = new Thickness(0, 4, 20, 4)
             };
             radio.SetResourceReference(FrameworkElement.StyleProperty, "ThemedRadioButtonStyle");
+            return radio;
+        }
+
+        RadioButton MakeExecutionPresentation(string label, ButtonExecutionPresentation presentation, string tooltip) {
+            var radio = new RadioButton {
+                Content = label, Tag = presentation, GroupName = "ExecutionPresentation", ToolTip = tooltip,
+                Margin = new Thickness(0, 4, 20, 4)
+            };
+            radio.SetResourceReference(FrameworkElement.StyleProperty, "ThemedRadioButtonStyle");
+            radio.Click += (_, _) => _presentationExplicitlySelected = true;
             return radio;
         }
 
@@ -209,11 +238,28 @@ internal sealed class ButtonEditorWindow : ChromedWindow {
         }
     }
 
-    private void UpdateElevationAvailability() {
-        var isUrl = (ButtonCommandType)_commandTypes.Single(radio => radio.IsChecked == true).Tag == ButtonCommandType.Url;
+    private void UpdateTypeDependentOptions() {
+        var selectedType = (ButtonCommandType)_commandTypes.Single(radio => radio.IsChecked == true).Tag;
+        var isUrl = selectedType == ButtonCommandType.Url;
         _runAsAdministrator.IsEnabled = !isUrl;
         if (isUrl) _runAsAdministrator.IsChecked = false;
+        foreach (var mode in _executionPresentations)
+            mode.IsEnabled = !isUrl;
+        if (isUrl)
+            _executionPresentations.Single(mode => (ButtonExecutionPresentation)mode.Tag == ButtonExecutionPresentation.Monitor)
+                .IsChecked = true;
+        else if (_session.SavedDefinition is null && !_presentationExplicitlySelected)
+            _executionPresentations.Single(mode => (ButtonExecutionPresentation)mode.Tag == GetDefaultPresentation(selectedType))
+                .IsChecked = true;
     }
+
+    private static ButtonExecutionPresentation GetDefaultPresentation(ButtonCommandType commandType) =>
+        commandType switch {
+            ButtonCommandType.PowerShell => ButtonExecutionPresentation.Console,
+            ButtonCommandType.RawCommand => ButtonExecutionPresentation.Monitor,
+            ButtonCommandType.Url => ButtonExecutionPresentation.Monitor,
+            _ => ButtonExecutionPresentation.Monitor
+        };
 
     internal void InvalidateWorkspace() {
         _session.Invalidate();
@@ -224,9 +270,11 @@ internal sealed class ButtonEditorWindow : ChromedWindow {
         _error.Text = string.Empty;
         foreach (var field in _fieldErrors.Values) field.Error.Visibility = Visibility.Collapsed;
         var type = (ButtonCommandType)_commandTypes.Single(radio => radio.IsChecked == true).Tag;
+        var presentation = (ButtonExecutionPresentation)_executionPresentations.Single(radio => radio.IsChecked == true).Tag;
         var content = new ButtonContent(_caption.Text, _tooltip.Text, _command.Text, type,
             string.IsNullOrWhiteSpace(_directory.Text) ? null : _directory.Text,
-            type == ButtonCommandType.Url ? false : _runAsAdministrator.IsChecked == true);
+            type == ButtonCommandType.Url ? false : _runAsAdministrator.IsChecked == true,
+            type == ButtonCommandType.Url ? ButtonExecutionPresentation.Monitor : presentation);
         var errors = ButtonEditorSession.ValidateFields(content);
         if (errors.Count > 0) {
             foreach (var (field, message) in errors) ShowFieldError(field, message);

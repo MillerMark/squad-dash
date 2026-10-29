@@ -36,7 +36,7 @@ internal sealed class RecoveryAssessmentErrorReportWindow : ChromedWindow
             Margin = new Thickness(10, 0, 0, 8),
         };
         WindowChrome.SetIsHitTestVisibleInChrome(copyButton, true);
-        copyButton.Click += (_, _) => Clipboard.SetText(report);
+        copyButton.CopyTextProvider = () => report;
         System.Windows.Automation.AutomationProperties.SetName(copyButton, "Copy validation report");
         DockPanel.SetDock(copyButton, Dock.Right);
         header.Children.Add(copyButton);

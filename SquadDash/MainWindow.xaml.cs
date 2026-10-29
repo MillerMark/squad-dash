@@ -1031,6 +1031,15 @@ public partial class MainWindow : Window
                 }
             });
         InitializeComponent();
+        CopyExceptionDetailsButton.CopyAction = async () =>
+        {
+            if (_activeUiException is null || string.IsNullOrWhiteSpace(_activeUiException.Details))
+                return ClipboardWriteResult.Failure("No exception details are available to copy.");
+            var result = await ClipboardUtilities.SetTextAsync(_activeUiException.Details);
+            if (result.Succeeded)
+                SquadDashTrace.Write("UI", "Copied exception details to clipboard.");
+            return result;
+        };
         TranscriptAnnotationShortcut.RegisterPasteCommandHandlers(
             this, IsAnnotationTranscript, StartTranscriptPasteAnnotation);
         PromptTextBox.AddHandler(
@@ -14622,10 +14631,12 @@ public partial class MainWindow : Window
             sourceActionsPanel?.SetCurrentValue(UIElement.VisibilityProperty, Visibility.Visible);
         };
         viewChangesLink.Click += (_, _) => _ = ShowPlanPreflightChangesAsync(exception);
-        copyButton.Click += (_, _) =>
+        copyButton.CopyAction = async () =>
         {
-            SetClipboardTextWithRetry(content.ClipboardText);
-            readiness.Text = "Details copied to the clipboard.";
+            var result = await ClipboardUtilities.SetTextAsync(content.ClipboardText);
+            if (result.Succeeded)
+                readiness.Text = "Details copied to the clipboard.";
+            return result;
         };
         var retryInFlight = false;
         retryButton.Click += async (_, _) => await RetryPlanAsync("Checking the workspace and retrying…");
@@ -28444,7 +28455,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void CopyThinkingMenuItem_Click(object sender, RoutedEventArgs e)
+    private async void CopyThinkingMenuItem_Click(object sender, RoutedEventArgs e)
     {
         try
         {
@@ -28456,7 +28467,7 @@ public partial class MainWindow : Window
             if (string.IsNullOrWhiteSpace(thinkingText))
                 return;
 
-            Clipboard.SetText(thinkingText);
+            await CopyTextWithErrorFeedbackAsync(thinkingText);
         }
         catch (Exception ex)
         {
@@ -28511,35 +28522,21 @@ public partial class MainWindow : Window
     private static string ExtractInlineText(InlineCollection inlines) =>
         TranscriptCopyService.ExtractInlineText(inlines);
 
-    private static void SetClipboardTextWithRetry(string text, int retries = 15)
+    private async Task CopyTextWithErrorFeedbackAsync(string text)
     {
-        Exception? lastEx = null;
-        for (int i = 0; i < retries; i++)
-        {
-            try
-            {
-                Clipboard.SetDataObject(text, copy: true);
-                return;
-            }
-            catch (System.Runtime.InteropServices.COMException ex)
-            {
-                lastEx = ex;
-                System.Threading.Thread.Sleep(UiTimingConstants.ClipboardRetryBackoffUnitMs * (i + 1)); // 50, 100, 150... ms — linear backoff
-            }
-        }
-        // CLIPBRD_E_CANT_OPEN is transient clipboard contention; swallow silently after exhausting retries.
-        if (lastEx != null)
-            SquadDashTrace.Write("UI", $"SetClipboardTextWithRetry: clipboard unavailable after {retries} attempts — {lastEx.Message}");
+        var result = await ClipboardUtilities.SetTextAsync(text);
+        if (!result.Succeeded)
+            HandleUiCallbackException("Copy to clipboard", new InvalidOperationException(result.Error));
     }
 
-    private void OutputTextBox_CopyExecuted(object sender, System.Windows.Input.ExecutedRoutedEventArgs e)
+    private async void OutputTextBox_CopyExecuted(object sender, System.Windows.Input.ExecutedRoutedEventArgs e)
     {
+        e.Handled = true;
         try
         {
             var text = TranscriptCopyService.BuildSelectionText((sender as RichTextBox) ?? OutputTextBox);
             if (!string.IsNullOrEmpty(text))
-                SetClipboardTextWithRetry(text);
-            e.Handled = true;
+                await CopyTextWithErrorFeedbackAsync(text);
         }
         catch (Exception ex)
         {
@@ -28636,13 +28633,13 @@ public partial class MainWindow : Window
             var copyItem = new MenuItem { Header = "_Copy" };
             copyItem.SetResourceReference(MenuItem.StyleProperty, "ThemedMenuItemStyle");
             copyItem.IsEnabled = hasSelection;
-            copyItem.Click += (_, _) => {
+            copyItem.Click += async (_, _) => {
                 // Prefer code box selected text; fall back to RichTextBox selection.
                 var text = hasCodeSelection
                     ? codeBox!.SelectedText
                     : TranscriptCopyService.BuildSelectionText(activeRtb);
                 if (!string.IsNullOrEmpty(text))
-                    SetClipboardTextWithRetry(text);
+                    await CopyTextWithErrorFeedbackAsync(text);
             };
             menu.Items.Add(copyItem);
 
@@ -28653,7 +28650,7 @@ public partial class MainWindow : Window
                 var copyTableItem = new MenuItem { Header = "Copy Table" };
                 copyTableItem.SetResourceReference(MenuItem.StyleProperty, "ThemedMenuItemStyle");
                 var captured = tableMarkdown;
-                copyTableItem.Click += (_, _) => SetClipboardTextWithRetry(captured);
+                copyTableItem.Click += async (_, _) => await CopyTextWithErrorFeedbackAsync(captured);
                 menu.Items.Add(copyTableItem);
             }
             menu.PlacementTarget = activeRtb;
@@ -28753,8 +28750,14 @@ public partial class MainWindow : Window
         if (!containsRegion)
             return false;
 
-        SetClipboardTextWithRetry(fencedText);
-        return PromptTextBox.DeleteSelectionWithoutUndo();
+        var copyResult = ClipboardUtilities.TrySetText(fencedText);
+        if (copyResult.Succeeded)
+            PromptTextBox.DeleteSelectionWithoutUndo();
+        else
+            HandleUiCallbackException("Cut prompt selection", new InvalidOperationException(copyResult.Error));
+        // The region cut is handled even on failure: falling through to native Cut
+        // could delete the selection after the clipboard write failed.
+        return true;
     }
 
     private void PromptTextBox_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -45257,13 +45260,13 @@ public partial class MainWindow : Window
                 var copyItem = new MenuItem { Header = "_Copy" };
                 copyItem.SetResourceReference(MenuItem.StyleProperty, "ThemedMenuItemStyle");
                 copyItem.IsEnabled = hasSelection;
-                copyItem.Click += (_, _) =>
+                copyItem.Click += async (_, _) =>
                 {
                     var text = hasCodeSel2
                         ? codeBox2!.SelectedText
                         : TranscriptCopyService.BuildSelectionText(rtb);
                     if (!string.IsNullOrEmpty(text))
-                        SetClipboardTextWithRetry(text);
+                        await CopyTextWithErrorFeedbackAsync(text);
                 };
                 menu.Items.Add(copyItem);
 
@@ -53696,10 +53699,10 @@ public partial class MainWindow : Window
             {
                 selectionItem = new MenuItem { Header = "_Copy", Tag = selectionTag };
                 selectionItem.SetResourceReference(MenuItem.StyleProperty, "ThemedMenuItemStyle");
-                selectionItem.Click += (_, _) =>
+                selectionItem.Click += async (_, _) =>
                 {
                     if (selectionItem.CommandParameter is string text && text.Length > 0)
-                        SetClipboardTextWithRetry(text);
+                        await CopyTextWithErrorFeedbackAsync(text);
                 };
                 menu.Items.Add(selectionItem);
             }
@@ -53723,11 +53726,11 @@ public partial class MainWindow : Window
 
             wholeCardItem = new MenuItem { Header = "Copy _Card", Tag = cardTag };
             wholeCardItem.SetResourceReference(MenuItem.StyleProperty, "ThemedMenuItemStyle");
-            wholeCardItem.Click += (_, _) =>
+            wholeCardItem.Click += async (_, _) =>
             {
                 if (wholeCardItem.CommandParameter is BlockUIContainer container &&
                     TranscriptCopyService.BuildCardText(container) is { Length: > 0 } text)
-                    SetClipboardTextWithRetry(text);
+                    await CopyTextWithErrorFeedbackAsync(text);
             };
             menu.Items.Add(wholeCardItem);
         }
@@ -54369,22 +54372,6 @@ public partial class MainWindow : Window
             builder.AppendLine(diagnosticContext.Trim());
         }
         return builder.ToString().TrimEnd();
-    }
-
-    private void CopyExceptionDetailsButton_Click(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            if (_activeUiException is null || string.IsNullOrWhiteSpace(_activeUiException.Details))
-                return;
-
-            Clipboard.SetText(_activeUiException.Details);
-            SquadDashTrace.Write("UI", "Copied exception details to clipboard.");
-        }
-        catch (Exception ex)
-        {
-            HandleUiCallbackException(nameof(CopyExceptionDetailsButton_Click), ex);
-        }
     }
 
     private void AddExceptionToChatButton_Click(object sender, RoutedEventArgs e)
@@ -61659,7 +61646,7 @@ public partial class MainWindow : Window
 
             var copyItem = new MenuItem { Header = "Copy branch name" };
             copyItem.SetResourceReference(MenuItem.StyleProperty, "ThemedMenuItemStyle");
-            copyItem.Click += (_, _) => SetClipboardTextWithRetry(branch);
+            copyItem.Click += async (_, _) => await CopyTextWithErrorFeedbackAsync(branch);
             menu.Items.Add(copyItem);
 
             if (!hasRemote)

@@ -2408,7 +2408,7 @@ internal sealed class PreferencesWindow : Window {
             HorizontalAlignment = HorizontalAlignment.Left,
             Margin = new Thickness(0, 4, 0, 0)
         };
-        copyErrorButton.Click += (_, _) => Clipboard.SetText(ttsErrorText.Text);
+        copyErrorButton.CopyTextProvider = () => ttsErrorText.Text;
 
         var ttsErrorPanel = new StackPanel {
             Orientation = Orientation.Vertical,

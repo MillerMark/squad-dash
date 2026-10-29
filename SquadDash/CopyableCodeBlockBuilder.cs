@@ -84,7 +84,7 @@ internal static class CopyableCodeBlockBuilder
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch,
         };
-        copyButton.Click += (_, _) => TrySetClipboard(readCopyText());
+        copyButton.CopyTextProvider = readCopyText;
 
         var copyButtonBackdrop = new Border
         {
@@ -124,22 +124,6 @@ internal static class CopyableCodeBlockBuilder
 
     internal static bool TrySetClipboard(string text)
     {
-        if (string.IsNullOrEmpty(text))
-            return false;
-        for (var attempt = 0; attempt < 3; attempt++)
-        {
-            try
-            {
-                Clipboard.SetText(text);
-                return true;
-            }
-            catch (System.Runtime.InteropServices.ExternalException ex)
-            {
-                SquadDashTrace.Write("Clipboard", $"Code copy clipboard contention (attempt {attempt + 1}): {ex.Message}");
-                Thread.Sleep(UiTimingConstants.ClipboardRetryBackoffUnitMs);
-            }
-        }
-        System.Media.SystemSounds.Exclamation.Play();
-        return false;
+        return ClipboardUtilities.TrySetText(text).Succeeded;
     }
 }

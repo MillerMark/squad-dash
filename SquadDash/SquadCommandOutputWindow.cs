@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
@@ -8,7 +9,7 @@ using System.Windows.Threading;
 
 namespace SquadDash;
 
-internal sealed class SquadCommandOutputWindow : ChromedWindow {
+internal sealed class SquadCommandOutputWindow : ChromedWindow, IProgress<string> {
     // Conventional xterm/VS Code terminal palette. These are deliberately fixed (not theme
     // resources) so command output keeps the same colors a user would see in a real terminal,
     // regardless of the app's light/dark theme.
@@ -23,11 +24,18 @@ internal sealed class SquadCommandOutputWindow : ChromedWindow {
     private readonly ProgressBar _busyIndicator;
     private readonly TextBlock _busyText;
     private readonly DispatcherTimer _elapsedTimer;
+    private readonly DispatcherTimer _outputFlushTimer;
     private readonly Stopwatch _elapsed = new();
+    private readonly object _pendingOutputGate = new();
+    private readonly Queue<string> _pendingOutputLines = new();
     private string _busyMessage = string.Empty;
     private bool _hasLiveOutput;
+    private bool _acceptProgress;
     private bool _isClosed;
     private Paragraph? _liveParagraph;
+    private AnsiStyle _liveAnsiStyle = AnsiStyle.Default;
+
+    private const int MaxLinesPerRenderBatch = 200;
 
     public SquadCommandOutputWindow(
         string title,
@@ -69,8 +77,16 @@ internal sealed class SquadCommandOutputWindow : ChromedWindow {
             Interval = TimeSpan.FromSeconds(1)
         };
         _elapsedTimer.Tick += (_, _) => UpdateBusyText();
+        _outputFlushTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) {
+            Interval = TimeSpan.FromMilliseconds(33)
+        };
+        _outputFlushTimer.Tick += (_, _) => FlushPendingOutputBatch(MaxLinesPerRenderBatch);
         Closed += (_, _) => {
-            _isClosed = true;
+            lock (_pendingOutputGate) {
+                _isClosed = true;
+                _acceptProgress = false;
+                _pendingOutputLines.Clear();
+            }
             SetBusy(false);
         };
         busyPanel.Children.Add(_busyIndicator);
@@ -144,25 +160,62 @@ internal sealed class SquadCommandOutputWindow : ChromedWindow {
     }
 
     public void SetOutput(string output) {
+        lock (_pendingOutputGate) {
+            _acceptProgress = false;
+            _pendingOutputLines.Clear();
+        }
         var text = string.IsNullOrWhiteSpace(output) ? "(no output)" : output.TrimEnd();
         _outputBox.Document = BuildDocument(text);
+        _hasLiveOutput = false;
         _liveParagraph = null;
+        _liveAnsiStyle = AnsiStyle.Default;
         _outputBox.ScrollToHome();
     }
 
     public void AppendOutputLine(string line) {
-        // Queued progress must not overwrite the completed summary or resurrect a closed window.
-        if (!_elapsed.IsRunning || _isClosed) return;
-        if (!_hasLiveOutput || _liveParagraph is null) {
-            _liveParagraph = new Paragraph { Margin = new Thickness(0) };
-            var document = new FlowDocument { PagePadding = new Thickness(0) };
-            document.Blocks.Add(_liveParagraph);
-            _outputBox.Document = document;
-            _hasLiveOutput = true;
+        ((IProgress<string>)this).Report(line);
+    }
+
+    public void Report(string value) {
+        lock (_pendingOutputGate) {
+            if (!_acceptProgress || _isClosed) return;
+            _pendingOutputLines.Enqueue(value ?? string.Empty);
         }
-        AppendAnsiRuns(_liveParagraph.Inlines, line);
-        _liveParagraph.Inlines.Add(new LineBreak());
-        _outputBox.ScrollToEnd();
+    }
+
+    public void CompleteOutput(string summary, string fallbackOutput) {
+        if (!Dispatcher.CheckAccess()) {
+            Dispatcher.Invoke(() => CompleteOutput(summary, fallbackOutput));
+            return;
+        }
+
+        lock (_pendingOutputGate) {
+            if (_isClosed) return;
+            _acceptProgress = false;
+        }
+
+        FlushAllPendingOutput();
+
+        if (_hasLiveOutput && _liveParagraph is not null) {
+            var trimmedSummary = summary?.TrimEnd() ?? string.Empty;
+            if (!string.IsNullOrEmpty(trimmedSummary)) {
+                _outputBox.BeginChange();
+                try {
+                    var summaryStyle = AnsiStyle.Default;
+                    AppendAnsiRuns(_liveParagraph.Inlines, trimmedSummary, ref summaryStyle);
+                    _liveParagraph.Inlines.Add(new LineBreak());
+                }
+                finally {
+                    _outputBox.EndChange();
+                }
+                _outputBox.ScrollToEnd();
+            }
+        }
+        else {
+            SetOutput(fallbackOutput);
+        }
+
+        SetBusy(false);
     }
 
     /// <summary>
@@ -179,7 +232,12 @@ internal sealed class SquadCommandOutputWindow : ChromedWindow {
     }
 
     private static void AppendAnsiRuns(InlineCollection inlines, string text) {
-        foreach (var span in AnsiTextParser.Parse(text)) {
+        var style = AnsiStyle.Default;
+        AppendAnsiRuns(inlines, text, ref style);
+    }
+
+    private static void AppendAnsiRuns(InlineCollection inlines, string text, ref AnsiStyle style) {
+        foreach (var span in AnsiTextParser.Parse(text, ref style)) {
             var lines = span.Text.Split('\n');
             for (var i = 0; i < lines.Length; i++) {
                 var lineText = lines[i].TrimEnd('\r');
@@ -214,13 +272,25 @@ internal sealed class SquadCommandOutputWindow : ChromedWindow {
         _busyMessage = message;
         if (isBusy) {
             if (!_elapsed.IsRunning) {
+                lock (_pendingOutputGate) {
+                    _pendingOutputLines.Clear();
+                    _acceptProgress = true;
+                }
                 _hasLiveOutput = false;
+                _liveParagraph = null;
+                _liveAnsiStyle = AnsiStyle.Default;
                 _elapsed.Restart();
             }
             UpdateBusyText();
             _elapsedTimer.Start();
+            _outputFlushTimer.Start();
         }
         else {
+            lock (_pendingOutputGate) {
+                _acceptProgress = false;
+            }
+            FlushAllPendingOutput();
+            _outputFlushTimer.Stop();
             _elapsedTimer.Stop();
             _elapsed.Reset();
             _busyText.Text = string.Empty;
@@ -230,5 +300,43 @@ internal sealed class SquadCommandOutputWindow : ChromedWindow {
     private void UpdateBusyText() {
         var elapsed = _elapsed.Elapsed;
         _busyText.Text = $"{_busyMessage} {(long)elapsed.TotalMinutes}:{elapsed.Seconds:00}";
+    }
+
+    private int FlushPendingOutputBatch(int maxLines) {
+        if (!_elapsed.IsRunning || _isClosed || maxLines <= 0) return 0;
+
+        List<string>? lines = null;
+        lock (_pendingOutputGate) {
+            if (_pendingOutputLines.Count == 0) return 0;
+            var take = Math.Min(maxLines, _pendingOutputLines.Count);
+            lines = new List<string>(take);
+            for (var i = 0; i < take; i++)
+                lines.Add(_pendingOutputLines.Dequeue());
+        }
+
+        if (!_hasLiveOutput || _liveParagraph is null) {
+            _liveAnsiStyle = AnsiStyle.Default;
+            _liveParagraph = new Paragraph { Margin = new Thickness(0) };
+            var document = new FlowDocument { PagePadding = new Thickness(0) };
+            document.Blocks.Add(_liveParagraph);
+            _outputBox.Document = document;
+            _hasLiveOutput = true;
+        }
+
+        var batchText = string.Join('\n', lines) + '\n';
+        _outputBox.BeginChange();
+        try {
+            AppendAnsiRuns(_liveParagraph.Inlines, batchText, ref _liveAnsiStyle);
+        }
+        finally {
+            _outputBox.EndChange();
+        }
+
+        _outputBox.ScrollToEnd();
+        return lines.Count;
+    }
+
+    private void FlushAllPendingOutput() {
+        while (FlushPendingOutputBatch(int.MaxValue) > 0) { }
     }
 }

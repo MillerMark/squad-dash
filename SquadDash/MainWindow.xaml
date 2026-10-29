@@ -3687,8 +3687,7 @@
                                 </Button>
                                 <local:CopyButton x:Name="CopyExceptionDetailsButton"
                                                   Margin="0,0,8,0"
-                                                  CopyTooltip="Copy details"
-                                                  Click="CopyExceptionDetailsButton_Click" />
+                                                  CopyTooltip="Copy details" />
                                 <Button x:Name="DismissExceptionPanelButton"
                                         Padding="10,4"
                                         Style="{StaticResource ThemedButtonStyle}"

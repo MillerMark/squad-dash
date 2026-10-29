@@ -72,9 +72,7 @@ internal sealed class WorkspaceInstallDiagnosticsWindow : ChromedWindow {
             Height = 30,
             Margin = new Thickness(0, 0, 8, 0)
         };
-        copyButton.Click += (_, _) => {
-            Clipboard.SetText(_diagnosticsText);
-        };
+        copyButton.CopyTextProvider = () => _diagnosticsText;
         buttons.Children.Add(copyButton);
 
         var closeButton = new Button {

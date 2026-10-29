@@ -42,7 +42,7 @@ internal sealed class ProtocolJsonViewerWindow : ChromedWindow
             Margin = new Thickness(10, 0, 0, 8),
         };
         WindowChrome.SetIsHitTestVisibleInChrome(copyButton, true);
-        copyButton.Click += (_, _) => Clipboard.SetText(_clipboardText);
+        copyButton.CopyTextProvider = () => _clipboardText;
         DockPanel.SetDock(copyButton, Dock.Right);
         header.Children.Add(copyButton);
 

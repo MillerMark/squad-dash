@@ -138,6 +138,118 @@ internal sealed class ButtonCommandExecutionServiceTests {
     }
 
     [Test]
+    public void BuildUncapturedStartInfo_PowerShellConsole_UsesInteractivePwshWindow() {
+        var invocation = Prepare(Button("Write-Output test", ButtonCommandType.PowerShell,
+            executionPresentation: ButtonExecutionPresentation.Console));
+        var script = Path.Combine(_stateDirectory, "run.ps1");
+
+        var info = ButtonCommandExecutionService.BuildUncapturedStartInfo(
+            invocation, script, ButtonExecutionPresentation.Console);
+
+        Assert.Multiple(() => {
+            Assert.That(info.FileName, Is.EqualTo("pwsh.exe"));
+            Assert.That(info.UseShellExecute, Is.True);
+            Assert.That(info.CreateNoWindow, Is.False);
+            Assert.That(info.ArgumentList.ToArray(), Is.EqualTo(new[] { "-NoLogo", "-NoProfile", "-NoExit", "-File", script }));
+        });
+    }
+
+    [Test]
+    public void BuildUncapturedStartInfo_RawConsole_UsesCmdKForInteractiveWindow() {
+        var invocation = Prepare(Button("echo test", ButtonCommandType.RawCommand,
+            executionPresentation: ButtonExecutionPresentation.Console));
+        var script = Path.Combine(_stateDirectory, "run.cmd");
+
+        var info = ButtonCommandExecutionService.BuildUncapturedStartInfo(
+            invocation, script, ButtonExecutionPresentation.Console);
+
+        Assert.Multiple(() => {
+            Assert.That(info.FileName, Is.EqualTo(Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe")));
+            Assert.That(info.UseShellExecute, Is.True);
+            Assert.That(info.CreateNoWindow, Is.False);
+            Assert.That(info.Arguments, Is.EqualTo($"/d /s /k \"chcp 65001 >nul & \"{script}\"\""));
+        });
+    }
+
+    [Test]
+    public void BuildStartInfo_Background_UsesCapturedProcessPolicy() {
+        var powerShellInvocation = Prepare(Button("Write-Output test", ButtonCommandType.PowerShell,
+            executionPresentation: ButtonExecutionPresentation.Background));
+        var rawInvocation = Prepare(Button("echo test", ButtonCommandType.RawCommand,
+            executionPresentation: ButtonExecutionPresentation.Background));
+        var powerShellScript = Path.Combine(_stateDirectory, "pwsh-run.ps1");
+        var rawScript = Path.Combine(_stateDirectory, "cmd-run.cmd");
+
+        var powerShellInfo = ButtonCommandExecutionService.BuildStartInfo(powerShellInvocation, powerShellScript);
+        var rawInfo = ButtonCommandExecutionService.BuildStartInfo(rawInvocation, rawScript);
+
+        Assert.Multiple(() => {
+            Assert.That(powerShellInfo.FileName, Is.EqualTo("pwsh.exe"));
+            var powerShellArgs = powerShellInfo.ArgumentList.ToArray();
+            Assert.That(powerShellArgs, Has.Length.EqualTo(7));
+            Assert.That(powerShellArgs[..^1], Is.EqualTo(new[] {
+                "-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand" }));
+            Assert.That(powerShellArgs[^1], Is.Not.Empty);
+            Assert.That(powerShellInfo.Environment["SQUADDASH_BUTTON_SCRIPT"], Is.EqualTo(powerShellScript));
+            AssertRedirectedUtf8(powerShellInfo, powerShellInvocation.WorkingDirectory);
+
+            Assert.That(rawInfo.FileName, Is.EqualTo(Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe")));
+            Assert.That(rawInfo.Arguments, Is.EqualTo("/d /s /c \"chcp 65001 >nul & \"%SQUADDASH_BUTTON_SCRIPT%\"\""));
+            Assert.That(rawInfo.Environment["SQUADDASH_BUTTON_SCRIPT"], Is.EqualTo(rawScript));
+            AssertRedirectedUtf8(rawInfo, rawInvocation.WorkingDirectory);
+        });
+    }
+
+    [Test]
+    public void BuildUncapturedElevatedStartInfo_Console_UsesPwshAndArgumentListWithoutCmdReparsing() {
+        var invocation = Prepare(Button("Write-Output test", ButtonCommandType.PowerShell,
+            executionPresentation: ButtonExecutionPresentation.Console));
+        var script = Path.Combine(_stateDirectory, "spaces ' & %USERPROFILE%", "run.ps1");
+
+        var info = ButtonCommandExecutionService.BuildUncapturedElevatedStartInfo(
+            invocation, script, ButtonExecutionPresentation.Console);
+
+        Assert.Multiple(() => {
+            Assert.That(info.Verb, Is.EqualTo("runas"));
+            Assert.That(info.UseShellExecute, Is.True);
+            Assert.That(info.WindowStyle, Is.EqualTo(ProcessWindowStyle.Normal));
+            Assert.That(info.FileName, Is.EqualTo("pwsh.exe"));
+            Assert.That(info.ArgumentList.ToArray(), Is.EqualTo(new[] { "-NoLogo", "-NoProfile", "-NoExit", "-File", script }));
+        });
+    }
+
+    [TestCase(ButtonCommandType.PowerShell, ButtonExecutionPresentation.Monitor, true)]
+    [TestCase(ButtonCommandType.RawCommand, ButtonExecutionPresentation.Monitor, true)]
+    [TestCase(ButtonCommandType.PowerShell, ButtonExecutionPresentation.Console, false)]
+    [TestCase(ButtonCommandType.RawCommand, ButtonExecutionPresentation.Console, false)]
+    [TestCase(ButtonCommandType.PowerShell, ButtonExecutionPresentation.Background, false)]
+    [TestCase(ButtonCommandType.RawCommand, ButtonExecutionPresentation.Background, false)]
+    [TestCase(ButtonCommandType.Url, ButtonExecutionPresentation.Monitor, false)]
+    public void ShowsMonitor_OnlyForCapturedMonitorCommands(ButtonCommandType type,
+        ButtonExecutionPresentation presentation, bool expected) {
+        Assert.That(Button("test", type, executionPresentation: presentation).Content.ShowsMonitor, Is.EqualTo(expected));
+    }
+
+    [TestCase(ButtonExecutionPresentation.Monitor)]
+    [TestCase(ButtonExecutionPresentation.Background)]
+    [TestCase((ButtonExecutionPresentation)99)]
+    public void UncapturedLaunch_RejectsNonConsolePresentations(ButtonExecutionPresentation presentation) {
+        var invocation = Prepare(Button("test", ButtonCommandType.PowerShell));
+        Assert.Throws<ArgumentException>(() => ButtonCommandExecutionService.BuildUncapturedStartInfo(invocation, "test.ps1", presentation));
+        Assert.Throws<ArgumentException>(() => ButtonCommandExecutionService.BuildUncapturedElevatedStartInfo(invocation, "test.ps1", presentation));
+    }
+
+    [Test]
+    public void BuildUncapturedStartInfo_Monitor_ThrowsBecauseMonitorUsesCapturedPath() {
+        var invocation = Prepare(Button("echo test", ButtonCommandType.RawCommand,
+            executionPresentation: ButtonExecutionPresentation.Monitor));
+        Assert.That(() => ButtonCommandExecutionService.BuildUncapturedStartInfo(
+            invocation, "script.cmd", ButtonExecutionPresentation.Monitor), Throws.TypeOf<ArgumentException>());
+    }
+
+    [Test]
     public void BuildUrlInvocation_UsesShellExecuteAndDefaultBrowserLaunchPath() {
         var invocation = Prepare(Button("https://example.com/path?q=1", ButtonCommandType.Url));
 
@@ -351,6 +463,31 @@ internal sealed class ButtonCommandExecutionServiceTests {
 
         AssertExecutedResult(result, button, exitCode,
             "raw-stdout" + Environment.NewLine, "raw-stderr" + Environment.NewLine);
+    }
+
+    [Test]
+    public async Task ExecuteAsync_Background_RawCommand_ReturnsRealExitAndStreamsAndCleansScript() {
+        _workspace.CreateFile(@".git\HEAD", "ref: refs/heads/test-authored-command\n");
+        var button = Button(
+            "echo bg-stdout\r\n" +
+            "1>&2 echo bg-stderr\r\n" +
+            "exit /b 12",
+            ButtonCommandType.RawCommand,
+            executionPresentation: ButtonExecutionPresentation.Background);
+
+        var result = await new ButtonCommandExecutionService().ExecuteAsync(button, _snapshot);
+
+        Assert.Multiple(() => {
+            Assert.That(result.Button, Is.EqualTo(button));
+            Assert.That(result.Workspace, Is.EqualTo(_snapshot));
+            Assert.That(result.ExitCode, Is.EqualTo(12));
+            Assert.That(result.StandardOutput, Is.EqualTo("bg-stdout" + Environment.NewLine));
+            Assert.That(result.StandardError, Is.EqualTo("bg-stderr" + Environment.NewLine));
+            Assert.That(result.Error, Is.EqualTo("Button command exited with code 12."));
+            Assert.That(result.CleanupError, Is.Null);
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(Directory.GetFiles(Path.Combine(_stateDirectory, "button-runs")), Is.Empty);
+        });
     }
 
     [TestCase(1)]
@@ -602,8 +739,9 @@ internal sealed class ButtonCommandExecutionServiceTests {
     }
 
     private static ButtonDefinition Button(string command, ButtonCommandType type = ButtonCommandType.PowerShell,
-        string? directory = null) =>
-        new(Guid.NewGuid(), new ButtonContent("Caption", "tip", command, type, directory), 0, 1);
+        string? directory = null, ButtonExecutionPresentation executionPresentation = ButtonExecutionPresentation.Monitor) =>
+        new(Guid.NewGuid(), new ButtonContent("Caption", "tip", command, type, directory,
+            ExecutionPresentation: executionPresentation), 0, 1);
 
     private static void AssertRedirectedUtf8(System.Diagnostics.ProcessStartInfo info, string directory) {
         Assert.Multiple(() => {

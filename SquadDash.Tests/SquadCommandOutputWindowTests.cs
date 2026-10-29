@@ -51,16 +51,19 @@ internal sealed class SquadCommandOutputWindowTests {
     }
 
     [Test]
-    public void LiveOutput_ReplacesPlaceholderScrollsAndIgnoresLateCallbacksAfterCompletion() {
+    public void LiveOutput_ReplacesPlaceholderAndCompleteOutputAppendsSummaryWithoutRebuild() {
         var window = CreateWindow();
         try {
             window.Show();
-            window.AppendOutputLine("first");
+            var progress = (IProgress<string>)window;
+            progress.Report("first");
             for (var i = 0; i < 100; i++)
-                window.AppendOutputLine($"line {i}");
+                progress.Report($"line {i}");
             window.UpdateLayout();
-            Pump(TimeSpan.FromMilliseconds(50));
             var output = Descendants<RichTextBox>(window).Single();
+            PumpUntil(() => GetText(output).Contains("line 99" + Environment.NewLine));
+            var liveDocument = output.Document;
+
             Assert.Multiple(() => {
                 Assert.That(GetText(output), Does.StartWith("first" + Environment.NewLine));
                 Assert.That(GetText(output), Does.Not.Contain("Executing command"));
@@ -70,10 +73,32 @@ internal sealed class SquadCommandOutputWindowTests {
                     Is.GreaterThanOrEqualTo(output.ExtentHeight - 1));
             });
 
-            window.SetBusy(false);
-            window.SetOutput("Exit code: 7" + Environment.NewLine + "Execution error: failed");
-            window.AppendOutputLine("late notification");
-            Assert.That(GetText(output), Is.EqualTo("Exit code: 7" + Environment.NewLine + "Execution error: failed"));
+            window.CompleteOutput("Exit code: 7" + Environment.NewLine + "Execution error: failed", "fallback text");
+            var completedText = GetText(output);
+            Assert.Multiple(() => {
+                Assert.That(ReferenceEquals(liveDocument, output.Document), Is.True);
+                Assert.That(completedText, Does.EndWith("Execution error: failed" + Environment.NewLine));
+                Assert.That(completedText, Does.Contain("line 99" + Environment.NewLine + "Exit code: 7"));
+            });
+
+            progress.Report("late notification");
+            window.AppendOutputLine("late notification 2");
+            Pump(TimeSpan.FromMilliseconds(50));
+            Assert.That(GetText(output), Is.EqualTo(completedText));
+        }
+        finally {
+            window.Close();
+        }
+    }
+
+    [Test]
+    public void CompleteOutput_UsesFallbackWhenNoLiveOutput() {
+        var window = CreateWindow();
+        try {
+            window.Show();
+            window.CompleteOutput("Exit code: 0", "fallback output" + Environment.NewLine + "with details");
+            Assert.That(GetText(Descendants<RichTextBox>(window).Single()),
+                Is.EqualTo("fallback output" + Environment.NewLine + "with details"));
         }
         finally {
             window.Close();
@@ -88,6 +113,8 @@ internal sealed class SquadCommandOutputWindowTests {
             var label = Descendants<TextBlock>(window).Single(text => text.Text.StartsWith("Executing command"));
             var timer = (DispatcherTimer)typeof(SquadCommandOutputWindow)
                 .GetField("_elapsedTimer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
+            var outputTimer = (DispatcherTimer)typeof(SquadCommandOutputWindow)
+                .GetField("_outputFlushTimer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
             Assert.That(label.Text, Is.EqualTo("Executing command\u2026 0:00"));
             PumpUntil(() => label.Text != "Executing command\u2026 0:00");
             Assert.That(label.Text, Does.StartWith("Executing command\u2026 0:"));
@@ -95,15 +122,20 @@ internal sealed class SquadCommandOutputWindowTests {
             window.SetBusy(false);
             Assert.Multiple(() => {
                 Assert.That(timer.IsEnabled, Is.False);
+                Assert.That(outputTimer.IsEnabled, Is.False);
                 Assert.That(label.Text, Is.Empty);
                 Assert.That(label.Visibility, Is.EqualTo(Visibility.Collapsed));
             });
             window.SetBusy(true);
-            Assert.That(timer.IsEnabled, Is.True);
+            Assert.Multiple(() => {
+                Assert.That(timer.IsEnabled, Is.True);
+                Assert.That(outputTimer.IsEnabled, Is.True);
+            });
             window.Close();
             window.SetBusy(true);
             Assert.Multiple(() => {
                 Assert.That(timer.IsEnabled, Is.False);
+                Assert.That(outputTimer.IsEnabled, Is.False);
                 Assert.That(label.Text, Is.Empty);
             });
         }
@@ -113,24 +145,158 @@ internal sealed class SquadCommandOutputWindowTests {
     }
 
     [Test]
-    public void Progress_FromWorkerThreadAppendsOnWindowDispatcher() {
+    public void Report_FromWorkerThreadPreservesOrderAndBlankLines() {
         var window = CreateWindow();
-        var previousContext = SynchronizationContext.Current;
         try {
             window.Show();
-            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(window.Dispatcher));
-            var received = false;
-            var progress = new Progress<string>(line => {
-                window.Dispatcher.VerifyAccess();
-                window.AppendOutputLine(line);
-                received = true;
-            });
-            Task.Run(() => ((IProgress<string>)progress).Report("worker output")).GetAwaiter().GetResult();
-            PumpUntil(() => received);
-            Assert.That(GetText(Descendants<RichTextBox>(window).Single()), Is.EqualTo("worker output" + Environment.NewLine));
+            var progress = (IProgress<string>)window;
+            Task.Run(() => {
+                progress.Report("line 1");
+                progress.Report("");
+                progress.Report("line 3");
+            }).GetAwaiter().GetResult();
+            var output = Descendants<RichTextBox>(window).Single();
+            PumpUntil(() => GetText(output).Contains("line 3"));
+            Assert.That(GetText(output), Is.EqualTo("line 1" + Environment.NewLine + Environment.NewLine + "line 3" + Environment.NewLine));
         }
         finally {
-            SynchronizationContext.SetSynchronizationContext(previousContext);
+            window.Close();
+        }
+    }
+
+    [Test]
+    public void FlushBatch_ProcessesAtMostMaxBatchPerTick() {
+        var window = CreateWindow();
+        try {
+            window.Show();
+            var batchSize = (int)typeof(SquadCommandOutputWindow)
+                .GetField("MaxLinesPerRenderBatch", BindingFlags.Static | BindingFlags.NonPublic)!
+                .GetRawConstantValue()!;
+            var flushBatch = typeof(SquadCommandOutputWindow)
+                .GetMethod("FlushPendingOutputBatch", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var progress = (IProgress<string>)window;
+
+            for (var i = 0; i < batchSize + 5; i++)
+                progress.Report($"line {i}");
+
+            var firstBatch = (int)flushBatch.Invoke(window, new object[] { batchSize })!;
+            var textAfterFirstBatch = GetText(Descendants<RichTextBox>(window).Single());
+            Assert.Multiple(() => {
+                Assert.That(firstBatch, Is.EqualTo(batchSize));
+                Assert.That(textAfterFirstBatch, Does.Contain($"line {batchSize - 1}" + Environment.NewLine));
+                Assert.That(textAfterFirstBatch, Does.Not.Contain($"line {batchSize}" + Environment.NewLine));
+            });
+
+            var secondBatch = (int)flushBatch.Invoke(window, new object[] { batchSize })!;
+            Assert.That(secondBatch, Is.EqualTo(5));
+        }
+        finally {
+            window.Close();
+        }
+    }
+
+    [Test]
+    public void LiveOutput_PreservesAnsiStyleAcrossBatchBoundaryIncludingStyleOnlyLine() {
+        var window = CreateWindow();
+        try {
+            window.Show();
+            var batchSize = (int)typeof(SquadCommandOutputWindow)
+                .GetField("MaxLinesPerRenderBatch", BindingFlags.Static | BindingFlags.NonPublic)!
+                .GetRawConstantValue()!;
+            var progress = (IProgress<string>)window;
+
+            for (var i = 0; i < batchSize - 1; i++)
+                progress.Report($"plain {i}");
+            progress.Report("\u001b[32;1m");
+            progress.Report("styled across batch");
+            progress.Report("\u001b[0m");
+            progress.Report("plain tail");
+
+            var output = Descendants<RichTextBox>(window).Single();
+            PumpUntil(() => GetText(output).Contains("plain tail" + Environment.NewLine));
+
+            var styledRun = FindRunContaining(output, "styled across batch");
+            var tailRun = FindRunContaining(output, "plain tail");
+
+            Assert.Multiple(() => {
+                Assert.That(((SolidColorBrush)styledRun.Foreground!).Color, Is.EqualTo(Color.FromRgb(0x0D, 0xBC, 0x79)));
+                Assert.That(styledRun.FontWeight, Is.EqualTo(FontWeights.Bold));
+                Assert.That(tailRun.ReadLocalValue(TextElement.ForegroundProperty), Is.EqualTo(DependencyProperty.UnsetValue));
+                Assert.That(tailRun.Foreground, Is.EqualTo(output.Foreground));
+                Assert.That(tailRun.FontWeight, Is.EqualTo(FontWeights.Normal));
+            });
+        }
+        finally {
+            window.Close();
+        }
+    }
+
+    [Test]
+    public void CompleteOutput_SummaryUsesDefaultStyleAfterColoredLiveOutput() {
+        var window = CreateWindow();
+        try {
+            window.Show();
+            var progress = (IProgress<string>)window;
+            progress.Report("\u001b[31mred line");
+            var output = Descendants<RichTextBox>(window).Single();
+            PumpUntil(() => GetText(output).Contains("red line" + Environment.NewLine));
+
+            window.CompleteOutput("summary line", "fallback text");
+            var summaryRun = FindRunContaining(output, "summary line");
+
+            Assert.That(summaryRun.ReadLocalValue(TextElement.ForegroundProperty), Is.EqualTo(DependencyProperty.UnsetValue));
+            Assert.That(summaryRun.Foreground, Is.EqualTo(output.Foreground));
+        }
+        finally {
+            window.Close();
+        }
+    }
+
+    [Test]
+    public void CompleteOutput_FlushesQueuedLinesBeforeAppendingSummary() {
+        var window = CreateWindow();
+        try {
+            window.Show();
+            var progress = (IProgress<string>)window;
+            progress.Report("queued line");
+
+            window.CompleteOutput("summary line", "fallback text");
+            var text = GetText(Descendants<RichTextBox>(window).Single());
+
+            Assert.That(text, Is.EqualTo("queued line" + Environment.NewLine + "summary line" + Environment.NewLine));
+        }
+        finally {
+            window.Close();
+        }
+    }
+
+    [Test]
+    public void Close_ClearsQueuedOutputAndStopsFlushTimer() {
+        var window = CreateWindow();
+        try {
+            window.Show();
+            var progress = (IProgress<string>)window;
+            for (var i = 0; i < 500; i++)
+                progress.Report($"line {i}");
+
+            window.Close();
+
+            var queue = (Queue<string>)typeof(SquadCommandOutputWindow)
+                .GetField("_pendingOutputLines", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(window)!;
+            var gate = typeof(SquadCommandOutputWindow)
+                .GetField("_pendingOutputGate", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(window)!;
+            var timer = (DispatcherTimer)typeof(SquadCommandOutputWindow)
+                .GetField("_outputFlushTimer", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(window)!;
+
+            lock (gate) {
+                Assert.That(queue.Count, Is.EqualTo(0));
+            }
+            Assert.That(timer.IsEnabled, Is.False);
+        }
+        finally {
             window.Close();
         }
     }
@@ -205,5 +371,13 @@ internal sealed class SquadCommandOutputWindowTests {
         while (!condition() && elapsed.Elapsed < TimeSpan.FromSeconds(5))
             Pump(TimeSpan.FromMilliseconds(20));
         Assert.That(condition(), Is.True, "The dispatcher did not deliver the expected update.");
+    }
+
+    private static Run FindRunContaining(RichTextBox box, string expectedText) {
+        foreach (var block in box.Document.Blocks.OfType<Paragraph>())
+            foreach (var inline in block.Inlines)
+                if (inline is Run run && run.Text.Contains(expectedText, StringComparison.Ordinal))
+                    return run;
+        throw new AssertionException($"Expected to find a run containing '{expectedText}'.");
     }
 }

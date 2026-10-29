@@ -48,9 +48,12 @@ internal sealed class RevisionResultWindow : ChromedWindow
             Margin   = new Thickness(0, 0, 8, 0),
             IsDefault = true,
         };
-        copyBtn.Click += (_, _) => {
-            try { Clipboard.SetText(revisedText); } catch { }
-            Close();
+        copyBtn.CopyAction = async () =>
+        {
+            var result = await ClipboardUtilities.SetTextAsync(revisedText);
+            if (result.Succeeded)
+                Close();
+            return result;
         };
 
         var dismissBtn = new Button {

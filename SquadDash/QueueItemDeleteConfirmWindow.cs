@@ -172,11 +172,7 @@ internal sealed class QueueItemDeleteConfirmWindow : Window {
             Height  = 30,
             Padding = new Thickness(12, 0, 12, 0),
         };
-        copyBtn.Click += (_, _) =>
-        {
-            if (!string.IsNullOrEmpty(_fullText))
-                Clipboard.SetText(_fullText);
-        };
+        copyBtn.CopyTextProvider = () => _fullText;
         Grid.SetColumn(copyBtn, 0);
         buttonRow.Children.Add(copyBtn);
 

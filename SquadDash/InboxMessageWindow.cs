@@ -195,10 +195,7 @@ internal sealed class InboxMessageWindow : ChromedWindow
         copyMessageBtn.SetResourceReference(CopyButton.FontSizeProperty, "FontSizeSmall");
         System.Windows.Automation.AutomationProperties.SetName(copyMessageBtn, "Copy message");
         WindowChrome.SetIsHitTestVisibleInChrome(copyMessageBtn, true);
-        copyMessageBtn.Click += (_, _) =>
-        {
-            TryCopyText(GetRenderedMessageText());
-        };
+        copyMessageBtn.CopyTextProvider = GetRenderedMessageText;
         DockPanel.SetDock(copyMessageBtn, Dock.Right);
         headerDock.Children.Add(copyMessageBtn);
 
@@ -748,17 +745,12 @@ internal sealed class InboxMessageWindow : ChromedWindow
         stack.Children.Add(buttons);
 
         viewButton.Click += (_, _) => viewChanges();
-        copyButton.Click += (_, _) =>
+        copyButton.CopyAction = async () =>
         {
-            try
-            {
-                Clipboard.SetText(content.ClipboardText);
+            var result = await ClipboardUtilities.SetTextAsync(content.ClipboardText);
+            if (result.Succeeded)
                 readiness.Text = "Details copied to the clipboard.";
-            }
-            catch
-            {
-                readiness.Text = "The clipboard is busy. Try Copy Details again.";
-            }
+            return result;
         };
         retryButton.Click += async (_, _) =>
         {

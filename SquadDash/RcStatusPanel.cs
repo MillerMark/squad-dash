@@ -303,11 +303,7 @@ internal sealed class RcStatusPanel : ChromedWindow
         urlRow.Children.Add(urlBox);
         container.Children.Add(urlRow);
 
-        copyButton.Click += (_, _) =>
-        {
-            try { Clipboard.SetText(urlBox.Text); }
-            catch { /* clipboard contention — ignore */ }
-        };
+        copyButton.CopyTextProvider = () => urlBox.Text;
 
         // QR toggle button — reveals QR code only; URL is always visible
         var qrToggleButton = new Button

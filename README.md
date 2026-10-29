@@ -45,6 +45,26 @@ Or use **Visual Studio 2022+**:
 
 ---
 
+## Workspace buttons
+
+The button editor separates **command type** from **execution mode**. PowerShell uses
+PowerShell 7 (`pwsh.exe`, required on PATH); Raw command uses Windows `cmd.exe` batch
+syntax. URL buttons open the default browser.
+
+| Execution mode | Behavior |
+|---|---|
+| Monitor output window | Runs hidden and streams output into a batched SquadDash monitor. |
+| Open shell console | Runs in the selected shell's console and leaves it open for interaction. Close the console to finish the run and release its temporary script. |
+| Run hidden (no window) | Opens neither a monitor nor a shell console. SquadDash still reports execution failures. |
+
+Existing saved buttons retain monitor mode. New PowerShell buttons default to a console;
+new Raw command buttons default to a monitor. These choices are saved per button. Elevation
+can still display UAC, and commands can open their own application windows.
+
+Copy buttons display a checkmark only after a successful clipboard write. Failed or empty
+copies show a temporary red X with a bold error hint. Clipboard retries run on a dedicated
+STA worker; overlapping requests fail explicitly instead of queuing stale clipboard writes.
+
 ## Project Structure
 
 | Folder | Description |

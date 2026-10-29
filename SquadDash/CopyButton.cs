@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -11,6 +12,13 @@ public class CopyButton : Button
 {
     private readonly DispatcherTimer _resetTimer;
     private readonly Popup _copiedPopup;
+    private readonly TextBlock _feedbackText;
+    private bool _isCopying;
+    private int _feedbackGeneration;
+    private string? _failureMessage;
+
+    internal Func<string?>? CopyTextProvider { get; set; }
+    internal Func<Task<ClipboardWriteResult>>? CopyAction { get; set; }
 
     public static readonly DependencyProperty CopyTooltipProperty =
         DependencyProperty.Register(
@@ -34,6 +42,19 @@ public class CopyButton : Button
             new PropertyMetadata(false, OnIsCopiedChanged));
 
     public static readonly DependencyProperty IsCopiedProperty = IsCopiedPropertyKey.DependencyProperty;
+
+    private static readonly DependencyPropertyKey IsCopyFailedPropertyKey =
+        DependencyProperty.RegisterReadOnly(
+            nameof(IsCopyFailed), typeof(bool), typeof(CopyButton),
+            new PropertyMetadata(false, OnIsCopiedChanged));
+
+    public static readonly DependencyProperty IsCopyFailedProperty = IsCopyFailedPropertyKey.DependencyProperty;
+
+    public bool IsCopyFailed
+    {
+        get => (bool)GetValue(IsCopyFailedProperty);
+        private set => SetValue(IsCopyFailedPropertyKey, value);
+    }
 
     public string CopyTooltip
     {
@@ -59,15 +80,17 @@ public class CopyButton : Button
         // when a caller replaces the implicit CopyButton style with a keyed style.
         SetResourceReference(FontSizeProperty, "FontSizeNormal");
 
-        var popupText = new TextBlock
+        _feedbackText = new TextBlock
         {
-            Text = "Copied."
+            Text = "Copied.",
+            MaxWidth = 420,
+            TextWrapping = TextWrapping.Wrap
         };
-        popupText.SetResourceReference(TextBlock.ForegroundProperty, "ToolTipForeground");
+        _feedbackText.SetResourceReference(TextBlock.ForegroundProperty, "ToolTipForeground");
 
         var popupBorder = new Border
         {
-            Child = popupText,
+            Child = _feedbackText,
             Padding = new Thickness(6, 4, 6, 4),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(3),
@@ -104,15 +127,50 @@ public class CopyButton : Button
         UpdateVisualState();
     }
 
-    protected override void OnClick()
+    protected override async void OnClick()
     {
+        if (_isCopying)
+            return;
         base.OnClick();
-        IsCopied = true;
+        await PerformCopyAsync();
+    }
+
+    internal async Task<ClipboardWriteResult> PerformCopyAsync()
+    {
+        if (_isCopying)
+            return ClipboardWriteResult.Failure("Another copy is in progress. Please try again.");
+        DismissFeedback();
+        var generation = _feedbackGeneration;
+        _isCopying = true;
+        ClipboardWriteResult result;
+        try
+        {
+            result = CopyAction is not null
+                ? await CopyAction()
+                : CopyTextProvider is not null
+                    ? await ClipboardUtilities.SetTextAsync(CopyTextProvider())
+                    : ClipboardWriteResult.Failure("No copy operation is available.");
+        }
+        catch (Exception ex) when (ClipboardWriteCoordinator.IsExpectedFailure(ex))
+        {
+            result = ClipboardWriteResult.Failure($"Copy failed: {ex.Message}");
+        }
+        finally
+        {
+            _isCopying = false;
+        }
+        if (generation != _feedbackGeneration)
+            return result;
+        _failureMessage = result.Succeeded ? null : result.Error ?? "Copy failed.";
+        IsCopied = result.Succeeded;
+        IsCopyFailed = !result.Succeeded;
+        UpdateVisualState();
         _copiedPopup.IsOpen = false;
-        _copiedPopup.IsOpen = true;
+        _copiedPopup.IsOpen = IsLoaded;
         _resetTimer.Stop();
         _resetTimer.Interval = FeedbackDuration;
         _resetTimer.Start();
+        return result;
     }
 
     /// <summary>
@@ -122,14 +180,18 @@ public class CopyButton : Button
     /// </summary>
     internal void DismissFeedback()
     {
+        _feedbackGeneration++;
         _resetTimer.Stop();
         _copiedPopup.IsOpen = false;
         IsCopied = false;
+        IsCopyFailed = false;
+        _failureMessage = null;
+        UpdateVisualState();
     }
 
     private static void OnCopyTooltipChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
-        if (d is CopyButton button && !button.IsCopied)
+        if (d is CopyButton button && !button.IsCopied && !button.IsCopyFailed)
             button.UpdateVisualState();
     }
 
@@ -149,9 +211,26 @@ public class CopyButton : Button
 
     private void UpdateVisualState()
     {
-        ToolTip = IsCopied ? "Copied." : CopyTooltip;
+        _feedbackText.Text = IsCopyFailed ? _failureMessage : "Copied.";
+        _feedbackText.FontWeight = IsCopyFailed ? FontWeights.Bold : FontWeights.Normal;
+        _feedbackText.SetResourceReference(TextBlock.ForegroundProperty,
+            IsCopyFailed ? "AbortButtonText" : "ToolTipForeground");
+        if (IsCopyFailed)
+        {
+            var hint = new TextBlock
+            {
+                Text = _failureMessage,
+                FontWeight = FontWeights.Bold,
+                MaxWidth = 420,
+                TextWrapping = TextWrapping.Wrap
+            };
+            hint.SetResourceReference(TextBlock.ForegroundProperty, "AbortButtonText");
+            ToolTip = hint;
+        }
+        else
+            ToolTip = IsCopied ? "Copied." : CopyTooltip;
 
-        var resourceKey = IsCopied ? "CopiedFeedback" : "CopyButton";
+        var resourceKey = IsCopyFailed ? "CopyFailedFeedback" : IsCopied ? "CopiedFeedback" : "CopyButton";
         var icon = TryFindResource(resourceKey);
         var application = Application.Current;
         if (icon is null && application?.Dispatcher.CheckAccess() == true)
@@ -164,6 +243,12 @@ public class CopyButton : Button
                 iconElement,
                 FrameworkElement.HeightProperty,
                 new Binding(nameof(FontSize)) { Source = this });
+        }
+        if (icon is null && IsCopyFailed)
+        {
+            var failureIcon = new TextBlock { Text = "X", FontWeight = FontWeights.Bold };
+            failureIcon.SetResourceReference(TextBlock.ForegroundProperty, "AbortButtonText");
+            icon = failureIcon;
         }
         Content = icon ?? (IsCopied ? "✔" : "⧉");
     }

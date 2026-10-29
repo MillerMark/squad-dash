@@ -51,11 +51,7 @@ internal sealed class LoopOutputWindow : ChromedWindow
 
         var copyButton = new CopyButton { CopyTooltip = "Copy to clipboard", Margin = new Thickness(0, 0, 8, 0) };
         WindowChrome.SetIsHitTestVisibleInChrome(copyButton, true);
-        copyButton.Click += (_, _) =>
-        {
-            if (!string.IsNullOrEmpty(_logTextBox.Text))
-                Clipboard.SetText(_logTextBox.Text);
-        };
+        copyButton.CopyTextProvider = () => _logTextBox.Text;
         DockPanel.SetDock(copyButton, Dock.Left);
         header.Children.Add(copyButton);
 

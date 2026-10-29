@@ -162,6 +162,26 @@ internal sealed class ButtonEditorSessionTests {
         });
     }
 
+    [TestCase(ButtonExecutionPresentation.Monitor)]
+    [TestCase(ButtonExecutionPresentation.Console)]
+    [TestCase(ButtonExecutionPresentation.Background)]
+    public void Save_ExecutionPresentation_RoundTripsIntoReopenedEditor(ButtonExecutionPresentation presentation) {
+        var session = new ButtonEditorSession(_store, null, 0, () => true);
+        var content = new ButtonContent("Open", "", "echo test", ButtonCommandType.PowerShell,
+            ExecutionPresentation: presentation);
+        var created = session.Save(content);
+        var loaded = _store.Load().Single();
+        var reopened = new ButtonEditorSession(_store, loaded, loaded.SortOrder, () => true);
+        Assert.That(reopened.SavedDefinition!.Content.ExecutionPresentation, Is.EqualTo(presentation));
+
+        var nextPresentation = (ButtonExecutionPresentation)(((int)presentation + 1) % 3);
+        reopened.Save(content with { ExecutionPresentation = nextPresentation });
+        Assert.Multiple(() => {
+            Assert.That(_store.Load().Single().Id, Is.EqualTo(created.Id));
+            Assert.That(_store.Load().Single().Content.ExecutionPresentation, Is.EqualTo(nextPresentation));
+        });
+    }
+
     private static ButtonContent Content(string caption) =>
         new(caption, "", "echo test", ButtonCommandType.RawCommand);
 }

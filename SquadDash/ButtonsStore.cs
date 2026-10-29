@@ -107,6 +107,8 @@ internal sealed class ButtonsStore {
         ArgumentException.ThrowIfNullOrWhiteSpace(content.CommandText);
         if (!Enum.IsDefined(content.CommandType))
             throw new ArgumentException("Unsupported button command type.", nameof(content));
+        if (!Enum.IsDefined(content.ExecutionPresentation))
+            throw new ArgumentException("Unsupported button execution presentation.", nameof(content));
     }
 
     private T Execute<T>(string operation, Func<T> action) {

@@ -119,28 +119,21 @@ public partial class MainWindow {
             var store = _buttonsStore;
             var snapshot = ButtonWorkspaceSnapshot.Capture(_currentWorkspace,
                 _conversationManager.ConversationStore.GetWorkspaceStateDirectory(_currentWorkspace.FolderPath));
-            var title = $"Button: {ButtonCaptionPresentation.VisibleText(definition.Content.Caption)}";
-            if (definition.Content.CommandType != ButtonCommandType.Url && CanShowOwnedWindow()) {
-                window = new SquadCommandOutputWindow(title, "Executing command\u2026", isBusy: true) { Owner = this };
-                window.Show();
-            }
             var saved = await Task.Run(() => store.Load().SingleOrDefault(item => item.Id == definition.Id)
                 ?? throw new ButtonConflictException("The button was deleted before execution."));
-            title = $"Button: {ButtonCaptionPresentation.VisibleText(saved.Content.Caption)}";
-            if (saved.Content.CommandType != ButtonCommandType.Url && window is null && CanShowOwnedWindow()) {
+            var title = $"Button: {ButtonCaptionPresentation.VisibleText(saved.Content.Caption)}";
+            var presentation = saved.Content.CommandType == ButtonCommandType.Url
+                ? ButtonExecutionPresentation.Monitor
+                : saved.Content.ExecutionPresentation;
+            if (saved.Content.ShowsMonitor && CanShowOwnedWindow()) {
                 window = new SquadCommandOutputWindow(title, "Executing command\u2026", isBusy: true) { Owner = this };
                 window.Show();
             }
             window?.SetTitle(title);
             window?.SetBusy(true);
-            // Progress captures the UI synchronization context; neither pipe reader waits on the dispatcher.
-            var progress = new Progress<string>(line => {
-                if (window?.IsVisible == true)
-                    window.AppendOutputLine(line);
-            });
+            IProgress<string>? progress = window;
             // Store locking and the invocation-time branch lookup must not block the UI thread.
             var result = await Task.Run(async () => await new ButtonCommandExecutionService().ExecuteAsync(saved, snapshot, progress));
-            window?.SetBusy(false);
             if (result.Error is not null || result.CleanupError is not null || result.ExitCode != 0)
                 SquadDashTrace.Write("Buttons", $"Execution {result.Button.Id}: exit={result.ExitCode}; error={result.Error}; cleanup={result.CleanupError}");
             if (saved.Content.CommandType == ButtonCommandType.Url) {
@@ -156,18 +149,26 @@ public partial class MainWindow {
                 errorWindow.Show();
                 return;
             }
+            if (presentation != ButtonExecutionPresentation.Monitor) {
+                if (result.Error is not null || result.CleanupError is not null || result.ExitCode != 0)
+                    HandleUiCallbackException("Run workspace button",
+                        new InvalidOperationException($"Unable to run the button: {BuildNonMonitorFailureDetails(result)}"));
+                return;
+            }
             var output = FormatButtonExecutionOutput(result);
             if (window is not null && window.IsVisible) {
-                window.SetBusy(false);
-                window.SetOutput(output);
+                window.CompleteOutput(BuildButtonExecutionSummary(result), output);
+                return;
+            }
+            if (window is not null) {
+                SquadDashTrace.Write("Buttons", "Command monitor window was closed before execution completed; not reopening output.");
                 return;
             }
             if (!CanShowOwnedWindow()) {
                 SquadDashTrace.Write("Buttons", $"Owner closed before command output could be displayed:\n{output}");
                 return;
             }
-            var fallbackWindow = new SquadCommandOutputWindow(title, output) { Owner = this };
-            fallbackWindow.Show();
+            SquadDashTrace.Write("Buttons", $"Monitor mode output was not shown because no output window was available:\n{output}");
         }
         catch (Exception ex) when (ButtonsUiErrors.IsExpected(ex)) {
             if (window?.IsVisible == true) {
@@ -180,6 +181,15 @@ public partial class MainWindow {
             window?.SetBusy(false);
         }
     }
+
+    private static string BuildButtonExecutionSummary(ButtonExecutionResult result) =>
+        $"Workspace: {result.Workspace.FolderPath}\n" +
+        $"Exit code: {result.ExitCode?.ToString() ?? "(not started)"}\n" +
+        $"Execution error: {result.Error ?? "(none)"}\n" +
+        $"Cleanup error: {result.CleanupError ?? "(none)"}";
+
+    private static string BuildNonMonitorFailureDetails(ButtonExecutionResult result) =>
+        FormatButtonExecutionOutput(result);
 
     internal static string FormatButtonExecutionOutput(ButtonExecutionResult result) =>
         $"Workspace: {result.Workspace.FolderPath}\n" +

@@ -30,12 +30,13 @@ internal sealed class ButtonsStoreTests {
         Assert.That(File.Exists(_store.FilePath), Is.False);
     }
 
-    [TestCase(ButtonCommandType.PowerShell, null)]
-    [TestCase(ButtonCommandType.RawCommand, @"tools\release")]
-    [TestCase(ButtonCommandType.Url, null)]
-    public void Create_Reload_RoundTripsEveryField(ButtonCommandType type, string? directory) {
+    [TestCase(ButtonCommandType.PowerShell, ButtonExecutionPresentation.Console, null)]
+    [TestCase(ButtonCommandType.RawCommand, ButtonExecutionPresentation.Background, @"tools\release")]
+    [TestCase(ButtonCommandType.Url, ButtonExecutionPresentation.Monitor, null)]
+    public void Create_Reload_RoundTripsEveryField(ButtonCommandType type, ButtonExecutionPresentation executionPresentation, string? directory) {
         var content = new ButtonContent("**Deploy** app", "Hover \"tip\"\nsecond line",
-            "$message = 'caf\u00e9 \"quoted\"'\r\nWrite-Output $message\n{ branch braces }", type, directory);
+            "$message = 'caf\u00e9 \"quoted\"'\r\nWrite-Output $message\n{ branch braces }", type, directory,
+            ExecutionPresentation: executionPresentation);
         var created = _store.Create(content);
         var loaded = new ButtonsStore(_stateDirectory).Load().Single();
 
@@ -87,6 +88,37 @@ internal sealed class ButtonsStoreTests {
         var loaded = _store.Load().Single();
 
         Assert.That(loaded.Content.RunAsAdministrator, Is.False);
+    }
+
+    [Test]
+    public void Load_LegacyJsonMissingExecutionPresentation_DefaultsToMonitor() {
+        var id = Guid.NewGuid();
+        Directory.CreateDirectory(Path.GetDirectoryName(_store.FilePath)!);
+        var payload = $$"""
+                        {
+                          "SchemaVersion": 1,
+                          "Items": [
+                            {
+                              "Id": "{{id}}",
+                              "SortOrder": 0,
+                              "ContentRevision": 1,
+                              "Content": {
+                                "Caption": "Test",
+                                "Tooltip": "tip",
+                                "CommandText": "echo hello",
+                                "CommandType": 0,
+                                "WorkingDirectory": null,
+                                "RunAsAdministrator": false
+                              }
+                            }
+                          ]
+                        }
+                        """;
+        File.WriteAllText(_store.FilePath, payload);
+
+        var loaded = _store.Load().Single();
+
+        Assert.That(loaded.Content.ExecutionPresentation, Is.EqualTo(ButtonExecutionPresentation.Monitor));
     }
 
     [Test]
@@ -265,6 +297,43 @@ internal sealed class ButtonsStoreTests {
         var loaded = _store.Load().Single();
 
         Assert.That(loaded.Content.CommandType, Is.EqualTo(expectedType));
+    }
+
+    [TestCase("Monitor", ButtonExecutionPresentation.Monitor)]
+    [TestCase("Console", ButtonExecutionPresentation.Console)]
+    [TestCase("Background", ButtonExecutionPresentation.Background)]
+    [TestCase(0, ButtonExecutionPresentation.Monitor)]
+    [TestCase(1, ButtonExecutionPresentation.Console)]
+    [TestCase(2, ButtonExecutionPresentation.Background)]
+    public void Load_AcceptsLegacyStringAndNumericExecutionPresentation(object persistedPresentation,
+        ButtonExecutionPresentation expectedPresentation) {
+        var id = Guid.NewGuid();
+        Directory.CreateDirectory(Path.GetDirectoryName(_store.FilePath)!);
+        var payload = $$"""
+                        {
+                          "SchemaVersion": 1,
+                          "Items": [
+                            {
+                              "Id": "{{id}}",
+                              "SortOrder": 0,
+                              "ContentRevision": 1,
+                              "Content": {
+                                "Caption": "Test",
+                                "Tooltip": "tip",
+                                "CommandText": "echo hello",
+                                "CommandType": 0,
+                                "ExecutionPresentation": {{JsonSerializer.Serialize(persistedPresentation)}},
+                                "WorkingDirectory": null
+                              }
+                            }
+                          ]
+                        }
+                        """;
+        File.WriteAllText(_store.FilePath, payload);
+
+        var loaded = _store.Load().Single();
+
+        Assert.That(loaded.Content.ExecutionPresentation, Is.EqualTo(expectedPresentation));
     }
 
     [TestCase("create")]

@@ -10,6 +10,7 @@ using System.Windows.Data;
 using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Threading;
+using System.Threading.Tasks;
 
 namespace SquadDash;
 
@@ -29,7 +30,7 @@ internal sealed class ModelProviderProbeWindow : ChromedWindow {
     private readonly StackPanel? _memoryPanel;
     private readonly DataGrid _modelsGrid;
     private readonly Button _useButton;
-    private readonly Button _copyAllButton;
+    private readonly CopyButton _copyAllButton;
     private Button? _cleanFoundryButton;
     private readonly Button _closeButton;
     private readonly TextBlock _statusText;
@@ -175,7 +176,7 @@ internal sealed class ModelProviderProbeWindow : ChromedWindow {
         _copyAllButton.SetResourceReference(Button.StyleProperty, "ThemedButtonStyle");
         _copyAllButton.IsEnabled = _models.Count > 0;
         _copyAllButton.Margin = new Thickness(0, 0, 8, 0);
-        _copyAllButton.Click += (_, _) => CopyAllDetails();
+        _copyAllButton.CopyAction = CopyAllDetailsAsync;
         DockPanel.SetDock(_copyAllButton, Dock.Right);
         footer.Children.Add(_copyAllButton);
 
@@ -983,23 +984,25 @@ internal sealed class ModelProviderProbeWindow : ChromedWindow {
         _modelsGrid.SelectedIndex = index;
     }
 
-    private void CopyAllDetails() {
+    private async Task<ClipboardWriteResult> CopyAllDetailsAsync() {
         if (_isBusy) {
             _statusText.Text = "Wait for the current load or probe to finish.";
-            return;
+            return ClipboardWriteResult.Failure("Probe is still running.");
         }
 
         if (_models.Count == 0) {
             _statusText.Text = "No model details to copy.";
-            return;
+            return ClipboardWriteResult.Failure("No model details are available to copy.");
         }
 
         var details = _models
             .Select(model =>
                 $"```{Environment.NewLine}{ModelProviderProbeNoteWindow.BuildDiagnosticText(_providerUrl, model)}{Environment.NewLine}```")
             .ToArray();
-        Clipboard.SetText(string.Join($"{Environment.NewLine}{Environment.NewLine}", details));
-        _statusText.Text = $"Copied details for {_models.Count} model(s).";
+        var result = await ClipboardUtilities.SetTextAsync(string.Join($"{Environment.NewLine}{Environment.NewLine}", details));
+        if (result.Succeeded)
+            _statusText.Text = $"Copied details for {_models.Count} model(s).";
+        return result;
     }
 
     private void SetActionButtonsEnabled(bool enabled) {
@@ -1130,7 +1133,7 @@ internal sealed class ModelProviderProbeNoteWindow : ChromedWindow {
         };
         copyButton.SetResourceReference(Button.StyleProperty, "ThemedButtonStyle");
         copyButton.Margin = new Thickness(0, 0, 8, 0);
-        copyButton.Click += (_, _) => CopyNote();
+        copyButton.CopyAction = CopyNoteAsync;
         DockPanel.SetDock(copyButton, Dock.Right);
         footer.Children.Add(copyButton);
 
@@ -1219,9 +1222,11 @@ internal sealed class ModelProviderProbeNoteWindow : ChromedWindow {
         return button;
     }
 
-    private void CopyNote() {
-        Clipboard.SetText(_diagnosticText);
-        _statusText.Text = "Copied.";
+    private async Task<ClipboardWriteResult> CopyNoteAsync() {
+        var result = await ClipboardUtilities.SetTextAsync(_diagnosticText);
+        if (result.Succeeded)
+            _statusText.Text = "Copied.";
+        return result;
     }
 }
 

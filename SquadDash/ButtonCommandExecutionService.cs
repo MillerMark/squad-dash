@@ -99,18 +99,32 @@ internal sealed class ButtonCommandExecutionService {
             await File.WriteAllTextAsync(scriptPath, BuildScriptContent(invocation), encoding).ConfigureAwait(false);
 
             SquadDashTrace.Write("Buttons", $"Starting button {button.Id} for '{workspace.FolderPath}'.");
-            (int ExitCode, string Stdout, string Stderr) output;
-            if (button.Content.RunAsAdministrator) {
-                logPath = Path.Combine(scriptDirectory, runId + ".out.log");
-                output = await RunElevatedProcessAsync(
-                    BuildElevatedStartInfo(invocation, scriptPath, logPath), logPath, outputProgress).ConfigureAwait(false);
+            var presentation = invocation.Button.Content.ExecutionPresentation;
+            if (presentation != ButtonExecutionPresentation.Console) {
+                var progress = presentation == ButtonExecutionPresentation.Monitor ? outputProgress : null;
+                (int ExitCode, string Stdout, string Stderr) output;
+                if (button.Content.RunAsAdministrator) {
+                    logPath = Path.Combine(scriptDirectory, runId + ".out.log");
+                    output = await RunElevatedProcessAsync(
+                        BuildElevatedStartInfo(invocation, scriptPath, logPath), logPath, progress).ConfigureAwait(false);
+                }
+                else {
+                    output = await RunProcessAsync(BuildStartInfo(invocation, scriptPath), progress).ConfigureAwait(false);
+                }
+                var error = output.ExitCode == 0 ? null : $"Button command exited with code {output.ExitCode}.";
+                result = new ButtonExecutionResult(button, workspace, output.ExitCode, output.Stdout, output.Stderr, error);
+                SquadDashTrace.Write("Buttons", $"Button {button.Id} for '{workspace.FolderPath}' exited with code {output.ExitCode}.");
             }
             else {
-                output = await RunProcessAsync(BuildStartInfo(invocation, scriptPath), outputProgress).ConfigureAwait(false);
+                var exitCode = await RunUncapturedProcessAsync(button.Content.RunAsAdministrator
+                        ? BuildUncapturedElevatedStartInfo(invocation, scriptPath, presentation)
+                        : BuildUncapturedStartInfo(invocation, scriptPath, presentation),
+                    invocation.Button.Id, workspace.FolderPath, presentation).ConfigureAwait(false);
+                var error = exitCode == 0 ? null : $"Button console exited with code {exitCode}.";
+                result = new ButtonExecutionResult(button, workspace, exitCode, string.Empty, string.Empty, error);
+                SquadDashTrace.Write("Buttons",
+                    $"Button {button.Id} for '{workspace.FolderPath}' completed in {presentation} mode with code {exitCode}.");
             }
-            var error = output.ExitCode == 0 ? null : $"Button command exited with code {output.ExitCode}.";
-            result = new ButtonExecutionResult(button, workspace, output.ExitCode, output.Stdout, output.Stderr, error);
-            SquadDashTrace.Write("Buttons", $"Button {button.Id} for '{workspace.FolderPath}' exited with code {output.ExitCode}.");
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode == ErrorCancelled) {
             SquadDashTrace.Write("Buttons", $"Button {button.Id} for '{workspace.FolderPath}' elevation was declined by the user.");
@@ -223,6 +237,37 @@ internal sealed class ButtonCommandExecutionService {
         }
     }
 
+    public static ProcessStartInfo BuildUncapturedStartInfo(ButtonInvocation invocation, string scriptPath,
+        ButtonExecutionPresentation presentation) {
+        ArgumentNullException.ThrowIfNull(invocation);
+        ArgumentException.ThrowIfNullOrWhiteSpace(scriptPath);
+        if (presentation != ButtonExecutionPresentation.Console)
+            throw new ArgumentException("Only console mode uses uncaptured launch settings.", nameof(presentation));
+        if (invocation.Button.Content.CommandType == ButtonCommandType.Url)
+            throw new ArgumentException("URL buttons do not support shell process launch.", nameof(invocation));
+        switch (invocation.Button.Content.CommandType) {
+            case ButtonCommandType.PowerShell:
+                var console = new ProcessStartInfo {
+                    FileName = "pwsh.exe",
+                    WorkingDirectory = invocation.WorkingDirectory,
+                    UseShellExecute = true
+                };
+                foreach (var argument in new[] { "-NoLogo", "-NoProfile", "-NoExit", "-File", scriptPath })
+                    console.ArgumentList.Add(argument);
+                return console;
+            case ButtonCommandType.RawCommand:
+                var raw = new ProcessStartInfo {
+                    FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe"),
+                    WorkingDirectory = invocation.WorkingDirectory,
+                    UseShellExecute = true
+                };
+                raw.Arguments = $"/d /s /k \"chcp 65001 >nul & \"{scriptPath}\"\"";
+                return raw;
+            default:
+                throw new ArgumentException("Unsupported button command type.", nameof(invocation));
+        }
+    }
+
     /// <summary>
     /// Elevated launch seam, used only when the button requests Run as Administrator. UAC elevation
     /// (Verb "runas") requires UseShellExecute = true, which cannot redirect StandardOutput/StandardError
@@ -261,6 +306,13 @@ internal sealed class ButtonCommandExecutionService {
             // redirection target's own quotes for cmd to parse.
             Arguments = $"/d /s /c \"{innerCommand} > \"{logPath}\" 2>&1\""
         };
+    }
+
+    public static ProcessStartInfo BuildUncapturedElevatedStartInfo(ButtonInvocation invocation, string scriptPath,
+        ButtonExecutionPresentation presentation) {
+        var startInfo = BuildUncapturedStartInfo(invocation, scriptPath, presentation);
+        startInfo.Verb = "runas";
+        return startInfo;
     }
 
     private static string EscapePowerShellSingleQuoted(string value) => value.Replace("'", "''");
@@ -335,6 +387,17 @@ internal sealed class ButtonCommandExecutionService {
         if (line.Length > 0)
             outputProgress?.Report(line.ToString());
         return captured.ToString();
+    }
+
+    private static async Task<int> RunUncapturedProcessAsync(ProcessStartInfo startInfo, Guid buttonId, string workspacePath,
+        ButtonExecutionPresentation presentation) {
+        using var process = new Process { StartInfo = startInfo };
+        if (!process.Start())
+            throw new InvalidOperationException($"Could not start '{startInfo.FileName}'.");
+        SquadDashTrace.Write("Buttons",
+            $"Button {buttonId} for '{workspacePath}' launched process {process.Id} in {presentation} mode.");
+        await process.WaitForExitAsync().ConfigureAwait(false);
+        return process.ExitCode;
     }
 
     private static async Task<(int ExitCode, string Stdout, string Stderr)> RunProcessAsync(

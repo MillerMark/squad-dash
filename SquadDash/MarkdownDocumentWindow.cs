@@ -190,7 +190,7 @@ internal sealed class MarkdownDocumentWindow : ChromedWindow {
         };
         _copyButton.SetResourceReference(Control.StyleProperty, "ThemedButtonStyle");
         _copyButton.SetResourceReference(TextElement.FontSizeProperty, "FontSizeNormal");
-        _copyButton.Click += CopyButton_Click;
+        _copyButton.CopyTextProvider = () => _activeDocument?.WorkingText;
         System.Windows.Shell.WindowChrome.SetIsHitTestVisibleInChrome(_copyButton, true);
         actionPanel.Children.Add(_copyButton);
 
@@ -638,15 +638,6 @@ internal sealed class MarkdownDocumentWindow : ChromedWindow {
             return;
 
         SaveDocument(_activeDocument);
-    }
-
-    private void CopyButton_Click(object sender, RoutedEventArgs e) {
-        if (_activeDocument is null)
-            return;
-
-        var text = _activeDocument.WorkingText;
-        if (!string.IsNullOrEmpty(text))
-            Clipboard.SetText(text);
     }
 
     private void EditorTextBox_TextChanged(object sender, TextChangedEventArgs e) {

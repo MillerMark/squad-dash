@@ -79,10 +79,7 @@ internal sealed class TasksStatusWindow : ChromedWindow {
             Margin   = new Thickness(0, 0, 26, 0),
         };
         WindowChrome.SetIsHitTestVisibleInChrome(copyButton, true);
-        copyButton.Click += (_, _) => {
-            if (!string.IsNullOrEmpty(_rawContent))
-                Clipboard.SetText(_rawContent);
-        };
+        copyButton.CopyTextProvider = () => _rawContent;
         DockPanel.SetDock(copyButton, Dock.Right);
         header.Children.Add(copyButton);
 
@@ -251,7 +248,7 @@ internal sealed class TasksStatusWindow : ChromedWindow {
         };
         copyButton.SetResourceReference(Button.FontSizeProperty, "FontSizeXSmall");
         copyButton.SetResourceReference(Button.StyleProperty, "ThemedButtonStyle");
-        copyButton.Click += (_, _) => WatchHealthCopy();
+        copyButton.CopyTextProvider = WatchHealthCopyText;
 
         _watchStartButton = MakeWatchButton("Start");
         _watchStartButton.Click += async (_, _) => await WatchHealthStartAsync();
@@ -441,11 +438,8 @@ internal sealed class TasksStatusWindow : ChromedWindow {
         }
     }
 
-    private void WatchHealthCopy() {
-        if (_watchHealthResult is null) return;
-        try { Clipboard.SetText(string.Join(Environment.NewLine, _watchHealthResult.Lines)); }
-        catch { /* clipboard may be unavailable */ }
-    }
+    private string? WatchHealthCopyText() =>
+        _watchHealthResult is null ? null : string.Join(Environment.NewLine, _watchHealthResult.Lines);
 
     private async Task WatchHealthStartAsync() {
         var path = _watchHealthGetPath?.Invoke();

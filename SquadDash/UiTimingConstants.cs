@@ -15,7 +15,7 @@ internal static class UiTimingConstants
 {
     // ── Task.Delay / Thread.Sleep (int ms) ───────────────────────────────────
 
-    /// <summary>Clipboard COM retry: linear-backoff unit (Thread.Sleep(ClipboardRetryBackoffUnitMs * attempt)).</summary>
+    /// <summary>Clipboard STA worker retry: asynchronous linear-backoff unit.</summary>
     public const int ClipboardRetryBackoffUnitMs = 50;
 
     /// <summary>Tour menu: brief pause after a menu closes before the next open attempt.</summary>

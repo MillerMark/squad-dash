@@ -4792,17 +4792,12 @@ internal sealed class PlanViewerWindow : ChromedWindow
             if (_viewPreflightChanges is not null)
                 _ = _viewPreflightChanges(exception);
         };
-        copyButton.Click += (_, _) =>
+        copyButton.CopyAction = async () =>
         {
-            try
-            {
-                Clipboard.SetText(content.ClipboardText);
+            var result = await ClipboardUtilities.SetTextAsync(content.ClipboardText);
+            if (result.Succeeded)
                 readiness.Text = "Details copied to the clipboard.";
-            }
-            catch
-            {
-                readiness.Text = "The clipboard is busy. Try Copy Details again.";
-            }
+            return result;
         };
         dismissButton.Click += (_, _) =>
         {

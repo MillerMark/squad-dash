@@ -24,4 +24,11 @@
             </Canvas>
         </Canvas>
     </Viewbox>
+    <Viewbox x:Key="CopyFailedFeedback" x:Shared="False">
+        <Canvas Width="24" Height="24">
+            <Path Stroke="{DynamicResource AbortButtonText}" StrokeThickness="3"
+                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                  Data="M5,5 L19,19 M19,5 L5,19" />
+        </Canvas>
+    </Viewbox>
 </ResourceDictionary>

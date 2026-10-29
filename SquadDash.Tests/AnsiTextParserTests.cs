@@ -136,6 +136,41 @@ internal sealed class AnsiTextParserTests {
     }
 
     [Test]
+    public void Parse_WithRefStyle_PreservesStyleAcrossCallsAndResetsWhenRequested() {
+        var style = AnsiStyle.Default;
+        var first = AnsiTextParser.Parse("\u001b[31;1mred", ref style);
+        var second = AnsiTextParser.Parse(" still red\u001b[0m plain", ref style);
+
+        Assert.Multiple(() => {
+            Assert.That(first, Has.Count.EqualTo(1));
+            Assert.That(first[0].Style.Foreground, Is.EqualTo(AnsiColor.Red));
+            Assert.That(first[0].Style.Bold, Is.True);
+            Assert.That(second, Has.Count.EqualTo(2));
+            Assert.That(second[0].Text, Is.EqualTo(" still red"));
+            Assert.That(second[0].Style.Foreground, Is.EqualTo(AnsiColor.Red));
+            Assert.That(second[0].Style.Bold, Is.True);
+            Assert.That(second[1].Text, Is.EqualTo(" plain"));
+            Assert.That(second[1].Style, Is.EqualTo(AnsiStyle.Default));
+            Assert.That(style, Is.EqualTo(AnsiStyle.Default));
+        });
+    }
+
+    [Test]
+    public void Parse_WithRefStyle_AppliesStyleOnlyInputToSubsequentText() {
+        var style = AnsiStyle.Default;
+        var styleOnly = AnsiTextParser.Parse("\u001b[32m", ref style);
+        var styledText = AnsiTextParser.Parse("green text", ref style);
+
+        Assert.Multiple(() => {
+            Assert.That(styleOnly, Is.Empty);
+            Assert.That(styledText, Has.Count.EqualTo(1));
+            Assert.That(styledText[0].Text, Is.EqualTo("green text"));
+            Assert.That(styledText[0].Style.Foreground, Is.EqualTo(AnsiColor.Green));
+            Assert.That(style.Foreground, Is.EqualTo(AnsiColor.Green));
+        });
+    }
+
+    [Test]
     public void Parse_RealWorldPowerShellErrorExcerpt_ProducesExpectedPlainText() {
         var input = "\u001b[31;1mRestart-Service: \u001b[0mC:\\temp\\996110f010cf4caeaf01e7f3a95e1b0b.ps1:1\n" +
                     "\u001b[36;1mLine |\u001b[0m\n" +

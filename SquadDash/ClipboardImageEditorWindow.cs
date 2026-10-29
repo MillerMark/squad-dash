@@ -1214,7 +1214,7 @@ internal sealed class ClipboardImageEditorWindow : ChromedWindow {
             Height = 28,
             Margin = new Thickness(0, 0, 4, 0),
         };
-        copyBtn.Click += (_, _) => DoCopyToClipboard();
+        copyBtn.CopyAction = DoCopyToClipboardAsync;
 
         _zoomLabel = new TextBlock {
             Text = $"{_zoom * 100:F0}%",
@@ -6410,7 +6410,7 @@ internal sealed class ClipboardImageEditorWindow : ChromedWindow {
         }
     }
 
-    private void DoCopyToClipboard() {
+    private async Task<ClipboardWriteResult> DoCopyToClipboardAsync() {
         CommitActiveTextBox();
 
         // Hide chrome so handles/picker don't appear in the rendered output.
@@ -6433,10 +6433,13 @@ internal sealed class ClipboardImageEditorWindow : ChromedWindow {
         foreach (var xShape in _annotXShapes)
             foreach (var h in xShape.Handles) h.Visibility = Visibility.Collapsed;
 
+        ClipboardWriteResult result;
         try {
             var bmp = RenderFinalBitmap();
             if (bmp != null)
-                Clipboard.SetImage(bmp);
+                result = await ClipboardUtilities.SetImageAsync(bmp);
+            else
+                result = ClipboardWriteResult.Failure("No rendered image was available to copy.");
         }
         finally {
             // Restore chrome visibility so the user can continue editing.
@@ -6450,6 +6453,7 @@ internal sealed class ClipboardImageEditorWindow : ChromedWindow {
             foreach (var xShape in _annotXShapes)
                 foreach (var h in xShape.Handles) h.Visibility = Visibility.Visible;
         }
+        return result;
     }
 
     private BitmapSource? RenderFinalBitmap() {

@@ -86,12 +86,7 @@ internal sealed class TraceWindow : ChromedWindow, ILiveTraceTarget
             Margin   = new Thickness(0, 0, 8, 0),
         };
         WindowChrome.SetIsHitTestVisibleInChrome(copyButton, true);
-        copyButton.Click += (_, _) =>
-        {
-            var text = _logTextBox.Text;
-            if (!string.IsNullOrEmpty(text))
-                Clipboard.SetText(text);
-        };
+        copyButton.CopyTextProvider = () => _logTextBox.Text;
         DockPanel.SetDock(copyButton, Dock.Right);
         header.Children.Add(copyButton);
 
