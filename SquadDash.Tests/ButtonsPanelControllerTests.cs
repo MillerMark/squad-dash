@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Markup;
 using System.Windows.Media;
+using System.Xml.Linq;
 using NUnit.Framework;
 
 namespace SquadDash.Tests;
@@ -198,6 +199,108 @@ internal sealed class ButtonsPanelControllerTests {
             var naturalWidth = MeasureNaturalCaptionWidth(caption);
             Assert.That(caption.ActualWidth, Is.GreaterThanOrEqualTo(naturalWidth - 1),
                 "At the returned minimum width, captions must not wrap or clip.");
+        }
+    }
+
+    [TestCase("Run", 13d)]
+    [TestCase("**Deploy** application to the staging environment", 13d)]
+    [TestCase("**WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW**", 22d)]
+    public void GetDockWidthHint_DoesNotChangeLiveCaptionLayout_WhenPanelNarrows(string text, double fontSize) {
+        var definition = _definition with { Content = _definition.Content with { Caption = text } };
+        var panel = new Border {
+            MinWidth = 185,
+            Height = 210,
+            Padding = new Thickness(2, 8, 2, 12),
+            BorderThickness = new Thickness(1),
+            Child = new ScrollViewer {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Visible,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Content = _list
+            }
+        };
+        panel.Resources["ThemedButtonStyle"] = CreateThemedButtonStyle();
+        panel.Resources["FontSizeNormal"] = fontSize;
+        _controller.Refresh(new[] { definition, _definition });
+        var button = _list.Children.OfType<Button>().First();
+        var caption = (TextBlock)button.Content;
+        var hint = _controller.GetDockWidthHint();
+        double wideHeight = 0;
+
+        foreach (var width in new[] { Math.Max(640, hint!.Value), 185d, 250d, Math.Max(640, hint.Value) }) {
+            panel.Measure(new Size(width, panel.Height));
+            panel.Arrange(new Rect(0, 0, width, panel.Height));
+            panel.UpdateLayout();
+            var desiredBeforeProbe = caption.DesiredSize;
+            var heightBeforeProbe = caption.ActualHeight;
+            if (wideHeight == 0) wideHeight = heightBeforeProbe;
+
+            Assert.That(_controller.GetDockWidthHint(), Is.EqualTo(hint),
+                "Preferred width must be independent of the current dock width.");
+            Assert.That(caption.DesiredSize, Is.EqualTo(desiredBeforeProbe),
+                "Querying a docking hint must not remeasure a live wrapped caption at infinity.");
+            panel.UpdateLayout();
+
+            var captionOrigin = caption.TranslatePoint(new Point(), button);
+            Assert.Multiple(() => {
+                Assert.That(button.ActualWidth, Is.LessThanOrEqualTo(width - 6));
+                Assert.That(button.ActualHeight, Is.GreaterThanOrEqualTo(30), "Keep a comfortable click target.");
+                Assert.That(captionOrigin.X, Is.GreaterThanOrEqualTo(0));
+                Assert.That(captionOrigin.X + caption.ActualWidth, Is.LessThanOrEqualTo(button.ActualWidth));
+                Assert.That(captionOrigin.Y + caption.ActualHeight, Is.LessThanOrEqualTo(button.ActualHeight));
+                Assert.That(caption.ActualHeight, Is.EqualTo(heightBeforeProbe));
+                Assert.That(caption.TextWrapping, Is.EqualTo(TextWrapping.Wrap));
+                Assert.That(caption.TextTrimming, Is.EqualTo(TextTrimming.None));
+            });
+            if (width == 185 && hint > 185)
+                Assert.That(caption.ActualHeight, Is.GreaterThan(wideHeight), "Narrow captions must wrap, not crop.");
+        }
+    }
+
+    [TestCase(16d, false)]
+    [TestCase(16d, true)]
+    [TestCase(24d, false)]
+    [TestCase(24d, true)]
+    public void Header_FilterFitsAtMinimumPanelWidth_AndRetainsWideSize(double titleFontSize, bool filtering) {
+        XNamespace presentation = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var panel = XDocument.Load(FindSourceFile("MainWindow.xaml")).Descendants()
+            .Single(element => (string?)element.Attribute(x + "Name") == "ButtonsPanelBorder");
+        var element = new XElement(panel.Descendants(presentation + "DockPanel").First());
+        element.SetAttributeValue(XNamespace.Xmlns + "x", x.NamespaceName);
+        foreach (var child in element.Descendants()) {
+            child.Attribute("Click")?.Remove();
+            child.Attribute("TextChanged")?.Remove();
+        }
+        var header = (DockPanel)XamlReader.Parse(element.ToString());
+        foreach (var key in new[] { "PanelCloseButtonStyle", "PanelFilterBoxStyle", "PanelFilterClearButtonStyle" })
+            header.Resources[key] = CreateThemedButtonStyle(key);
+        header.Resources["FontSizeLarge"] = titleFontSize;
+        header.Resources["FontSizeNormal"] = titleFontSize - 2;
+        header.Resources["FontSizeSmall"] = titleFontSize - 4;
+        header.Resources["FontSizeXSmall"] = titleFontSize - 6;
+        var filter = (TextBox)header.FindName("ButtonsFilterBox");
+        var clear = (Button)header.FindName("ButtonsFilterClearButton");
+        var close = header.Children.OfType<Button>().Single();
+        filter.Text = filtering ? "a long filter value" : string.Empty;
+        clear.Visibility = filtering ? Visibility.Visible : Visibility.Collapsed;
+
+        foreach (var width in new[] { 394d, 179d, 394d }) {
+            header.Measure(new Size(width, 60));
+            header.Arrange(new Rect(0, 0, width, 60));
+            header.UpdateLayout();
+            var closeLeft = close.TranslatePoint(new Point(), header).X;
+            var filterLeft = filter.TranslatePoint(new Point(), header).X;
+            Assert.Multiple(() => {
+                Assert.That(filter.ActualWidth, Is.InRange(30d, 80d));
+                Assert.That(filterLeft + filter.ActualWidth, Is.LessThanOrEqualTo(closeLeft));
+                if (width == 394)
+                    Assert.That(filter.ActualWidth, Is.EqualTo(80));
+                if (filtering) {
+                    var clearLeft = clear.TranslatePoint(new Point(), header).X;
+                    Assert.That(clearLeft, Is.GreaterThanOrEqualTo(filterLeft + filter.ActualWidth));
+                    Assert.That(clearLeft + clear.ActualWidth, Is.LessThanOrEqualTo(closeLeft));
+                }
+            });
         }
     }
 
@@ -418,33 +521,20 @@ internal sealed class ButtonsPanelControllerTests {
         return caption.DesiredSize.Width;
     }
 
-    private static Style CreateThemedButtonStyle() {
-        const string xaml = """
-                            <Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-                                   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-                                   TargetType="Button">
-                                <Setter Property="Background" Value="Transparent" />
-                                <Setter Property="Foreground" Value="Black" />
-                                <Setter Property="BorderBrush" Value="Black" />
-                                <Setter Property="BorderThickness" Value="1" />
-                                <Setter Property="Padding" Value="8,4" />
-                                <Setter Property="Template">
-                                    <Setter.Value>
-                                        <ControlTemplate TargetType="Button">
-                                            <Border Background="{TemplateBinding Background}"
-                                                    BorderBrush="{TemplateBinding BorderBrush}"
-                                                    BorderThickness="{TemplateBinding BorderThickness}"
-                                                    CornerRadius="3"
-                                                    Padding="{TemplateBinding Padding}">
-                                                <ContentPresenter HorizontalAlignment="Center"
-                                                                  VerticalAlignment="Center"
-                                                                  TextElement.Foreground="{TemplateBinding Foreground}" />
-                                            </Border>
-                                        </ControlTemplate>
-                                    </Setter.Value>
-                                </Setter>
-                            </Style>
-                            """;
-        return (Style)XamlReader.Parse(xaml);
+    private static string FindSourceFile(string fileName) {
+        var directory = new DirectoryInfo(TestContext.CurrentContext.TestDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "SquadDash", "App.xaml")))
+            directory = directory.Parent;
+        return Path.Combine(directory?.FullName
+            ?? throw new DirectoryNotFoundException("SquadDash source not found."), "SquadDash", fileName);
+    }
+
+    private static Style CreateThemedButtonStyle(string key = "ThemedButtonStyle") {
+        XNamespace presentation = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var element = new XElement(XDocument.Load(FindSourceFile("App.xaml")).Descendants(presentation + "Style")
+            .Single(style => (string?)style.Attribute(x + "Key") == key));
+        element.SetAttributeValue(XNamespace.Xmlns + "x", x.NamespaceName);
+        return (Style)XamlReader.Parse(element.ToString());
     }
 }

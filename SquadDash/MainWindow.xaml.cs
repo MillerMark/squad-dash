@@ -56964,8 +56964,7 @@ public partial class MainWindow : Window
     {
         if (ButtonsPanelBorder is null || _buttonsPanel is null) return;
         var width = Math.Ceiling(widthOverride ?? _buttonsPanel.GetDockWidthHint() ?? 185);
-        ButtonsPanelBorder.MinWidth = width;
-        ButtonsPanelBorder.DockMinimumWidth = width;
+        // Captions may wrap below their preferred width; keep the usable XAML minimum.
         ButtonsPanelBorder.DockMaximumUsefulWidth = width;
     }
 

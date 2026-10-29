@@ -36,6 +36,26 @@ internal sealed class DockResizeEngineTests
     }
 
     [Test]
+    public void MainWindow_ButtonsCaptionWidthIsPreferred_NotAHardMinimum()
+    {
+        var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        var xaml = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml"));
+        var panel = System.Text.RegularExpressions.Regex.Match(
+            xaml, @"<panelDocking:GripStripBorder\s+x:Name=""ButtonsPanelBorder""(?<attrs>[\s\S]*?)>");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(panel.Success, Is.True);
+            Assert.That(panel.Groups["attrs"].Value, Does.Contain("MinWidth=\"185\""));
+            Assert.That(panel.Groups["attrs"].Value, Does.Contain("DockMinimumWidth=\"185\""));
+            Assert.That(System.Text.RegularExpressions.Regex.IsMatch(
+                source, @"ButtonsPanelBorder\.(MinWidth|DockMinimumWidth)\s*="), Is.False,
+                "An unwrapped caption width must never become a hard layout or splitter minimum.");
+            Assert.That(source, Does.Contain("ButtonsPanelBorder.DockMaximumUsefulWidth = width;"));
+        });
+    }
+
+    [Test]
     public void MainWindow_LoopPanelHasNoDynamicMaxUsefulHeightInXaml()
     {
         var xaml = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml"));

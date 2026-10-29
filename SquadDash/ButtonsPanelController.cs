@@ -166,8 +166,18 @@ internal sealed partial class ButtonsPanelController {
     private static double MeasureCaptionWidth(Button button) {
         if (button.Content is not TextBlock caption)
             return 0;
-        caption.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        return caption.DesiredSize.Width;
+        // Measuring the live caption at infinity replaces its wrapped layout measurement.
+        var probe = ButtonCaptionPresentation.Render(((ButtonDefinition)button.Tag).Content.Caption);
+        probe.FontFamily = caption.FontFamily;
+        probe.FontSize = caption.FontSize;
+        probe.FontStyle = caption.FontStyle;
+        probe.FontWeight = caption.FontWeight;
+        probe.FontStretch = caption.FontStretch;
+        probe.Language = caption.Language;
+        probe.FlowDirection = caption.FlowDirection;
+        TextOptions.SetTextFormattingMode(probe, TextOptions.GetTextFormattingMode(caption));
+        probe.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        return probe.DesiredSize.Width;
     }
 
     private void PublishDockWidthHint() {
