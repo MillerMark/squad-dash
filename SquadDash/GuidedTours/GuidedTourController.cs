@@ -586,16 +586,8 @@ internal sealed class GuidedTourController
 
         // Check for ControlName:Selection+N syntax
         var targetId = step.TargetControlId;
-        int selectionIdx = targetId.IndexOf(":selection", StringComparison.OrdinalIgnoreCase);
-        if (selectionIdx > 0)
+        if (GuidedTourSelectionTarget.TryParse(targetId, out string baseName, out int padding))
         {
-            string baseName = targetId[..selectionIdx];
-            string suffix   = targetId[(selectionIdx + ":selection".Length)..].Trim();
-            int padding = 0;
-            if (suffix.StartsWith("+", StringComparison.Ordinal) &&
-                int.TryParse(suffix[1..], out int parsed))
-                padding = Math.Max(0, parsed);
-
             SquadDashTrace.Write(TraceCategory.Callouts,
                 $"ShowStepCallout: detected :Selection syntax — baseName=\"{baseName}\", padding={padding}");
 
@@ -607,7 +599,7 @@ internal sealed class GuidedTourController
                                   || (textBox.ActualWidth > 0 && presSourceSel != null);
                 if (isRenderedSel)
                 {
-                    var selRect = ComputeSelectionRect(textBox, padding);
+                    var selRect = GuidedTourSelectionTarget.ComputeScreenRect(textBox, padding);
                     if (!selRect.IsEmpty && selRect.Width > 0 && selRect.Height > 0)
                     {
                         SquadDashTrace.Write(TraceCategory.Callouts,
@@ -683,48 +675,6 @@ internal sealed class GuidedTourController
             placement: step.ParsedCalloutPlacement);
 
         WireCalloutEvents();
-    }
-
-    /// <summary>
-    /// Computes the screen-space bounding rect (logical DIP) for the current selection in
-    /// <paramref name="textBox"/>, inflated by <paramref name="padding"/> pixels on all sides.
-    /// Returns <see cref="Rect.Empty"/> when no valid selection rect can be determined.
-    /// </summary>
-    private static Rect ComputeSelectionRect(TextBoxBase textBoxBase, int padding)
-    {
-        if (textBoxBase is not TextBox textBox)
-            return Rect.Empty;
-
-        int start  = textBox.SelectionStart;
-        int length = textBox.SelectionLength;
-
-        // Use the same index for both endpoints when there is no selection.
-        int endIndex = length > 0 ? start + Math.Max(0, length - 1) : start;
-
-        Rect startRect = textBox.GetRectFromCharacterIndex(start);
-        Rect endRect   = textBox.GetRectFromCharacterIndex(endIndex);
-
-        if (startRect.IsEmpty && endRect.IsEmpty)
-            return Rect.Empty;
-
-        // Union of the two rects gives the bounding box in TextBox local coords.
-        Rect localRect = startRect.IsEmpty ? endRect
-                       : endRect.IsEmpty   ? startRect
-                       : Rect.Union(startRect, endRect);
-
-        if (localRect.IsEmpty || (localRect.Width == 0 && localRect.Height == 0))
-            return Rect.Empty;
-
-        // Inflate by padding.
-        if (padding > 0)
-            localRect.Inflate(padding, padding);
-
-        // Convert from TextBox local coords to screen logical (DIP) coords.
-        var physTL = textBox.PointToScreen(new Point(localRect.X,     localRect.Y));
-        var physBR = textBox.PointToScreen(new Point(localRect.Right, localRect.Bottom));
-        var logTL  = DpiHelper.PhysicalToLogical(textBox, physTL);
-        var logBR  = DpiHelper.PhysicalToLogical(textBox, physBR);
-        return new Rect(logTL, logBR);
     }
 
     /// <summary>Wires the standard tour event handlers onto <see cref="_activeCallout"/>.</summary>

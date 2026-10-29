@@ -401,12 +401,12 @@
         "advanceTrigger": "",
         "requiredContext": "",
         "requiredContextValue": true,
-        "targetOffsetX": 0.6298076923076922,
-        "targetOffsetY": 0.5261538461538453
+        "targetOffsetX": 0.15384615384615372,
+        "targetOffsetY": 0.4921153846153841
       },
       {
         "title": "Quotes",
-        "markdownText": "The **double quotes** key (**\u0022**) wraps a selection in **quotes**.",
+        "markdownText": "\u0022The **double quotes** key (**\u0022**) wraps a selection in **quotes**.",
         "targetControlId": "PromptTextBox:Selection\u002B12",
         "calloutPlacement": "North",
         "preAction": "None",
@@ -419,8 +419,8 @@
         "advanceTrigger": "",
         "requiredContext": "",
         "requiredContextValue": true,
-        "targetOffsetX": 0.2909967845659164,
-        "targetOffsetY": 0.6153685840181015
+        "targetOffsetX": 0.16105769230769218,
+        "targetOffsetY": 0.569038461538461
       },
       {
         "title": "Parens",
@@ -455,8 +455,8 @@
         "advanceTrigger": "CycleCaseForward: 6",
         "requiredContext": "",
         "requiredContextValue": true,
-        "targetOffsetX": 0.5,
-        "targetOffsetY": 0.5
+        "targetOffsetX": 0.29807692307692296,
+        "targetOffsetY": 0.4151923076923072
       },
       {
         "title": "Cycle case - reverse",
@@ -571,7 +571,7 @@
     "steps": [
       {
         "title": "Welcome",
-        "markdownText": "##Prompts and the Queue\r\n[vspace:0]\r\n![140:Robot](Mascots/Mascot2.png)[lines:3][valign:top][size:1.2]How to create and submit prompts (and navigate through prompts in the transcript).\r\n[size:1.1][right]Press **Enter** or click **Next** to start the tour.",
+        "markdownText": "##Prompts and the Queue\r\n[vspace:0]\r\n![140:Robot](Mascots/Mascot2.png)[lines:3][valign:top][size:1.2]Create and submit rich prompts (and navigate to prompts in the transcript).\r\n[size:1.1][right]Press **Enter** or click **Next** to start the tour.",
         "targetControlId": "",
         "calloutPlacement": "Auto",
         "preAction": "None",
@@ -623,14 +623,14 @@
       },
       {
         "title": "Attachments  -- are here",
-        "markdownText": "Attachments are here.\r\nClick to see contents.",
+        "markdownText": "Attachments are up here.\r\nClick to see contents.",
         "targetControlId": "FollowUpStrip",
         "calloutPlacement": "Auto",
         "preAction": "None",
         "commandBefore": "",
         "commandAfter": "",
         "commandsBefore": [
-          "AttachTextToActive: Clipboard Text|This is a multi-line text attachment.\\n\\nText attachments keep the transcript clean -- when you send them you see just a single line with an attachment icon in the transcript rather than many large lines of text.\\n\\nText attachments are great for call stacks, error messages, or text data in any other form that you want to analyze. \\n\\nYou can click the attachment icon in the transcript to see the attachments.\\n\\nYou can attach any size block of text to a prompt by pressing Ctrl\u002BShift\u002BV.",
+          "AttachTextToActive: Clipboard Text|This is a multi-line text attachment.\\n\\nText attachments keep the transcript clean -- when you send them you see just a single line with an attachment icon in the transcript rather than many large lines of text.\\n\\nText attachments are great for call stacks, error messages, or text data in any other form that you want to analyze. \\n\\nYou can click the attachment icon in the transcript to see the attachments.\\n\\nYou can attach any size block of text to a prompt by pressing Ctrl\u002BShift\u002BV.\\n\\nYou can also annotate any attachment using the textbox below.",
           "AttachImageAsset: Screenshot|Assets/GuidedTours/CompletedBadgeRealistic.png"
         ],
         "commandsAfter": [
@@ -651,7 +651,7 @@
         "commandBefore": "",
         "commandAfter": "",
         "commandsBefore": [
-          "AttachTextToActive: Clipboard Text|This is a multi-line text attachment.\\n\\nText attachments keep the transcript clean -- when you send them you see just a little attachment icon in the transcript rather than many large lines of text.\\n\\nYou can click the attachment icon in the transcript to see the attachments.\\n\\nYou can attach any size block of text to a prompt by pressing Ctrl\u002BShift\u002BV.",
+          "AttachTextToActive: Clipboard Text|This is a multi-line text attachment.\\n\\nText attachments keep the transcript clean -- when you send them you see just a single line with an attachment icon in the transcript rather than many large lines of text.\\n\\nText attachments are great for call stacks, error messages, or text data in any other form that you want to analyze. \\n\\nYou can click the attachment icon in the transcript to see the attachments.\\n\\nYou can attach any size block of text to a prompt by pressing Ctrl\u002BShift\u002BV.\\n\\nYou can also annotate any attachment using the textbox below.",
           "AttachImageAsset: Screenshot|Assets/GuidedTours/CompletedBadgeRealistic.png"
         ],
         "commandsAfter": [
@@ -736,7 +736,7 @@
       },
       {
         "title": "The Send button.",
-        "markdownText": "Press **Enter** to **send** your prompt to Squad.",
+        "markdownText": "Press **Enter** to **send** your prompt to AI.",
         "targetControlId": "RunButton",
         "calloutPlacement": "North",
         "preAction": "None",
@@ -773,7 +773,7 @@
       },
       {
         "title": "The Rightmost Tab",
-        "markdownText": "The **rightmost** prompt sends when Squad finishes its turn.\r\nDrag tabs to **reorder**.",
+        "markdownText": "The **rightmost** prompt sends when AI finishes its turn.\r\nDrag tabs to **reorder**.",
         "targetControlId": "QueueTabStrip[12]",
         "calloutPlacement": "East",
         "preAction": "None",
@@ -907,7 +907,7 @@
         "commandBefore": "",
         "commandAfter": "",
         "commandsBefore": [
-          "TypeIntoPrompt|And make sure test cases are comprehensive...|Sim"
+          "TypeIntoPrompt|And make sure test cases are **comprehensive**...|Sim"
         ],
         "commandsAfter": [],
         "advanceTrigger": "",
