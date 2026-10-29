@@ -34980,29 +34980,12 @@ public partial class MainWindow : Window
             OnQueueTabClicked(item.Id);
         });
 
-        _guidedTourCoordinator.CommandRegistry.Register("ShowSlashIntelliSense", () =>
-        {
-            var current = PromptTextBox.GetPlainText();
-            if (string.IsNullOrEmpty(current) || current[0] == '/')
-            {
-                if (string.IsNullOrEmpty(current))
-                    SetPromptTextBoxLogicalBuffer("/", 1, reason: "tour-slash-intellisense");
-                TryUpdateIntelliSense(PromptTextBox.GetPlainText(), PromptTextBox.GetCaretOffset());
-                _guidedTourCoordinator.KeptOpenIntelliSenseTrigger = "slash";
-            }
-        });
-
-        _guidedTourCoordinator.CommandRegistry.Register("ShowAtIntelliSense", () =>
-        {
-            var current = PromptTextBox.GetPlainText();
-            if (!current.EndsWith('@'))
-            {
-                var newText = current + "@";
-                SetPromptTextBoxLogicalBuffer(newText, newText.Length, reason: "tour-at-intellisense");
-            }
-            TryUpdateIntelliSense(PromptTextBox.GetPlainText(), PromptTextBox.GetCaretOffset());
-            _guidedTourCoordinator.KeptOpenIntelliSenseTrigger = "at";
-        });
+        GuidedTourPromptIntelliSenseCommands.Register(
+            _guidedTourCoordinator.CommandRegistry,
+            PromptTextBox,
+            (text, caret, reason) => SetPromptTextBoxLogicalBuffer(text, caret, reason: reason),
+            TryUpdateIntelliSense,
+            trigger => _guidedTourCoordinator.KeptOpenIntelliSenseTrigger = trigger);
 
         _guidedTourCoordinator.CommandRegistry.RegisterParameterizedAsync("OpenMenu", async arg =>
         {
@@ -36965,6 +36948,8 @@ public partial class MainWindow : Window
                     item.Text = text[..++charIndex];
                     SetPromptTextBoxLogicalBuffer(item.Text, item.Text.Length, reason: "tour-type");
                     SyncQueuePanel();
+                    // Rebuilding the document raises TextChanged before the caret is restored.
+                    TryUpdateIntelliSense();
                     if (charIndex == text.Length && !string.IsNullOrWhiteSpace(onCompleteCommand))
                         _ = _guidedTourCoordinator.CommandRegistry.ExecuteAsync(onCompleteCommand.Trim());
                     else
@@ -65309,7 +65294,7 @@ public partial class MainWindow : Window
             CanShowOwnedWindow() ? this : null,
             "Edit Note",
             path,
-            showSource: true,
+            showSource: false,
             BuildMarkdownCaptureContext(),
             autoSave: true,
             noteContext: new NoteEditContext(
@@ -65329,7 +65314,7 @@ public partial class MainWindow : Window
             CanShowOwnedWindow() ? this : null,
             liveNote.Title,
             path,
-            showSource: true,
+            showSource: false,
             BuildMarkdownCaptureContext(),
             autoSave: true,
             noteContext: new NoteEditContext(
