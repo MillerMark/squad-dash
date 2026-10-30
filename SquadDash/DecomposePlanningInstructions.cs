@@ -52,7 +52,7 @@ internal static class DecomposePlanningInstructions
         "work, follow PLAN_GATE_RESPONSE_JSON; do not modify plan work until SquadDash accepts that " +
         "structured rework decision. " +
         (includePlanReviewActivityProtocol
-            ? "If the user instead asks to discuss or directly correct reviewed work conversationally while the plan remains paused, follow the injected PLAN_REVIEW_ACTIVITY_JSON instructions; a direct conversational correction is not plan-managed rework. "
+            ? "If the user instead asks to discuss or directly correct reviewed work conversationally at an injected active human-review boundary, follow the PLAN_REVIEW_ACTIVITY_JSON instructions; user-paused plans are excluded from that protocol, and a direct conversational correction is not plan-managed rework. "
             : string.Empty) +
         "Emitting TASKS_JSON " +
         "proposes a plan; it does not grant execution permission. Describe the handoff as submitting or " +

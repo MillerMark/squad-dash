@@ -353,15 +353,36 @@ internal sealed class PlanReviewActivityResponseTests
     }
 
     [Test]
-    public void ProtocolContext_UserPausedPlan_RequiresExplicitExecutionResume()
+    public void ProtocolContext_UserPausedPlan_IsNotAConversationalReviewBoundary()
     {
-        var context = PlanReviewActivityResponseParser.BuildProtocolContext([MakeInterruptedPlan()]);
+        var plan = MakeInterruptedPlan() with { IsPaused = true };
+        var context = PlanReviewActivityResponseParser.BuildProtocolContext([plan]);
 
         Assert.Multiple(() =>
         {
-            Assert.That(context, Does.Contain("user-paused plan stays paused"));
-            Assert.That(context, Does.Contain("explicitly asks to resume"));
-            Assert.That(context, Does.Contain("do both"));
+            Assert.That(context, Is.Empty);
+            Assert.That(PlanReviewActivityResponseParser.IsActiveTarget(plan, "TASK-1"), Is.False);
+        });
+    }
+
+    [Test]
+    public void ProtocolContext_MixedPausedAndActivePlans_AdvertisesOnlyActiveReviewBoundary()
+    {
+        var paused = MakeInterruptedPlan() with { IsPaused = true };
+        var active = MakeInterruptedPlan() with
+        {
+            PlanId = "PLAN-2",
+            Revision = "rev-2",
+            Title = "Active review",
+        };
+
+        var context = PlanReviewActivityResponseParser.BuildProtocolContext([paused, active]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(context, Does.Not.Contain("planId=PLAN-1"));
+            Assert.That(context, Does.Contain("planId=PLAN-2"));
+            Assert.That(context, Does.Contain("User-paused plans are not listed"));
         });
     }
 
@@ -436,6 +457,15 @@ internal sealed class PlanReviewActivityResponseTests
             Assert.That(instruction, Does.Contain("do not continue any plan"));
             Assert.That(instruction, Does.Contain("PLAN_REVIEW_ACTIVITY_JSON"));
         });
+    }
+
+    [Test]
+    public void RepairInstruction_UserPausedPlan_DoesNotRequestMoreReviewMetadata()
+    {
+        var instruction = PlanReviewActivityResponseParser.BuildRepairInstruction(
+            [MakeInterruptedPlan() with { IsPaused = true }]);
+
+        Assert.That(instruction, Is.Empty);
     }
 
     private static Plan MakeInterruptedReviewPlan(string handoffCommit, string evidenceCommit)

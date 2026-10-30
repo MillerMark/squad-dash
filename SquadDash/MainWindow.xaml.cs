@@ -21077,9 +21077,22 @@ public partial class MainWindow : Window
 
             if (!_planReviewActivityRepairPending && _planStore is not null)
             {
+                var repairInstruction = PlanReviewActivityResponseParser.BuildRepairInstruction(
+                    _planStore.LoadAll());
+                if (string.IsNullOrWhiteSpace(repairInstruction))
+                {
+                    _planReviewActivityRepairPending = false;
+                    ClearPendingPlanReviewCorrection(restoreCard: true);
+                    ClearPendingPlanTaskCorrection(restoreRecoverySurface: true);
+                    SquadDashTrace.Write(
+                        "Approval",
+                        "Ignored malformed plan-review metadata because no non-paused review boundary is active.");
+                    return true;
+                }
+
                 _planReviewActivityRepairPending = true;
                 _promptQueue.EnqueueAtFront(
-                    PlanReviewActivityResponseParser.BuildRepairInstruction(_planStore.LoadAll()),
+                    repairInstruction,
                     _promptQueueCoordinator.NextSequenceNumber(),
                     sourceTag: "plan-review-activity-repair",
                     isSystemInjected: true);
@@ -21111,6 +21124,16 @@ public partial class MainWindow : Window
         }
 
         var plan = _planStore.Load(response.PlanId);
+        if (plan?.IsPaused == true)
+        {
+            SquadDashTrace.Write(
+                "Approval",
+                $"Ignored plan-review activity for user-paused plan={plan.PlanId}.");
+            ClearPendingPlanReviewCorrection(restoreCard: true);
+            ClearPendingPlanTaskCorrection(restoreRecoverySurface: true);
+            return;
+        }
+
         if (plan is null ||
             !string.Equals(plan.Revision, response.Revision, StringComparison.Ordinal) ||
             response.TaskIds.Any(taskId =>

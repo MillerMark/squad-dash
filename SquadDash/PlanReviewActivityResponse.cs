@@ -10,8 +10,8 @@ internal static class PlanReviewActivityKind
 }
 
 /// <summary>
-/// Describes conversational activity related to paused plan work without changing the plan's
-/// execution boundary. Manual correction is durable; discussion is a routing decision only.
+/// Describes conversational activity related to an active human-review boundary without changing
+/// the plan's execution boundary. Manual correction is durable; discussion is a routing decision only.
 /// </summary>
 internal sealed record PlanReviewActivityResponse(
     [property: JsonPropertyName("planId")] string PlanId,
@@ -190,8 +190,9 @@ internal static class PlanReviewActivityResponseParser
 
         return $$"""
             ## Conversational work at a human-review boundary
-            The plans below remain paused. The user may discuss or directly correct reviewed work
-            conversationally without reopening a plan task and without automatically continuing the plan:
+            The plans below are stopped at active human-review boundaries. The user may discuss or directly
+            correct reviewed work conversationally without reopening a plan task and without automatically
+            continuing the plan:
             {{string.Join("\n", boundaryLines)}}
 
             Classify by the action actually taken in this turn:
@@ -213,10 +214,8 @@ internal static class PlanReviewActivityResponseParser
               DECOMPOSE_RECOVERY_JSON with action `continue-working`; SquadDash must preserve the accumulated work
               before resuming. For an awaiting approval gate, use `add-amendment` to reconcile and verify the manual
               correction before approval.
-            - A user-paused plan stays paused during ordinary conversation and conversational corrections. Emit
-              `continue-working` only when the user explicitly asks to resume, unpause, or continue the plan or its
-              task execution. Generic approval to proceed with the current conversation (for example "go ahead",
-              "do both", or "keep going") is not permission to resume plan execution.
+            - User-paused plans are not listed as conversational review boundaries. Do not infer or emit plan
+              review activity for a plan that is not listed here.
             - Unrelated work remains ordinary work and emits no review-activity payload.
             - If more than one listed boundary could match and the user did not identify one, ask which plan or task
               they mean. Do not modify plan state or guess.
@@ -234,14 +233,20 @@ internal static class PlanReviewActivityResponseParser
             """;
     }
 
-    internal static string BuildRepairInstruction(IReadOnlyList<Plan> plans) =>
-        "The previous response attempted to emit PLAN_REVIEW_ACTIVITY_JSON, but the payload did not match " +
-        "the required schema. Do not repeat repository work and do not continue any plan. Reclassify the " +
-        "same completed turn and return one corrected payload only.\n\n" + BuildProtocolContext(plans);
+    internal static string BuildRepairInstruction(IReadOnlyList<Plan> plans)
+    {
+        var protocol = BuildProtocolContext(plans);
+        return string.IsNullOrWhiteSpace(protocol)
+            ? string.Empty
+            : "The previous response attempted to emit PLAN_REVIEW_ACTIVITY_JSON, but the payload did not match " +
+              "the required schema. Do not repeat repository work and do not continue any plan. Reclassify the " +
+              "same completed turn and return one corrected payload only.\n\n" + protocol;
+    }
 
     internal static bool IsActiveTarget(Plan plan, string taskId)
     {
-        if (!plan.Tasks.Any(task => string.Equals(task.TaskId, taskId, StringComparison.Ordinal)))
+        if (plan.IsPaused ||
+            !plan.Tasks.Any(task => string.Equals(task.TaskId, taskId, StringComparison.Ordinal)))
             return false;
 
         if (plan.LifecycleStatus == PlanLifecycleStatus.AwaitingApproval)
@@ -271,6 +276,12 @@ internal static class PlanReviewActivityResponseParser
         var boundaries = new List<ReviewBoundary>();
         foreach (var plan in plans)
         {
+            // IsPaused is an explicit user hold, not the host-managed stop at an approval or
+            // recovery boundary. While that hold is active, ordinary conversation must not be
+            // classified as plan-review activity or create host metadata about the plan.
+            if (plan.IsPaused)
+                continue;
+
             // IsActiveTarget only treats approval-gate tasks as conversational review targets
             // while the plan itself is at that approval boundary. Older unresolved gates may
             // remain in durable history after the plan has moved to an interrupted task; do not
