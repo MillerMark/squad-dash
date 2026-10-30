@@ -406,7 +406,7 @@
       },
       {
         "title": "Quotes",
-        "markdownText": "\u0022\u0022The **double quotes** key (**\u0022**) wraps a selection in **quotes**.",
+        "markdownText": "The **double quotes** key (**\u0022**) wraps a selection in **quotes**.",
         "targetControlId": "PromptTextBox:Selection\u002B12",
         "calloutPlacement": "North",
         "preAction": "None",
@@ -442,7 +442,7 @@
       },
       {
         "title": "Curly Brace Syntax Highlighting",
-        "markdownText": "Prompts are syntax highlighted.",
+        "markdownText": "Prompts are syntax highlighted for clarity.",
         "targetControlId": "PromptTextBox:Selection\u002B12",
         "calloutPlacement": "East",
         "preAction": "None",
@@ -548,21 +548,21 @@
       },
       {
         "title": "Backticks - insert multi line",
-        "markdownText": "Press the **backtick** key three times on an empty line to create a new fenced inline code sample.",
+        "markdownText": "Inline code samples are syntax-highlighted.\r\nLanguage is auto-detected (or selected from the drop-down on top).",
         "targetControlId": "PromptTextBox:FirstInlineRegion",
         "calloutPlacement": "East",
         "preAction": "None",
         "commandBefore": "",
         "commandAfter": "",
         "commandsBefore": [
-          "TypeIntoPrompt: I saw this while debugging.\\n\\n\u0060\u0060\u003Cdelay:600\u003E\u0060\u003Cdelay:1000\u003E\\npublic class Main {\\n\\n}"
+          "TypeIntoPrompt: Press **backtick** three times for a syntax-highlighted inline code block:\\n\\n\u003Cdelay:1000\u003E\u0060\u003Cdelay:400\u003E\u0060\u003Cdelay:750\u003E\u0060\u003Cdelay:1200\u003Epublic class Main {\\n\\n}"
         ],
         "commandsAfter": [],
         "advanceTrigger": "",
         "requiredContext": "",
         "requiredContextValue": true,
-        "targetOffsetX": 0.49278846153846145,
-        "targetOffsetY": 0.4151923076923072
+        "targetOffsetX": 0.954326923076923,
+        "targetOffsetY": 0.3490384615384611
       },
       {
         "title": "Combine Shortcuts",
@@ -579,8 +579,8 @@
         "advanceTrigger": "",
         "requiredContext": "",
         "requiredContextValue": true,
-        "targetOffsetX": 0,
-        "targetOffsetY": 0.5786538461538456
+        "targetOffsetX": 0.5144230769230769,
+        "targetOffsetY": 0.49326923076923035
       },
       {
         "title": "CamelCase Nav",

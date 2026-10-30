@@ -28,6 +28,12 @@ internal static class PromptTextStyling
     internal static bool IsApplyingFormatting(RichTextBox editor) =>
         editor.GetValue(AdornerProperty) is PromptTextAdorner { IsApplyingFormatting: true };
 
+    internal static void ClearOverlayForContentSwap(RichTextBox editor)
+    {
+        if (editor.GetValue(AdornerProperty) is PromptTextAdorner adorner)
+            adorner.ClearOverlayForContentSwap();
+    }
+
     private static void OnIsEnabledChanged(DependencyObject target, DependencyPropertyChangedEventArgs e)
     {
         if (target is not RichTextBox editor)
@@ -305,6 +311,32 @@ internal sealed class PromptTextAdorner : Adorner, IDisposable
             ScheduleInkRefresh(deferForInput: true);
         if (renderChanged && !_inkDirty)
             InvalidateDrawing();
+    }
+
+    internal void ClearOverlayForContentSwap()
+    {
+        if (_disposed)
+            return;
+
+        _refresh?.Abort();
+        _refresh = null;
+        _inkRefresh?.Abort();
+        _inkRefresh = null;
+        _inkRefreshTimer?.Stop();
+        _paragraphs.Clear();
+        _glyphs.Clear();
+        _embeddedVisuals.Clear();
+        _geometryDirtyParagraphs.Clear();
+        _inkPendingParagraphs.Clear();
+        _inkRows = null;
+        _inkCoverage = Rect.Empty;
+        _retainedDrawing = null;
+        _retainedGeneration = -1;
+        _renderGeneration++;
+        _layoutDirty = true;
+        _inkDirty = true;
+        _forceInkRefresh = true;
+        InvalidateVisual();
     }
 
     internal static double HeadingSizeScale(int level) => level switch

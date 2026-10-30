@@ -467,6 +467,27 @@ internal sealed class GuidedTourPromptIntelliSenseCommandsTests
         Assert.That(source, Does.Contain("parts[0].Replace(@\"\\r\", \"\\r\").Replace(@\"\\n\", \"\\n\")"));
     }
 
+    [Test]
+    public void MainWindow_Source_SelectPromptText_ClearsOverlayBeforePromptSwap()
+    {
+        var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs")).Replace("\r\n", "\n", StringComparison.Ordinal);
+        var commandStart = source.IndexOf("_guidedTourCoordinator.CommandRegistry.RegisterParameterized(\"SelectPromptText\"", StringComparison.Ordinal);
+        var commandEnd = source.IndexOf("_guidedTourCoordinator.CommandRegistry.RegisterParameterized(\"AttachText\"", commandStart, StringComparison.Ordinal);
+
+        Assert.That(commandStart, Is.GreaterThanOrEqualTo(0));
+        Assert.That(commandEnd, Is.GreaterThan(commandStart));
+
+        var command = source[commandStart..commandEnd];
+        var clearIndex = command.IndexOf("PromptTextStyling.ClearOverlayForContentSwap(PromptTextBox);", StringComparison.Ordinal);
+        var setIndex = command.IndexOf("SetPromptTextBoxLogicalBuffer(fullText, selStart + selLength, selStart, selLength, \"tour-select-tab\");", StringComparison.Ordinal);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(clearIndex, Is.GreaterThanOrEqualTo(0));
+            Assert.That(setIndex, Is.GreaterThan(clearIndex));
+        });
+    }
+
     private static string FindRepoFile(params string[] pathParts)
     {
         var current = new DirectoryInfo(TestContext.CurrentContext.TestDirectory);

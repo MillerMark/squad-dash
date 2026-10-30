@@ -84,6 +84,22 @@ internal sealed class PromptTextStylingTests
         Assert.That(OverlayPixels(host), Has.Some.Not.EqualTo((byte)0));
     }
 
+    [Test]
+    public void ClearOverlayForContentSwap_ClearsCurrentOverlayUntilRefreshed()
+    {
+        using var host = new Host("# Heading **bold** \"quote\" {name} `code` #abcdef");
+        host.Enable();
+        Assert.That(OverlayPixels(host), Has.Some.Not.EqualTo((byte)0));
+
+        PromptTextStyling.ClearOverlayForContentSwap(host.Editor);
+        host.Drain();
+        Assert.That(OverlayPixels(host), Has.All.EqualTo((byte)0));
+
+        host.Adorner.RefreshTokens();
+        host.Drain();
+        Assert.That(OverlayPixels(host), Has.Some.Not.EqualTo((byte)0));
+    }
+
     private static byte[] OverlayPixels(Host host)
     {
         var bitmap = new RenderTargetBitmap((int)Math.Ceiling(host.Decorator.ActualWidth),

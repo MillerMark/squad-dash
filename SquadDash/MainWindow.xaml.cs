@@ -5796,6 +5796,7 @@ public partial class MainWindow : Window
     {
 
         var sw = Stopwatch.StartNew();
+        PromptTextStyling.ClearOverlayForContentSwap(PromptTextBox);
 
         // Capture the old tab id before we change it — needed for the fast visual update.
         var previousId = _activeTabId;
@@ -35450,6 +35451,7 @@ public partial class MainWindow : Window
             var previousId = _activeTabId;
             _activeTabId = existing.Id;
             // Load the full text into the prompt box, then apply the desired selection.
+            PromptTextStyling.ClearOverlayForContentSwap(PromptTextBox);
             SetPromptTextBoxLogicalBuffer(fullText, selStart + selLength, selStart, selLength, "tour-select-tab");
             FastSyncQueueTabActiveState(previousId, existing.Id);
             SetQueuePaused(_queueManuallyPaused);
