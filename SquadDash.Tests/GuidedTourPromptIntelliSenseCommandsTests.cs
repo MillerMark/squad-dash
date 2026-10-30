@@ -292,7 +292,7 @@ internal sealed class GuidedTourPromptIntelliSenseCommandsTests
         var syncIndex = method.IndexOf("SyncQueuePanel();", Math.Max(restoreIndex, 0), StringComparison.Ordinal);
         var refreshIndex = method.IndexOf("TryUpdateIntelliSense();", Math.Max(syncIndex, 0), StringComparison.Ordinal);
         var completionIndex = method.IndexOf(
-            "if (charIndex == text.Length && !string.IsNullOrWhiteSpace(onCompleteCommand))",
+            "if (stepIndex == steps.Count && !string.IsNullOrWhiteSpace(onCompleteCommand))",
             Math.Max(refreshIndex, 0),
             StringComparison.Ordinal);
 
@@ -303,6 +303,28 @@ internal sealed class GuidedTourPromptIntelliSenseCommandsTests
             Assert.That(refreshIndex, Is.GreaterThan(syncIndex));
             Assert.That(completionIndex, Is.GreaterThan(refreshIndex));
         });
+    }
+
+    [Test]
+    public void MainWindow_Source_TypeIntoPromptSupportsInlinePauseMarkers()
+    {
+        var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(source, Does.Contain("ParseTourTypingSteps"));
+            Assert.That(source, Does.Contain("TryParseTourPauseToken"));
+            Assert.That(source, Does.Contain("name.Equals(\"pause\", StringComparison.OrdinalIgnoreCase)"));
+            Assert.That(source, Does.Contain("name.Equals(\"delay\", StringComparison.OrdinalIgnoreCase)"));
+            Assert.That(source, Does.Contain("<pause:1000>"));
+        });
+    }
+
+    [Test]
+    public void MainWindow_Source_TypeIntoPromptDecodesNewlineEscapes()
+    {
+        var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        Assert.That(source, Does.Contain("parts[0].Replace(@\"\\r\", \"\\r\").Replace(@\"\\n\", \"\\n\")"));
     }
 
     private static string FindRepoFile(params string[] pathParts)

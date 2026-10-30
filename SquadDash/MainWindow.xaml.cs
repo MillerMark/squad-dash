@@ -34939,8 +34939,13 @@ public partial class MainWindow : Window
             // Format: "text to type|Mode|OnCompleteCommand"
             // Mode: "Sim" or "Draft" (defaults to Draft)
             // OnCompleteCommand: optional tour command to execute after all characters are typed (e.g. "ShowAtIntelliSense")
+            // Supports \n and \r escape sequences for line breaks.
+            // Supports explicit delay markers in the text:
+            //   <pause:1000> or <delay:1000>   // milliseconds
+            // Example:
+            //   ``<pause:1000>`<pause:1000>
             var parts = arg.Split('|');
-            var text = parts[0];
+            var text = parts[0].Replace(@"\r", "\r").Replace(@"\n", "\n");
             _guidedTourCoordinator.TypeItemIsSimulated = parts.Length >= 2 &&
                 string.Equals(parts[1].Trim(), "Sim", StringComparison.OrdinalIgnoreCase);
             var onComplete = parts.Length >= 3 ? parts[2].Trim() : null;
@@ -36898,7 +36903,8 @@ public partial class MainWindow : Window
         SyncQueuePanel();
         OnQueueTabClicked(item.Id);
 
-        var charIndex = 0;
+        var steps = ParseTourTypingSteps(text);
+        var renderedText = new StringBuilder();
         var rng = new Random();
 
         // Pre-compute per-character delays for natural human-like typing.
@@ -36906,63 +36912,132 @@ public partial class MainWindow : Window
         // At a word boundary (space/punctuation before next word): longer pause
         // scaled by next-word length — short words get ~80 ms, long words up to ~200 ms,
         // with added random variance so no two pauses feel identical.
-        var delays = new int[text.Length];
-        for (int i = 0; i < text.Length; i++)
+        var charDelays = new Dictionary<int, int>();
+        var plainText = new string([.. steps.Where(s => s.IsCharacter).Select(s => s.Character)]);
+        for (int i = 0; i < plainText.Length; i++)
         {
-            char c = text[i];
+            char c = plainText[i];
             bool isWordBoundary = c == ' ' || c == '\n' || c == '\t' ||
                                   c == ',' || c == '.' || c == '?' || c == '!';
             if (isWordBoundary)
             {
                 // Measure length of the next word to scale the pause.
                 int nextWordLen = 0;
-                for (int j = i + 1; j < text.Length; j++)
+                for (int j = i + 1; j < plainText.Length; j++)
                 {
-                    char nc = text[j];
+                    char nc = plainText[j];
                     if (nc == ' ' || nc == '\n' || nc == '\t') break;
                     nextWordLen++;
                 }
                 // Short words (1-3 chars) → ~80 ms pause; long words (8+) → ~200 ms.
                 int basePause = 70 + Math.Min(nextWordLen, 8) * 16;
-                delays[i] = basePause + rng.Next(-25, 60);
+                charDelays[i] = basePause + rng.Next(-25, 60);
             }
             else
             {
                 // Within a word: fast with light jitter.
-                delays[i] = 28 + rng.Next(0, 30);
+                charDelays[i] = 28 + rng.Next(0, 30);
             }
         }
 
-        int delayIndex = 0;
+        int stepIndex = 0;
+        int typedCharCount = 0;
         void ScheduleNext()
         {
-            if (delayIndex >= delays.Length) return;
-            var ms = delays[delayIndex++];
+            if (stepIndex >= steps.Count) return;
+            var step = steps[stepIndex++];
+            var ms = step.IsPause
+                ? step.PauseMilliseconds
+                : charDelays.TryGetValue(typedCharCount, out var computed) ? computed : 30;
             _typeIntoPromptTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
             _typeIntoPromptTimer.Tick += (_, _) =>
             {
                 _typeIntoPromptTimer?.Stop();
                 _typeIntoPromptTimer = null;
-                if (charIndex < text.Length)
+                if (step.IsCharacter)
                 {
-                    item.Text = text[..++charIndex];
+                    renderedText.Append(step.Character);
+                    typedCharCount++;
+                    item.Text = renderedText.ToString();
                     SetPromptTextBoxLogicalBuffer(item.Text, item.Text.Length, reason: "tour-type");
                     SyncQueuePanel();
                     // Rebuilding the document raises TextChanged before the caret is restored.
                     TryUpdateIntelliSense();
-                    if (charIndex == text.Length && !string.IsNullOrWhiteSpace(onCompleteCommand))
-                        _ = _guidedTourCoordinator.CommandRegistry.ExecuteAsync(onCompleteCommand.Trim());
-                    else
-                        ScheduleNext();
                 }
+
+                if (stepIndex == steps.Count && !string.IsNullOrWhiteSpace(onCompleteCommand))
+                    _ = _guidedTourCoordinator.CommandRegistry.ExecuteAsync(onCompleteCommand.Trim());
+                else
+                    ScheduleNext();
             };
             _typeIntoPromptTimer.Start();
         }
 
-        if (text.Length == 0 && !string.IsNullOrWhiteSpace(onCompleteCommand))
+        if (steps.Count == 0 && !string.IsNullOrWhiteSpace(onCompleteCommand))
             _ = _guidedTourCoordinator.CommandRegistry.ExecuteAsync(onCompleteCommand.Trim());
         else
             ScheduleNext();
+    }
+
+    private static List<TourTypingStep> ParseTourTypingSteps(string rawText)
+    {
+        if (string.IsNullOrEmpty(rawText))
+            return [];
+
+        var steps = new List<TourTypingStep>(rawText.Length);
+        int i = 0;
+        while (i < rawText.Length)
+        {
+            if (rawText[i] == '<')
+            {
+                var end = rawText.IndexOf('>', i + 1);
+                if (end > i)
+                {
+                    var token = rawText[(i + 1)..end];
+                    if (TryParseTourPauseToken(token, out var pauseMs))
+                    {
+                        steps.Add(TourTypingStep.ForPause(pauseMs));
+                        i = end + 1;
+                        continue;
+                    }
+                }
+            }
+
+            steps.Add(TourTypingStep.ForCharacter(rawText[i]));
+            i++;
+        }
+
+        return steps;
+    }
+
+    private static bool TryParseTourPauseToken(string token, out int pauseMs)
+    {
+        pauseMs = 0;
+        if (string.IsNullOrWhiteSpace(token))
+            return false;
+
+        var colon = token.IndexOf(':');
+        if (colon <= 0 || colon == token.Length - 1)
+            return false;
+
+        var name = token[..colon].Trim();
+        if (!name.Equals("pause", StringComparison.OrdinalIgnoreCase) &&
+            !name.Equals("delay", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var value = token[(colon + 1)..].Trim();
+        if (!int.TryParse(value, out var parsed) || parsed <= 0)
+            return false;
+
+        pauseMs = parsed;
+        return true;
+    }
+
+    private readonly record struct TourTypingStep(char Character, int PauseMilliseconds, bool IsPause)
+    {
+        public bool IsCharacter => !IsPause;
+        public static TourTypingStep ForCharacter(char ch) => new(ch, 0, false);
+        public static TourTypingStep ForPause(int milliseconds) => new('\0', milliseconds, true);
     }
 
     private void OfferGuidedTourOnFirstRun()
