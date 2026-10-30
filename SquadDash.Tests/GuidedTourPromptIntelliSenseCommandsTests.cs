@@ -168,7 +168,7 @@ internal sealed class GuidedTourPromptIntelliSenseCommandsTests
     }
 
     [Test]
-    public void ShowSlashIntelliSense_BeforeSimulatedTyping_ReopensPopupAfterFinalCaretRefresh()
+    public void ShowSlashIntelliSense_BeforeSimulatedTyping_UpdatesPopupAfterFinalCaretRefresh()
     {
         WpfTestContext.Run(() =>
         {
@@ -212,17 +212,12 @@ internal sealed class GuidedTourPromptIntelliSenseCommandsTests
                 Assert.That(popup.IsOpen, Is.True);
                 Assert.That(list.Items.Count, Is.EqualTo(2));
 
-                // TypeIntoPrompt returns before its first tick; that tick rebuilds the same "/".
-                prompt.SetPlainText("/");
-                Assert.That(prompt.GetCaretOffset(), Is.Zero);
-                Assert.That(popup.IsOpen, Is.False, "TextChanged closes the previously opened popup.");
-
-                prompt.SetCaretOffset(1);
-                Assert.That(popup.IsOpen, Is.False, "Caret restoration alone raises no TextChanged.");
+                Assert.That(GuidedTourPromptTyping.TryInsertText(prompt, "/", "h"), Is.True);
                 Update(prompt.GetPlainText(), prompt.GetCaretOffset());
 
                 Assert.That(popup.IsOpen, Is.True);
-                Assert.That(list.Items.Cast<string>(), Is.EqualTo(new[] { "/help", "/clear" }));
+                Assert.That(prompt.GetCaretOffset(), Is.EqualTo(2));
+                Assert.That(list.Items.Cast<string>(), Is.EqualTo(new[] { "/help" }));
             }
             finally
             {
@@ -278,7 +273,7 @@ internal sealed class GuidedTourPromptIntelliSenseCommandsTests
     }
 
     [Test]
-    public void MainWindow_Source_TourTypingTick_RefreshesIntelliSenseAfterBufferRestoreAndSyncBeforeCompletionCommand()
+    public void MainWindow_Source_TourTypingTick_RefreshesIntelliSenseAfterInsertionAndSyncBeforeCompletionCommand()
     {
         var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs")).Replace("\r\n", "\n", StringComparison.Ordinal);
         var methodStart = source.IndexOf("private void StartTypeIntoPromptAnimation(", StringComparison.Ordinal);
@@ -288,7 +283,7 @@ internal sealed class GuidedTourPromptIntelliSenseCommandsTests
         Assert.That(methodEnd, Is.GreaterThan(methodStart));
 
         var method = source[methodStart..methodEnd];
-        var restoreIndex = method.IndexOf("SetPromptTextBoxLogicalBuffer(item.Text, item.Text.Length, reason: \"tour-type\");", StringComparison.Ordinal);
+        var restoreIndex = method.IndexOf("ApplyTourTypingText(item, insertionText);", StringComparison.Ordinal);
         var syncIndex = method.IndexOf("SyncQueuePanel();", Math.Max(restoreIndex, 0), StringComparison.Ordinal);
         var refreshIndex = method.IndexOf("TryUpdateIntelliSense();", Math.Max(syncIndex, 0), StringComparison.Ordinal);
         var completionIndex = method.IndexOf(
@@ -302,6 +297,151 @@ internal sealed class GuidedTourPromptIntelliSenseCommandsTests
             Assert.That(syncIndex, Is.GreaterThan(restoreIndex));
             Assert.That(refreshIndex, Is.GreaterThan(syncIndex));
             Assert.That(completionIndex, Is.GreaterThan(refreshIndex));
+            Assert.That(method, Does.Contain("if (_activeTabId == item.Id)"));
+            Assert.That(method, Does.Not.Contain("SetPromptTextBoxLogicalBuffer(item.Text, item.Text.Length, reason: \"tour-type\");"));
+        });
+    }
+
+    [Test]
+    public void TourTyping_PlainText_AppendsWithoutReplacingParagraphs_AndLeavesFinalCaret()
+    {
+        WpfTestContext.Run(() =>
+        {
+            using var host = new PromptHost();
+            host.Prompt.SetPlainText(string.Empty);
+            var paragraph = host.Prompt.Document.Blocks.FirstBlock;
+            var expected = string.Empty;
+            foreach (var character in "/help\nnext")
+            {
+                Assert.That(GuidedTourPromptTyping.TryInsertText(host.Prompt, expected, character.ToString()), Is.True);
+                expected += character;
+                Assert.That(host.Prompt.GetPlainText(), Is.EqualTo(expected));
+                Assert.That(host.Prompt.GetCaretOffset(), Is.EqualTo(expected.Length));
+                Assert.That(host.Prompt.Document.Blocks.FirstBlock, Is.SameAs(paragraph));
+            }
+        });
+    }
+
+    [Test]
+    public void TourTyping_OpenFence_ContinuesInSameRegionWithoutRebuildingPrompt()
+    {
+        WpfTestContext.Run(() =>
+        {
+            using var host = new PromptHost();
+            host.FocusPrompt();
+            host.Prompt.SetPlainText(string.Empty);
+            var expected = string.Empty;
+            foreach (var character in "I saw this while debugging.\n\n```")
+            {
+                Assert.That(GuidedTourPromptTyping.TryInsertText(host.Prompt, expected, character.ToString()), Is.True);
+                expected = host.Prompt.GetPlainText();
+                host.Pump();
+            }
+
+            var region = RichTextBoxExtensions.EnumerateEmbeddedRegions(host.Prompt).Single();
+            var editor = VisualTreeSearch.FindChild<ICSharpCode.AvalonEdit.TextEditor>(region)!;
+            var document = editor.Document;
+            var blocks = host.Prompt.Document.Blocks.ToArray();
+            var hostChanges = 0;
+            host.Prompt.TextChanged += (_, _) => hostChanges++;
+            var content = string.Empty;
+            foreach (var character in "\npublic class Main {\n\n}")
+            {
+                Assert.That(GuidedTourPromptTyping.TryInsertText(host.Prompt, expected, character.ToString()), Is.True);
+                expected = host.Prompt.GetPlainText();
+                content += character;
+                host.Pump();
+                Assert.Multiple(() =>
+                {
+                    Assert.That(RichTextBoxExtensions.EnumerateEmbeddedRegions(host.Prompt).Single(), Is.SameAs(region));
+                    Assert.That(host.Prompt.Document.Blocks.ToArray(), Is.EqualTo(blocks));
+                    Assert.That(editor.Document, Is.SameAs(document));
+                    Assert.That(region.Content, Is.EqualTo(content));
+                    Assert.That(editor.CaretOffset, Is.EqualTo(content.Length));
+                    Assert.That(expected, Does.Contain(region.ToFencedText()));
+                    Assert.That(hostChanges, Is.Zero, "In-region ticks must not mutate the host document.");
+                });
+            }
+        });
+    }
+
+    [Test]
+    public void TourTyping_ClosingFence_ContinuesOutsideRegionWithoutReplacingIt()
+    {
+        WpfTestContext.Run(() =>
+        {
+            using var host = new PromptHost();
+            host.FocusPrompt();
+            host.Prompt.SetPlainText("```");
+            Assert.That(EmbeddedCodeRegionManager.TryConvertOpenFence(host.Prompt), Is.True);
+            host.Pump();
+            var region = RichTextBoxExtensions.EnumerateEmbeddedRegions(host.Prompt).Single();
+            var expected = host.Prompt.GetPlainText();
+            foreach (var character in "code\n```")
+            {
+                Assert.That(GuidedTourPromptTyping.TryInsertText(host.Prompt, expected, character.ToString()), Is.True);
+                expected = host.Prompt.GetPlainText();
+                host.Pump();
+            }
+            Assert.That(region.Content, Is.EqualTo("code"));
+            Assert.That(region.HasContentKeyboardFocus, Is.False);
+            Assert.That(GuidedTourPromptTyping.TryInsertText(host.Prompt, expected, "after"), Is.True);
+            Assert.That(region.Content, Is.EqualTo("code"));
+            Assert.That(host.Prompt.GetPlainText(), Does.EndWith("after"));
+            Assert.That(RichTextBoxExtensions.EnumerateEmbeddedRegions(host.Prompt).Single(), Is.SameAs(region));
+        });
+    }
+
+    [Test]
+    public void TourTyping_ActiveRegionInAnotherPrompt_IsNotModified()
+    {
+        WpfTestContext.Run(() =>
+        {
+            using var host = new PromptHost();
+            using var other = new PromptHost();
+            other.FocusPrompt();
+            other.Prompt.SetPlainText("```");
+            Assert.That(EmbeddedCodeRegionManager.TryConvertOpenFence(other.Prompt), Is.True);
+            other.Pump();
+            var region = RichTextBoxExtensions.EnumerateEmbeddedRegions(other.Prompt).Single();
+            host.Prompt.SetPlainText("draft");
+
+            Assert.That(GuidedTourPromptTyping.TryInsertText(host.Prompt, "draft", "!"), Is.True);
+            Assert.That(host.Prompt.GetPlainText(), Is.EqualTo("draft!"));
+            Assert.That(region.Content, Is.Empty);
+        });
+    }
+
+    [Test]
+    public void TourTyping_DesynchronizedBuffer_RequestsRecoveryWithoutMutatingDocument()
+    {
+        WpfTestContext.Run(() =>
+        {
+            using var host = new PromptHost();
+            host.Prompt.SetPlainText("changed");
+            var paragraph = host.Prompt.Document.Blocks.FirstBlock;
+            Assert.That(GuidedTourPromptTyping.TryInsertText(host.Prompt, "expected", "!"), Is.False);
+            Assert.That(host.Prompt.GetPlainText(), Is.EqualTo("changed"));
+            Assert.That(host.Prompt.Document.Blocks.FirstBlock, Is.SameAs(paragraph));
+        });
+    }
+
+    [Test]
+    public void MainWindow_Source_TourTyping_UsesIncrementalPathWithGuardedRecoveryAndSerializedQueueText()
+    {
+        var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        var start = source.IndexOf("private void ApplyTourTypingText(", StringComparison.Ordinal);
+        var end = source.IndexOf("private static List<TourTypingStep>", start, StringComparison.Ordinal);
+        var method = source[start..end];
+        Assert.Multiple(() =>
+        {
+            Assert.That(method, Does.Contain("if (!GuidedTourPromptTyping.TryInsertText(PromptTextBox, item.Text, text))"));
+            Assert.That(method, Does.Contain("reason: \"tour-type-recovery\""));
+            Assert.That(method, Does.Contain("item.Text = PromptTextBox.GetPlainText();"));
+            Assert.That(method, Does.Contain("_suppressPromptUndoCapture = true;"));
+            Assert.That(method, Does.Contain("_suppressPromptUndoCapture = previousSuppress;"));
+            Assert.That(method, Does.Contain("_promptUndoHistory.RebaseIfCurrentTextDiffers();"));
+            Assert.That(method, Does.Contain("QueuePromptDraftStateRefresh();"));
         });
     }
 
@@ -384,7 +524,12 @@ internal sealed class GuidedTourPromptIntelliSenseCommandsTests
 
         internal void Pump() => Window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
 
-        public void Dispose() => Window.Close();
+        public void Dispose()
+        {
+            foreach (var region in RichTextBoxExtensions.EnumerateEmbeddedRegions(Prompt))
+                region.DisposeRegionResources();
+            Window.Close();
+        }
     }
 
     private sealed class CommandProbe

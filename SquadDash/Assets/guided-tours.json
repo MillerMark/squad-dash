@@ -401,12 +401,12 @@
         "advanceTrigger": "",
         "requiredContext": "",
         "requiredContextValue": true,
-        "targetOffsetX": 0.15384615384615372,
-        "targetOffsetY": 0.4921153846153841
+        "targetOffsetX": 0.4783653846153845,
+        "targetOffsetY": 0.4728846153846149
       },
       {
         "title": "Quotes",
-        "markdownText": "\u0022The **double quotes** key (**\u0022**) wraps a selection in **quotes**.",
+        "markdownText": "\u0022\u0022The **double quotes** key (**\u0022**) wraps a selection in **quotes**.",
         "targetControlId": "PromptTextBox:Selection\u002B12",
         "calloutPlacement": "North",
         "preAction": "None",
@@ -419,8 +419,44 @@
         "advanceTrigger": "",
         "requiredContext": "",
         "requiredContextValue": true,
-        "targetOffsetX": 0.16105769230769218,
-        "targetOffsetY": 0.569038461538461
+        "targetOffsetX": 0.47115384615384603,
+        "targetOffsetY": 0.5498076923076918
+      },
+      {
+        "title": "Curly Braces",
+        "markdownText": "\u0022The **curly brace** key (**{** or **}**) wraps a selection in **curly braces**.",
+        "targetControlId": "PromptTextBox:Selection\u002B12",
+        "calloutPlacement": "North",
+        "preAction": "None",
+        "commandBefore": "",
+        "commandAfter": "",
+        "commandsBefore": [
+          "SelectPromptText| When the user logs in, they should see this greeting:\\n\\n\u0022Hello, UserName\u0022.|UserName"
+        ],
+        "commandsAfter": [],
+        "advanceTrigger": "",
+        "requiredContext": "",
+        "requiredContextValue": true,
+        "targetOffsetX": 0.47115384615384603,
+        "targetOffsetY": 0.5498076923076918
+      },
+      {
+        "title": "Curly Brace Syntax Highlighting",
+        "markdownText": "Prompts are syntax highlighted.",
+        "targetControlId": "PromptTextBox:Selection\u002B12",
+        "calloutPlacement": "East",
+        "preAction": "None",
+        "commandBefore": "",
+        "commandAfter": "",
+        "commandsBefore": [
+          "CaretPromptText: The \u0060UserLoginPage\u0060 should **clearly** show this greeting: \u0022Hello, {UserName}\u0022.\u003Ccaret\u003E"
+        ],
+        "commandsAfter": [],
+        "advanceTrigger": "",
+        "requiredContext": "",
+        "requiredContextValue": true,
+        "targetOffsetX": 0.47115384615384603,
+        "targetOffsetY": 0.5498076923076918
       },
       {
         "title": "Parens",
@@ -431,14 +467,14 @@
         "commandBefore": "",
         "commandAfter": "",
         "commandsBefore": [
-          "SelectPromptText| The clipboard items the ones in the **Edit** menu should be reordered.|the ones in the **Edit** menu"
+          "SelectPromptText|The clipboard items the ones in the **Edit** menu should be reordered.|the ones in the **Edit** menu"
         ],
         "commandsAfter": [],
         "advanceTrigger": "",
         "requiredContext": "",
         "requiredContextValue": true,
-        "targetOffsetX": 0.2909967845659164,
-        "targetOffsetY": 0.6153685840181015
+        "targetOffsetX": 0.49278846153846145,
+        "targetOffsetY": 0.5113461538461533
       },
       {
         "title": "Cycle case",
@@ -455,8 +491,8 @@
         "advanceTrigger": "CycleCaseForward: 6",
         "requiredContext": "",
         "requiredContextValue": true,
-        "targetOffsetX": 0.29807692307692296,
-        "targetOffsetY": 0.4151923076923072
+        "targetOffsetX": 0.4999999999999999,
+        "targetOffsetY": 0.4728846153846149
       },
       {
         "title": "Cycle case - reverse",
@@ -489,11 +525,11 @@
         "advanceTrigger": "",
         "requiredContext": "",
         "requiredContextValue": true,
-        "targetOffsetX": 0.5360576923076922,
-        "targetOffsetY": 0.6364743589743583
+        "targetOffsetX": 0.4783653846153845,
+        "targetOffsetY": 0.5017307692307688
       },
       {
-        "title": "Backticks - multi line",
+        "title": "Backticks - embed multi line",
         "markdownText": "Press the **backtick** key (or **apostrophe**) to wrap a **multi-line** selection in **backtick fences**.",
         "targetControlId": "PromptTextBox:Selection\u002B36",
         "calloutPlacement": "East",
@@ -501,14 +537,32 @@
         "commandBefore": "",
         "commandAfter": "",
         "commandsBefore": [
-          "SelectPromptText| I saw this error while building:\\n\\nError 1234\\n|\\nError 1234\\n"
+          "SelectPromptText: I saw this error while building:\\n\\nSystem.NullReferenceException: Object reference not set to an instance of an object.\\n   at MyApp.Customer.GetName() in Customer.cs:line 42\\n   at MyApp.Program.Main() in Program.cs:line 15\\n|\\nSystem.NullReferenceException: Object reference not set to an instance of an object.\\n   at MyApp.Customer.GetName() in Customer.cs:line 42\\n   at MyApp.Program.Main() in Program.cs:line 15\\n"
         ],
         "commandsAfter": [],
         "advanceTrigger": "",
         "requiredContext": "",
         "requiredContextValue": true,
-        "targetOffsetX": 0.2909967845659164,
-        "targetOffsetY": 0.6153685840181015
+        "targetOffsetX": 0.49278846153846145,
+        "targetOffsetY": 0.4151923076923072
+      },
+      {
+        "title": "Backticks - insert multi line",
+        "markdownText": "Press the **backtick** key three times on an empty line to create a new fenced inline code sample.",
+        "targetControlId": "PromptTextBox:FirstInlineRegion",
+        "calloutPlacement": "East",
+        "preAction": "None",
+        "commandBefore": "",
+        "commandAfter": "",
+        "commandsBefore": [
+          "TypeIntoPrompt: I saw this while debugging.\\n\\n\u0060\u0060\u003Cdelay:600\u003E\u0060\u003Cdelay:1000\u003E\\npublic class Main {\\n\\n}"
+        ],
+        "commandsAfter": [],
+        "advanceTrigger": "",
+        "requiredContext": "",
+        "requiredContextValue": true,
+        "targetOffsetX": 0.49278846153846145,
+        "targetOffsetY": 0.4151923076923072
       },
       {
         "title": "Combine Shortcuts",
@@ -525,8 +579,8 @@
         "advanceTrigger": "",
         "requiredContext": "",
         "requiredContextValue": true,
-        "targetOffsetX": 0.5,
-        "targetOffsetY": 0.5
+        "targetOffsetX": 0,
+        "targetOffsetY": 0.5786538461538456
       },
       {
         "title": "CamelCase Nav",

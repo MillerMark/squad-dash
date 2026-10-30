@@ -50,6 +50,7 @@
     <Compile Include="..\SquadDash\GuidedTours\GuidedTourSelectionTarget.cs" Link="Source\GuidedTourSelectionTarget.cs" />
     <Compile Include="..\SquadDash\GuidedTours\GuidedTourInlineRegionTarget.cs" Link="Source\GuidedTourInlineRegionTarget.cs" />
     <Compile Include="..\SquadDash\GuidedTours\GuidedTourPromptIntelliSenseCommands.cs" Link="Source\GuidedTourPromptIntelliSenseCommands.cs" />
+    <Compile Include="..\SquadDash\GuidedTours\GuidedTourPromptTyping.cs" Link="Source\GuidedTourPromptTyping.cs" />
     <Compile Include="..\SquadDash\GuidedTours\GuidedTourAdvanceTriggerRegistry.cs" Link="Source\GuidedTourAdvanceTriggerRegistry.cs" />
     <Compile Include="..\SquadDash\GuidedTours\GuidedTourContextRegistry.cs" Link="Source\GuidedTourContextRegistry.cs" />
     <Compile Include="..\SquadDash\GuidedTours\GuidedTourDismissalDeferral.cs" Link="Source\GuidedTourDismissalDeferral.cs" />

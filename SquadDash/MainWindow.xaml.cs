@@ -36904,7 +36904,6 @@ public partial class MainWindow : Window
         OnQueueTabClicked(item.Id);
 
         var steps = ParseTourTypingSteps(text);
-        var renderedText = new StringBuilder();
         var rng = new Random();
 
         // Pre-compute per-character delays for natural human-like typing.
@@ -36956,12 +36955,16 @@ public partial class MainWindow : Window
                 _typeIntoPromptTimer = null;
                 if (step.IsCharacter)
                 {
-                    renderedText.Append(step.Character);
                     typedCharCount++;
-                    item.Text = renderedText.ToString();
-                    SetPromptTextBoxLogicalBuffer(item.Text, item.Text.Length, reason: "tour-type");
+                    var insertionText = step.Character == '\n' && typedCharCount > 1 && plainText[typedCharCount - 2] == '\r'
+                        ? string.Empty
+                        : step.Character == '\r' ? "\n" : step.Character.ToString();
+                    if (_activeTabId == item.Id)
+                        ApplyTourTypingText(item, insertionText);
+                    else
+                        item.Text += insertionText;
                     SyncQueuePanel();
-                    // Rebuilding the document raises TextChanged before the caret is restored.
+                    // Host TextChanged can precede the final caret; region edits do not raise it.
                     TryUpdateIntelliSense();
                 }
 
@@ -36977,6 +36980,40 @@ public partial class MainWindow : Window
             _ = _guidedTourCoordinator.CommandRegistry.ExecuteAsync(onCompleteCommand.Trim());
         else
             ScheduleNext();
+    }
+
+    private void ApplyTourTypingText(PromptQueueItem item, string text)
+    {
+        var previousSuppress = _suppressPromptUndoCapture;
+        var previousConverting = _isConvertingEmbeddedCodeRegion;
+        _suppressPromptUndoCapture = true;
+        _isConvertingEmbeddedCodeRegion = true;
+        try
+        {
+            if (!GuidedTourPromptTyping.TryInsertText(PromptTextBox, item.Text, text))
+            {
+                SquadDashTrace.Write("Tour", "TOUR_TYPE_DESYNC recovering prompt buffer");
+                var recoveredText = item.Text + text;
+                SetPromptTextBoxLogicalBuffer(recoveredText, recoveredText.Length, reason: "tour-type-recovery");
+                while (EmbeddedCodeRegionManager.TryConvertNextFence(PromptTextBox)) { }
+                EmbeddedCodeRegionManager.TryConvertOpenFence(PromptTextBox);
+            }
+
+            item.Text = PromptTextBox.GetPlainText();
+        }
+        finally
+        {
+            _isConvertingEmbeddedCodeRegion = previousConverting;
+            _suppressPromptUndoCapture = previousSuppress;
+        }
+
+        if (_promptUndoReady && !_suppressPromptUndoCapture)
+        {
+            ActivatePromptUndoHistoryForCurrentTab();
+            _promptUndoHistory.RebaseIfCurrentTextDiffers();
+        }
+        _conversationManager.HistoryDraft = item.Text;
+        QueuePromptDraftStateRefresh();
     }
 
     private static List<TourTypingStep> ParseTourTypingSteps(string rawText)
