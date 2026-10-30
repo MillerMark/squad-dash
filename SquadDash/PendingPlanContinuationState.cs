@@ -10,7 +10,8 @@ internal sealed record PendingPlanContinuationState(
     string PlanId,
     string Revision,
     string Action,
-    DateTimeOffset RecordedAt)
+    DateTimeOffset RecordedAt,
+    bool ExplicitPausedResumeAuthorized = false)
 {
     internal static PendingPlanContinuationState? Normalize(PendingPlanContinuationState? state)
     {

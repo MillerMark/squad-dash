@@ -213,6 +213,10 @@ internal static class PlanReviewActivityResponseParser
               DECOMPOSE_RECOVERY_JSON with action `continue-working`; SquadDash must preserve the accumulated work
               before resuming. For an awaiting approval gate, use `add-amendment` to reconcile and verify the manual
               correction before approval.
+            - A user-paused plan stays paused during ordinary conversation and conversational corrections. Emit
+              `continue-working` only when the user explicitly asks to resume, unpause, or continue the plan or its
+              task execution. Generic approval to proceed with the current conversation (for example "go ahead",
+              "do both", or "keep going") is not permission to resume plan execution.
             - Unrelated work remains ordinary work and emits no review-activity payload.
             - If more than one listed boundary could match and the user did not identify one, ask which plan or task
               they mean. Do not modify plan state or guess.
@@ -267,7 +271,12 @@ internal static class PlanReviewActivityResponseParser
         var boundaries = new List<ReviewBoundary>();
         foreach (var plan in plans)
         {
+            // IsActiveTarget only treats approval-gate tasks as conversational review targets
+            // while the plan itself is at that approval boundary. Older unresolved gates may
+            // remain in durable history after the plan has moved to an interrupted task; do not
+            // advertise targets that response validation will immediately reject.
             foreach (var gate in plan.ApprovalGates.Where(gate =>
+                         plan.LifecycleStatus == PlanLifecycleStatus.AwaitingApproval &&
                          gate.Status == PlanGateStatus.AwaitingApproval))
             {
                 var taskIds = gate.AfterTaskIds

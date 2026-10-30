@@ -171,6 +171,11 @@ internal sealed class PlanResumeBranchPolicyTests
                 "A preflight-paused plan has no failed task; its validated recovery JSON must enter the normal host resume path first.");
             Assert.That(method, Does.Contain("await StartOrResumeDurablePlanAsync(resumable)"),
                 "The shared safe-resume path must persist the resume transition before starting the host runner.");
+            Assert.That(method, Does.Contain("TryResumePausedPlanForRecoveryExecution(")
+                .And.Contain("TrySetPlanPauseState(")
+                .And.Contain("The plan is no longer paused")
+                .And.Contain("return await RetryDecomposeTaskAsync(plan, recoveryTaskId)"),
+                "An explicitly authorized interrupted-task retry must durably leave the paused state before recovery starts.");
         });
     }
 

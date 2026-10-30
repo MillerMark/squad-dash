@@ -981,7 +981,8 @@ internal sealed class WorkspaceConversationStoreTests {
             "PLAN-20260928",
             "revision-1",
             "continue-working",
-            recordedAt);
+            recordedAt,
+            ExplicitPausedResumeAuthorized: true);
 
         _store.Save(
             _workspacePath,
@@ -996,6 +997,7 @@ internal sealed class WorkspaceConversationStoreTests {
             Assert.That(loaded.Revision, Is.EqualTo("revision-1"));
             Assert.That(loaded.Action, Is.EqualTo("continue-working"));
             Assert.That(loaded.RecordedAt, Is.EqualTo(recordedAt.ToUniversalTime()));
+            Assert.That(loaded.ExplicitPausedResumeAuthorized, Is.True);
             Assert.That(loaded.BuildProtocolResponse(), Does.Contain(DecomposeRecoveryDecisionParser.Marker));
         });
     }

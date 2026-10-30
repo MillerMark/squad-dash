@@ -324,6 +324,48 @@ internal sealed class PlanReviewActivityResponseTests
     }
 
     [Test]
+    public void ProtocolContext_InterruptedPlan_DoesNotAdvertiseStaleAwaitingGate()
+    {
+        var plan = MakeInterruptedPlan() with
+        {
+            Tasks =
+            [
+                new PlanTask("TASK-1", "Current review", "Work", [], "high", PlanTaskStatus.HumanReviewRequired),
+                new PlanTask("TASK-OLD", "Old gate", "Earlier work", [], "high", PlanTaskStatus.Complete),
+            ],
+            ApprovalGates =
+            [
+                new PlanApprovalGate(
+                    "GATE-OLD", "Earlier approval", ["TASK-OLD"], [], PlanGateStatus.AwaitingApproval),
+            ],
+            Progress = new PlanProgress(1, 2),
+        };
+
+        var context = PlanReviewActivityResponseParser.BuildProtocolContext([plan]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(context, Does.Contain("mode=interrupted-human-review"));
+            Assert.That(context, Does.Contain("taskIds=[TASK-1]"));
+            Assert.That(context, Does.Not.Contain("mode=approval-gate"));
+            Assert.That(context, Does.Not.Contain("taskIds=[TASK-OLD]"));
+        });
+    }
+
+    [Test]
+    public void ProtocolContext_UserPausedPlan_RequiresExplicitExecutionResume()
+    {
+        var context = PlanReviewActivityResponseParser.BuildProtocolContext([MakeInterruptedPlan()]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(context, Does.Contain("user-paused plan stays paused"));
+            Assert.That(context, Does.Contain("explicitly asks to resume"));
+            Assert.That(context, Does.Contain("do both"));
+        });
+    }
+
+    [Test]
     public void ProtocolContext_IncludesDurableManualCorrectionForLaterContinuation()
     {
         var plan = PlanStoreUpdater.ApplyManualReviewActivity(

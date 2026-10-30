@@ -7076,7 +7076,9 @@ public partial class MainWindow : Window
                             TryApplyPlanRecoveryAssessmentFromResponse(rawResponse);
                             TryApplyRecoveryOptionsFromResponse(rawResponse);
                             if (!TryRouteInterruptedStepResultToRecovery(rawResponse))
-                                _ = ApplyDecomposeRecoveryFromResponseSafelyAsync(rawResponse);
+                                _ = ApplyDecomposeRecoveryFromResponseSafelyAsync(
+                                    rawResponse,
+                                    doneCurrentTurn?.Prompt);
                             var expectsReviewClarification =
                                 HumanReviewResponseContractPolicy.RequiresClarificationProtocol(
                                     _pec.CurrentDispatchedItem?.SourceTag);
@@ -13136,13 +13138,40 @@ public partial class MainWindow : Window
             System.Windows.Threading.DispatcherPriority.Background);
     }
 
-    private async Task ApplyDecomposeRecoveryFromResponseSafelyAsync(string? rawResponse)
+    private async Task ApplyDecomposeRecoveryFromResponseSafelyAsync(
+        string? rawResponse,
+        string? userPrompt = null)
     {
         DecomposeRecoveryDecisionParser.TryParse(rawResponse, out var pendingDecision);
-        if (pendingDecision is not null &&
-            pendingDecision.Action is "continue-working" or "resume-verification")
+        var existingContinuation = _conversationManager.ConversationState.PendingPlanContinuation;
+        var hasMatchingContinuationClaim = pendingDecision is not null &&
+            existingContinuation is not null &&
+            string.Equals(existingContinuation.PlanId, pendingDecision.GroupId, StringComparison.Ordinal) &&
+            string.Equals(existingContinuation.Revision, pendingDecision.Revision, StringComparison.Ordinal) &&
+            string.Equals(existingContinuation.Action, pendingDecision.Action, StringComparison.Ordinal);
+        var hasAuthorizedDurableContinuationClaim = hasMatchingContinuationClaim &&
+            existingContinuation!.ExplicitPausedResumeAuthorized;
+        var pendingPlan = pendingDecision is null ? null : _planStore?.Load(pendingDecision.GroupId);
+        if (pendingDecision is not null && pendingPlan is not null &&
+            !DecomposeRecoveryDispatchPolicy.AllowsPausedPlanContinuation(
+                pendingPlan.IsPaused,
+                pendingDecision.Action,
+                userPrompt,
+                hasAuthorizedDurableContinuationClaim))
         {
-            var existing = _conversationManager.ConversationState.PendingPlanContinuation;
+            if (hasMatchingContinuationClaim)
+                _conversationManager.UpdatePendingPlanContinuationState(null);
+            SquadDashTrace.Write(
+                "PlanRecovery",
+                $"Ignored conversational continuation for user-paused plan={pendingDecision.GroupId} " +
+                $"action={pendingDecision.Action}; the user prompt did not explicitly resume plan execution.");
+            return;
+        }
+
+        if (pendingDecision is not null &&
+            pendingDecision.Action is "continue-working" or "resume-verification" or "retry-as-written")
+        {
+            var existing = existingContinuation;
             if (existing is null ||
                 !string.Equals(existing.PlanId, pendingDecision.GroupId, StringComparison.Ordinal) ||
                 !string.Equals(existing.Revision, pendingDecision.Revision, StringComparison.Ordinal) ||
@@ -13155,7 +13184,10 @@ public partial class MainWindow : Window
                         pendingDecision.GroupId,
                         pendingDecision.Revision,
                         pendingDecision.Action,
-                        DateTimeOffset.UtcNow));
+                        DateTimeOffset.UtcNow,
+                        ExplicitPausedResumeAuthorized:
+                            pendingPlan?.IsPaused != true ||
+                            DecomposeRecoveryDispatchPolicy.HasExplicitPlanResumeIntent(userPrompt)));
             }
         }
 
@@ -13259,9 +13291,17 @@ public partial class MainWindow : Window
         var plan = _planStore.Load(pending.PlanId);
         if (plan is null ||
             PlanLifecycleStatus.IsTerminal(plan.LifecycleStatus) ||
-            !string.Equals(plan.Revision, pending.Revision, StringComparison.Ordinal))
+            !string.Equals(plan.Revision, pending.Revision, StringComparison.Ordinal) ||
+            plan.IsPaused && !pending.ExplicitPausedResumeAuthorized)
         {
             _conversationManager.UpdatePendingPlanContinuationState(null);
+            if (plan?.IsPaused == true && !pending.ExplicitPausedResumeAuthorized)
+            {
+                SquadDashTrace.Write(
+                    "PlanRecovery",
+                    $"Discarded legacy continuation for user-paused plan={pending.PlanId}; " +
+                    "no explicit paused-resume authorization was recorded.");
+            }
             return;
         }
 
@@ -13396,8 +13436,46 @@ public partial class MainWindow : Window
         ClearPlanActionIssue(durablePlan.PlanId);
         PrepareForHostRecoveryAction();
         ScheduleDecomposeSystemEntry(
-            $"Resume accepted for {resumable.Title}. SquadDash is checking its branch and worktree before continuing.");
+            $"Resume accepted for {resumable.Title}. The plan is no longer paused. " +
+            "SquadDash is checking its branch and worktree before continuing.");
         await StartOrResumeDurablePlanAsync(resumable);
+        return true;
+    }
+
+    private bool TryResumePausedPlanForRecoveryExecution(
+        Plan durablePlan,
+        string taskId,
+        out Plan resumedPlan)
+    {
+        resumedPlan = durablePlan;
+        if (!durablePlan.IsPaused)
+            return true;
+
+        if (!TrySetPlanPauseState(
+                durablePlan,
+                pause: false,
+                out resumedPlan,
+                out var resumeError))
+        {
+            ReportPlanActionIssue(
+                durablePlan.PlanId,
+                "Plan still paused",
+                resumeError ?? "SquadDash could not save the request to resume this plan.");
+            return false;
+        }
+
+        ClearPlanActionIssue(resumedPlan.PlanId);
+        _pausePlanAfterCurrentStepRequested = false;
+        RemovePlanPauseRequestedEntries(resumedPlan.PlanId);
+        var resumedTask = resumedPlan.Tasks.FirstOrDefault(task =>
+            string.Equals(task.TaskId, taskId, StringComparison.Ordinal));
+        var resumedStepLabel = PlanRecoveryPresentationBuilder.FormatStepLabel(
+            resumedTask?.DisplayStepLabel,
+            resumedTask?.Title ?? taskId);
+        ScheduleDecomposeSystemEntry(
+            $"Resume accepted for {resumedPlan.Title}. The plan is no longer paused. " +
+            $"SquadDash is checking its branch and preserved work before starting " +
+            $"{resumedStepLabel}.");
         return true;
     }
 
@@ -14005,6 +14083,11 @@ public partial class MainWindow : Window
             throw new InvalidOperationException(
                 "The plan has already moved beyond this recovery point. SquadDash left its current state unchanged.");
         }
+
+        if (!TryResumePausedPlanForRecoveryExecution(durablePlan, taskId, out durablePlan))
+            return false;
+        plan = PendingDecomposePlanAdapter.FromPlan(durablePlan);
+        currentRevision = durablePlan.Revision;
         var currentGroup = PendingDecomposePlanAdapter.FromPlan(durablePlan).Group with
         {
             HostRevision = currentRevision,
@@ -14112,10 +14195,10 @@ public partial class MainWindow : Window
             durableTask?.DisplayStepLabel,
             durableTask?.Title ?? taskId);
         ResolveRecoveryTranscript(PlanTaskExecutionPolicy.IsVerificationOnly(durableTask)
-            ? $"↩ Recovery resumed. Running {stepLabel} as a verification-only step against the current branch."
+            ? $"↩ Plan is running. Running {stepLabel} as a verification-only step against the current branch."
             : assessedRecoveryContinuation is not null
-                ? $"↩ Recovery resumed. Continuing only the remaining work for {stepLabel}."
-                : $"↩ Recovery resumed. Restarting {stepLabel} from the preserved repository state.");
+                ? $"↩ Plan is running. Continuing only the remaining work for {stepLabel}."
+                : $"↩ Plan is running. Restarting {stepLabel} from the preserved repository state.");
         return true;
     }
 
@@ -23762,6 +23845,13 @@ public partial class MainWindow : Window
     {
         if (_currentWorkspace is null)
             throw new InvalidOperationException("No workspace is active.");
+
+        var current = _planStore?.Load(durable.PlanId) ?? durable;
+        if (!string.Equals(current.Revision, durable.Revision, StringComparison.Ordinal))
+            throw new InvalidOperationException(
+                "The interrupted plan changed before verification could resume. Reopen the current plan state.");
+        if (!TryResumePausedPlanForRecoveryExecution(current, taskId, out durable))
+            return;
 
         var workspace = _currentWorkspace.FolderPath;
         var task = durable.Tasks.Single(candidate =>
