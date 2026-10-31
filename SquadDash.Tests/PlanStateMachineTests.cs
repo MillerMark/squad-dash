@@ -145,6 +145,8 @@ internal sealed class PlanStateMachineTests
             Assert.That(decision.Plan.RuntimeState.Verification!.TaskId, Is.EqualTo("PLAN-001-001"));
             Assert.That(decision.Plan.RuntimeState.Verification.Status,
                 Is.EqualTo(PlanRuntimeVerificationStatus.Preparing));
+            Assert.That(decision.Plan.RuntimeState.Recovery!.AutomatedReviewAttempts,
+                Is.EqualTo(1));
             Assert.That(decision.Effects.Single().Kind,
                 Is.EqualTo(PlanRuntimeEffectKind.PrepareAutomatedReviewCandidate));
         });
@@ -545,6 +547,101 @@ internal sealed class PlanStateMachineTests
             Assert.That(late.Plan.RuntimeState.LastSupersededFailure!.Disposition,
                 Is.EqualTo(PlanRuntimeFailureDisposition.Superseded));
             Assert.That(late.Effects, Is.Empty);
+        });
+    }
+
+    [Test]
+    public void StepResultRejected_UsesEnvelopeBudgetWithoutConsumingProviderRetry()
+    {
+        var plan = BeginSend(MakePlan(PlanLifecycleStatus.Executing));
+
+        var rejected = _machine.Decide(plan, new StepResultRejectedEvent(
+            "reject-1", "operation-1", plan.PlanId, plan.Revision, Now.AddSeconds(2),
+            "send-1", "PLAN-001-001", PlanRuntimeRepairKind.StepResultEnvelope,
+            "Missing result envelope."));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(rejected.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Executing));
+            Assert.That(rejected.Plan.RuntimeState!.Recovery!.ResultEnvelopeRepairRequests,
+                Is.EqualTo(1));
+            Assert.That(rejected.Plan.RuntimeState.Recovery.ProviderSendFailures, Is.Zero);
+            Assert.That(rejected.Plan.RuntimeState.CurrentFailure!.Disposition,
+                Is.EqualTo(PlanRuntimeFailureDisposition.Retrying));
+            Assert.That(rejected.Effects.Single().Kind,
+                Is.EqualTo(PlanRuntimeEffectKind.RequestResultRepair));
+        });
+    }
+
+    [Test]
+    public void VerificationEnvelopeRepair_IsBoundedToOneAndThenStopsAuthoritatively()
+    {
+        var plan = BeginSend(MakePlan(PlanLifecycleStatus.Executing));
+        plan = _machine.Decide(plan, new StepResultRejectedEvent(
+            "reject-1", "operation-1", plan.PlanId, plan.Revision, Now.AddSeconds(2),
+            "send-1", "PLAN-001-001", PlanRuntimeRepairKind.VerificationEnvelope,
+            "Malformed verification result.")).Plan;
+
+        var exhausted = _machine.Decide(plan, new StepResultRejectedEvent(
+            "reject-2", "operation-1", plan.PlanId, plan.Revision, Now.AddSeconds(3),
+            "send-1", "PLAN-001-001", PlanRuntimeRepairKind.VerificationEnvelope,
+            "Verification repair returned no result."));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(exhausted.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Interrupted));
+            Assert.That(exhausted.Plan.RuntimeState!.Recovery!.VerificationEnvelopeRepairRequests,
+                Is.EqualTo(2));
+            Assert.That(exhausted.Plan.RuntimeState.CurrentFailure!.Disposition,
+                Is.EqualTo(PlanRuntimeFailureDisposition.Terminal));
+            Assert.That(exhausted.Effects.Select(effect => effect.Kind), Is.EqualTo(new[]
+            {
+                PlanRuntimeEffectKind.StopExecution,
+                PlanRuntimeEffectKind.PublishTerminalDiagnostics,
+            }));
+        });
+    }
+
+    [Test]
+    public void RepairFailed_DoesNotMasqueradeAsProviderSendFailure()
+    {
+        var plan = BeginSend(MakePlan(PlanLifecycleStatus.Executing));
+
+        var failed = _machine.Decide(plan, new RepairFailedEvent(
+            "repair-failed-1", "operation-1", plan.PlanId, plan.Revision,
+            Now.AddSeconds(2), "send-1", "Repair returned an invalid envelope."));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(failed.Plan.RuntimeState!.Recovery!.ResultEnvelopeRepairRequests,
+                Is.EqualTo(1));
+            Assert.That(failed.Plan.RuntimeState.Recovery.ProviderSendFailures, Is.Zero);
+            Assert.That(failed.Effects.Single().Kind,
+                Is.EqualTo(PlanRuntimeEffectKind.RequestResultRepair));
+        });
+    }
+
+    [Test]
+    public void EmptyVerificationResult_IsTerminalWithoutSpendingAFullReviewRetry()
+    {
+        var plan = BeginSend(MakePlan(PlanLifecycleStatus.Executing));
+
+        var stopped = _machine.Decide(plan, new StepResultRejectedEvent(
+            "empty-review-1", "operation-1", plan.PlanId, plan.Revision,
+            Now.AddSeconds(2), "send-1", "PLAN-001-001",
+            PlanRuntimeRepairKind.VerificationNoResult,
+            "Automated review returned no response."));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(stopped.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Interrupted));
+            Assert.That(stopped.Plan.RuntimeState!.Recovery!.VerificationEnvelopeRepairRequests,
+                Is.EqualTo(1));
+            Assert.That(stopped.Plan.RuntimeState.Recovery.AutomatedReviewAttempts, Is.Zero);
+            Assert.That(stopped.Plan.RuntimeState.CurrentFailure!.Disposition,
+                Is.EqualTo(PlanRuntimeFailureDisposition.Terminal));
+            Assert.That(stopped.Effects.Any(effect =>
+                effect.Kind == PlanRuntimeEffectKind.RequestResultRepair), Is.False);
         });
     }
 

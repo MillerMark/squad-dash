@@ -109,7 +109,13 @@ internal sealed record PlanRuntimeFailure(
 
 internal sealed record PlanRuntimeRecoveryState(
     [property: JsonPropertyName("providerSendFailures")] int ProviderSendFailures = 0,
-    [property: JsonPropertyName("maxProviderSendRetries")] int MaxProviderSendRetries = 1);
+    [property: JsonPropertyName("maxProviderSendRetries")] int MaxProviderSendRetries = 1,
+    [property: JsonPropertyName("resultEnvelopeRepairRequests")] int ResultEnvelopeRepairRequests = 0,
+    [property: JsonPropertyName("maxResultEnvelopeRepairRequests")] int MaxResultEnvelopeRepairRequests = 3,
+    [property: JsonPropertyName("verificationEnvelopeRepairRequests")] int VerificationEnvelopeRepairRequests = 0,
+    [property: JsonPropertyName("maxVerificationEnvelopeRepairRequests")] int MaxVerificationEnvelopeRepairRequests = 1,
+    [property: JsonPropertyName("automatedReviewAttempts")] int AutomatedReviewAttempts = 0,
+    [property: JsonPropertyName("maxAutomatedReviewAttempts")] int MaxAutomatedReviewAttempts = 2);
 
 internal sealed record PlanRuntimeWorkspaceBlockState(
     [property: JsonPropertyName("operationId")] string OperationId,

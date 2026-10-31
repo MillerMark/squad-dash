@@ -545,6 +545,32 @@ internal sealed class PlanContinuationReliabilityArchitectureTests
     }
 
     [Test]
+    public void ResultRepairAndVerificationStops_AreAuthorizedByRuntimeStateMachine()
+    {
+        var main = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        var implementationFinalize = Method(
+            main,
+            "private async Task FinalizeExecutingPlanIterationAsync()",
+            "private async Task<PlanExecutionRecoveryAction?> RecordAuthoritativeResultRejectionAsync(");
+        var verificationFinalize = Method(
+            main,
+            "private async Task FinalizeTaskVerificationTurnAsync(",
+            "private void PublishPlanCompletionSummary(");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(implementationFinalize,
+                Does.Contain("RecordAuthoritativeResultRejectionAsync(")
+                    .And.Contain("recoveryAction == PlanExecutionRecoveryAction.RequestRepair"));
+            Assert.That(verificationFinalize,
+                Does.Contain("RecordAuthoritativeVerificationRejectionAsync(")
+                    .And.Contain("runtimeAction == PlanExecutionRecoveryAction.RequestRepair"));
+            Assert.That(verificationFinalize,
+                Does.Contain("RecordAuthoritativeStepResultReceivedAsync(plan, taskId)"));
+        });
+    }
+
+    [Test]
     public void RecoveryTranscript_UsesPlanAndStepLabelsInsteadOfInternalIds()
     {
         var main = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));

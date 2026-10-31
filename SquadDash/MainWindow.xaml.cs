@@ -17214,6 +17214,7 @@ public partial class MainWindow : Window
                 activeExecution = _conversationManager.ConversationState.ActiveLoopExecution!;
             }
 
+            var repairError = error ?? "no result envelope was returned";
             var recoveryAction = PlanExecutionRecoveryPolicy.Resolve(
                 executionAttempt,
                 routingPolicy == PlanAgentRoutingPolicy.Off ? null : expectedAssignments,
@@ -17222,9 +17223,18 @@ public partial class MainWindow : Window
                 branchLeaseFailure || hostEvidenceFailure
                     ? PlanExecutionFailureKind.HostEvidence
                     : PlanExecutionFailureKind.EnvelopeContract);
+            if (recoveryAction is not PlanExecutionRecoveryAction.StartFreshAttempt &&
+                !branchLeaseFailure &&
+                !hostEvidenceFailure)
+            {
+                recoveryAction = await RecordAuthoritativeResultRejectionAsync(
+                        canonicalPlan,
+                        taskId,
+                        repairError)
+                    ?? recoveryAction;
+            }
             if (branchLeaseFailure)
                 recoveryAction = PlanExecutionRecoveryAction.Block;
-            var repairError = error ?? "no result envelope was returned";
             if (recoveryAction == PlanExecutionRecoveryAction.StartFreshAttempt &&
                 persistedTask is not null && executionAttempt is not null)
             {
@@ -17519,6 +17529,8 @@ public partial class MainWindow : Window
                 PlanAttentionCategory.AutomaticWorkExhausted);
             return;
         }
+
+        await RecordAuthoritativeStepResultReceivedAsync(canonicalPlan, taskId);
 
         if (replayingPendingResult || activeExecution.RepairRequestCount > 0)
         {
@@ -17843,6 +17855,94 @@ public partial class MainWindow : Window
         }
     }
 
+    private async Task<PlanExecutionRecoveryAction?> RecordAuthoritativeResultRejectionAsync(
+        Plan? plan,
+        string taskId,
+        string message)
+    {
+        if (plan is null || _planRuntimeCoordinator is null)
+            return null;
+        var state = plan.RuntimeState;
+        var operation = state?.CurrentOperation;
+        var send = state?.CurrentSend;
+        if (operation is null || send is null ||
+            !string.Equals(operation.TaskId, taskId, StringComparison.Ordinal))
+            return null;
+
+        var decision = await _planRuntimeCoordinator.HandleAsync(new StepResultRejectedEvent(
+            CommandId: $"step-result-rejected:{send.SendId}:{Guid.NewGuid():N}",
+            OperationId: operation.OperationId,
+            PlanId: plan.PlanId,
+            ExpectedRevision: plan.Revision,
+            OccurredAt: DateTimeOffset.UtcNow,
+            SendId: send.SendId,
+            TaskId: taskId,
+            RepairKind: PlanRuntimeRepairKind.StepResultEnvelope,
+            Message: message));
+        var failure = decision.Plan.RuntimeState?.CurrentFailure;
+        if (failure is null ||
+            !string.Equals(failure.OperationId, operation.OperationId, StringComparison.Ordinal) ||
+            !string.Equals(failure.SendId, send.SendId, StringComparison.Ordinal))
+            return null;
+        return failure.Disposition == PlanRuntimeFailureDisposition.Retrying
+            ? PlanExecutionRecoveryAction.RequestRepair
+            : failure.Disposition == PlanRuntimeFailureDisposition.Terminal
+                ? PlanExecutionRecoveryAction.Block
+                : null;
+    }
+
+    private async Task RecordAuthoritativeStepResultReceivedAsync(Plan? plan, string taskId)
+    {
+        if (plan is null || _planRuntimeCoordinator is null)
+            return;
+        var operation = plan.RuntimeState?.CurrentOperation;
+        var send = plan.RuntimeState?.CurrentSend;
+        if (operation is null || send is null ||
+            !string.Equals(operation.TaskId, taskId, StringComparison.Ordinal))
+            return;
+        await _planRuntimeCoordinator.HandleAsync(new StepResultReceivedEvent(
+            CommandId: $"step-result-received:{send.SendId}",
+            OperationId: operation.OperationId,
+            PlanId: plan.PlanId,
+            ExpectedRevision: plan.Revision,
+            OccurredAt: DateTimeOffset.UtcNow,
+            SendId: send.SendId,
+            TaskId: taskId));
+    }
+
+    private async Task<PlanExecutionRecoveryAction?> RecordAuthoritativeVerificationRejectionAsync(
+        Plan? plan,
+        string taskId,
+        string message,
+        bool allowEnvelopeRepair)
+    {
+        if (plan is null || _planRuntimeCoordinator is null)
+            return null;
+        var operation = plan.RuntimeState?.CurrentOperation;
+        var send = plan.RuntimeState?.CurrentSend;
+        if (operation is null || send is null ||
+            !string.Equals(operation.TaskId, taskId, StringComparison.Ordinal))
+            return null;
+        var decision = await _planRuntimeCoordinator.HandleAsync(new StepResultRejectedEvent(
+            CommandId: $"verification-result-rejected:{send.SendId}:{Guid.NewGuid():N}",
+            OperationId: operation.OperationId,
+            PlanId: plan.PlanId,
+            ExpectedRevision: plan.Revision,
+            OccurredAt: DateTimeOffset.UtcNow,
+            SendId: send.SendId,
+            TaskId: taskId,
+            RepairKind: allowEnvelopeRepair
+                ? PlanRuntimeRepairKind.VerificationEnvelope
+                : PlanRuntimeRepairKind.VerificationNoResult,
+            Message: message));
+        var failure = decision.Plan.RuntimeState?.CurrentFailure;
+        return failure?.Disposition == PlanRuntimeFailureDisposition.Retrying
+            ? PlanExecutionRecoveryAction.RequestRepair
+            : failure?.Disposition == PlanRuntimeFailureDisposition.Terminal
+                ? PlanExecutionRecoveryAction.Block
+                : null;
+    }
+
     private async Task FinalizeTaskVerificationTurnAsync(
         string groupId,
         string taskId,
@@ -17892,8 +17992,13 @@ public partial class MainWindow : Window
         {
             var retryKind = PlanTaskVerificationRetryPolicy.Resolve(
                 _capturedTaskVerificationRawResponse);
+            var runtimeAction = await RecordAuthoritativeVerificationRejectionAsync(
+                _planStore.Load(groupId),
+                taskId,
+                verificationError ?? "No verification result was returned.",
+                allowEnvelopeRepair: retryKind == PlanTaskVerificationRetryKind.EnvelopeRepair);
             if (retryKind == PlanTaskVerificationRetryKind.EnvelopeRepair &&
-                activeExecution.VerificationEnvelopeRepairCount < 1)
+                runtimeAction == PlanExecutionRecoveryAction.RequestRepair)
             {
                 _conversationManager.UpdateActiveLoopExecutionState(
                     activeExecution with
@@ -17945,6 +18050,8 @@ public partial class MainWindow : Window
 
         var plan = _planStore.Load(groupId);
         if (plan is null) return;
+        await RecordAuthoritativeStepResultReceivedAsync(plan, taskId);
+        plan = _planStore.Load(groupId) ?? plan;
         var nextVerificationAction = PlanTaskVerificationRecoveryPolicy.Resolve(
             verification.Verdict,
             activeExecution.VerificationReworkCount);

@@ -120,6 +120,18 @@ internal sealed record RepairFailedEvent(
     string SendId, string Message)
     : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
 
+internal static class PlanRuntimeRepairKind
+{
+    internal const string StepResultEnvelope = "step-result-envelope";
+    internal const string VerificationEnvelope = "verification-envelope";
+    internal const string VerificationNoResult = "verification-no-result";
+}
+
+internal sealed record StepResultRejectedEvent(
+    string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
+    string SendId, string TaskId, string RepairKind, string Message)
+    : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
+
 internal sealed record ApproveGateCommand(
     string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
     string GateId)
@@ -142,6 +154,7 @@ internal static class PlanRuntimeEffectKind
     internal const string PresentWorkspaceBlock = "present-workspace-block";
     internal const string RetractQueuedPlanTurns = "retract-queued-plan-turns";
     internal const string RetryProviderSend = "retry-provider-send";
+    internal const string RequestResultRepair = "request-result-repair";
     internal const string StopExecution = "stop-execution";
     internal const string PublishTerminalDiagnostics = "publish-terminal-diagnostics";
 }
@@ -198,9 +211,8 @@ internal sealed class PlanStateMachine
             ProviderSendFailedEvent evt => ApplySendFailed(plan, state, evt),
             ProviderSendSucceededEvent evt => ApplySendSucceeded(plan, state, evt),
             StepResultReceivedEvent evt => ApplyStepResult(plan, state, evt),
-            RepairFailedEvent evt => ApplySendFailed(plan, state, new ProviderSendFailedEvent(
-                evt.CommandId, evt.OperationId, evt.PlanId, evt.ExpectedRevision, evt.OccurredAt,
-                evt.SendId, evt.Message)),
+            StepResultRejectedEvent evt => ApplyStepResultRejected(plan, state, evt),
+            RepairFailedEvent evt => ApplyRepairFailed(plan, state, evt),
             ApproveGateCommand command => ApplyGateApproved(plan, state, command),
             AbortPlanCommand command => ApplyAbort(plan, state, command),
             _ => Reject(plan, $"Unsupported plan-runtime input '{input.GetType().Name}'."),
@@ -265,7 +277,11 @@ internal sealed class PlanStateMachine
             CurrentOperation = operation,
             CurrentSend = null,
             CurrentFailure = null,
-            Recovery = new PlanRuntimeRecoveryState(),
+            Recovery = (state.Recovery ?? new PlanRuntimeRecoveryState()) with
+            {
+                AutomatedReviewAttempts =
+                    (state.Recovery?.AutomatedReviewAttempts ?? 0) + 1,
+            },
             Verification = verification,
         };
         return Apply(plan, updatedState, input,
@@ -1013,8 +1029,127 @@ internal sealed class PlanStateMachine
                 Status = PlanRuntimeOperationStatus.Completed,
                 CompletedAt = input.OccurredAt,
             },
+            CurrentFailure = state.CurrentFailure is null
+                ? null
+                : state.CurrentFailure with
+                {
+                    Disposition = PlanRuntimeFailureDisposition.Recovered,
+                    RecordedAt = input.OccurredAt,
+                },
+            Recovery = (state.Recovery ?? new PlanRuntimeRecoveryState()) with
+            {
+                ResultEnvelopeRepairRequests = 0,
+                VerificationEnvelopeRepairRequests = 0,
+            },
         };
         return Apply(plan, updatedState, input);
+    }
+
+    private static PlanRuntimeDecision ApplyRepairFailed(
+        Plan plan,
+        PlanRuntimeState state,
+        RepairFailedEvent input)
+    {
+        var taskId = state.CurrentOperation?.TaskId;
+        if (string.IsNullOrWhiteSpace(taskId))
+            return RecordSuperseded(plan, state, input, input.Message, input.SendId);
+        return ApplyStepResultRejected(plan, state, new StepResultRejectedEvent(
+            input.CommandId,
+            input.OperationId,
+            input.PlanId,
+            input.ExpectedRevision,
+            input.OccurredAt,
+            input.SendId,
+            taskId,
+            PlanRuntimeRepairKind.StepResultEnvelope,
+            input.Message));
+    }
+
+    private static PlanRuntimeDecision ApplyStepResultRejected(
+        Plan plan,
+        PlanRuntimeState state,
+        StepResultRejectedEvent input)
+    {
+        if (!OperationMatches(state, input.OperationId) ||
+            !string.Equals(state.CurrentOperation?.TaskId, input.TaskId, StringComparison.Ordinal) ||
+            state.CurrentSend is null ||
+            !string.Equals(state.CurrentSend.SendId, input.SendId, StringComparison.Ordinal))
+            return RecordSuperseded(plan, state, input, input.Message, input.SendId);
+
+        var recovery = state.Recovery ?? new PlanRuntimeRecoveryState();
+        var verificationRepair = string.Equals(
+            input.RepairKind, PlanRuntimeRepairKind.VerificationEnvelope, StringComparison.Ordinal);
+        var verificationNoResult = string.Equals(
+            input.RepairKind, PlanRuntimeRepairKind.VerificationNoResult, StringComparison.Ordinal);
+        if (!verificationRepair && !verificationNoResult && !string.Equals(
+                input.RepairKind, PlanRuntimeRepairKind.StepResultEnvelope, StringComparison.Ordinal))
+            return Reject(plan, $"Unknown plan repair kind '{input.RepairKind}'.");
+
+        var repairRequests = verificationRepair || verificationNoResult
+            ? recovery.VerificationEnvelopeRepairRequests + 1
+            : recovery.ResultEnvelopeRepairRequests + 1;
+        var maximum = verificationNoResult
+            ? 0
+            : verificationRepair
+            ? recovery.MaxVerificationEnvelopeRepairRequests
+            : recovery.MaxResultEnvelopeRepairRequests;
+        var retrying = repairRequests <= maximum;
+        var failure = new PlanRuntimeFailure(
+            input.OperationId,
+            input.SendId,
+            retrying ? PlanRuntimeFailureDisposition.Retrying : PlanRuntimeFailureDisposition.Terminal,
+            input.Message,
+            input.OccurredAt);
+        var updatedRecovery = verificationRepair || verificationNoResult
+            ? recovery with { VerificationEnvelopeRepairRequests = repairRequests }
+            : recovery with { ResultEnvelopeRepairRequests = repairRequests };
+        var updatedState = state with
+        {
+            Phase = retrying ? PlanRuntimePhase.Recovering : PlanRuntimePhase.Interrupted,
+            CurrentFailure = failure,
+            Recovery = updatedRecovery,
+            CurrentOperation = retrying
+                ? state.CurrentOperation
+                : state.CurrentOperation! with
+                {
+                    Status = PlanRuntimeOperationStatus.Failed,
+                    CompletedAt = input.OccurredAt,
+                },
+        };
+        if (retrying)
+            return Apply(plan, updatedState, input,
+                new PlanRuntimeEffect(
+                    PlanRuntimeEffectKind.RequestResultRepair,
+                    input.OperationId,
+                    input.SendId));
+
+        var interruption = plan.InterruptionData is null
+            ? new PlanInterruptionData(
+                input.Message,
+                PlanRecoveryState.PendingRecovery,
+                LoopIteration: 0,
+                InterruptedTaskId: input.TaskId)
+            : plan.InterruptionData with
+            {
+                Reason = input.Message,
+                RecoveryState = PlanRecoveryState.PendingRecovery,
+                InterruptedTaskId = input.TaskId,
+            };
+        var stopped = plan with
+        {
+            LifecycleStatus = PlanLifecycleStatus.Interrupted,
+            InterruptionData = interruption,
+            Timestamps = plan.Timestamps with { InterruptedAt = input.OccurredAt },
+        };
+        return Apply(
+            stopped,
+            updatedState,
+            input,
+            new PlanRuntimeEffect(PlanRuntimeEffectKind.StopExecution, input.OperationId, input.SendId),
+            new PlanRuntimeEffect(
+                PlanRuntimeEffectKind.PublishTerminalDiagnostics,
+                input.OperationId,
+                input.SendId));
     }
 
     private static PlanRuntimeDecision ApplyGateApproved(
