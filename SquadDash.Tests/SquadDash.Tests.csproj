@@ -105,6 +105,7 @@
     <Compile Include="..\SquadDash\PlanValidationDetailsPresentation.cs" Link="Source\PlanValidationDetailsPresentation.cs" />
     <Compile Include="..\SquadDash\PlanValidationDetailsWindow.cs" Link="Source\PlanValidationDetailsWindow.cs" />
     <Compile Include="..\SquadDash\PlanTaskVerificationResult.cs" Link="Source\PlanTaskVerificationResult.cs" />
+    <Compile Include="..\SquadDash\PlanTurnResultResolver.cs" Link="Source\PlanTurnResultResolver.cs" />
     <Compile Include="..\SquadDash\JumpListLaunchPathResolver.cs" Link="Source\JumpListLaunchPathResolver.cs" />
     <Compile Include="..\SquadDash\PlanTaskVerificationPromptBuilder.cs" Link="Source\PlanTaskVerificationPromptBuilder.cs" />
     <Compile Include="..\SquadDash\PlanTaskVerificationInstructions.cs" Link="Source\PlanTaskVerificationInstructions.cs" />

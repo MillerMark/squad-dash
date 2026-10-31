@@ -6909,7 +6909,21 @@ public partial class MainWindow : Window
                 {
                     var agentName = _leadAgent?.Name ?? "Agent";
                     var rawResponse = doneCurrentTurn?.ResponseTextBuilder.ToString();
-                    CaptureExecutingPlanStepResult(rawResponse);
+                    var planResult = PlanTurnResultResolver.Resolve(
+                        rawResponse,
+                        doneCurrentTurn?.ToolEntries.Select(entry => new PlanTurnResultCandidate(
+                            entry.ToolCallId,
+                            entry.Descriptor.ToolName,
+                            entry.OutputText,
+                            entry.IsCompleted,
+                            entry.Success)) ?? []);
+                    if (planResult.Source == PlanTurnResultSource.DelegatedAgentResult)
+                    {
+                        SquadDashTrace.Write(
+                            "PlanRuntime",
+                            $"Recovered current-turn plan protocol result from delegated tool call {planResult.ToolCallId}.");
+                    }
+                    CaptureExecutingPlanStepResult(planResult.Text);
                     var squadashPayload = PushNotificationService.ExtractSquadashPayload(rawResponse);
                     var notifSummary = (squadashPayload?.Notification is { Length: > 0 } sn ? sn : null)
                         ?? PushNotificationService.ExtractNotificationJson(rawResponse)
