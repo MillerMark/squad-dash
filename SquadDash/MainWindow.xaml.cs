@@ -4138,6 +4138,9 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (await TryDispatchQueuedPlanRuntimeCommandAsync(item))
+            return;
+
         if (string.Equals(item.SourceTag, QueuedPlanStartTag, StringComparison.Ordinal))
         {
             if (!QueuedPlanStart.TryDecode(item.Text, out var request) || request is null)
@@ -4318,6 +4321,9 @@ public partial class MainWindow : Window
                 break;
             }
 
+            if (await TryDispatchQueuedPlanRuntimeCommandAsync(item))
+                break;
+
             if (string.Equals(item.SourceTag, QueuedPlanStartTag, StringComparison.Ordinal))
             {
                 if (!QueuedPlanStart.TryDecode(item.Text, out var request) || request is null)
@@ -4466,6 +4472,9 @@ public partial class MainWindow : Window
             // A plan start waits for the currently-running loop to release coordinator
             // ownership. It must never be submitted to AI as if its encoded payload were a prompt.
             if (string.Equals(item.SourceTag, QueuedPlanStartTag, StringComparison.Ordinal))
+                break;
+
+            if (string.Equals(item.SourceTag, QueuedPlanRuntimeCommandTag, StringComparison.Ordinal))
                 break;
 
             // Silently discard items that have no text and no attachments.
@@ -4958,6 +4967,8 @@ public partial class MainWindow : Window
                     item.SourceTag, QueuedLoopJobTag, StringComparison.Ordinal);
                 var isQueuedPlanStart = string.Equals(
                     item.SourceTag, QueuedPlanStartTag, StringComparison.Ordinal);
+                var isQueuedPlanRuntimeCommand = string.Equals(
+                    item.SourceTag, QueuedPlanRuntimeCommandTag, StringComparison.Ordinal);
                 var queuedLoop = isQueuedLoop && QueuedLoopJob.TryDecode(item.Text, out var decodedJob)
                     ? decodedJob
                     : null;
@@ -4969,6 +4980,7 @@ public partial class MainWindow : Window
                     ? item.DisplayLabel!
                     : isPlanContinuation
                     ? "Plan continuation"
+                    : isQueuedPlanRuntimeCommand ? "Plan runtime command"
                     : queuedLoop is not null ? queuedLoop.DisplayLabel
                     : isNext ? $"Queue #{item.QueueNumber}" : $"#{item.QueueNumber}";
                 var tooltip = isPlanContinuation
@@ -5718,7 +5730,9 @@ public partial class MainWindow : Window
                 queueItem?.SourceTag, QueuedLoopJobTag, StringComparison.Ordinal);
             var isQueuedPlanStart = string.Equals(
                 queueItem?.SourceTag, QueuedPlanStartTag, StringComparison.Ordinal);
-            if (isQueuedLoop)
+            var isQueuedPlanRuntimeCommand = string.Equals(
+                queueItem?.SourceTag, QueuedPlanRuntimeCommandTag, StringComparison.Ordinal);
+            if (isQueuedLoop || isQueuedPlanRuntimeCommand)
                 tab.Cursor = Cursors.Arrow;
             var cm = MakeMenu();
 
@@ -5727,7 +5741,8 @@ public partial class MainWindow : Window
 
             // Only show Prioritize when this item is not already next-to-dispatch (index 0).
             bool isAlreadyFirst = _promptQueue.Items.Count > 0 && _promptQueue.Items[0].Id == capturedId;
-            if (!isAlreadyFirst && !isQueuedLoop && !isQueuedPlanStart && !isPlanContinuation)
+            if (!isAlreadyFirst && !isQueuedLoop && !isQueuedPlanStart &&
+                !isQueuedPlanRuntimeCommand && !isPlanContinuation)
             {
                 var prioritizeItem = MakeItem("Prioritize — send this next");
                 prioritizeItem.Click += (_, _) => OnQueueTabPrioritize(capturedId);
@@ -5742,7 +5757,7 @@ public partial class MainWindow : Window
             }
             tab.ContextMenu = cm;
 
-            if (!isQueuedLoop && !isQueuedPlanStart && !isPlanContinuation)
+            if (!isQueuedLoop && !isQueuedPlanStart && !isQueuedPlanRuntimeCommand && !isPlanContinuation)
             {
                 // Drag-to-reorder: tag the tab so UpdateDropIndicator can identify it,
                 // then wire up the four mouse events needed for the drag lifecycle.
@@ -14464,6 +14479,7 @@ public partial class MainWindow : Window
     private const string PlanRecoveryAssessmentQueueTag = "plan-recovery-assessment";
     private const string QueuedLoopJobTag = "queued-loop-job";
     private const string QueuedPlanStartTag = "queued-plan-start";
+    private const string QueuedPlanRuntimeCommandTag = "queued-plan-runtime-command";
 
     private int DiscardObsoletePlanQueueItems(
         string reason,
@@ -14488,7 +14504,8 @@ public partial class MainWindow : Window
     private static bool IsHostQueueItem(PromptQueueItem item) =>
         string.Equals(item.SourceTag, PlanContinuationQueueTag, StringComparison.Ordinal) ||
         string.Equals(item.SourceTag, QueuedLoopJobTag, StringComparison.Ordinal) ||
-        string.Equals(item.SourceTag, QueuedPlanStartTag, StringComparison.Ordinal);
+        string.Equals(item.SourceTag, QueuedPlanStartTag, StringComparison.Ordinal) ||
+        string.Equals(item.SourceTag, QueuedPlanRuntimeCommandTag, StringComparison.Ordinal);
 
     private bool HasReadyPromptQueueItems() => _promptQueue.Items.Any(item =>
         !item.IsEditing && !item.IsHeld && !IsHostQueueItem(item));
@@ -14518,6 +14535,43 @@ public partial class MainWindow : Window
             _pec.CurrentDispatchedItem = null;
             SyncQueuePanel();
         }
+    }
+
+    private async Task<bool> TryDispatchQueuedPlanRuntimeCommandAsync(PromptQueueItem item)
+    {
+        if (!string.Equals(item.SourceTag, QueuedPlanRuntimeCommandTag, StringComparison.Ordinal))
+            return false;
+        if (!QueuedPlanRuntimeCommand.TryDecode(item.Text, out var command) || command is null)
+        {
+            item.DispatchError = "The queued plan-runtime command is invalid. Remove it and retry from the plan.";
+            SyncQueuePanel();
+            return true;
+        }
+
+        var plan = _planStore?.Load(command.PlanId);
+        if (plan is null || PlanLifecycleStatus.IsTerminal(plan.LifecycleStatus))
+        {
+            item.DispatchError = "The queued plan is missing or terminal.";
+            SyncQueuePanel();
+            return true;
+        }
+        if (!string.Equals(plan.Revision, command.Revision, StringComparison.Ordinal))
+        {
+            item.DispatchError = "The plan changed after this resume was queued. Reopen the current plan state.";
+            SyncQueuePanel();
+            return true;
+        }
+
+        SquadDashTrace.Write(
+            "PlanRuntime",
+            $"Dispatching queued plan command plan={command.PlanId} operation={command.OperationId} kind={command.Kind}.");
+        await DispatchQueuedHostOperationAsync(
+            item,
+            () => StartOrResumeDurablePlanAsync(
+                plan,
+                correlatedOperationId: command.OperationId,
+                queuedExpectedRevision: command.Revision));
+        return true;
     }
 
     private void PlaceNewQueueItemBeforePlanContinuation(PromptQueueItem item)
@@ -14622,6 +14676,7 @@ public partial class MainWindow : Window
             QueueNumber = NextQueueNumber(),
             IsSystemInjected = true,
             SourceTag = QueuedPlanStartTag,
+            PlanScopeId = plan.PlanId,
             TargetWorkstreamStableId = _promptQueueCoordinator.DraftTargetWorkstreamId,
             IsLocked = true,
             DisplayLabel = $"Start plan: {plan.DisplayName}",
@@ -21744,14 +21799,41 @@ public partial class MainWindow : Window
 
     private void ScheduleApprovalResumeWhenIdle(string planId)
     {
-        if (_approvalResumeRetryTimer is not null &&
-            string.Equals(_approvalResumeRetryPlanId, planId, StringComparison.Ordinal))
+        var plan = _planStore?.Load(planId);
+        if (plan is null || PlanLifecycleStatus.IsTerminal(plan.LifecycleStatus))
+            return;
+        if (_promptQueue.Items.Any(item =>
+                string.Equals(item.SourceTag, QueuedPlanRuntimeCommandTag, StringComparison.Ordinal) &&
+                string.Equals(item.PlanScopeId, planId, StringComparison.Ordinal)))
             return;
 
-        StartApprovalResumeRetryTimer(planId);
+        var operationId = Guid.NewGuid().ToString("N");
+        var command = new QueuedPlanRuntimeCommand(
+            plan.PlanId,
+            plan.Revision,
+            operationId,
+            QueuedPlanRuntimeCommand.Resume,
+            plan.DisplayName);
+        _promptQueue.EnqueueItem(new PromptQueueItem
+        {
+            Text = command.Encode(),
+            SequenceNumber = _promptQueueCoordinator.NextSequenceNumber(),
+            QueueNumber = NextQueueNumber(),
+            IsSystemInjected = true,
+            SourceTag = QueuedPlanRuntimeCommandTag,
+            PlanScopeId = plan.PlanId,
+            TargetWorkstreamStableId = _promptQueueCoordinator.DraftTargetWorkstreamId,
+            IsLocked = true,
+            DisplayLabel = $"Resume plan: {plan.DisplayName}",
+            ReadOnlyDisplayText =
+                $"Resume plan “{plan.DisplayName}” after earlier queued work finishes. " +
+                "Branch and worktree preflight will run before the paused state changes.\n\n" +
+                "This correlated command is saved across restarts. Delete it to cancel the resume request.",
+        });
+        SyncQueuePanel();
         SquadDashTrace.Write(
-            "Approval",
-            $"Approved plan continuation queued for the next idle coordinator slot plan={planId} " +
+            "PlanRuntime",
+            $"Queued correlated plan resume plan={planId} operation={operationId} " +
             $"promptRunning={_isPromptRunning} loopRunning={IsLoopRunning} queueDrain={_queueDrainActive}.");
         ScheduleDecomposeSystemEntry(
             $"Plan {planId} has runnable work. Continuation is waiting for the current turn to finish.");
@@ -62874,14 +62956,21 @@ public partial class MainWindow : Window
                !activeBranch.StartsWith("(detached", StringComparison.Ordinal);
     }
 
-    private async Task StartOrResumeDurablePlanAsync(Plan plan)
+    private async Task StartOrResumeDurablePlanAsync(
+        Plan plan,
+        string? correlatedOperationId = null,
+        string? queuedExpectedRevision = null)
     {
         if (_planStore is null || _planRuntimeCoordinator is null)
             throw new InvalidOperationException("The authoritative plan runtime is unavailable.");
 
         var current = _planStore.Load(plan.PlanId)
             ?? throw new InvalidOperationException($"Plan '{plan.PlanId}' could not be loaded.");
-        var operationId = Guid.NewGuid().ToString("N");
+        if (!string.IsNullOrWhiteSpace(queuedExpectedRevision) &&
+            !string.Equals(current.Revision, queuedExpectedRevision, StringComparison.Ordinal))
+            throw new InvalidOperationException(
+                "The queued plan command targets an older revision. Reopen the current plan state.");
+        var operationId = correlatedOperationId ?? Guid.NewGuid().ToString("N");
         var command = current.LifecycleStatus == PlanLifecycleStatus.Approved
             ? (PlanRuntimeInput)new StartPlanCommand(
                 $"start-plan:{operationId}", operationId, current.PlanId, current.Revision,
@@ -63364,6 +63453,8 @@ public partial class MainWindow : Window
             throw new InvalidOperationException("The authoritative plan runtime is unavailable.");
 
         var removed = _promptQueue.RemoveByTagAndPlanScope(PlanContinuationQueueTag, plan.PlanId);
+        removed += _promptQueue.RemoveByTagAndPlanScope(
+            QueuedPlanRuntimeCommandTag, plan.PlanId);
         SetPlanResultRepairQueueHold(plan.PlanId, hold: true);
         RemoveApprovalCardsForPausedPlan(plan.PlanId);
 

@@ -27,6 +27,33 @@ internal sealed class PlanContinuationReliabilityArchitectureTests
     }
 
     [Test]
+    public void BusyResume_IsDurablyQueuedWithOriginalOperationCorrelation()
+    {
+        var main = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        var queueResume = Method(
+            main,
+            "private void ScheduleApprovalResumeWhenIdle(",
+            "private void StartApprovalResumeRetryTimer(");
+        var dispatch = Method(
+            main,
+            "private async Task<bool> TryDispatchQueuedPlanRuntimeCommandAsync(",
+            "private void PlaceNewQueueItemBeforePlanContinuation(");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(queueResume, Does.Contain("new QueuedPlanRuntimeCommand(")
+                .And.Contain("QueuedPlanRuntimeCommand.Resume")
+                .And.Contain("PlanScopeId = plan.PlanId")
+                .And.Not.Contain("StartApprovalResumeRetryTimer("));
+            Assert.That(dispatch, Does.Contain("command.OperationId")
+                .And.Contain("command.Revision")
+                .And.Contain("StartOrResumeDurablePlanAsync(")
+                .And.Contain("queuedExpectedRevision: command.Revision"));
+        });
+    }
+
+
+    [Test]
     public void AutomatedReviewRetry_UsesDurableRuntimeCommandAndEffects()
     {
         var main = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
