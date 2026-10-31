@@ -158,6 +158,47 @@ internal sealed class PromptExecutionControllerTests {
         });
     }
 
+    [Test, Apartment(System.Threading.ApartmentState.STA)]
+    public async Task PlanProviderFailure_ReturnsCorrelatedRetryingOutcomeWithoutGenericTerminalError() {
+        using var sandbox = new TestWorkspace();
+        var folder = sandbox.GetPath("repo");
+        Directory.CreateDirectory(folder);
+        var lines = new List<string>();
+        const string error =
+            "The provider rejected the owned session context; automatic fresh-session fallback is disabled for this send.";
+        var context = new PlanRuntimeDispatchContext(
+            "plan-1", "revision-1", "operation-1", "send-1", "task-3", 1);
+        PlanRuntimeDispatchContext? observedContext = null;
+        var controller = BuildPromptExecutionControllerForLocalCommandTests(
+            () => null,
+            lines,
+            workspace: new SessionWorkspace(folder, null, null),
+            store: new WorkspaceConversationStore(sandbox.GetPath("private")),
+            runProvider: () => Task.FromException(new InvalidOperationException(error)));
+        controller.TryHandlePlanRuntimeFailure = _ => {
+            observedContext = controller.CurrentPlanRuntimeDispatch;
+            return Task.FromResult(PlanRuntimeFailureHandling.Retrying);
+        };
+
+        var outcome = await controller.ExecutePromptAsync(
+            "execute task 3",
+            addToHistory: false,
+            clearPromptBox: false,
+            planRuntimeDispatch: context);
+
+        Assert.Multiple(() => {
+            Assert.That(outcome.Status, Is.EqualTo(PromptDispatchStatus.Failed));
+            Assert.That(outcome.FailureKind, Is.EqualTo(PromptDispatchFailureKind.ProviderRejectedOwnedSession));
+            Assert.That(outcome.Error, Is.EqualTo(error));
+            Assert.That(outcome.PlanRuntime, Is.SameAs(context));
+            Assert.That(outcome.PlanFailureHandling, Is.EqualTo(PlanRuntimeFailureHandling.Retrying));
+            Assert.That(observedContext, Is.SameAs(context));
+            Assert.That(controller.CurrentPlanRuntimeDispatch, Is.Null);
+            Assert.That(controller.LastDispatchSucceeded, Is.False);
+            Assert.That(lines, Has.None.Contains("[error]"));
+        });
+    }
+
     [TestCase("continue")]
     [TestCase("/plan add a feature")]
     [TestCase("/resume missing-session")]

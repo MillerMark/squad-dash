@@ -349,6 +349,7 @@ public partial class MainWindow : Window
     private NotesPanelController? _notesPanel;
     private List<NoteItem> _noteItems = [];
     private PlanStore? _planStore;
+    private PlanRuntimeCoordinator? _planRuntimeCoordinator;
     private readonly HashSet<string> _reportedMissingPlanReferences = new(StringComparer.Ordinal);
     private PlanRecoveryProvenanceService? _planRecoveryProvenance;
     private PlanRecoveryDecisionHandler? _planRecoveryDecision;
@@ -1936,8 +1937,7 @@ public partial class MainWindow : Window
         _pec.WaitForWorkspaceFullyIdleAsync = _bridge.WaitForExecutionIdleAsync;
         _promptQueueCoordinator.CoordinatorActivationRequested += _ => AutoActivateCoordinatorTranscriptOnPromptSubmit();
         _promptQueueCoordinator.QueuedIndicatorsChanged += SyncQueuePanel;
-        _pec.TryHandlePlanRuntimeFailure = error =>
-            TryHandleActivePlanValidationProviderFailure(error, confirmedProviderEvent: false);
+        _pec.TryHandlePlanRuntimeFailure = HandlePlanRuntimeProviderFailureAsync;
 
         InitializeHostCommands();
         SquadDashTrace.Write(TraceCategory.Startup, $"Constructor: InitializeHostCommands {ctorSw.ElapsedMilliseconds}ms.");
@@ -8216,8 +8216,89 @@ public partial class MainWindow : Window
             reason + " Correct the provider profile, then use the current plan recovery action to continue from the preserved state.");
     }
 
+    private async Task<PlanRuntimeFailureHandling> HandlePlanRuntimeProviderFailureAsync(string error)
+    {
+        var context = _pec.CurrentPlanRuntimeDispatch;
+        if (context is null || _planRuntimeCoordinator is null)
+        {
+            return TryHandleActivePlanValidationProviderFailure(error, confirmedProviderEvent: false)
+                ? PlanRuntimeFailureHandling.Retrying
+                : PlanRuntimeFailureHandling.NotHandled;
+        }
+
+        var decision = await _planRuntimeCoordinator.HandleAsync(new ProviderSendFailedEvent(
+            CommandId: $"provider-send-failed:{context.SendId}",
+            OperationId: context.OperationId,
+            PlanId: context.PlanId,
+            ExpectedRevision: context.Revision,
+            OccurredAt: DateTimeOffset.UtcNow,
+            SendId: context.SendId,
+            Message: error));
+        var state = decision.Plan.RuntimeState;
+        var supersededFailure = state?.LastSupersededFailure;
+        var wasSuperseded = string.Equals(
+            supersededFailure?.OperationId,
+            context.OperationId,
+            StringComparison.Ordinal) &&
+            string.Equals(supersededFailure?.SendId, context.SendId, StringComparison.Ordinal);
+        if (wasSuperseded)
+        {
+            SquadDashTrace.Write(
+                "PlanRuntime",
+                $"Ignored superseded provider failure plan={context.PlanId} operation={context.OperationId} send={context.SendId}.");
+            return PlanRuntimeFailureHandling.Superseded;
+        }
+
+        var failure = state?.CurrentFailure;
+        if (failure is null ||
+            !string.Equals(failure.OperationId, context.OperationId, StringComparison.Ordinal) ||
+            !string.Equals(failure.SendId, context.SendId, StringComparison.Ordinal))
+            return PlanRuntimeFailureHandling.Superseded;
+
+        if (failure.Disposition == PlanRuntimeFailureDisposition.Retrying)
+        {
+            TryHandleActivePlanValidationProviderFailure(error, confirmedProviderEvent: false);
+            ScheduleDecomposeSystemEntry(
+                "The provider send stopped before this plan phase completed. Retry the preserved plan phase using a fresh provider session; do not repeat any accepted step.");
+            SquadDashTrace.Write(
+                "PlanRuntime",
+                $"Provider failure scheduled for bounded recovery plan={context.PlanId} operation={context.OperationId} send={context.SendId} attempt={context.Attempt}.");
+            return PlanRuntimeFailureHandling.Retrying;
+        }
+
+        if (failure.Disposition != PlanRuntimeFailureDisposition.Terminal)
+            return PlanRuntimeFailureHandling.Superseded;
+
+        SuppressLoopResume("authoritative-plan-provider-failure");
+        _loopController.RequestStop();
+        var issue = ShowRuntimeIssue(error);
+        ProviderFailureTranscriptBlockFactory.Append(
+            CoordinatorThread,
+            ProviderFailurePresentation.Analyze(error, new ProviderFailureContext()),
+            "Coordinator",
+            _transcriptFontSize);
+        ScrollToEndIfAtBottom(CoordinatorThread);
+        if (!string.IsNullOrWhiteSpace(issue.HelpWindowContent))
+        {
+            ShowTextWindow(
+                issue.HelpWindowTitle ?? "Squad Runtime Diagnostics",
+                issue.HelpWindowContent);
+        }
+        SquadDashTrace.Write(
+            "PlanRuntime",
+            $"Provider failure stopped authoritative plan execution plan={context.PlanId} operation={context.OperationId} send={context.SendId}.");
+        return PlanRuntimeFailureHandling.Terminal;
+    }
+
     private void HandlePromptFailure(SquadSdkEvent evt)
     {
+        if (_pec.CurrentPlanRuntimeDispatch is not null)
+        {
+            // ExecutePromptAsync owns the correlated outcome for plan sends. The provider event can
+            // arrive first, but it must not independently render a terminal-looking transcript error.
+            SquadDashTrace.Write("PlanRuntime", "Deferred correlated plan provider failure to the runtime coordinator.");
+            return;
+        }
         var context = BuildProviderFailureContext(evt);
         if (TryHandleActivePlanValidationProviderFailure(evt.Message, confirmedProviderEvent: true, context))
             return;
@@ -8401,6 +8482,61 @@ public partial class MainWindow : Window
 
     // ── Native-loop controller callbacks (LoopMode.NativeAgents) ───────────
 
+    private async Task<PlanRuntimeDispatchContext> BeginPlanRuntimeDispatchAsync(string? sessionId)
+    {
+        if (_activeDecomposeGroupId is null || _planStore is null || _planRuntimeCoordinator is null)
+            throw new InvalidOperationException("Plan runtime dispatch requires an active durable plan.");
+
+        var plan = _planStore.Load(_activeDecomposeGroupId)
+            ?? throw new InvalidOperationException($"Plan '{_activeDecomposeGroupId}' could not be loaded.");
+        var state = plan.RuntimeState ?? PlanRuntimeState.FromLegacy(plan);
+        var continueOperation = state.CurrentOperation is not null &&
+            state.CurrentOperation.Status is PlanRuntimeOperationStatus.Pending or PlanRuntimeOperationStatus.Active &&
+            state.CurrentSend?.Status != PlanRuntimeSendStatus.Succeeded;
+        var operationId = continueOperation
+            ? state.CurrentOperation!.OperationId
+            : Guid.NewGuid().ToString("N");
+        var sendId = Guid.NewGuid().ToString("N");
+        var attempt = continueOperation
+            ? Math.Max(1, (state.Recovery?.ProviderSendFailures ?? 0) + 1)
+            : 1;
+        var context = new PlanRuntimeDispatchContext(
+            plan.PlanId,
+            plan.Revision,
+            operationId,
+            sendId,
+            _CodeHealthGroupRunner?.CurrentStepId,
+            attempt);
+        var decision = await _planRuntimeCoordinator.HandleAsync(new ProviderSendStartedEvent(
+            CommandId: $"provider-send-started:{sendId}",
+            OperationId: operationId,
+            PlanId: plan.PlanId,
+            ExpectedRevision: plan.Revision,
+            OccurredAt: DateTimeOffset.UtcNow,
+            SendId: sendId,
+            TaskId: context.TaskId,
+            Attempt: attempt,
+            SessionId: sessionId));
+        if (!decision.Applied && !decision.IsDuplicate)
+            throw new InvalidOperationException(decision.RejectionReason ?? "The plan runtime rejected the provider send.");
+        return context;
+    }
+
+    private async Task RecordPlanRuntimeDispatchSucceededAsync(PromptDispatchOutcome outcome)
+    {
+        var context = outcome.PlanRuntime;
+        if (!outcome.Succeeded || context is null || _planRuntimeCoordinator is null)
+            return;
+
+        await _planRuntimeCoordinator.HandleAsync(new ProviderSendSucceededEvent(
+            CommandId: $"provider-send-succeeded:{context.SendId}",
+            OperationId: context.OperationId,
+            PlanId: context.PlanId,
+            ExpectedRevision: context.Revision,
+            OccurredAt: DateTimeOffset.UtcNow,
+            SendId: context.SendId));
+    }
+
     /// <summary>
     /// Executes one loop iteration. After the initial AI response, if quick replies are
     /// presented the iteration stays "open": it waits for user follow-up, dispatches it,
@@ -8500,23 +8636,37 @@ public partial class MainWindow : Window
         }
         if (isExecutingPlan)
             _pendingPromptIsSystemInjected = true;
+        var planDispatch = isExecutingPlan
+            ? await BeginPlanRuntimeDispatchAsync(sessionId)
+            : null;
+        PromptDispatchOutcome? dispatchOutcome = null;
         try
         {
-            await ExecuteWithTaskContextPolicyAsync(() => _pec.ExecutePromptAsync(
-                prompt,
-                addToHistory: false,
-                clearPromptBox: false,
-                sessionIdOverride: sessionId,
-                displayPrompt: isExecutingPlan
-                    ? string.IsNullOrEmpty(displayPrompt)
-                        ? string.Empty
-                        : SystemTranscriptStatusPrefix + displayPrompt
-                    : displayPrompt));
+            await ExecuteWithTaskContextPolicyAsync(async () =>
+            {
+                dispatchOutcome = await _pec.ExecutePromptAsync(
+                    prompt,
+                    addToHistory: false,
+                    clearPromptBox: false,
+                    sessionIdOverride: sessionId,
+                    displayPrompt: isExecutingPlan
+                        ? string.IsNullOrEmpty(displayPrompt)
+                            ? string.Empty
+                            : SystemTranscriptStatusPrefix + displayPrompt
+                        : displayPrompt,
+                    planRuntimeDispatch: planDispatch);
+            });
         }
         finally
         {
             if (isExecutingPlan)
                 _pendingPromptIsSystemInjected = false;
+        }
+        if (isExecutingPlan)
+        {
+            if (dispatchOutcome?.Succeeded != true)
+                return;
+            await RecordPlanRuntimeDispatchSucceededAsync(dispatchOutcome);
         }
 
         while (LastTurnNeedsInput() && _loopController.StopState == LoopStopState.None)
@@ -8539,13 +8689,21 @@ public partial class MainWindow : Window
             _queueDrainActive = true;
             _pendingPromptIsSystemInjected = item.IsSystemInjected;
             _pendingPromptSuppressTranscript = ShouldSuppressQueuedPromptTranscript(item);
+            var followUpPlanDispatch = isExecutingPlan
+                ? await BeginPlanRuntimeDispatchAsync(sessionId)
+                : null;
+            PromptDispatchOutcome? followUpOutcome = null;
             try
             {
-                await ExecuteWithTaskContextPolicyAsync(() => _pec.ExecutePromptAsync(
-                    ApplyFollowUpHeader(ApplyDictationAnnotation(item), item.Id),
-                    addToHistory: !item.IsSystemInjected,
-                    clearPromptBox: false,
-                    displayPrompt: BuildQueuedPromptDisplayText(item)));
+                await ExecuteWithTaskContextPolicyAsync(async () =>
+                {
+                    followUpOutcome = await _pec.ExecutePromptAsync(
+                        ApplyFollowUpHeader(ApplyDictationAnnotation(item), item.Id),
+                        addToHistory: !item.IsSystemInjected,
+                        clearPromptBox: false,
+                        displayPrompt: BuildQueuedPromptDisplayText(item),
+                        planRuntimeDispatch: followUpPlanDispatch);
+                });
             }
             finally
             {
@@ -8554,6 +8712,12 @@ public partial class MainWindow : Window
                 _pendingPromptSuppressTranscript = false;
                 _pec.PendingQueueItemCount = 0;
                 _pec.CurrentDispatchedItem = null;
+            }
+            if (isExecutingPlan)
+            {
+                if (followUpOutcome?.Succeeded != true)
+                    return;
+                await RecordPlanRuntimeDispatchSucceededAsync(followUpOutcome);
             }
         }
 
@@ -42779,6 +42943,7 @@ public partial class MainWindow : Window
         _notesPanel?.Refresh(_noteItems);
 
         _planStore = new PlanStore(_currentWorkspace.SquadFolderPath);
+        _planRuntimeCoordinator = new PlanRuntimeCoordinator(_planStore);
         _inboxStore = new InboxStore(_currentWorkspace.SquadFolderPath);
         _planRecoveryProvenance = new PlanRecoveryProvenanceService(_planStore);
         _planRecoveryDecision = new PlanRecoveryDecisionHandler(

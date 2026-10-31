@@ -36,6 +36,7 @@ internal sealed class PromptExecutionController {
     internal Func<bool> IsWorkspaceFullyIdle { get; set; } = () => true;
     internal Func<Task> WaitForWorkspaceFullyIdleAsync { get; set; } = () => Task.CompletedTask;
     internal bool LastDispatchSucceeded { get; private set; }
+    internal PlanRuntimeDispatchContext? CurrentPlanRuntimeDispatch { get; private set; }
     internal WorkstreamPressureMonitor PressureMonitor { get; } = new();
     private LocalCommandDispatch? _localCommandDispatch;
     private bool OwnsQueuedLocalSessionMutation =>
@@ -303,10 +304,10 @@ internal sealed class PromptExecutionController {
 
     /// <summary>
     /// Gives a host-owned plan phase first refusal for a provider/runtime failure. Returning
-    /// true means the phase recorded a bounded retry or durable recovery and the generic,
-    /// duplicate runtime-error presentation must not be added to the transcript.
+    /// A handled result means the authoritative plan runtime classified the failure and the
+    /// generic, duplicate runtime-error presentation must not be added to the transcript.
     /// </summary>
-    internal Func<string, bool>? TryHandlePlanRuntimeFailure { get; set; }
+    internal Func<string, Task<PlanRuntimeFailureHandling>>? TryHandlePlanRuntimeFailure { get; set; }
 
     // ── Owned fields ──────────────────────────────────────────────────────
     private bool             _universeSelectionPending;
@@ -2211,14 +2212,16 @@ internal sealed class PromptExecutionController {
     // Core Prompt Execution
     // ─────────────────────────────────────────────────────────────────────
 
-    internal async Task ExecutePromptAsync(
+    internal async Task<PromptDispatchOutcome> ExecutePromptAsync(
         string prompt,
         bool addToHistory,
         bool clearPromptBox,
         string? sessionIdOverride = null,
         string? displayPrompt = null,
         bool preserveExistingRecovery = false,
-        string? targetWorkstreamIdOverride = null) {
+        string? targetWorkstreamIdOverride = null,
+        PlanRuntimeDispatchContext? planRuntimeDispatch = null) {
+        var capture = new PromptDispatchCapture(planRuntimeDispatch);
         await ExecuteCoordinatorTurnAsync(
             displayPrompt ?? prompt,
             addToHistory,
@@ -2252,7 +2255,9 @@ internal sealed class PromptExecutionController {
                     workspace.FolderPath,
                     sessionId,
                     configDirectory);
-            });
+            },
+            capture);
+        return capture.ToOutcome();
     }
 
     internal async Task ExecuteNamedAgentDelegationAsync(
@@ -2393,7 +2398,9 @@ internal sealed class PromptExecutionController {
         bool clearPromptBox,
         bool allowLocalCommandHandling,
         InterruptedPromptDispatch recoveryDispatch,
-        Func<SessionWorkspace, string?, bool, Task> runBridgeTurnAsync) {
+        Func<SessionWorkspace, string?, bool, Task> runBridgeTurnAsync,
+        PromptDispatchCapture? dispatchCapture = null) {
+        dispatchCapture ??= new PromptDispatchCapture(null);
         if (_workspaceContext.GetCurrentWorkspace() is null)
             return;
 
@@ -2428,8 +2435,10 @@ internal sealed class PromptExecutionController {
                 }
                 if (dispatch.Completion is not null)
                     await dispatch.Completion;
-                if (!dispatch.StartsProvider)
+                if (!dispatch.StartsProvider) {
                     LastDispatchSucceeded = true;
+                    dispatchCapture.MarkSucceeded();
+                }
             }
             finally {
                 try {
@@ -2469,6 +2478,7 @@ internal sealed class PromptExecutionController {
         await _coordinatorTurnGate.WaitAsync();
         LastDispatchSucceeded = false;
         bool gateHeld = true;
+        var previousPlanRuntimeDispatch = CurrentPlanRuntimeDispatch;
         try {
             await BeginWorkstreamExecutionAsync(targetWorkstreamId, dispatchItem);
         }
@@ -2476,6 +2486,7 @@ internal sealed class PromptExecutionController {
             _coordinatorTurnGate.Release();
             throw;
         }
+        CurrentPlanRuntimeDispatch = dispatchCapture.PlanRuntime;
         if (gateWasContended)
         {
             SquadDashTrace.Write(
@@ -2575,10 +2586,13 @@ internal sealed class PromptExecutionController {
             }
             ClearInterruptedPromptRecovery(workspace, "prompt-completed");
             LastDispatchSucceeded = true;
+            dispatchCapture.MarkSucceeded();
             SquadDashTrace.Write("UI", "ExecutePromptAsync completed successfully.");
         }
         catch (OperationCanceledException ex) {
-            if (IsUserRequestedAbort(ex)) {
+            var userRequestedAbort = IsUserRequestedAbort(ex);
+            dispatchCapture.MarkInterrupted(ex.Message, userRequestedAbort);
+            if (userRequestedAbort) {
                 SquadDashTrace.Write("UI", $"ExecutePromptAsync aborted by user: {ex.GetType().Name}: {ex.Message}");
                 StopPromptHealthMonitoring("aborted");
                 MarkActiveToolsAsFailed("Aborted");
@@ -2605,6 +2619,7 @@ internal sealed class PromptExecutionController {
             SquadDashTrace.Write("UI", $"ExecutePromptAsync failed: {ex}");
             StopPromptHealthMonitoring("error");
             if (workspace is not null && InterruptedPromptRecoveryPresentation.IsRecoverableInactivityTimeout(ex)) {
+                dispatchCapture.MarkFailed(ex.Message, PromptDispatchFailureKind.RecoverableTimeout);
                 var recovery = SaveInterruptedPromptRecovery(
                     workspace,
                     recoveryDispatch,
@@ -2630,10 +2645,33 @@ internal sealed class PromptExecutionController {
                     : "Interrupted work can be resumed from the transcript.");
                 return;
             }
-            if (TryHandlePlanRuntimeFailure?.Invoke(ex.Message) == true) {
-                MarkActiveToolsAsFailed("Provider stopped before this plan phase completed.");
-                _updateLeadAgent("Waiting", string.Empty, "The plan phase is being recovered safely.");
-                _updateSessionState("Running");
+            var failureKind = ex.Message.Contains(
+                "provider rejected the owned session context",
+                StringComparison.OrdinalIgnoreCase)
+                ? PromptDispatchFailureKind.ProviderRejectedOwnedSession
+                : PromptDispatchFailureKind.ProviderFailure;
+            var planFailureHandling = TryHandlePlanRuntimeFailure is null
+                ? PlanRuntimeFailureHandling.NotHandled
+                : await TryHandlePlanRuntimeFailure(ex.Message);
+            dispatchCapture.MarkFailed(ex.Message, failureKind, planFailureHandling);
+            if (planFailureHandling != PlanRuntimeFailureHandling.NotHandled) {
+                switch (planFailureHandling) {
+                    case PlanRuntimeFailureHandling.Retrying:
+                        MarkActiveToolsAsFailed("Provider stopped before this plan phase completed; recovery is retrying.");
+                        _updateLeadAgent("Waiting", string.Empty, "The plan phase is being recovered safely.");
+                        _updateSessionState("Running");
+                        break;
+                    case PlanRuntimeFailureHandling.Superseded:
+                        MarkActiveToolsAsFailed("A superseded provider send ended after plan execution had advanced.");
+                        _updateLeadAgent("Thinking", string.Empty, "The newer plan continuation remains authoritative.");
+                        _updateSessionState("Running");
+                        break;
+                    case PlanRuntimeFailureHandling.Terminal:
+                        MarkActiveToolsAsFailed("Provider stopped and authoritative plan execution has ended.");
+                        _updateLeadAgent("Error", string.Empty, "Plan execution stopped after recovery was exhausted.");
+                        _updateSessionState("Error");
+                        break;
+                }
                 return;
             }
             var issue = _showRuntimeIssue(ex.Message);
@@ -2705,6 +2743,7 @@ internal sealed class PromptExecutionController {
                 }
             }
             finally {
+                CurrentPlanRuntimeDispatch = previousPlanRuntimeDispatch;
                 if (gateHeld)
                     _coordinatorTurnGate.Release();
             }
