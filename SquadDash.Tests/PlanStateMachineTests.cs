@@ -476,6 +476,78 @@ internal sealed class PlanStateMachineTests
         });
     }
 
+    [Test]
+    public void AcceptStepAndContinue_PreparedEvidence_AcceptsExactlyOnce()
+    {
+        var source = MakePlan(PlanLifecycleStatus.Interrupted) with
+        {
+            InterruptionData = new PlanInterruptionData(
+                "Stopped before acceptance", PlanRecoveryState.PendingRecovery, 2,
+                InterruptedTaskId: "PLAN-001-001"),
+        };
+        var begun = _machine.Decide(source, new AcceptStepAndContinueCommand(
+            "accept-1", "accept-operation-1", source.PlanId, source.Revision, Now,
+            "PLAN-001-001"));
+        var candidate = new DecomposeStepResult(
+            source.PlanId, "PLAN-001-001", source.Revision, "complete", "abcdef1",
+            "Human accepted reviewed work.", [],
+            new DecomposeStepVerification("passed", "human review", "Accepted."));
+        var preparedEvent = new StepAcceptancePreparedEvent(
+            "prepared-1", "accept-operation-1", source.PlanId, source.Revision,
+            Now.AddSeconds(1), "PLAN-001-001", JsonSerializer.Serialize(candidate),
+            [], ["Feature.cs"], "abcdef1");
+
+        var accepted = _machine.Decide(begun.Plan, preparedEvent);
+        var duplicate = _machine.Decide(accepted.Plan, preparedEvent);
+        var repeatedAction = _machine.Decide(accepted.Plan, new AcceptStepAndContinueCommand(
+            "accept-2", "accept-operation-2", source.PlanId, source.Revision,
+            Now.AddSeconds(2), "PLAN-001-001"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(begun.Plan.Tasks.Single().Status, Is.EqualTo(PlanTaskStatus.Pending));
+            Assert.That(accepted.Plan.Tasks.Single().Status, Is.EqualTo(PlanTaskStatus.Complete));
+            Assert.That(accepted.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Completed));
+            Assert.That(accepted.Plan.RuntimeState!.CurrentOperation!.Status,
+                Is.EqualTo(PlanRuntimeOperationStatus.Completed));
+            Assert.That(accepted.Effects.Single().Kind,
+                Is.EqualTo(PlanRuntimeEffectKind.ContinueAfterAcceptedStep));
+            Assert.That(duplicate.IsDuplicate, Is.True);
+            Assert.That(repeatedAction.Applied, Is.False);
+            Assert.That(repeatedAction.RejectionReason, Does.Contain("already been accepted"));
+        });
+    }
+
+    [Test]
+    public void AcceptStepAndContinue_LatePreparedEvidence_CannotOverwriteNewerOperation()
+    {
+        var source = MakePlan(PlanLifecycleStatus.Interrupted);
+        var begun = _machine.Decide(source, new AcceptStepAndContinueCommand(
+            "accept-1", "accept-operation-1", source.PlanId, source.Revision, Now,
+            "PLAN-001-001"));
+        var superseded = _machine.Decide(begun.Plan, new ResumePlanCommand(
+            "resume-1", "resume-operation-1", source.PlanId, source.Revision,
+            Now.AddSeconds(1)));
+        var candidate = new DecomposeStepResult(
+            source.PlanId, "PLAN-001-001", source.Revision, "complete", "abcdef1",
+            "Late result", [], new DecomposeStepVerification("passed", "review", "Accepted."));
+
+        var late = _machine.Decide(superseded.Plan, new StepAcceptancePreparedEvent(
+            "prepared-1", "accept-operation-1", source.PlanId, source.Revision,
+            Now.AddSeconds(2), "PLAN-001-001", JsonSerializer.Serialize(candidate),
+            [], ["Feature.cs"], "abcdef1"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(late.Plan.Tasks.Single().Status, Is.EqualTo(PlanTaskStatus.Pending));
+            Assert.That(late.Plan.RuntimeState!.CurrentOperation!.OperationId,
+                Is.EqualTo("resume-operation-1"));
+            Assert.That(late.Plan.RuntimeState.LastSupersededFailure!.Disposition,
+                Is.EqualTo(PlanRuntimeFailureDisposition.Superseded));
+            Assert.That(late.Effects, Is.Empty);
+        });
+    }
+
     private Plan BeginResume(Plan plan) => _machine.Decide(plan, new ResumePlanCommand(
         "command-1", "operation-1", plan.PlanId, plan.Revision, Now)).Plan;
 

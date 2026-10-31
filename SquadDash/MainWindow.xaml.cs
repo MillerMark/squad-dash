@@ -26017,89 +26017,99 @@ public partial class MainWindow : Window
         // endless prompt loop. The completion button itself is the explicit user decision.
         PrepareForHostRecoveryAction();
 
-        Plan? acceptedPlan = null;
-        try
-        {
-            var updated = PlanStoreUpdater.ApplyStepAccepted(
-                storedPlan,
-                nextExecutingTaskId: null,
-                syntheticResult);
-            var gatesToApprove = combinedAmendmentGate is not null
-                ? [combinedAmendmentGate]
-                : combinedHumanReviewGates;
-            if (gatesToApprove.Count > 0)
-            {
-                var resolvedBy = await HumanApprovalIdentityResolver.ResolveAsync(workspace);
-                foreach (var gate in gatesToApprove)
-                {
-                    if (gate.Status == PlanGateStatus.Pending)
-                        updated = PlanStoreUpdater.ApplyGateReady(updated, gate.GateId);
-                    updated = PlanStoreUpdater.ApplyGateApproved(
-                        updated,
-                        gate.GateId,
-                        combinedAmendmentGate is not null
-                            ? PlanAmendmentGateAcceptancePolicy.CombinedApprovalNote
-                            : $"Confirmed {stepLabel} complete while reviewing its commit evidence and human-observation checkpoint.",
-                        resolvedBy);
-                }
-            }
-            if (PlanExecutionBoundaryPolicy.IsReadyToComplete(updated))
-            {
-                updated = PlanStoreUpdater.ApplyCompleted(updated with { InterruptionData = null });
-            }
-            else
-            {
-                var nextTaskId = updated.Tasks.FirstOrDefault(task =>
-                    task.Status is not PlanTaskStatus.Complete and not PlanTaskStatus.Superseded)?.TaskId;
-                var interruptionData = PlanRecoveryAcceptancePolicy.CreateAcceptedWorkContinuation(
-                    updated.InterruptionData,
-                    taskId,
-                    nextTaskId,
-                    terminalCommit,
-                    changedPaths,
-                    rangeLabel);
-                updated = updated with
-                {
-                    LifecycleStatus = PlanLifecycleStatus.Interrupted,
-                    InterruptionData = interruptionData,
-                    Progress = updated.Progress with { ExecutingTaskId = null }
-                };
-            }
-            if (!TryPublishPlanProgress(updated, out var saveError))
-                throw new IOException(saveError ?? "The durable plan could not be saved.");
-            RefreshPlanProjectionBestEffort(updated, "verified-commit-range-adopted");
-            acceptedPlan = updated;
-            if (ClearQueueRecoveryHoldForPlan(storedPlan.PlanId, taskId, "step-accepted"))
-                _ = DrainQueueIfNeededAsync();
-        }
-        catch { throw; }
+        if (_planRuntimeCoordinator is null)
+            throw new InvalidOperationException("The authoritative plan runtime is unavailable.");
+        var gatesToApprove = combinedAmendmentGate is not null
+            ? [combinedAmendmentGate]
+            : combinedHumanReviewGates;
+        var resolvedBy = gatesToApprove.Count > 0
+            ? await HumanApprovalIdentityResolver.ResolveAsync(workspace)
+            : string.Empty;
+        var gateApprovals = gatesToApprove.Select(gate => new PlanRuntimeGateApproval(
+            gate.GateId,
+            combinedAmendmentGate is not null
+                ? PlanAmendmentGateAcceptancePolicy.CombinedApprovalNote
+                : $"Confirmed {stepLabel} complete while reviewing its commit evidence and human-observation checkpoint.",
+            resolvedBy)).ToArray();
+        var operationId = Guid.NewGuid().ToString("N");
+        var begun = await _planRuntimeCoordinator.HandleAsync(new AcceptStepAndContinueCommand(
+            CommandId: $"accept-step-and-continue:{operationId}",
+            OperationId: operationId,
+            PlanId: storedPlan.PlanId,
+            ExpectedRevision: storedPlan.Revision,
+            OccurredAt: DateTimeOffset.UtcNow,
+            TaskId: taskId));
+        if (!begun.Applied)
+            throw new InvalidOperationException(
+                begun.RejectionReason ?? "The plan runtime rejected the accepted step.");
 
+        var accepted = await _planRuntimeCoordinator.HandleAndExecuteAsync(
+            new StepAcceptancePreparedEvent(
+                CommandId: $"step-acceptance-prepared:{operationId}",
+                OperationId: operationId,
+                PlanId: storedPlan.PlanId,
+                ExpectedRevision: storedPlan.Revision,
+                OccurredAt: DateTimeOffset.UtcNow,
+                TaskId: taskId,
+                CandidateResultJson: JsonSerializer.Serialize(syntheticResult),
+                GateApprovals: gateApprovals,
+                ChangedPaths: changedPaths,
+                RangeLabel: rangeLabel),
+            [
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.ContinueAfterAcceptedStep,
+                    (plan, effect) => ContinueAfterHumanAcceptedStepEffectAsync(
+                        plan,
+                        effect,
+                        taskId,
+                        stepLabel,
+                        rangeLabel,
+                        combinedAmendmentGate is not null,
+                        combinedHumanReviewGates.Count > 0)),
+            ]);
+        return accepted.Plan.Tasks.Any(task =>
+            string.Equals(task.TaskId, taskId, StringComparison.Ordinal) &&
+            task.Status == PlanTaskStatus.Complete);
+    }
+
+    private async Task<PlanRuntimeDecision> ContinueAfterHumanAcceptedStepEffectAsync(
+        Plan acceptedPlan,
+        PlanRuntimeEffect effect,
+        string taskId,
+        string stepLabel,
+        string rangeLabel,
+        bool approvedAmendment,
+        bool approvedHumanReview)
+    {
+        RefreshPlanProjectionBestEffort(acceptedPlan, "verified-commit-range-adopted");
+        if (ClearQueueRecoveryHoldForPlan(acceptedPlan.PlanId, taskId, "step-accepted"))
+            _ = DrainQueueIfNeededAsync();
         LoadTasksPanel();
-        if (acceptedPlan!.LifecycleStatus == PlanLifecycleStatus.Completed)
+
+        if (acceptedPlan.LifecycleStatus == PlanLifecycleStatus.Completed)
         {
-            ResolveRecoveryTranscript(combinedHumanReviewGates.Count > 0
+            ResolveRecoveryTranscript(approvedHumanReview
                 ? $"✓ Recovery completed. {stepLabel} was accepted from {rangeLabel}; its human review phase is approved and the plan is complete."
-                : combinedAmendmentGate is not null
+                : approvedAmendment
                     ? $"✓ Recovery completed. Accepted reviewed amendment {rangeLabel}, approved its checkpoint, and completed the plan."
                     : $"✓ Recovery completed. Human accepted {rangeLabel} for {stepLabel}; the plan is complete.");
             PublishPlanCompletionSummary(acceptedPlan);
-            ScheduleDecomposeSystemEntry(
-                PlanLoopTranscriptPresentation.BuildPlanCompleteMessage(
-                    acceptedPlan, "Final reviewed work accepted"));
+            ScheduleDecomposeSystemEntry(PlanLoopTranscriptPresentation.BuildPlanCompleteMessage(
+                acceptedPlan, "Final reviewed work accepted"));
             ReconcileDecomposeRecoveryInboxMessages(acceptedPlan.PlanId);
-            return true;
+            return new PlanRuntimeDecision(acceptedPlan, [], Applied: true);
         }
-        var nextValidation = PlanExecutionBoundaryPolicy.SelectValidation(acceptedPlan!);
-        var hasReadyApprovalBoundary = nextValidation is null &&
-                                       HasReadyPendingApprovalGate(acceptedPlan!);
+
+        var nextValidation = PlanExecutionBoundaryPolicy.SelectValidation(acceptedPlan);
         var shouldAdvanceToApprovalBoundary =
-            PlanRecoveryAcceptancePolicy.ShouldAdvanceAfterAcceptance(acceptedPlan!) &&
-            hasReadyApprovalBoundary;
+            PlanRecoveryAcceptancePolicy.ShouldAdvanceAfterAcceptance(acceptedPlan) &&
+            nextValidation is null &&
+            HasReadyPendingApprovalGate(acceptedPlan);
         var mustAwaitApproval = shouldAdvanceToApprovalBoundary &&
-                                PlanExecutionBoundaryPolicy.ShouldStopForHumanApproval(acceptedPlan!);
-        ResolveRecoveryTranscript(combinedHumanReviewGates.Count > 0
+                                PlanExecutionBoundaryPolicy.ShouldStopForHumanApproval(acceptedPlan);
+        ResolveRecoveryTranscript(approvedHumanReview
             ? $"✓ Recovery completed. {stepLabel} was accepted from {rangeLabel}; its human review phase is also approved."
-            : combinedAmendmentGate is not null
+            : approvedAmendment
                 ? $"✓ Recovery completed. Accepted reviewed amendment {rangeLabel} and approved its checkpoint."
                 : mustAwaitApproval
                     ? $"✓ Recovery completed. Human accepted {rangeLabel} for {stepLabel}; the next human checkpoint is opening."
@@ -26109,30 +26119,22 @@ public partial class MainWindow : Window
 
         if (shouldAdvanceToApprovalBoundary)
         {
-            // Recovery acceptance deliberately remains interrupted until the next boundary is
-            // known. Once that boundary is a ready gate, the approval runtime owns the durable
-            // state and must activate it before any native loop-stop callback can run.
-            acceptedPlan = PlanStoreUpdater.ApplyApprovalBoundaryRecovery(acceptedPlan!);
+            var boundary = PlanStoreUpdater.ApplyApprovalBoundaryRecovery(acceptedPlan);
             await ProcessPlanApprovalsAfterStepAsync(
-                acceptedPlan.PlanId,
-                acceptedPlan.Revision,
+                boundary.PlanId,
+                boundary.Revision,
                 taskId,
                 mustAwaitApproval
                     ? DecomposeGroupExecutionState.AwaitingApproval
                     : DecomposeGroupExecutionState.Eligible,
-                acceptedPlan);
-            var boundaryPlan = _planStore.Load(acceptedPlan.PlanId) ?? acceptedPlan;
-            if (boundaryPlan.LifecycleStatus == PlanLifecycleStatus.AwaitingApproval)
-                return true;
-            acceptedPlan = boundaryPlan;
+                boundary);
+            acceptedPlan = _planStore?.Load(boundary.PlanId) ?? boundary;
+            if (acceptedPlan.LifecycleStatus == PlanLifecycleStatus.AwaitingApproval)
+                return new PlanRuntimeDecision(acceptedPlan, [], Applied: true);
         }
-        // Continue from the canonical durable plan. tasks.md is intentionally a lossy UI/task
-        // projection and does not contain outputs, inputs, approval gates, or validation nodes;
-        // sending that projection back through TASKS_JSON validation can reject valid plans after
-        // their completed work has already been accepted.
-        if (PlanRecoveryAcceptancePolicy.ShouldAdvanceAfterAcceptance(acceptedPlan!))
+        if (PlanRecoveryAcceptancePolicy.ShouldAdvanceAfterAcceptance(acceptedPlan))
             await StartOrResumeDurablePlanAsync(acceptedPlan);
-        return true;
+        return new PlanRuntimeDecision(_planStore?.Load(acceptedPlan.PlanId) ?? acceptedPlan, [], Applied: true);
     }
 
     private Plan? ApplyAndPublishValidationHumanReviewRequired(

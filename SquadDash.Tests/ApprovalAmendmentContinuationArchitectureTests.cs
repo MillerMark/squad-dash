@@ -79,7 +79,10 @@ internal sealed class ApprovalAmendmentContinuationArchitectureTests
         {
             Assert.That(handler, Does.Contain(
                 "PlanAmendmentGateAcceptancePolicy.CanCombineWithTaskAcceptance(storedPlan, pendingTask)"));
-            Assert.That(handler, Does.Contain("HasReadyPendingApprovalGate(acceptedPlan!)"));
+            Assert.That(handler, Does.Contain("new PlanRuntimeGateApproval(")
+                .And.Contain("new AcceptStepAndContinueCommand(")
+                .And.Contain("new StepAcceptancePreparedEvent("));
+            Assert.That(handler, Does.Contain("HasReadyPendingApprovalGate(acceptedPlan)"));
             Assert.That(handler, Does.Contain("ProcessPlanApprovalsAfterStepAsync("));
         });
     }
@@ -98,11 +101,13 @@ internal sealed class ApprovalAmendmentContinuationArchitectureTests
         Assert.That(start, Is.GreaterThanOrEqualTo(0));
         Assert.That(end, Is.GreaterThan(start));
         var handler = source[start..end];
-        var terminalCheck = handler.IndexOf(
+        var machine = File.ReadAllText(FindRepoFile("SquadDash", "PlanStateMachine.cs"));
+        var terminalCheck = machine.IndexOf(
             "PlanExecutionBoundaryPolicy.IsReadyToComplete(updated)",
             StringComparison.Ordinal);
-        var completion = handler.IndexOf(
+        var completion = machine.IndexOf(
             "PlanStoreUpdater.ApplyCompleted(updated with { InterruptionData = null })",
+            terminalCheck,
             StringComparison.Ordinal);
         var resume = handler.LastIndexOf(
             "await StartOrResumeDurablePlanAsync(acceptedPlan)",
@@ -112,9 +117,13 @@ internal sealed class ApprovalAmendmentContinuationArchitectureTests
         {
             Assert.That(terminalCheck, Is.GreaterThanOrEqualTo(0));
             Assert.That(completion, Is.GreaterThan(terminalCheck));
-            Assert.That(resume, Is.GreaterThan(completion));
+            Assert.That(resume, Is.GreaterThanOrEqualTo(0));
             Assert.That(handler, Does.Contain(
-                "if (acceptedPlan!.LifecycleStatus == PlanLifecycleStatus.Completed)"));
+                "if (acceptedPlan.LifecycleStatus == PlanLifecycleStatus.Completed)"));
+            Assert.That(handler.IndexOf(
+                    "if (acceptedPlan.LifecycleStatus == PlanLifecycleStatus.Completed)",
+                    StringComparison.Ordinal),
+                Is.LessThan(resume));
         });
     }
 

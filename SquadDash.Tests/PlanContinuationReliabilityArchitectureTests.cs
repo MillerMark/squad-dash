@@ -7,6 +7,26 @@ namespace SquadDash.Tests;
 internal sealed class PlanContinuationReliabilityArchitectureTests
 {
     [Test]
+    public void CompleteAndContinue_UsesCorrelatedRuntimeTransitionAndEffects()
+    {
+        var main = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        var acceptance = Method(
+            main,
+            "private async Task<bool> AcceptInterruptedStepAfterReviewAsync(",
+            "private async Task<PlanRuntimeDecision> ContinueAfterHumanAcceptedStepEffectAsync(");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(acceptance, Does.Contain("new AcceptStepAndContinueCommand(")
+                .And.Contain("new StepAcceptancePreparedEvent(")
+                .And.Contain("_planRuntimeCoordinator.HandleAndExecuteAsync(")
+                .And.Contain("PlanRuntimeEffectKind.ContinueAfterAcceptedStep"));
+            Assert.That(acceptance, Does.Not.Contain("TryPublishPlanProgress(updated")
+                .And.Not.Contain("PlanStoreUpdater.ApplyStepAccepted("));
+        });
+    }
+
+    [Test]
     public void AutomatedReviewRetry_UsesDurableRuntimeCommandAndEffects()
     {
         var main = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
