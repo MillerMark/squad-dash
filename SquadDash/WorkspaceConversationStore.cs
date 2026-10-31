@@ -88,7 +88,8 @@ internal sealed class WorkspaceConversationStore {
             ContextBoundaryOriginAt = normalized.ContextBoundaryOriginAt ?? existing.ContextBoundaryOriginAt ?? DateTimeOffset.UtcNow,
             CoordinatorSessionIdentity = normalized.CoordinatorSessionIdentity ?? normalizedSessionIdentity,
             ProviderSessionIdentity = normalized.ProviderSessionIdentity ?? normalizedSessionIdentity,
-            CompletedCoordinatorTurnCount = CompletedCoordinatorTurnCount(existing, normalized)
+            CompletedCoordinatorTurnCount = CompletedCoordinatorTurnCount(existing, normalized),
+            CompletedCoordinatorTurnIds = MergeCompletedCoordinatorTurnIds(existing, normalized)
         };
         var queue = RecoverQueueTargets(ExtractQueue(normalized, workstreamId, state.WorkstreamStableId is null),
             index.Workstreams.Select(stream => stream.StableId).Append(workstreamId));
@@ -125,7 +126,7 @@ internal sealed class WorkspaceConversationStore {
         }
 
         var isExplicitClear = HasClearedTranscriptMarker(normalized);
-        if (isExplicitClear)
+        if (isExplicitClear && normalized.ClearedAt != existing.ClearedAt)
             queue = queue with { Entries = queue.Entries.Where(entry => entry.TargetWorkstreamStableId != workstreamId).ToArray() };
         if (!isExplicitClear && HasMeaningfulContent(existing))
             CreateBackup(normalizedWorkspace, workstreamId, existing);
@@ -382,12 +383,25 @@ internal sealed class WorkspaceConversationStore {
             (state.ContextBoundaryOriginAt is null || turn.StartedAt >= state.ContextBoundaryOriginAt));
 
     private static int CompletedCoordinatorTurnCount(WorkspaceConversationState existing, WorkspaceConversationState incoming) {
-        if (HasClearedTranscriptMarker(incoming))
+        if (HasClearedTranscriptMarker(incoming) && incoming.CompletedCoordinatorTurnIds is not { Count: > 0 })
             return 0;
         if (incoming.ContextBoundaryId is not null && incoming.ContextBoundaryId != existing.ContextBoundaryId)
             return incoming.CompletedCoordinatorTurnCount ?? CountCompletedCoordinatorTurns(incoming);
-        var newlyCompleted = Math.Max(0, CountCompletedCoordinatorTurns(incoming) - CountCompletedCoordinatorTurns(existing));
+        var newlyCompleted = incoming.CompletedCoordinatorTurnIds is { } completionIds
+            ? completionIds.Except(existing.CompletedCoordinatorTurnIds ?? []).Count()
+            : Math.Max(0, CountCompletedCoordinatorTurns(incoming) - CountCompletedCoordinatorTurns(existing));
         return Math.Max(incoming.CompletedCoordinatorTurnCount ?? 0, (existing.CompletedCoordinatorTurnCount ?? 0) + newlyCompleted);
+    }
+
+    private static IReadOnlyList<Guid>? MergeCompletedCoordinatorTurnIds(
+        WorkspaceConversationState existing, WorkspaceConversationState incoming) {
+        if (HasClearedTranscriptMarker(incoming) && incoming.CompletedCoordinatorTurnIds is not { Count: > 0 })
+            return null;
+        if (incoming.ContextBoundaryId is not null && incoming.ContextBoundaryId != existing.ContextBoundaryId)
+            return incoming.CompletedCoordinatorTurnIds;
+        if (incoming.CompletedCoordinatorTurnIds is null && existing.CompletedCoordinatorTurnIds is null)
+            return null;
+        return (existing.CompletedCoordinatorTurnIds ?? []).Union(incoming.CompletedCoordinatorTurnIds ?? []).ToArray();
     }
 
     private void TouchWorkstreamIndex(
@@ -1015,7 +1029,9 @@ internal sealed class WorkspaceConversationStore {
         state.GetThreads().Sum(thread => thread.Turns.Count);
 
     private static bool HasMeaningfulContent(WorkspaceConversationState state) {
-        return !string.IsNullOrWhiteSpace(state.SessionId) ||
+        return state.CompletedCoordinatorTurnCount > 0 ||
+               state.CompletedCoordinatorTurnIds is { Count: > 0 } ||
+               !string.IsNullOrWhiteSpace(state.SessionId) ||
                state.GetRecentSessionIds().Count > 0 ||
                !string.IsNullOrWhiteSpace(state.PromptDraft) ||
                state.PromptHistory.Count > 0 ||
@@ -1119,6 +1135,7 @@ internal sealed class WorkspaceConversationStore {
             ContextBoundaryId = NormalizeSingleLine(state.ContextBoundaryId),
             ContextBoundaryOriginAt = state.ContextBoundaryOriginAt?.ToUniversalTime(),
             CompletedCoordinatorTurnCount = state.CompletedCoordinatorTurnCount,
+            CompletedCoordinatorTurnIds = state.CompletedCoordinatorTurnIds?.Distinct().ToArray(),
             InactiveSecondaryPanes = state.InactiveSecondaryPanes,
             PromptDraftAttachments = state.PromptDraftAttachments,
             HistoryDraft = NormalizePromptDraft(state.HistoryDraft),
@@ -1553,6 +1570,7 @@ internal sealed record WorkspaceConversationState(
     public string? ContextBoundaryId { get; init; }
     public DateTimeOffset? ContextBoundaryOriginAt { get; init; }
     public int? CompletedCoordinatorTurnCount { get; init; }
+    public IReadOnlyList<Guid>? CompletedCoordinatorTurnIds { get; init; }
     public IReadOnlyList<InactiveSecondaryPaneState>? InactiveSecondaryPanes { get; init; }
     public IReadOnlyList<FollowUpAttachmentDto>? PromptDraftAttachments { get; init; }
     public string? HistoryDraft { get; init; }

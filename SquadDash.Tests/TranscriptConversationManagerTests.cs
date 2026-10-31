@@ -15,14 +15,18 @@ namespace SquadDash.Tests;
 [TestFixture]
 internal sealed class TranscriptConversationManagerTests {
 
-    [Test, Apartment(ApartmentState.STA)]
-    public async Task PressureCountsOnlyAuthoritativeCompletion_AndPreservesItAcrossRepeatedSnapshots() {
+    [TestCase(false)]
+    [TestCase(true)]
+    [Apartment(ApartmentState.STA)]
+    public async Task PressureCountsOnlyAuthoritativeCompletion_AndPreservesItAcrossRepeatedSnapshots(bool suppressed) {
         using var workspace = new TestWorkspace();
         var store = new WorkspaceConversationStore(workspace.GetPath("private"));
         var thread = new TranscriptThreadState("coordinator", TranscriptThreadKind.Coordinator,
             "Squad", DateTimeOffset.UtcNow);
         var section = new Section();
-        var turn = new TranscriptTurnView(thread, "prompt", DateTimeOffset.UtcNow, section, [section]);
+        var turn = new TranscriptTurnView(thread, "prompt", DateTimeOffset.UtcNow, section, [section]) {
+            SuppressTranscript = suppressed, IsSystemInjected = suppressed
+        };
         turn.ResponseTextBuilder.Append("streamed text");
         var manager = MakeManager(workspace: SessionWorkspace.Create(workspace.RootPath),
             coordinatorThread: thread, currentTurn: turn, conversationStore: store);
@@ -33,11 +37,132 @@ internal sealed class TranscriptConversationManagerTests {
         Assert.That(manager.ConversationState.CompletedCoordinatorTurnCount, Is.EqualTo(0));
         manager.SaveCurrentTurnToConversation(DateTimeOffset.UtcNow, "completed", completedProviderTurn: true);
         Assert.That(manager.ConversationState.CompletedCoordinatorTurnCount, Is.EqualTo(1));
+        await manager.WaitForPendingSavesAsync();
         manager.SaveCurrentTurnToConversation(DateTimeOffset.UtcNow, "late-snapshot");
+        manager.SaveCurrentTurnToConversation(DateTimeOffset.UtcNow, "failed-finalization", completedProviderTurn: false);
+        await manager.WaitForPendingSavesAsync();
         manager.SaveCurrentTurnToConversation(DateTimeOffset.UtcNow, "completed-again", completedProviderTurn: true);
         Assert.That(manager.ConversationState.CompletedCoordinatorTurnCount, Is.EqualTo(1));
-        Assert.That(manager.ConversationState.Turns.Single().CountsTowardsContextPressure, Is.True);
         await manager.WaitForPendingSavesAsync();
+        var restoredStore = new WorkspaceConversationStore(workspace.GetPath("private"));
+        var restored = restoredStore.Load(workspace.RootPath);
+        Assert.Multiple(() => {
+            Assert.That(restored.CompletedCoordinatorTurnCount, Is.EqualTo(1));
+            Assert.That(restored.CompletedCoordinatorTurnIds, Is.EqualTo(new[] { turn.CompletionId }));
+            Assert.That(restored.Turns.Count, Is.EqualTo(suppressed ? 0 : 1));
+        });
+        if (!suppressed)
+            Assert.That(restored.Turns.Single().CountsTowardsContextPressure, Is.True);
+        else {
+            var json = JsonSerializer.Serialize(restored);
+            Assert.That(json, Does.Not.Contain("streamed text").And.Not.Contain("\"prompt\""));
+        }
+
+        var replayedTurn = new TranscriptTurnView(thread, turn.Prompt, turn.StartedAt, new Section(), []) {
+            CompletionId = turn.CompletionId, SuppressTranscript = suppressed, IsSystemInjected = suppressed
+        };
+        var recreated = MakeManager(workspace: SessionWorkspace.Create(workspace.RootPath),
+            coordinatorThread: thread, currentTurn: replayedTurn, conversationStore: restoredStore);
+        recreated.ConversationState = restored;
+        recreated.SaveCurrentTurnToConversation(DateTimeOffset.UtcNow, "replayed-completion", completedProviderTurn: true);
+        await recreated.WaitForPendingSavesAsync();
+        Assert.That(restoredStore.Load(workspace.RootPath).CompletedCoordinatorTurnCount, Is.EqualTo(1));
+    }
+
+    [TestCase("incomplete")]
+    [TestCase("agent")]
+    [TestCase("tool")]
+    [TestCase("pre-boundary")]
+    [TestCase("local-command")]
+    [Apartment(ApartmentState.STA)]
+    public async Task SuppressedPressure_ExcludesNonCoordinatorCompletions(string excluded) {
+        using var workspace = new TestWorkspace();
+        var store = new WorkspaceConversationStore(workspace.GetPath("private"));
+        var thread = new TranscriptThreadState("owner",
+            excluded == "agent" ? TranscriptThreadKind.Agent : TranscriptThreadKind.Coordinator,
+            "Owner", DateTimeOffset.UtcNow);
+        var turn = new TranscriptTurnView(thread, "hidden prompt", DateTimeOffset.UtcNow, new Section(), []) {
+            SuppressTranscript = true, IsSystemInjected = true
+        };
+        turn.ResponseTextBuilder.Append("hidden result");
+        var manager = MakeManager(workspace: SessionWorkspace.Create(workspace.RootPath),
+            coordinatorThread: thread, currentTurn: turn, conversationStore: store);
+        manager.ConversationState = store.Load(workspace.RootPath) with {
+            ContextBoundaryOriginAt = turn.StartedAt.AddMinutes(excluded == "pre-boundary" ? 1 : -1)
+        };
+        manager.SaveCurrentTurnToConversation(DateTimeOffset.UtcNow,
+            excluded == "local-command" ? "local-command-execute" : excluded,
+            completedProviderTurn: excluded is not ("incomplete" or "tool"));
+        await manager.WaitForPendingSavesAsync();
+        Assert.Multiple(() => {
+            Assert.That(manager.ConversationState.CompletedCoordinatorTurnCount, Is.Zero);
+            Assert.That(manager.ConversationState.CompletedCoordinatorTurnIds, Is.Null.Or.Empty);
+            Assert.That(manager.ConversationState.Turns, Is.Empty);
+            Assert.That(store.Load(workspace.RootPath).CompletedCoordinatorTurnCount, Is.Zero);
+        });
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public async Task SuppressedPressure_AfterClearPersists_AndFresheningResetsBoundaryWithoutTranscript() {
+        using var workspace = new TestWorkspace();
+        var store = new WorkspaceConversationStore(workspace.GetPath("private"));
+        var thread = new TranscriptThreadState("coordinator", TranscriptThreadKind.Coordinator, "Squad", DateTimeOffset.UtcNow);
+        var manager = MakeManager(workspace: SessionWorkspace.Create(workspace.RootPath), conversationStore: store);
+        manager.ConversationState = store.Load(workspace.RootPath);
+        manager.ClearAndPersist(workspace.RootPath);
+        var queued = new QueuedPromptEntry("queued after clear", false) {
+            TargetWorkstreamStableId = manager.ConversationState.WorkstreamStableId
+        };
+        manager.ConversationState = manager.ConversationState with { QueuedPromptEntries = [queued] };
+        var turn = new TranscriptTurnView(thread, "hidden", DateTimeOffset.UtcNow, new Section(), []) {
+            SuppressTranscript = true
+        };
+        manager.SaveTranscriptTurnToConversation(turn, DateTimeOffset.UtcNow, completedProviderTurn: true);
+        await manager.WaitForPendingSavesAsync();
+        var beforeFresh = store.Load(workspace.RootPath);
+        Assert.That(beforeFresh.CompletedCoordinatorTurnCount, Is.EqualTo(1));
+        Assert.That(beforeFresh.QueuedPromptEntries, Has.Count.EqualTo(1));
+        manager.StartFreshSessionPreservingTranscript("fresh-provider-session");
+        var fresh = new WorkspaceConversationStore(workspace.GetPath("private")).Load(workspace.RootPath);
+        Assert.Multiple(() => {
+            Assert.That(fresh.CompletedCoordinatorTurnCount, Is.Zero);
+            Assert.That(fresh.CompletedCoordinatorTurnIds, Is.Null.Or.Empty);
+            Assert.That(fresh.ContextBoundaryId, Is.Not.EqualTo(beforeFresh.ContextBoundaryId));
+            Assert.That(fresh.ContextBoundaryOriginAt, Is.GreaterThan(beforeFresh.ContextBoundaryOriginAt!.Value));
+            Assert.That(fresh.Turns, Is.Empty);
+            Assert.That(fresh.QueuedPromptEntries, Has.Count.EqualTo(1));
+        });
+        manager.SaveTranscriptTurnToConversation(turn, DateTimeOffset.UtcNow, completedProviderTurn: true);
+        Assert.That(manager.ConversationState.CompletedCoordinatorTurnCount, Is.Zero, "late pre-boundary completion");
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public async Task PressureCompletionReceipts_PreserveLegacyCount_AndCountDistinctSuppressedTurns() {
+        using var workspace = new TestWorkspace();
+        var store = new WorkspaceConversationStore(workspace.GetPath("private"));
+        var thread = new TranscriptThreadState("coordinator", TranscriptThreadKind.Coordinator, "Squad", DateTimeOffset.UtcNow);
+        var manager = MakeManager(workspace: SessionWorkspace.Create(workspace.RootPath), conversationStore: store);
+        manager.ConversationState = store.Save(workspace.RootPath, store.Load(workspace.RootPath) with {
+            CompletedCoordinatorTurnCount = 30
+        });
+        var startedAt = DateTimeOffset.UtcNow;
+        foreach (var suppressed in new[] { true, true, false }) {
+            var turn = new TranscriptTurnView(thread, "same prompt", startedAt, new Section(), []) {
+                SuppressTranscript = suppressed
+            };
+            turn.ResponseTextBuilder.Append(suppressed ? "hidden result" : "visible result");
+            manager.SaveTranscriptTurnToConversation(turn, DateTimeOffset.UtcNow, completedProviderTurn: true);
+            await manager.WaitForPendingSavesAsync();
+            manager.SaveTranscriptTurnToConversation(turn, DateTimeOffset.UtcNow, completedProviderTurn: true);
+            await manager.WaitForPendingSavesAsync();
+        }
+        var restored = new WorkspaceConversationStore(workspace.GetPath("private")).Load(workspace.RootPath);
+        Assert.Multiple(() => {
+            Assert.That(restored.CompletedCoordinatorTurnCount, Is.EqualTo(33));
+            Assert.That(restored.CompletedCoordinatorTurnIds, Has.Count.EqualTo(3));
+            Assert.That(restored.Turns, Has.Count.EqualTo(1));
+            Assert.That(JsonSerializer.Serialize(restored), Does.Not.Contain("hidden result"));
+        });
     }
 
     [Test, Apartment(ApartmentState.STA)]

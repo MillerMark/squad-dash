@@ -930,13 +930,13 @@ internal sealed class TranscriptConversationManager {
             ?? throw new InvalidOperationException("Session freshening requires a prepared provider session id.");
         var now = DateTimeOffset.UtcNow;
         var completedTurns = GetCompletedCoordinatorTurns(_conversationState);
-        var hasCompletedTurnsInCurrentBoundary = _conversationState.CompletedCoordinatorTurnCount > 0 && completedTurns.Count > 0;
+        var hasCompletedTurnsInCurrentBoundary = _conversationState.CompletedCoordinatorTurnCount > 0;
         var workstreamStableId = _conversationState.WorkstreamStableId
             ?? _conversationStore.GetDefaultWorkstreamStableId(workspace.FolderPath);
         var nextBoundaryId = _conversationState.ContextBoundaryId;
         var nextBoundaryOriginAt = _conversationState.ContextBoundaryOriginAt;
         if (hasCompletedTurnsInCurrentBoundary) {
-            nextBoundaryId = BuildDeterministicBoundaryAnchorId(workstreamStableId, completedTurns[^1], now);
+            nextBoundaryId = BuildDeterministicBoundaryAnchorId(workstreamStableId, completedTurns.LastOrDefault(), now);
             nextBoundaryOriginAt = now;
         }
         else if (nextBoundaryOriginAt is null) {
@@ -952,7 +952,8 @@ internal sealed class TranscriptConversationManager {
             RecentSessionIds = BuildRecentSessionIds(_conversationState.GetRecentSessionIds(), prepared),
             ContextBoundaryId = nextBoundaryId,
             ContextBoundaryOriginAt = nextBoundaryOriginAt,
-            CompletedCoordinatorTurnCount = 0
+            CompletedCoordinatorTurnCount = 0,
+            CompletedCoordinatorTurnIds = null
         };
         if (string.Equals(_conversationState.SessionId, nextState.SessionId, StringComparison.Ordinal) &&
             _conversationState.CompletedCoordinatorTurnCount == 0 &&
@@ -1122,16 +1123,25 @@ internal sealed class TranscriptConversationManager {
 
     internal void SaveTranscriptTurnToConversation(TranscriptTurnView turn, DateTimeOffset completedAt, string reason = "turn",
         bool? completedProviderTurn = null) {
-        if (_getWorkspace() is null || turn.SuppressTranscript)
+        if (_getWorkspace() is null)
             return;
+
+        var state = AccountCompletedCoordinatorTurn(turn, completedProviderTurn == true && reason != "local-command-execute");
+        if (turn.SuppressTranscript) {
+            if (!ReferenceEquals(state, _conversationState))
+                PersistConversationStateInBackground(state, $"CoordinatorCompletion:{reason}",
+                    includeCurrentCoordinatorTurn: false);
+            return;
+        }
 
         var turnRecord = BuildTranscriptTurnRecordPreservingAgentReports(
             turn,
             completedAt,
             _conversationState.Turns);
         turnRecord = turnRecord with {
-            CountsTowardsContextPressure = reason == "local-command-execute"
-                ? false : completedProviderTurn ?? turnRecord.CountsTowardsContextPressure
+            CountsTowardsContextPressure = turnRecord.CountsTowardsContextPressure == true ||
+                (turn.OwnerThread.Kind == TranscriptThreadKind.Coordinator &&
+                 reason != "local-command-execute" && completedProviderTurn == true)
         };
         var turns = _conversationState.Turns
             .Where(existing =>
@@ -1150,16 +1160,7 @@ internal sealed class TranscriptConversationManager {
         var promptHistoryArray = _promptHistory.Select(e => e.Text).ToArray();
         _promptHistoryStore.Save(promptHistoryArray);
 
-        var nextCompletedCoordinatorTurnCount = _conversationState.CompletedCoordinatorTurnCount;
-        if (!string.Equals(reason, "local-command-execute", StringComparison.Ordinal) &&
-            ShouldIncrementCompletedCoordinatorTurnCount(turnRecord) &&
-            (_conversationState.ContextBoundaryOriginAt is null ||
-                turnRecord.StartedAt >= _conversationState.ContextBoundaryOriginAt) &&
-            !_conversationState.Turns.Any(existing => existing.StartedAt == turnRecord.StartedAt &&
-                existing.Prompt == turnRecord.Prompt && ShouldIncrementCompletedCoordinatorTurnCount(existing)))
-            nextCompletedCoordinatorTurnCount = (nextCompletedCoordinatorTurnCount ?? 0) + 1;
-
-        PersistConversationStateInBackground(_conversationState with {
+        PersistConversationStateInBackground(state with {
             SessionId = _currentSessionId,
             SessionUpdatedAt = _currentSessionId is null
                 ? _conversationState.SessionUpdatedAt
@@ -1167,10 +1168,23 @@ internal sealed class TranscriptConversationManager {
             PromptDraft = _getPromptText(),
             PromptHistory = promptHistoryArray,
             Turns = turns,
-            Threads = BuildPersistedAgentThreadRecords(includeCurrentTurns: false),
-            CompletedCoordinatorTurnCount = nextCompletedCoordinatorTurnCount
+            Threads = BuildPersistedAgentThreadRecords(includeCurrentTurns: false)
         }, $"SaveTranscriptTurnToConversation:{reason}",
             includeCurrentCoordinatorTurn: !ReferenceEquals(_getCurrentTurn(), turn));
+    }
+
+    private WorkspaceConversationState AccountCompletedCoordinatorTurn(TranscriptTurnView turn, bool completedProviderTurn) {
+        var state = _conversationState;
+        if (!completedProviderTurn || turn.OwnerThread.Kind != TranscriptThreadKind.Coordinator ||
+            (state.ContextBoundaryOriginAt is { } origin && turn.StartedAt < origin) ||
+            state.CompletedCoordinatorTurnIds?.Contains(turn.CompletionId) == true)
+            return state;
+
+        // Completion receipts contain no transcript content and survive transcript retention.
+        return state with {
+            CompletedCoordinatorTurnCount = (state.CompletedCoordinatorTurnCount ?? 0) + 1,
+            CompletedCoordinatorTurnIds = [.. state.CompletedCoordinatorTurnIds ?? [], turn.CompletionId]
+        };
     }
 
     internal void SaveAgentThreadToConversation(TranscriptThreadState thread, DateTimeOffset completedAt) {

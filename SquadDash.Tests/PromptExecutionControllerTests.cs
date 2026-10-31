@@ -9,6 +9,49 @@ namespace SquadDash.Tests;
 
 [TestFixture]
 internal sealed class PromptExecutionControllerTests {
+    [TestCase(0)]
+    [TestCase(2)]
+    [Apartment(System.Threading.ApartmentState.STA)]
+    public async Task SuppressedCoordinatorCompletion_CountsOnceThroughProviderAndFinalization_AndReload(int doneNotifications) {
+        using var sandbox = new TestWorkspace();
+        var folder = sandbox.GetPath("repo");
+        Directory.CreateDirectory(folder);
+        var store = new WorkspaceConversationStore(sandbox.GetPath("private"));
+        TranscriptConversationManager? manager = null;
+        TranscriptTurnView? turn = null;
+        var controller = BuildPromptExecutionControllerForLocalCommandTests(
+            () => null, [], workspace: new SessionWorkspace(folder, null, null), store: store,
+            persistConversation: true, observeConversation: value => manager = value,
+            beginTurn: (thread, prompt) => turn = new TranscriptTurnView(
+                thread, prompt, DateTimeOffset.UtcNow, new System.Windows.Documents.Section(), []) {
+                SuppressTranscript = true, IsSystemInjected = true
+            },
+            runProvider: () => {
+                turn!.ResponseTextBuilder.Append("hidden provider result");
+                manager!.SaveCurrentTurnToConversation(DateTimeOffset.UtcNow, "tool-complete");
+                Assert.That(manager.ConversationState.CompletedCoordinatorTurnCount, Is.Zero);
+                for (var i = 0; i < doneNotifications; i++)
+                    manager.SaveCurrentTurnToConversation(DateTimeOffset.UtcNow, "bridge-done-event",
+                        completedProviderTurn: true);
+                return Task.CompletedTask;
+            });
+
+        await controller.ExecutePromptAsync("hidden coordinator prompt", clearPromptBox: false, addToHistory: false);
+
+        var restored = new WorkspaceConversationStore(sandbox.GetPath("private")).Load(folder);
+        Assert.Multiple(() => {
+            Assert.That(controller.LastDispatchSucceeded, Is.True);
+            Assert.That(restored.CompletedCoordinatorTurnCount, Is.EqualTo(1));
+            Assert.That(restored.CompletedCoordinatorTurnIds, Is.EqualTo(new[] { turn!.CompletionId }));
+            Assert.That(restored.Turns, Is.Empty);
+            Assert.That(restored.PromptHistory, Is.Empty);
+            Assert.That(System.Text.Json.JsonSerializer.Serialize(restored),
+                Does.Not.Contain("hidden coordinator prompt").And.Not.Contain("hidden provider result"));
+            Assert.That(controller.PressureMonitor.Evaluate(restored, DateTimeOffset.UtcNow).Score,
+                Is.EqualTo(50d / 30).Within(.000001));
+        });
+    }
+
     [TestCase("prompt")]
     [TestCase("delegation")]
     [TestCase("direct")]
@@ -867,7 +910,8 @@ internal sealed class PromptExecutionControllerTests {
         Func<Task>? runProvider = null,
         bool persistConversation = false,
         Action<TranscriptConversationManager>? observeConversation = null,
-        Func<string, string?, string?, Task<string>>? prepareSession = null) {
+        Func<string, string?, string?, Task<string>>? prepareSession = null,
+        Func<TranscriptThreadState, string, TranscriptTurnView>? beginTurn = null) {
         IWorkspaceContext workspaceContext = new StubWorkspaceContext(workspace);
         IPromptBoxState promptBoxState = new StubPromptBoxState();
 
@@ -878,7 +922,7 @@ internal sealed class PromptExecutionControllerTests {
             DateTimeOffset.UtcNow);
 
         ITranscriptRenderSink transcriptSink = new TranscriptPanelController(
-            beginTranscriptTurn: _ => null!,
+            beginTranscriptTurn: prompt => coordinatorThread.CurrentTurn = beginTurn?.Invoke(coordinatorThread, prompt)!,
             finalizeCurrentTurnResponse: () => { },
             appendLine: (text, _) => transcriptLines.Add(text),
             selectTranscriptThread: _ => { },
@@ -994,8 +1038,8 @@ internal sealed class PromptExecutionControllerTests {
             scrollOutputToEnd: _ => { },
             agentThreadRegistry: MakeRegistry(),
             getToolEntries: () => new Dictionary<string, ToolTranscriptEntry>(),
-            getCurrentTurn: () => null,
-            setCurrentTurnNull: () => { },
+            getCurrentTurn: () => coordinatorThread.CurrentTurn,
+            setCurrentTurnNull: () => coordinatorThread.CurrentTurn = null,
             beginBulkDocumentLoad: _ => { },
             endBulkDocumentLoad: _ => { },
             prependTurnsBatch: (_, _) => { },
