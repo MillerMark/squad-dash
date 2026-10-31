@@ -7,6 +7,28 @@ namespace SquadDash.Tests;
 internal sealed class PlanContinuationReliabilityArchitectureTests
 {
     [Test]
+    public void AutomatedReviewRetry_UsesDurableRuntimeCommandAndEffects()
+    {
+        var main = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        var retry = Method(
+            main,
+            "private async Task ResumeInterruptedTaskVerificationAsync(",
+            "private async Task<PlanRuntimeDecision> PrepareAutomatedReviewCandidateEffectAsync(");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(retry, Does.Contain("new RetryAutomatedReviewCommand(")
+                .And.Contain("_planRuntimeCoordinator.HandleAndExecuteAsync(")
+                .And.Not.Contain("TrySetPlanPauseState(")
+                .And.Not.Contain("TryPublishPlanProgress("));
+            Assert.That(retry, Does.Contain("PlanRuntimeEffectKind.PrepareAutomatedReviewCandidate")
+                .And.Contain("PlanRuntimeEffectKind.BeginAutomatedReview")
+                .And.Contain("PrepareAutomatedReviewCandidateEffectAsync")
+                .And.Contain("BeginAutomatedReviewEffectAsync"));
+        });
+    }
+
+    [Test]
     public void InterruptedFirstStepReview_UsesPersistedOrCapturedBaselineAcrossPlanRevisions()
     {
         var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));

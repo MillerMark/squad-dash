@@ -50,6 +50,22 @@ internal sealed class PlanRuntimeCoordinator
         }
     }
 
+    /// <summary>
+    /// Applies one command and executes its persisted effects through explicit host ports. Every
+    /// event produced by an effect re-enters <see cref="HandleAsync"/> before the next effect runs.
+    /// </summary>
+    internal async Task<PlanRuntimeDecision> HandleAndExecuteAsync(
+        PlanRuntimeInput input,
+        IReadOnlyList<IPlanRuntimeEffectHandler> handlers,
+        CancellationToken cancellationToken = default)
+    {
+        var decision = await HandleAsync(input, cancellationToken);
+        if (!decision.Applied || decision.Effects.Count == 0)
+            return decision;
+        return await new PlanRuntimeEffectExecutor(this, handlers)
+            .ExecuteAsync(decision, cancellationToken);
+    }
+
     private SemaphoreSlim GetGate(string planId)
     {
         lock (_gateSync)

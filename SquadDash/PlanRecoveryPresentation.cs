@@ -81,7 +81,9 @@ internal static class PlanAutomatedReviewInterruptionPolicy
                    StringComparison.OrdinalIgnoreCase) ||
                text.Contains(
                    "could not produce a trustworthy structured verdict after one envelope repair",
-                   StringComparison.OrdinalIgnoreCase);
+                   StringComparison.OrdinalIgnoreCase) ||
+               plan.Tasks.Any(task => PlanRuntimeVerificationPolicy.TryGetRetryCandidate(
+                   plan, task.TaskId, out _, out _, out _));
     }
 }
 

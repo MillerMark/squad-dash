@@ -63,6 +63,69 @@ internal sealed class PlanRuntimeCoordinatorTests
     }
 
     [Test]
+    public async Task EffectExecutor_FeedsHandlerEventBackThroughCoordinator()
+    {
+        var plan = MakePlan();
+        _store.Save(plan);
+        var coordinator = new PlanRuntimeCoordinator(_store);
+        var operationId = "operation-1";
+        var completed = await coordinator.HandleAndExecuteAsync(
+            new ResumePlanCommand(
+                "command-1", operationId, plan.PlanId, plan.Revision, DateTimeOffset.UtcNow),
+            [
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.RunWorkspacePreflight,
+                    (current, _) => coordinator.HandleAsync(new WorkspacePreflightPassedEvent(
+                        "preflight-1",
+                        operationId,
+                        current.PlanId,
+                        current.Revision,
+                        DateTimeOffset.UtcNow,
+                        "abcdef1"))),
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.BeginExecution,
+                    (current, _) => Task.FromResult(new PlanRuntimeDecision(current, [], Applied: true))),
+            ]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(completed.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Executing));
+            Assert.That(completed.Plan.RuntimeState!.ObservedWorkspaceHead, Is.EqualTo("abcdef1"));
+            Assert.That(_store.Load(plan.PlanId)!.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Executing));
+        });
+    }
+
+    [Test]
+    public void EffectExecutor_HandlerFailureBecomesDurableTerminalRuntimeFailure()
+    {
+        var plan = MakePlan();
+        _store.Save(plan);
+        var coordinator = new PlanRuntimeCoordinator(_store);
+        var begin = coordinator.HandleAsync(new ResumePlanCommand(
+            "command-1", "operation-1", plan.PlanId, plan.Revision, DateTimeOffset.UtcNow)).Result;
+        var executor = new PlanRuntimeEffectExecutor(
+            coordinator,
+            [
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.RunWorkspacePreflight,
+                    (_, _) => throw new IOException("Worktree preflight failed.")),
+            ]);
+
+        var exception = Assert.ThrowsAsync<PlanRuntimeEffectExecutionException>(async () =>
+            await executor.ExecuteAsync(begin));
+        var reloaded = _store.Load(plan.PlanId)!;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(exception!.FailedDecision.Plan.RuntimeState!.CurrentFailure!.Disposition,
+                Is.EqualTo(PlanRuntimeFailureDisposition.Terminal));
+            Assert.That(reloaded.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Interrupted));
+            Assert.That(reloaded.RuntimeState!.CurrentOperation!.Status,
+                Is.EqualTo(PlanRuntimeOperationStatus.Failed));
+        });
+    }
+
+    [Test]
     public void SaveRuntimeTransition_RejectsStaleSnapshotWithoutOverwritingNewerPlan()
     {
         var plan = MakePlan();

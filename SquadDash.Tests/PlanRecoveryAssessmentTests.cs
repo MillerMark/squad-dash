@@ -865,6 +865,48 @@ internal sealed class PlanRecoveryAssessmentTests
     }
 
     [Test]
+    public void VerificationRecovery_RuntimeRetryEvidenceSurvivesGenericUnexpectedState()
+    {
+        var task = new PlanTask(
+            "TASK-1",
+            "Task",
+            "Task",
+            [],
+            "high",
+            PlanTaskStatus.HumanReviewRequired,
+            Handoff: new PlanTaskHandoff(
+                "abcdef1",
+                "Implemented the candidate.",
+                ["Feature.cs"],
+                new DecomposeStepVerification("passed", "dotnet test", "Tests passed."),
+                DateTimeOffset.UtcNow),
+            VerificationHistory:
+            [
+                new PlanTaskVerificationReport(
+                    PlanTaskVerificationVerdict.HumanReviewRequired,
+                    "Independent verification could not produce a trustworthy structured verdict after one envelope repair.",
+                    [],
+                    ["Missing verification result."],
+                    "Test adequacy could not be independently classified.",
+                    [],
+                    "abcdef1",
+                    DateTimeOffset.UtcNow),
+            ]);
+        var plan = new Plan(
+            "PLAN-1", "rev-1", PlanSource.Inbox, PlanLifecycleStatus.Interrupted,
+            "Plan", "feature/plan", "Summary", [task], [], new PlanProgress(0, 1),
+            new PlanTimestamps(DateTimeOffset.UtcNow),
+            new PlanInterruptionData(
+                "Plan execution stopped before the current task was accepted.",
+                PlanRecoveryState.PendingRecovery,
+                0,
+                InterruptedTaskId: task.TaskId,
+                AttentionCategory: PlanAttentionCategory.UnexpectedState));
+
+        Assert.That(PlanVerificationRecoveryPolicy.CanResume(plan, task.TaskId), Is.True);
+    }
+
+    [Test]
     public void VerificationRecovery_ReconstructsVerifiedNoOpWithoutInventingTaskCommit()
     {
         var evidence = new PlanTaskNoOpEvidence(

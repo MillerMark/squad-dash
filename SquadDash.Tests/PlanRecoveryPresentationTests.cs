@@ -1177,6 +1177,46 @@ internal sealed class PlanRecoveryPresentationTests
     }
 
     [Test]
+    public void AttentionCard_RuntimeRetryEvidenceRepairsGenericUnexpectedStateProjection()
+    {
+        var task = ReviewTask() with
+        {
+            TaskId = "PLAN-001",
+            VerificationHistory =
+            [
+                new PlanTaskVerificationReport(
+                    PlanTaskVerificationVerdict.HumanReviewRequired,
+                    "Independent verification could not produce a trustworthy structured verdict after one envelope repair.",
+                    [],
+                    ["Missing verification result."],
+                    "Test adequacy could not be independently classified.",
+                    [],
+                    "abcdef1234567",
+                    DateTimeOffset.UtcNow),
+            ],
+        };
+        var plan = TestPlan(null) with
+        {
+            Tasks = [task],
+            InterruptionData = TestPlan(null).InterruptionData! with
+            {
+                Reason = "Plan execution stopped before the current task was accepted.",
+                AttentionCategory = PlanAttentionCategory.UnexpectedState,
+            },
+        };
+
+        var presentation = PlanAttentionCardPresentationBuilder.Build(
+            plan, task.TaskId, humanReview: null, hasHumanChecklist: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(presentation.Category,
+                Is.EqualTo(PlanAttentionCategory.AutomatedReviewIncomplete));
+            Assert.That(presentation.Title, Is.EqualTo("Automated Review Incomplete"));
+        });
+    }
+
+    [Test]
     public void AttentionCard_HumanVerificationRequiresActionableChecklistNotQuestionAlone()
     {
         var plan = TestPlan(null) with

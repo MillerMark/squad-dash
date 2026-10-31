@@ -222,6 +222,10 @@ internal static class PlanVerificationRecoveryPolicy
                 PlanLifecycleStatus.WaitingForCleanWorktree))
             return false;
 
+        if (PlanRuntimeVerificationPolicy.TryGetRetryCandidate(
+                plan, taskId, out _, out _, out _))
+            return true;
+
         var task = plan.Tasks.FirstOrDefault(candidate =>
             string.Equals(candidate.TaskId, taskId, StringComparison.Ordinal));
         var isRecoverableLegacyReviewFailure =
