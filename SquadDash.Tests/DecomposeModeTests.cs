@@ -1598,6 +1598,88 @@ internal sealed class CodeHealthGroupRunnerTests
     }
 
     [Test]
+    public void TryRestoreVerificationStep_BindsLegacyAutomatedReviewInterruption()
+    {
+        var runner = new CodeHealthGroupRunner(new DecomposedTasksWriter(), _tasksFile);
+        var group = MakeLinearGroup();
+        var canonical = PendingDecomposePlanAdapter.ToPlan(
+            new PendingDecomposePlan("canonical-revision", group),
+            DateTimeOffset.UtcNow);
+        var taskId = "PROJ-20240101-001";
+        var plan = canonical with
+        {
+            LifecycleStatus = PlanLifecycleStatus.Interrupted,
+            Tasks = canonical.Tasks.Select(task => task.TaskId == taskId
+                ? task with
+                {
+                    Status = PlanTaskStatus.HumanReviewRequired,
+                    Handoff = new PlanTaskHandoff(
+                        "abcdef1",
+                        "Implemented the candidate.",
+                        ["Feature.cs"],
+                        new DecomposeStepVerification("passed", "dotnet test", "Tests passed."),
+                        DateTimeOffset.UtcNow),
+                }
+                : task).ToArray(),
+            InterruptionData = new PlanInterruptionData(
+                "Independent verification did not return the required structured result after two attempts.",
+                PlanRecoveryState.PendingRecovery,
+                LoopIteration: 3,
+                InterruptedTaskId: taskId),
+        };
+
+        var restored = runner.TryRestoreVerificationStep(plan, taskId, out var error);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(restored, Is.True, error);
+            Assert.That(runner.CurrentStepId, Is.EqualTo(taskId));
+            Assert.That(runner.CurrentRevision, Is.EqualTo("canonical-revision"));
+        });
+    }
+
+    [Test]
+    public void TryRestoreVerificationStep_RejectsUnrelatedHumanReviewTask()
+    {
+        var runner = new CodeHealthGroupRunner(new DecomposedTasksWriter(), _tasksFile);
+        var group = MakeLinearGroup();
+        var canonical = PendingDecomposePlanAdapter.ToPlan(
+            new PendingDecomposePlan("canonical-revision", group),
+            DateTimeOffset.UtcNow);
+        var taskId = "PROJ-20240101-001";
+        var plan = canonical with
+        {
+            LifecycleStatus = PlanLifecycleStatus.Interrupted,
+            Tasks = canonical.Tasks.Select(task => task.TaskId == taskId
+                ? task with
+                {
+                    Status = PlanTaskStatus.HumanReviewRequired,
+                    Handoff = new PlanTaskHandoff(
+                        "abcdef1",
+                        "Implemented the candidate.",
+                        ["Feature.cs"],
+                        new DecomposeStepVerification("passed", "dotnet test", "Tests passed."),
+                        DateTimeOffset.UtcNow),
+                }
+                : task).ToArray(),
+            InterruptionData = new PlanInterruptionData(
+                "A human observation is required.",
+                PlanRecoveryState.PendingRecovery,
+                LoopIteration: 3,
+                InterruptedTaskId: taskId),
+        };
+
+        var restored = runner.TryRestoreVerificationStep(plan, taskId, out var error);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(restored, Is.False);
+            Assert.That(error, Does.Contain("not a verification status"));
+            Assert.That(runner.CurrentStepId, Is.Null);
+        });
+    }
+
+    [Test]
     public void TryRestoreVerificationStep_RejectsOrdinaryPendingTask()
     {
         var runner = new CodeHealthGroupRunner(new DecomposedTasksWriter(), _tasksFile);

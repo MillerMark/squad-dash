@@ -188,7 +188,9 @@ internal sealed class CodeHealthGroupRunner
     /// <summary>
     /// Restores the exact task owned by a durable verification envelope. Verification-pending
     /// tasks are intentionally excluded from normal implementation scheduling, so restart must
-    /// bind them directly instead of asking the next-task selector to rediscover them.
+    /// bind them directly instead of asking the next-task selector to rediscover them. A legacy
+    /// automated-review interruption may have synthesized human-review-required after preserving
+    /// the same candidate; the recovery policy is the only authority allowed to admit that state.
     /// </summary>
     internal bool TryRestoreVerificationStep(Plan plan, string taskId, out string? error)
     {
@@ -208,8 +210,12 @@ internal sealed class CodeHealthGroupRunner
             error = $"Verification task {taskId} is not present in durable plan {plan.PlanId}.";
             return false;
         }
+        var isRecoverableAutomatedReviewInterruption =
+            task.Status == PlanTaskStatus.HumanReviewRequired &&
+            PlanVerificationRecoveryPolicy.CanResume(plan, taskId);
         if (task.Status != PlanTaskStatus.VerificationPending &&
-            !PlanTaskStatus.IsVerifying(task.Status))
+            !PlanTaskStatus.IsVerifying(task.Status) &&
+            !isRecoverableAutomatedReviewInterruption)
         {
             error = $"Task {taskId} has durable status '{task.Status}', not a verification status.";
             return false;
