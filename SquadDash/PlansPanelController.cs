@@ -584,15 +584,26 @@ internal sealed class PlansPanelController
         menu.SetResourceReference(ContextMenu.StyleProperty, "ThemedContextMenuStyle");
 
         // ── Pause / Resume toggle (very top) ──────────────────────────────
-        // Shown only for a plan that has started but is not yet terminal. A pure toggle on
-        // IsPaused: pausing guarantees no approval card re-posts until the user resumes.
+        // Shown only for a plan that has started but is not yet terminal. Pausing is a pure
+        // IsPaused toggle; resuming a recovery state must dispatch its canonical continuation.
+        var routeResumeThroughRecovery =
+            PlanPauseMenuPolicy.ShouldRouteResumeThroughRecovery(plan);
+        var canTogglePause = routeResumeThroughRecovery
+            ? _resumePlan is not null
+            : _togglePlanPause is not null;
         if (!isSimulationOverlay &&
-            _togglePlanPause is not null &&
+            canTogglePause &&
             PlanPauseMenuPolicy.IsPauseResumeAvailable(plan))
         {
             var pauseToggleItem = new MenuItem { Header = PlanPauseMenuPolicy.ToggleLabel(plan) };
             pauseToggleItem.SetResourceReference(MenuItem.StyleProperty, "ThemedMenuItemStyle");
-            pauseToggleItem.Click += (_, _) => _togglePlanPause(plan);
+            pauseToggleItem.Click += (_, _) =>
+            {
+                if (routeResumeThroughRecovery)
+                    _resumePlan!(plan);
+                else
+                    _togglePlanPause!(plan);
+            };
             menu.Items.Add(pauseToggleItem);
 
             var pauseToggleSeparator = new Separator();
@@ -663,6 +674,7 @@ internal sealed class PlansPanelController
         }
 
         if (!isSimulationOverlay &&
+            !routeResumeThroughRecovery &&
             plan.LifecycleStatus is (PlanLifecycleStatus.Interrupted or
                                      PlanLifecycleStatus.WaitingForCleanWorktree))
         {

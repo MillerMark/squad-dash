@@ -47,6 +47,7 @@ internal sealed class PlansPanelControllerTests
             Action<Plan>? archivePlan = null,
             Action<Plan>? startPlan = null,
             Action<Plan>? resumePlan = null,
+            Action<Plan>? togglePlanPause = null,
             Func<string, bool>? isSimulationOverlayPlanId = null,
             Action<Plan>? restorePlan = null,
             StackPanel? archivedPanel = null)
@@ -72,11 +73,55 @@ internal sealed class PlansPanelControllerTests
             archivePlan:          archivePlan,
             startPlan:            startPlan,
             resumePlan:           resumePlan,
+            togglePlanPause:      togglePlanPause,
             restorePlan:          restorePlan,
             isSimulationOverlayPlanId: isSimulationOverlayPlanId);
 
         return (controller, activePanel, completedPanel, visibilityCalls);
     }
+
+    [TestCase(PlanLifecycleStatus.Interrupted)]
+    [TestCase(PlanLifecycleStatus.Blocked)]
+    [TestCase(PlanLifecycleStatus.WaitingForCleanWorktree)]
+    public void PausedRecoveryPlan_ResumeMenu_UsesCanonicalRecoveryInsteadOfOnlyClearingPause(
+        string status) =>
+        WpfTestContext.Run(() =>
+        {
+            var recoveryCalls = 0;
+            var pauseToggleCalls = 0;
+            var (controller, active, _, _) = BuildController(
+                resumePlan: _ => recoveryCalls++,
+                togglePlanPause: _ => pauseToggleCalls++);
+            var plan = MakePlan(status: status) with
+            {
+                IsPaused = true,
+                Tasks = [new PlanTask("task-1", "Task", "Goal", [], "normal", PlanTaskStatus.Failed)],
+                Progress = new PlanProgress(0, 1, ExecutingTaskId: "task-1"),
+                InterruptionData = new PlanInterruptionData(
+                    "Automatic work was exhausted.",
+                    PlanRecoveryState.PendingRecovery,
+                    1,
+                    InterruptedTaskId: "task-1"),
+            };
+            controller.Refresh([plan]);
+
+            var menu = active.Children.OfType<Border>().Single().ContextMenu!;
+            var resumeItems = menu.Items.OfType<MenuItem>()
+                .Where(item => string.Equals(
+                    item.Header?.ToString(),
+                    PlanPauseMenuPolicy.ResumeLabel,
+                    StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            Assert.That(resumeItems, Has.Length.EqualTo(1));
+
+            resumeItems[0].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(recoveryCalls, Is.EqualTo(1));
+                Assert.That(pauseToggleCalls, Is.Zero);
+            });
+        });
 
     [TestCase(PlanLifecycleStatus.Archived, false, true, true)]
     [TestCase(PlanLifecycleStatus.Archived, true, true, false)]

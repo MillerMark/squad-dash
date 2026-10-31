@@ -1581,8 +1581,19 @@ internal sealed class PlanViewerWindow : ChromedWindow
                         else
                         {
                             interruptedPanel.IsEnabled = true;
-                            EnsureActionStatus("Plan recovery could not continue. The current recovery state is unchanged.");
+                            EnsureActionStatus(
+                                "Plan recovery remains stopped. If the transcript shows a workspace recovery card, " +
+                                "that card is the current blocker and owns the next retry.");
                         }
+                    }
+                    catch (PlanPreflightBlockedException blocked)
+                    {
+                        interruptedPanel.IsEnabled = true;
+                        SquadDashTrace.Write(TraceCategory.General,
+                            $"Plan recovery is waiting for workspace preflight: {blocked}");
+                        ShowActionStatus(
+                            "Plan recovery is waiting for a clean workspace",
+                            blocked.Message);
                     }
                     catch (Exception ex)
                     {

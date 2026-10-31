@@ -118,6 +118,26 @@ internal sealed class PlanPauseMenuPolicyTests
 
     // ── Approval-card suppression predicate ───────────────────────────────────
 
+    [TestCase(PlanLifecycleStatus.Interrupted, true)]
+    [TestCase(PlanLifecycleStatus.Blocked, true)]
+    [TestCase(PlanLifecycleStatus.WaitingForCleanWorktree, true)]
+    [TestCase(PlanLifecycleStatus.Executing, false)]
+    [TestCase(PlanLifecycleStatus.AwaitingApproval, false)]
+    public void ShouldRouteResumeThroughRecovery_RequiresPausedRecoveryState(
+        string status,
+        bool expected)
+    {
+        var plan = MakePlan(status, isPaused: true) with
+        {
+            Progress = new PlanProgress(0, 1, ExecutingTaskId: "task-1"),
+        };
+
+        Assert.That(PlanPauseMenuPolicy.ShouldRouteResumeThroughRecovery(plan), Is.EqualTo(expected));
+        Assert.That(
+            PlanPauseMenuPolicy.ShouldRouteResumeThroughRecovery(plan with { IsPaused = false }),
+            Is.False);
+    }
+
     [Test]
     public void ShouldSuppressApprovalCard_True_WhenPaused() =>
         Assert.That(

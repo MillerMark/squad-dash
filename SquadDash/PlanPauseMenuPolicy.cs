@@ -42,6 +42,24 @@ internal static class PlanPauseMenuPolicy
     }
 
     /// <summary>
+    /// A paused recovery plan cannot be resumed by clearing <see cref="Plan.IsPaused"/> alone.
+    /// Its canonical recovery action must also validate the preserved step and the worktree.
+    /// </summary>
+    internal static bool ShouldRouteResumeThroughRecovery(Plan plan)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        if (!plan.IsPaused)
+            return false;
+
+        if (plan.LifecycleStatus == PlanLifecycleStatus.WaitingForCleanWorktree)
+            return true;
+
+        return plan.LifecycleStatus is PlanLifecycleStatus.Interrupted or PlanLifecycleStatus.Blocked &&
+               !string.IsNullOrWhiteSpace(
+                   plan.InterruptionData?.InterruptedTaskId ?? plan.Progress.ExecutingTaskId);
+    }
+
+    /// <summary>
     /// The single suppression predicate every transcript approval/review-card insertion routes
     /// through: a paused plan must never render an approval card (including on startup rehydration).
     /// A null plan (e.g. the durable record is missing) suppresses nothing.
