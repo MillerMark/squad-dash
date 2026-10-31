@@ -16138,7 +16138,11 @@ public partial class MainWindow : Window
                 ?? throw new InvalidOperationException($"Plan {_activeDecomposeGroupId} is missing verification task {verificationTaskId}.");
             var candidate = JsonSerializer.Deserialize<DecomposeStepResult>(pending.CandidateResultJson)
                 ?? throw new InvalidDataException($"Task {verificationTaskId} has an unreadable candidate result.");
-            var isEnvelopeRepair = activeExec.VerificationEnvelopeRepairCount > 0;
+            var isVerificationRetry = activeExec.VerificationEnvelopeRepairCount > 0;
+            var retryKind = PlanTaskVerificationRetryPolicy.Resolve(
+                _capturedTaskVerificationRawResponse);
+            var isEnvelopeRepair = isVerificationRetry &&
+                retryKind == PlanTaskVerificationRetryKind.EnvelopeRepair;
             string verificationPrompt;
             if (isEnvelopeRepair)
             {
@@ -16165,7 +16169,11 @@ public partial class MainWindow : Window
             AppendPlanExecutionJournal(
                 plan.PlanId,
                 task.TaskId,
-                isEnvelopeRepair ? "verification-envelope-repair-prompt-sent" : "verification-prompt-sent",
+                isEnvelopeRepair
+                    ? "verification-envelope-repair-prompt-sent"
+                    : isVerificationRetry
+                        ? "verification-retry-prompt-sent"
+                        : "verification-prompt-sent",
                 verificationPrompt);
             return verificationPrompt;
         }
@@ -17633,22 +17641,46 @@ public partial class MainWindow : Window
                     {
                         VerificationEnvelopeRepairCount = 1,
                     });
+                var retryKind = PlanTaskVerificationRetryPolicy.Resolve(
+                    _capturedTaskVerificationRawResponse);
                 ScheduleDecomposeSystemEntry(
-                    "Verification did not return the required structured result. SquadDash is requesting it once more without rerunning task work.");
+                    retryKind == PlanTaskVerificationRetryKind.EnvelopeRepair
+                        ? "SquadDash could not read the automated review response and is requesting one corrected response."
+                        : "The automated reviewer returned no response text, so SquadDash is retrying the review once.");
                 return;
             }
 
-            verification = new PlanTaskVerificationResult(
+            var attentionSummary = PlanAutomatedReviewInterruptionPolicy.BuildAttentionSummary(
+                _capturedTaskVerificationRawResponse);
+            _capturedTaskVerificationRawResponse = null;
+            _conversationManager.UpdateActiveLoopExecutionState(
+                activeExecution with
+                {
+                    ActiveVerificationTaskId = null,
+                    VerificationEnvelopeRepairCount = 0,
+                });
+            var unavailableResultReason =
+                "Automated review failed after two attempts. Last response problem: " +
+                (verificationError ?? "No result was returned.");
+            var unavailableCommitEvidence = candidate.IsVerifiedNoOp
+                ? null
+                : new PlanTaskCommitEvidence(
+                    taskId,
+                    candidate.ExecutionAttemptId,
+                    pending.BaselineCommit,
+                    candidate.Commit ?? string.Empty,
+                    candidate.Summary,
+                    candidate.Verification,
+                    ChangedFiles: pending.ChangedFiles);
+            StopAndOfferDecomposeRecovery(
                 groupId,
                 taskId,
                 pending.Revision,
-                candidate.VerificationTargetCommit ?? string.Empty,
-                PlanTaskVerificationVerdict.HumanReviewRequired,
-                "Independent verification could not produce a trustworthy structured verdict after one envelope repair.",
-                [],
-                [verificationError ?? "Missing verification result."],
-                "Test adequacy could not be independently classified.",
-                []);
+                unavailableResultReason,
+                unavailableCommitEvidence,
+                attentionCategory: PlanAttentionCategory.AutomatedReviewIncomplete,
+                attentionSummary: attentionSummary);
+            return;
         }
 
         _capturedTaskVerificationRawResponse = null;
@@ -22920,7 +22952,9 @@ public partial class MainWindow : Window
             PlanAttentionCategory.HumanInputRequired =>
                 recoveryActionSet?.DecisionPrompt ??
                 "Provide the requested human input, then check this step again.",
-            PlanAttentionCategory.AutomaticWorkExhausted or PlanAttentionCategory.UnexpectedState
+            PlanAttentionCategory.AutomaticWorkExhausted or
+                PlanAttentionCategory.AutomatedReviewIncomplete or
+                PlanAttentionCategory.UnexpectedState
                 when recoveryActionSet is not null =>
                 recoveryActionSet.DecisionPrompt,
             _ => "Choose how to continue from the preserved plan state.",
@@ -23118,7 +23152,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (attentionCard.Category == PlanAttentionCategory.AutomaticWorkExhausted)
+        if (attentionCard.Category is PlanAttentionCategory.AutomaticWorkExhausted or
+                PlanAttentionCategory.AutomatedReviewIncomplete)
         {
             if (completedWorkReview is not null && durablePlan is not null)
             {
@@ -23976,7 +24011,9 @@ public partial class MainWindow : Window
             LastCompletedIteration: durable.InterruptionData?.LoopIteration ?? 0,
             TaskBaselineCommit: baseline,
             PendingTaskVerification: pending,
-            ActiveVerificationTaskId: taskId);
+            ActiveVerificationTaskId: taskId,
+            VerificationReworkCount:
+                PlanTaskVerificationRecoveryPolicy.CountCompletedAutomaticReworks(task));
         _conversationManager.UpdateActiveLoopExecutionState(recoveryExecution);
 
         var shortCommit = candidateCommit[..Math.Min(7, candidateCommit.Length)];

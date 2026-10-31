@@ -224,8 +224,12 @@ internal static class PlanVerificationRecoveryPolicy
 
         var task = plan.Tasks.FirstOrDefault(candidate =>
             string.Equals(candidate.TaskId, taskId, StringComparison.Ordinal));
+        var isRecoverableLegacyReviewFailure =
+            PlanAutomatedReviewInterruptionPolicy.IsMatch(plan) &&
+            task?.Status == PlanTaskStatus.HumanReviewRequired;
         return task is not null &&
-               task.Status is PlanTaskStatus.VerificationPending or PlanTaskStatus.Verifying &&
+               (task.Status is PlanTaskStatus.VerificationPending or PlanTaskStatus.Verifying ||
+                isRecoverableLegacyReviewFailure) &&
                task.Handoff is { } handoff &&
                IsSafeGitCommitIdentifier(
                    string.Equals(handoff.CompletionKind, DecomposeStepCompletionKind.VerifiedNoOp, StringComparison.Ordinal)

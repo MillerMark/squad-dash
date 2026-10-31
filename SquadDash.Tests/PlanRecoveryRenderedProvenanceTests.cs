@@ -194,7 +194,7 @@ internal sealed class PlanRecoveryRenderedProvenanceTests
         {
             Assert.That(text, Does.Contain("Human Verification Is Required"));
             Assert.That(text, Does.Contain("Commits: f8f3dd8"));
-            Assert.That(text, Does.Contain("Tests passed: 98"));
+            Assert.That(text, Does.Contain("Implementation agent reported 98 tests passed"));
             if (hasMatchingReport)
             {
                 Assert.That(text, Does.Contain("Automated review"));

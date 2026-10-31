@@ -53,6 +53,27 @@ internal static class PlanTaskVerificationRecoveryPolicy
                 PlanTaskVerificationNextAction.AutomaticRework,
             _ => PlanTaskVerificationNextAction.HumanReview,
         };
+
+    internal static int CountCompletedAutomaticReworks(PlanTask task) =>
+        task.VerificationHistory?.Count(report =>
+            string.Equals(
+                report.Verdict,
+                PlanTaskVerificationVerdict.ReworkRequired,
+                StringComparison.Ordinal)) ?? 0;
+}
+
+internal enum PlanTaskVerificationRetryKind
+{
+    FullReview,
+    EnvelopeRepair,
+}
+
+internal static class PlanTaskVerificationRetryPolicy
+{
+    internal static PlanTaskVerificationRetryKind Resolve(string? priorRawResponse) =>
+        string.IsNullOrWhiteSpace(priorRawResponse)
+            ? PlanTaskVerificationRetryKind.FullReview
+            : PlanTaskVerificationRetryKind.EnvelopeRepair;
 }
 
 internal sealed record PlanTaskVerificationResult(

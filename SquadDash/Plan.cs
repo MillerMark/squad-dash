@@ -578,13 +578,14 @@ internal static class PlanAttentionCategory
     internal const string HumanVerificationRequired = "human-verification-required";
     internal const string HumanInputRequired = "human-input-required";
     internal const string AutomaticWorkExhausted = "automatic-work-exhausted";
+    internal const string AutomatedReviewIncomplete = "automated-review-incomplete";
     internal const string RecoveryDecisionRequired = "recovery-decision-required";
     internal const string UnexpectedState = "unexpected-state";
     internal const string ReadyToResume = "ready-to-resume";
 
     internal static bool IsValid(string? value) => value is
-        HumanVerificationRequired or HumanInputRequired or AutomaticWorkExhausted or RecoveryDecisionRequired or UnexpectedState or
-            ReadyToResume;
+        HumanVerificationRequired or HumanInputRequired or AutomaticWorkExhausted or AutomatedReviewIncomplete or
+            RecoveryDecisionRequired or UnexpectedState or ReadyToResume;
 }
 
 internal sealed record PlanWorkCompletePendingAcceptance(

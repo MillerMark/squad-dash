@@ -839,6 +839,32 @@ internal sealed class PlanRecoveryAssessmentTests
     }
 
     [Test]
+    public void VerificationRecovery_LegacySynthesizedHumanReviewCanRetryAutomatedReview()
+    {
+        var handoff = new PlanTaskHandoff(
+            "abcdef1",
+            "Implemented the completion footer.",
+            ["SquadDash/MainWindow.xaml.cs"],
+            new DecomposeStepVerification("passed", "dotnet test", "Tests passed."),
+            DateTimeOffset.UtcNow);
+        var task = new PlanTask(
+            "TASK-1", "Task", "Task", [], "high", PlanTaskStatus.HumanReviewRequired,
+            Handoff: handoff);
+        var plan = new Plan(
+            "PLAN-1", "rev-1", PlanSource.Inbox, PlanLifecycleStatus.Interrupted,
+            "Plan", "feature/plan", "Summary", [task], [], new PlanProgress(0, 1),
+            new PlanTimestamps(DateTimeOffset.UtcNow),
+            new PlanInterruptionData(
+                "Independent verification did not return the required structured result after two attempts.",
+                PlanRecoveryState.PendingRecovery,
+                1,
+                InterruptedTaskId: task.TaskId,
+                AttentionCategory: PlanAttentionCategory.RecoveryDecisionRequired));
+
+        Assert.That(PlanVerificationRecoveryPolicy.CanResume(plan, task.TaskId), Is.True);
+    }
+
+    [Test]
     public void VerificationRecovery_ReconstructsVerifiedNoOpWithoutInventingTaskCommit()
     {
         var evidence = new PlanTaskNoOpEvidence(

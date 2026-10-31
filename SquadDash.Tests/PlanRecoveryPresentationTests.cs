@@ -142,8 +142,7 @@ internal sealed class PlanRecoveryPresentationTests
 
         Assert.That(
             PlanRecoveryPresentationBuilder.SummarizeReason(reason),
-            Is.EqualTo("Independent verification did not return the required structured result after two attempts. " +
-                       "Test adequacy could not be independently classified."));
+            Is.EqualTo(PlanAutomatedReviewInterruptionPolicy.AttentionSummary));
     }
 
     [Test]
@@ -513,7 +512,8 @@ internal sealed class PlanRecoveryPresentationTests
             Assert.That(completedWorkReview, Is.Not.Null);
             Assert.That(completedWorkReview!.Commit!.Sha, Is.EqualTo(latestCommit));
             Assert.That(completedWorkReview.Commit.ShortSha, Is.EqualTo("f8f3dd8"));
-            Assert.That(completedWorkReview.TestSummary, Is.EqualTo("Tests passed: 98"));
+            Assert.That(completedWorkReview.TestSummary,
+                Is.EqualTo("Implementation agent reported 98 tests passed"));
         });
     }
 
@@ -1110,6 +1110,73 @@ internal sealed class PlanRecoveryPresentationTests
     }
 
     [Test]
+    public void AttentionCard_AutomatedReviewIncompleteUsesDeterministicSummary()
+    {
+        var plan = TestPlan(null) with
+        {
+            InterruptionData = TestPlan(null).InterruptionData! with
+            {
+                Reason = "Parser-specific diagnostic detail.",
+                AttentionCategory = PlanAttentionCategory.AutomatedReviewIncomplete,
+                AttentionSummary = "Stale caller-provided summary.",
+            },
+        };
+
+        var presentation = PlanAttentionCardPresentationBuilder.Build(
+            plan, "PLAN-001", humanReview: null, hasHumanChecklist: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(presentation.Category,
+                Is.EqualTo(PlanAttentionCategory.AutomatedReviewIncomplete));
+            Assert.That(presentation.Title, Is.EqualTo("Automated Review Incomplete"));
+            Assert.That(presentation.RecordedReason,
+                Is.EqualTo(PlanAutomatedReviewInterruptionPolicy.AttentionSummary));
+            Assert.That(PlanRecoveryPresentationBuilder.BuildHumanReviewCard(plan, "PLAN-001"),
+                Is.Null);
+        });
+    }
+
+    [TestCase(null, PlanAutomatedReviewInterruptionPolicy.NoDecisionOnRetrySummary)]
+    [TestCase("", PlanAutomatedReviewInterruptionPolicy.NoDecisionOnRetrySummary)]
+    [TestCase("PLAN_TASK_VERIFICATION_JSON: { malformed }", PlanAutomatedReviewInterruptionPolicy.UnreadableDecisionOnRetrySummary)]
+    public void AutomatedReviewIncompleteSummary_DescribesTheObservedRetryFailure(
+        string? retryResponse,
+        string expected)
+    {
+        Assert.That(
+            PlanAutomatedReviewInterruptionPolicy.BuildAttentionSummary(retryResponse),
+            Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void AttentionCard_LegacyMissingVerificationResultUsesAutomatedReviewIncompleteCopy()
+    {
+        var plan = TestPlan(null) with
+        {
+            InterruptionData = TestPlan(null).InterruptionData! with
+            {
+                Reason = "Independent verification did not return the required structured result after two attempts. " +
+                         "Test adequacy could not be independently classified.",
+                AttentionCategory = PlanAttentionCategory.RecoveryDecisionRequired,
+            },
+        };
+
+        var presentation = PlanAttentionCardPresentationBuilder.Build(
+            plan, "PLAN-001", humanReview: null, hasHumanChecklist: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(presentation.Category,
+                Is.EqualTo(PlanAttentionCategory.AutomatedReviewIncomplete));
+            Assert.That(presentation.Title, Is.EqualTo("Automated Review Incomplete"));
+            Assert.That(presentation.Explanation, Does.Not.Contain("human judgment"));
+            Assert.That(presentation.RecordedReason,
+                Is.EqualTo(PlanAutomatedReviewInterruptionPolicy.AttentionSummary));
+        });
+    }
+
+    [Test]
     public void AttentionCard_HumanVerificationRequiresActionableChecklistNotQuestionAlone()
     {
         var plan = TestPlan(null) with
@@ -1354,6 +1421,64 @@ internal sealed class PlanRecoveryPresentationTests
                 Is.EqualTo(PlanRecoveryPrimaryActionKind.AcceptUnattributedStep));
             Assert.That(presentation.Primary?.Label,
                 Is.EqualTo("Step 14a Is Complete & Continue"));
+        });
+    }
+
+    [Test]
+    public void RecoveryActionSet_AutomatedReviewIncompleteRetriesReviewWithoutContinuingImplementation()
+    {
+        const string commit = "ba178610112bf6d7cbc8237eabbaad21465bdfd3";
+        var verification = new DecomposeStepVerification(
+            "passed", "dotnet test", "Tests passed.");
+        var task = new PlanTask(
+            "PLAN-001", "Verify implementation", "Verify implementation", [], "high",
+            PlanTaskStatus.Verifying,
+            Handoff: new PlanTaskHandoff(
+                commit,
+                "Implemented the change.",
+                ["Feature.cs"],
+                verification,
+                DateTimeOffset.UtcNow),
+            DisplayStepLabel: "3");
+        var evidence = new PlanTaskCommitEvidence(
+            task.TaskId,
+            "attempt-1",
+            "300baebabd377af8f47d10fa02c35512323b53ca",
+            commit,
+            "Implemented the change.",
+            verification,
+            ChangedFiles: ["Feature.cs"]);
+        var plan = TestPlan(evidence) with
+        {
+            Tasks = [task],
+            InterruptionData = TestPlan(evidence).InterruptionData! with
+            {
+                Reason = "Automated review did not return a usable structured result.",
+                AttentionCategory = PlanAttentionCategory.AutomatedReviewIncomplete,
+                AttentionSummary = PlanAutomatedReviewInterruptionPolicy.AttentionSummary,
+            },
+        };
+
+        var presentation = PlanRecoveryActionSetBuilder.Build(
+            plan,
+            task.TaskId,
+            currentHead: commit,
+            isAncestor: (_, _) => true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(presentation.DecisionPrompt,
+                Is.EqualTo("Choose whether to retry automated review or continue without it."));
+            Assert.That(presentation.Actions.Select(action => (action.Kind, action.Label)), Is.EqualTo(new[]
+            {
+                (PlanRecoverySurfaceActionKind.ResumeVerification, "Retry Automated Review"),
+                (PlanRecoverySurfaceActionKind.AcceptStep, "Continue Without Review"),
+            }));
+            Assert.That(presentation.Actions,
+                Has.None.Matches<PlanRecoverySurfaceActionPresentation>(action =>
+                    action.Kind is PlanRecoverySurfaceActionKind.ContinueWorking or
+                        PlanRecoverySurfaceActionKind.ReviseRemainingPlan or
+                        PlanRecoverySurfaceActionKind.EndPlan));
         });
     }
 

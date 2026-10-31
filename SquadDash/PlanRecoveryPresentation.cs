@@ -43,6 +43,48 @@ internal sealed record PlanAttentionCardPresentation(
     string RecordedReason,
     bool ShowDiagnosticsActions);
 
+internal static class PlanAutomatedReviewInterruptionPolicy
+{
+    internal const string AttentionSummary =
+        "Automated review failed twice. Without confirmation that this step is complete or needs more work, " +
+        "SquadDash paused the plan.";
+    internal const string NoDecisionOnRetrySummary =
+        "The automated reviewer's retry response contained no text. Without confirmation that this step is complete " +
+        "or needs more work, SquadDash paused the plan.";
+    internal const string UnreadableDecisionOnRetrySummary =
+        "SquadDash could not read the automated reviewer's decision on the retry. Without confirmation that this " +
+        "step is complete or needs more work, SquadDash paused the plan.";
+
+    internal static string BuildAttentionSummary(string? retryResponse) =>
+        string.IsNullOrWhiteSpace(retryResponse)
+            ? NoDecisionOnRetrySummary
+            : UnreadableDecisionOnRetrySummary;
+
+    internal static string ResolveAttentionSummary(Plan plan) =>
+        plan.InterruptionData?.AttentionSummary is
+            NoDecisionOnRetrySummary or UnreadableDecisionOnRetrySummary
+                ? plan.InterruptionData.AttentionSummary
+                : AttentionSummary;
+
+    internal static bool IsMatch(Plan plan)
+    {
+        var interruption = plan.InterruptionData;
+        if (interruption?.AttentionCategory == PlanAttentionCategory.AutomatedReviewIncomplete)
+            return true;
+
+        // Compatibility for plans stopped by builds that represented this transport failure as
+        // a generic recovery decision and synthesized a human-review result.
+        var text = (interruption?.AttentionSummary ?? string.Empty) + " " +
+                   (interruption?.Reason ?? string.Empty);
+        return text.Contains(
+                   "Independent verification did not return the required structured result after two attempts",
+                   StringComparison.OrdinalIgnoreCase) ||
+               text.Contains(
+                   "could not produce a trustworthy structured verdict after one envelope repair",
+                   StringComparison.OrdinalIgnoreCase);
+    }
+}
+
 internal static class PlanAttentionCardPresentationBuilder
 {
     internal static PlanAttentionCardPresentation Build(
@@ -99,7 +141,9 @@ internal static class PlanAttentionCardPresentationBuilder
         }
 
         var interruption = plan.InterruptionData;
-        var category = PlanAttentionCategory.IsValid(interruption?.AttentionCategory)
+        var category = PlanAutomatedReviewInterruptionPolicy.IsMatch(plan)
+            ? PlanAttentionCategory.AutomatedReviewIncomplete
+            : PlanAttentionCategory.IsValid(interruption?.AttentionCategory)
             ? interruption!.AttentionCategory!
             : PlanAttentionCategory.UnexpectedState;
         var recordedReason = string.IsNullOrWhiteSpace(interruption?.AttentionSummary)
@@ -129,6 +173,15 @@ internal static class PlanAttentionCardPresentationBuilder
                 "Automatic Work Is Exhausted",
                 "SquadDash stopped automatic work after the permitted attempts to avoid repeating the same unsuccessful work.",
                 friendlyReason,
+                ShowDiagnosticsActions: false),
+            PlanAttentionCategory.AutomatedReviewIncomplete => new PlanAttentionCardPresentation(
+                category,
+                "Automated Review Incomplete",
+                currentEvidence is null
+                    ? "The step's work is preserved."
+                    : $"The step's work is preserved at commit {ShortSha(currentEvidence.Commit)}. " +
+                      "The implementation agent reported its checks passed.",
+                PlanAutomatedReviewInterruptionPolicy.ResolveAttentionSummary(plan),
                 ShowDiagnosticsActions: false),
             PlanAttentionCategory.RecoveryDecisionRequired => new PlanAttentionCardPresentation(
                 category,
@@ -346,7 +399,36 @@ internal static class PlanRecoveryActionSetBuilder
         var hasCurrentEvidence = plan.InterruptionData?.TaskCommitEvidence is { } evidence &&
                                  string.Equals(evidence.TaskId, taskId, StringComparison.Ordinal);
         var hasDurableCorrection = plan.InterruptionData?.RecoveryCorrection is not null;
-        var category = plan.InterruptionData?.AttentionCategory;
+        var category = PlanAutomatedReviewInterruptionPolicy.IsMatch(plan)
+            ? PlanAttentionCategory.AutomatedReviewIncomplete
+            : plan.InterruptionData?.AttentionCategory;
+
+        if (category == PlanAttentionCategory.AutomatedReviewIncomplete)
+        {
+            actions.Add(new PlanRecoverySurfaceActionPresentation(
+                PlanRecoverySurfaceActionKind.ResumeVerification,
+                "Retry Automated Review",
+                $"Run automated review again for the preserved {stepLabel} work.",
+                "resume-verification",
+                PrimaryKind: PlanRecoveryPrimaryActionKind.ResumeVerification));
+            if (primary.Kind is
+                    PlanRecoveryPrimaryActionKind.AcceptStep or
+                    PlanRecoveryPrimaryActionKind.AcceptUnattributedStep or
+                    PlanRecoveryPrimaryActionKind.AcceptRejectedNoOp or
+                    PlanRecoveryPrimaryActionKind.ApproveAmendment)
+            {
+                actions.Add(new PlanRecoverySurfaceActionPresentation(
+                    PlanRecoverySurfaceActionKind.AcceptStep,
+                    "Continue Without Review",
+                    $"Accept the preserved {stepLabel} work without an automated review decision and continue the plan.",
+                    "accept-step-complete",
+                    PrimaryKind: primary.Kind));
+            }
+
+            return new PlanRecoveryActionSetPresentation(
+                "Choose whether to retry automated review or continue without it.",
+                actions);
+        }
 
         if (category == PlanAttentionCategory.HumanInputRequired)
         {
@@ -828,8 +910,7 @@ internal static class PlanRecoveryPresentationBuilder
             normalized.Contains("Missing scrutiny result", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("could not produce a trustworthy structured verdict", StringComparison.OrdinalIgnoreCase))
         {
-            return "Independent verification did not return the required structured result after two attempts. " +
-                   "Test adequacy could not be independently classified.";
+            return PlanAutomatedReviewInterruptionPolicy.AttentionSummary;
         }
 
         if (normalized.Contains("launched more than one generic primary worker", StringComparison.OrdinalIgnoreCase))
@@ -879,6 +960,9 @@ internal static class PlanRecoveryPresentationBuilder
         Plan plan,
         string taskId)
     {
+        if (PlanAutomatedReviewInterruptionPolicy.IsMatch(plan))
+            return null;
+
         var task = plan.Tasks.FirstOrDefault(candidate =>
             string.Equals(candidate.TaskId, taskId, StringComparison.Ordinal));
         var report = ResolveCurrentReviewReport(plan, taskId);
@@ -1149,6 +1233,17 @@ internal static class PlanRecoveryPresentationBuilder
         if (evidence is not null &&
             string.Equals(evidence.TaskId, taskId, StringComparison.Ordinal))
         {
+            if (PlanAutomatedReviewInterruptionPolicy.IsMatch(plan))
+            {
+                return new PlanRecoveryPresentation(
+                    "Automated Review Incomplete",
+                    "SquadDash preserved the step's work after automated review could not provide the decision needed to continue.",
+                    evidence,
+                    "Retry automated review.",
+                    "Retry Automated Review",
+                    RetryIsWarning: false);
+            }
+
             var amendmentTask = plan.Tasks.FirstOrDefault(task =>
                 string.Equals(task.TaskId, taskId, StringComparison.Ordinal) &&
                 !string.IsNullOrWhiteSpace(task.AmendmentGateId));

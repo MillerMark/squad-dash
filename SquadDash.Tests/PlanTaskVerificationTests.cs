@@ -6,6 +6,51 @@ namespace SquadDash.Tests;
 [TestFixture]
 internal sealed class PlanTaskVerificationTests
 {
+    [Test]
+    public void RecoveryPolicy_RestoredVerificationPreservesConsumedReworkBudget()
+    {
+        var task = new PlanTask(
+            "P-2", "Task", "Task", [], "high", PlanTaskStatus.Verifying,
+            VerificationHistory:
+            [
+                new PlanTaskVerificationReport(
+                    PlanTaskVerificationVerdict.ReworkRequired,
+                    "A bounded defect was found.",
+                    [],
+                    ["Missing guard"],
+                    "Tests missed the guard.",
+                    ["Add the guard"],
+                    "abcdef1",
+                    DateTimeOffset.UtcNow),
+            ]);
+
+        var restoredCount = PlanTaskVerificationRecoveryPolicy.CountCompletedAutomaticReworks(task);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(restoredCount, Is.EqualTo(1));
+            Assert.That(
+                PlanTaskVerificationRecoveryPolicy.Resolve(
+                    PlanTaskVerificationVerdict.ReworkRequired,
+                    restoredCount),
+                Is.EqualTo(PlanTaskVerificationNextAction.HumanReview));
+        });
+    }
+
+    [TestCase(null, PlanTaskVerificationRetryKind.FullReview)]
+    [TestCase("", PlanTaskVerificationRetryKind.FullReview)]
+    [TestCase("   ", PlanTaskVerificationRetryKind.FullReview)]
+    [TestCase("{}", PlanTaskVerificationRetryKind.EnvelopeRepair)]
+    [TestCase("PLAN_TASK_VERIFICATION_JSON: { malformed }", PlanTaskVerificationRetryKind.EnvelopeRepair)]
+    public void RetryPolicy_UsesFreshReviewOnlyWhenNoResponseWasReturned(
+        string? priorRawResponse,
+        PlanTaskVerificationRetryKind expected)
+    {
+        Assert.That(
+            PlanTaskVerificationRetryPolicy.Resolve(priorRawResponse),
+            Is.EqualTo(expected));
+    }
+
     private static Plan MakePlan()
     {
         var parent = new PlanTask(

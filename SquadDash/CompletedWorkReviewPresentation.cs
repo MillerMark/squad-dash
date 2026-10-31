@@ -85,7 +85,9 @@ internal static class CompletedWorkReviewPresentationBuilder
 
         var matchingReview = task?.VerificationHistory?.LastOrDefault(report =>
             string.Equals(report.EvaluatedCommit, evidence.Commit, StringComparison.OrdinalIgnoreCase));
-        var uncertainty = matchingReview?.Verdict switch
+        var uncertainty = PlanAutomatedReviewInterruptionPolicy.IsMatch(plan)
+            ? "Automated review did not return a final result for this commit."
+            : matchingReview?.Verdict switch
         {
             PlanTaskVerificationVerdict.Accepted =>
                 "Independent review accepted this commit, but the plan did not record the final step transition.",
@@ -185,17 +187,12 @@ internal static class CompletedWorkReviewPresentationBuilder
             verification.Tests is { } tests)
         {
             return tests.Skipped > 0
-                ? $"Tests passed: {tests.Passed} · Skipped: {tests.Skipped}"
-                : $"Tests passed: {tests.Passed}";
+                ? $"Implementation agent reported {tests.Passed} tests passed · {tests.Skipped} skipped"
+                : $"Implementation agent reported {tests.Passed} tests passed";
         }
 
         return string.Equals(verification.Status, "passed", StringComparison.OrdinalIgnoreCase)
-            ? verification.Command?.Contains("build", StringComparison.OrdinalIgnoreCase) == true &&
-              verification.Command?.Contains("test", StringComparison.OrdinalIgnoreCase) != true
-                ? "Build passed"
-                : verification.Command?.Contains("test", StringComparison.OrdinalIgnoreCase) == true
-                    ? "Tests reported passed"
-                    : "Verification passed"
+            ? "Implementation agent reported its checks passed"
             : string.IsNullOrWhiteSpace(verification.Status)
                 ? null
                 : $"Verification status: {verification.Status.Trim()}";

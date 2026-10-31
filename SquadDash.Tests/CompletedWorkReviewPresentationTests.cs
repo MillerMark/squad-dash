@@ -81,7 +81,7 @@ internal sealed class CompletedWorkReviewPresentationTests
         var plan = MakePlan(MakeEvidence());
         var review = CompletedWorkReviewPresentationBuilder.Build(plan, TaskId)!;
 
-        Assert.That(review.TestSummary, Is.EqualTo("Tests passed: 14"));
+        Assert.That(review.TestSummary, Is.EqualTo("Implementation agent reported 14 tests passed"));
     }
 
     [Test]
@@ -98,7 +98,7 @@ internal sealed class CompletedWorkReviewPresentationTests
     }
 
     [Test]
-    public void Build_WithBuildOnlyVerification_DoesNotClaimTestsOrGeneralVerificationPassed()
+    public void Build_WithPassedStatusAndNoStructuredCounts_UsesGenericChecksLabel()
     {
         var evidence = MakeEvidence() with
         {
@@ -110,7 +110,23 @@ internal sealed class CompletedWorkReviewPresentationTests
 
         var review = CompletedWorkReviewPresentationBuilder.Build(MakePlan(evidence), TaskId)!;
 
-        Assert.That(review.TestSummary, Is.EqualTo("Build passed"));
+        Assert.That(review.TestSummary, Is.EqualTo("Implementation agent reported its checks passed"));
+    }
+
+    [Test]
+    public void Build_DoesNotInferEvidenceTypeFromCommandText()
+    {
+        var evidence = MakeEvidence() with
+        {
+            Verification = new DecomposeStepVerification(
+                "passed",
+                "dotnet test SquadDash.Tests",
+                "Focused tests passed")
+        };
+
+        var review = CompletedWorkReviewPresentationBuilder.Build(MakePlan(evidence), TaskId)!;
+
+        Assert.That(review.TestSummary, Is.EqualTo("Implementation agent reported its checks passed"));
     }
 
     [Test]
@@ -318,7 +334,7 @@ internal sealed class CompletedWorkReviewPresentationTests
             Assert.That(message.Body, Does.Contain("What happened: Worker stopped."));
             Assert.That(message.Body, Does.Contain("Plan: **Recovery plan**"));
             Assert.That(message.Body, Does.Contain("Commits: `abc1234`"));
-            Assert.That(message.Body, Does.Contain("Tests passed: 14"));
+            Assert.That(message.Body, Does.Contain("Implementation agent reported 14 tests passed"));
             Assert.That(message.Body, Does.Not.Contain("dotnet test"));
             Assert.That(message.Body, Does.Not.Contain("Implemented the feature"));
             Assert.That(message.Body, Does.Not.Contain("Recorded stop detail"));
