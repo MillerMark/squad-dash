@@ -787,7 +787,15 @@ internal sealed record Plan(
     /// </summary>
     [property: JsonPropertyName("executionBaselineCommit")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-                                                    string? ExecutionBaselineCommit = null)
+                                                    string? ExecutionBaselineCommit = null,
+
+    /// <summary>
+    /// Authoritative durable execution state. Null only for plans created before the runtime
+    /// state-machine migration; the first correlated command upgrades such plans atomically.
+    /// </summary>
+    [property: JsonPropertyName("runtimeState")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+                                                    PlanRuntimeState? RuntimeState = null)
 {
     [JsonIgnore]
     internal string DisplayName =>

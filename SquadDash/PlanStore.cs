@@ -83,6 +83,43 @@ internal sealed class PlanStore
     }
 
     /// <summary>
+    /// Compare-and-swap persistence for authoritative runtime transitions. The whole execution
+    /// aggregate must still match the state used by the state machine; a concurrent display-only
+    /// rename is merged, while every lifecycle or runtime change forces the caller to reload.
+    /// </summary>
+    internal Plan SaveRuntimeTransition(Plan expected, Plan plan)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        ArgumentNullException.ThrowIfNull(plan);
+        if (!string.Equals(expected.PlanId, plan.PlanId, StringComparison.Ordinal))
+            throw new InvalidOperationException("The expected and updated plans do not have the same identity.");
+
+        var expectedVersion = expected.RuntimeState?.Version ?? 0;
+        var updatedVersion = plan.RuntimeState?.Version
+            ?? throw new InvalidOperationException("A runtime transition must include durable runtime state.");
+        if (updatedVersion != expectedVersion + 1)
+            throw new InvalidOperationException(
+                $"Runtime version must advance exactly once ({expectedVersion} -> {expectedVersion + 1}).");
+
+        lock (_sync)
+        {
+            var current = LoadInternal(expected.PlanId)
+                ?? throw new InvalidOperationException(
+                    $"Plan '{expected.PlanId}' no longer exists or could not be loaded.");
+            var comparableCurrent = current with { DisplayTitle = expected.DisplayTitle };
+            if (!PlansAreEquivalent(comparableCurrent, expected))
+                throw new PlanRuntimeConcurrencyException(
+                    "The durable plan changed before the runtime transition could be saved. " +
+                    "SquadDash left the newer plan unchanged.");
+
+            var merged = plan with { DisplayTitle = current.DisplayTitle };
+            EnsureDirectory();
+            JsonFileStorage.AtomicWrite(GetPlanPath(merged.PlanId), merged, WriteOptions);
+            return merged;
+        }
+    }
+
+    /// <summary>
     /// Renames only the plan's user-facing alias. The latest durable plan is loaded and updated
     /// while holding the workspace store lock, so a stale panel row cannot overwrite execution
     /// progress, approval state, validation state, or interruption evidence.
@@ -251,4 +288,9 @@ internal sealed class PlanStore
 
     private string GetPlanPath(string planId) =>
         Path.Combine(_plansFolder, planId + ".json");
+}
+
+internal sealed class PlanRuntimeConcurrencyException : InvalidOperationException
+{
+    internal PlanRuntimeConcurrencyException(string message) : base(message) { }
 }

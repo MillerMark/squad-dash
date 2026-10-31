@@ -1,127 +1,88 @@
 namespace SquadDash;
 
-/// <summary>Outcome of a plan start or resume attempt.</summary>
+/// <summary>Compatibility outcome for callers migrating to <see cref="PlanRuntimeCoordinator"/>.</summary>
 internal enum ExecutionTransitionOutcome
 {
-    /// <summary>Plan was successfully transitioned to Executing.</summary>
     Started,
-
-    /// <summary>Plan was already in the Executing state — no change applied.</summary>
     AlreadyExecuting,
-
-    /// <summary>Plan is in a terminal state and cannot be started or resumed.</summary>
     TerminalPlan,
-
-    /// <summary>Plan is not in the expected lifecycle status for the requested transition.</summary>
     InvalidStatus,
 }
-
 /// <summary>
-/// Owns the host-side start and resume transitions for plans.
-/// Pure logic + persistence; no UI dependencies.
+/// Temporary compatibility facade for lifecycle integration callers. It contains no transition
+/// or persistence authority: both start and resume execute through <see cref="PlanRuntimeCoordinator"/>
+/// and <see cref="PlanStateMachine"/>.
 /// </summary>
 internal sealed class PlanExecutionTransitionService
 {
-    private readonly PlanStore _store;
+    private readonly PlanRuntimeCoordinator _coordinator;
 
     internal PlanExecutionTransitionService(PlanStore store)
     {
-        _store = store;
+        _coordinator = new PlanRuntimeCoordinator(store);
     }
 
-    /// <summary>Result of a start or resume attempt.</summary>
     internal sealed record TransitionResult(
         Plan? Plan,
         ExecutionTransitionOutcome Outcome,
         string? Message = null);
 
-    /// <summary>
-    /// Attempts to start an <see cref="PlanLifecycleStatus.Approved"/> plan.
-    /// Sets lifecycle to Executing, stamps <see cref="PlanTimestamps.StartedAt"/>,
-    /// and persists via <see cref="PlanStore"/>.
-    /// </summary>
     internal TransitionResult Start(Plan plan, DateTimeOffset timestamp)
     {
         if (PlanLifecycleStatus.IsTerminal(plan.LifecycleStatus))
-        {
-            SquadDashTrace.Write(TraceCategory.General,
-                $"PlanExecutionTransitionService.Start: rejected terminal plan '{plan.PlanId}' (status={plan.LifecycleStatus}).");
-            return new TransitionResult(plan, ExecutionTransitionOutcome.TerminalPlan,
-                $"Plan '{plan.PlanId}' is in terminal status '{plan.LifecycleStatus}' and cannot be started.");
-        }
-
+            return new TransitionResult(
+                plan,
+                ExecutionTransitionOutcome.TerminalPlan,
+                $"Plan '{plan.PlanId}' is terminal and cannot be started.");
         if (plan.LifecycleStatus == PlanLifecycleStatus.Executing)
-        {
-            SquadDashTrace.Write(TraceCategory.General,
-                $"PlanExecutionTransitionService.Start: plan '{plan.PlanId}' is already executing — idempotent guard.");
             return new TransitionResult(plan, ExecutionTransitionOutcome.AlreadyExecuting);
-        }
-
         if (plan.LifecycleStatus != PlanLifecycleStatus.Approved)
-        {
-            SquadDashTrace.Write(TraceCategory.General,
-                $"PlanExecutionTransitionService.Start: plan '{plan.PlanId}' is in status '{plan.LifecycleStatus}' — expected Approved.");
-            return new TransitionResult(plan, ExecutionTransitionOutcome.InvalidStatus,
-                $"Plan '{plan.PlanId}' must be in Approved status to start (current: {plan.LifecycleStatus}).");
-        }
+            return new TransitionResult(
+                plan,
+                ExecutionTransitionOutcome.InvalidStatus,
+                $"Plan '{plan.PlanId}' must be Approved before it can start.");
 
-        var updated = plan with
-        {
-            LifecycleStatus = PlanLifecycleStatus.Executing,
-            Timestamps = plan.Timestamps with
-            {
-                StartedAt = timestamp,
-            },
-        };
-
-        _store.Save(updated);
-        SquadDashTrace.Write(TraceCategory.General,
-            $"PlanExecutionTransitionService.Start: plan '{plan.PlanId}' transitioned Approved → Executing.");
-        return new TransitionResult(updated, ExecutionTransitionOutcome.Started);
+        return BeginExecution(plan, timestamp, isResume: false);
     }
 
-    /// <summary>
-    /// Attempts to resume an <see cref="PlanLifecycleStatus.Interrupted"/> plan.
-    /// Sets lifecycle to Executing, clears interruption recovery state, and persists.
-    /// </summary>
     internal TransitionResult Resume(Plan plan, DateTimeOffset timestamp)
     {
         if (PlanLifecycleStatus.IsTerminal(plan.LifecycleStatus))
-        {
-            SquadDashTrace.Write(TraceCategory.General,
-                $"PlanExecutionTransitionService.Resume: rejected terminal plan '{plan.PlanId}' (status={plan.LifecycleStatus}).");
-            return new TransitionResult(plan, ExecutionTransitionOutcome.TerminalPlan,
-                $"Plan '{plan.PlanId}' is in terminal status '{plan.LifecycleStatus}' and cannot be resumed.");
-        }
-
+            return new TransitionResult(
+                plan,
+                ExecutionTransitionOutcome.TerminalPlan,
+                $"Plan '{plan.PlanId}' is terminal and cannot be resumed.");
         if (plan.LifecycleStatus == PlanLifecycleStatus.Executing)
-        {
-            SquadDashTrace.Write(TraceCategory.General,
-                $"PlanExecutionTransitionService.Resume: plan '{plan.PlanId}' is already executing — idempotent guard.");
             return new TransitionResult(plan, ExecutionTransitionOutcome.AlreadyExecuting);
-        }
-
         if (plan.LifecycleStatus != PlanLifecycleStatus.Interrupted)
-        {
-            SquadDashTrace.Write(TraceCategory.General,
-                $"PlanExecutionTransitionService.Resume: plan '{plan.PlanId}' is in status '{plan.LifecycleStatus}' — expected Interrupted.");
-            return new TransitionResult(plan, ExecutionTransitionOutcome.InvalidStatus,
-                $"Plan '{plan.PlanId}' must be in Interrupted status to resume (current: {plan.LifecycleStatus}).");
-        }
+            return new TransitionResult(
+                plan,
+                ExecutionTransitionOutcome.InvalidStatus,
+                $"Plan '{plan.PlanId}' must be Interrupted before it can resume.");
 
-        var recoveredInterruption = plan.InterruptionData is not null
-            ? plan.InterruptionData with { RecoveryState = PlanRecoveryState.Recovered }
-            : null;
+        return BeginExecution(plan, timestamp, isResume: true);
+    }
 
-        var updated = plan with
-        {
-            LifecycleStatus = PlanLifecycleStatus.Executing,
-            InterruptionData = recoveredInterruption,
-        };
+    private TransitionResult BeginExecution(Plan plan, DateTimeOffset timestamp, bool isResume)
+    {
+        var operationId = Guid.NewGuid().ToString("N");
+        var begin = isResume
+            ? (PlanRuntimeInput)new ResumePlanCommand(
+                Guid.NewGuid().ToString("N"), operationId, plan.PlanId, plan.Revision, timestamp)
+            : new StartPlanCommand(
+                Guid.NewGuid().ToString("N"), operationId, plan.PlanId, plan.Revision, timestamp);
+        var preflight = _coordinator.HandleAsync(begin).GetAwaiter().GetResult();
+        if (!preflight.Applied)
+            return new TransitionResult(preflight.Plan, ExecutionTransitionOutcome.InvalidStatus, preflight.RejectionReason);
 
-        _store.Save(updated);
-        SquadDashTrace.Write(TraceCategory.General,
-            $"PlanExecutionTransitionService.Resume: plan '{plan.PlanId}' transitioned Interrupted → Executing.");
-        return new TransitionResult(updated, ExecutionTransitionOutcome.Started);
+        var started = _coordinator.HandleAsync(new WorkspacePreflightPassedEvent(
+            Guid.NewGuid().ToString("N"),
+            operationId,
+            plan.PlanId,
+            plan.Revision,
+            timestamp)).GetAwaiter().GetResult();
+        return started.Applied
+            ? new TransitionResult(started.Plan, ExecutionTransitionOutcome.Started)
+            : new TransitionResult(started.Plan, ExecutionTransitionOutcome.InvalidStatus, started.RejectionReason);
     }
 }
