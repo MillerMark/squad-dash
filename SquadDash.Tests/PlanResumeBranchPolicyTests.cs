@@ -86,6 +86,9 @@ internal sealed class PlanResumeBranchPolicyTests
             "private async Task StartOrResumeDurablePlanAsync", StringComparison.Ordinal);
         var choiceStart = source.IndexOf(
             "private async Task<bool> EnsureResumeBranchChoiceAsync", resumeStart, StringComparison.Ordinal);
+        var preflightStart = source.IndexOf(
+            "private async Task<PlanRuntimeDecision> RunWorkspacePreflightEffectAsync", resumeStart,
+            StringComparison.Ordinal);
         var inspectStart = source.IndexOf(
             "private async Task<PlanResumeBranchSituation> InspectResumeBranchSituationAsync", choiceStart,
             StringComparison.Ordinal);
@@ -104,14 +107,19 @@ internal sealed class PlanResumeBranchPolicyTests
         });
 
         var resume = source[resumeStart..choiceStart];
+        var preflight = source[preflightStart..source.IndexOf(
+            "private async Task<PlanRuntimeDecision> BeginPlanExecutionEffectAsync", preflightStart,
+            StringComparison.Ordinal)];
         var choice = source[choiceStart..inspectStart];
         var apply = source[applyStart..nextMethod];
         Assert.Multiple(() =>
         {
+            Assert.That(resume, Does.Contain("PlanRuntimeEffectKind.RunWorkspacePreflight")
+                .And.Contain("PlanRuntimeEffectKind.BeginExecution"));
             Assert.That(
-                resume.IndexOf("await EnsureResumeBranchChoiceAsync(plan)", StringComparison.Ordinal),
-                Is.LessThan(resume.IndexOf("StartDurablePlanExecutionAsync(plan)", StringComparison.Ordinal)),
-                "Resume must resolve the branch choice before execution can switch or mutate branches.");
+                preflight.IndexOf("await EnsureResumeBranchChoiceAsync(plan)", StringComparison.Ordinal),
+                Is.LessThan(preflight.IndexOf("WorkspacePreflightPassedEvent", StringComparison.Ordinal)),
+                "Resume must resolve the branch choice before the state machine can begin execution.");
             Assert.That(choice, Does.Contain("new PlanResumeBranchDialog")
                 .And.Contain("dialog.ShowDialog()")
                 .And.Contain("ApplyResumeBranchChoiceAsync"));
@@ -169,13 +177,13 @@ internal sealed class PlanResumeBranchPolicyTests
             Assert.That(method.IndexOf("return await ResumeSafelyResumablePlanAsync(durablePlan)", StringComparison.Ordinal),
                 Is.LessThan(method.IndexOf("var recoveryTaskId", StringComparison.Ordinal)),
                 "A preflight-paused plan has no failed task; its validated recovery JSON must enter the normal host resume path first.");
-            Assert.That(method, Does.Contain("await StartOrResumeDurablePlanAsync(resumable)"),
-                "The shared safe-resume path must persist the resume transition before starting the host runner.");
-            Assert.That(method, Does.Contain("TryResumePausedPlanForRecoveryExecution(")
-                .And.Contain("TrySetPlanPauseState(")
-                .And.Contain("The plan is no longer paused")
+            Assert.That(method, Does.Contain("await StartOrResumeDurablePlanAsync(durablePlan)"),
+                "The shared safe-resume path must enter the authoritative preflight before starting the host runner.");
+            Assert.That(method, Does.Contain("ResumePlanForRecoveryExecutionAsync(")
+                .And.Contain("new ResumePlanCommand(")
+                .And.Contain("RunWorkspacePreflightEffectAsync")
                 .And.Contain("return await RetryDecomposeTaskAsync(plan, recoveryTaskId)"),
-                "An explicitly authorized interrupted-task retry must durably leave the paused state before recovery starts.");
+                "An explicitly authorized interrupted-task retry must pass authoritative preflight before recovery starts.");
         });
     }
 

@@ -114,6 +114,26 @@ internal sealed class PromptQueueTests {
     }
 
     [Test]
+    public void RemoveByTagAndPlanScope_RetractsOnlyOriginatingPlanContinuation() {
+        var queue = new PromptQueue();
+        queue.EnqueueItem(new PromptQueueItem {
+            Text = "continue plan one", SourceTag = "plan-continuation", PlanScopeId = "plan-1",
+        });
+        queue.EnqueueItem(new PromptQueueItem {
+            Text = "continue plan two", SourceTag = "plan-continuation", PlanScopeId = "plan-2",
+        });
+        queue.Enqueue("user work", 3, sourceTag: "user");
+
+        var removed = queue.RemoveByTagAndPlanScope("plan-continuation", "plan-1");
+
+        Assert.Multiple(() => {
+            Assert.That(removed, Is.EqualTo(1));
+            Assert.That(queue.Items.Select(item => item.Text),
+                Is.EqualTo(new[] { "continue plan two", "user work" }));
+        });
+    }
+
+    [Test]
     public void Clear_RemovesEveryItemAndRaisesRemovalForEachOne() {
         var queue = new PromptQueue();
         queue.Enqueue("first", 1);

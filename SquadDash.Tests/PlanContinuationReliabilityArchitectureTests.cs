@@ -199,8 +199,8 @@ internal sealed class PlanContinuationReliabilityArchitectureTests
         var viewer = File.ReadAllText(FindRepoFile("SquadDash", "PlanViewerWindow.cs"));
         var requestPause = Method(
             main,
-            "private bool RequestPlanPauseAfterCurrentStep(",
-            "private bool CancelPlanPauseAfterCurrentStep(");
+            "private async Task<bool> RequestPlanPauseAfterCurrentStepAsync(",
+            "private bool HasActivePlanWork(");
         var pauseCard = Method(
             main,
             "private void ShowPlanPauseRequestedEntry(",
@@ -220,25 +220,24 @@ internal sealed class PlanContinuationReliabilityArchitectureTests
         var recoveryBusyGuard = Method(
             main,
             "private bool IsPlanRecoveryActionBusy(",
-            "private bool CancelPlanPauseAfterCurrentStep(");
+            "private async Task<(bool Success, Plan Plan, string? Error)> PausePlanThroughRuntimeAsync(");
         var cancelPause = Method(
             main,
-            "private bool CancelPlanPauseAfterCurrentStep(",
+            "private Task<bool> CancelPlanPauseAfterCurrentStepAsync(",
             "private void ShowPlanPauseRequestedEntry(");
         var pauseTransition = Method(
             main,
-            "private bool TrySetPlanPauseState(",
-            "private void RefreshOpenPlanViewersAfterPauseTransition(");
+            "private async Task<(bool Success, Plan Plan, string? Error)> PausePlanThroughRuntimeAsync(",
+            "private Task<PlanRuntimeDecision> RetractQueuedPlanTurnsEffectAsync(");
         var viewerRefresh = Method(
             main,
             "private void RefreshOpenPlanViewersAfterPauseTransition(",
-            "private bool CancelPlanPauseAfterCurrentStep(");
+            "private Task<bool> CancelPlanPauseAfterCurrentStepAsync(");
 
         Assert.Multiple(() =>
         {
-            Assert.That(requestPause, Does.Contain("TrySetPlanPauseState(plan, pause: true")
+            Assert.That(requestPause, Does.Contain("PausePlanThroughRuntimeAsync(plan)")
                 .And.Contain("return false;")
-                .And.Contain("ShowPlanPauseRequestedEntry(current)")
                 .And.Not.Contain("ScheduleDecomposeSystemEntry("));
             Assert.That(pauseCard, Does.Contain("KeepPlanRunningLabel")
                 .And.Contain("ViewActiveWorkLabel")
@@ -260,15 +259,16 @@ internal sealed class PlanContinuationReliabilityArchitectureTests
                 .And.Contain("HasActivePlanWork(planId)"));
             Assert.That(main, Does.Contain("IsPlanRecoveryActionBusy(plan.Group.GroupId)")
                 .And.Contain("IsPlanRecoveryActionBusy(displayedPlan.PlanId)"));
-            Assert.That(main, Does.Contain("TrySetPlanPauseState(current, pause: false, out var resumed"));
-            Assert.That(main, Does.Contain("TrySetPlanPauseState(durablePlan, pause: false, out var resumable")
+            Assert.That(main, Does.Contain("new ResumePlanCommand(")
+                .And.Contain("RunWorkspacePreflightEffectAsync")
                 .And.Not.Contain("PlanStoreUpdater.ApplyPause(")
                 .And.Not.Contain("PlanStoreUpdater.ApplyResume("));
-            Assert.That(pauseTransition, Does.Contain("PlanPauseTransitionCoordinator.TryApply")
-                .And.Contain("TryPublishPlanProgress(candidate, out var persistError)"));
+            Assert.That(pauseTransition, Does.Contain("new PausePlanCommand(")
+                .And.Contain("HandleAndExecuteAsync")
+                .And.Contain("PlanRuntimeEffectKind.RetractQueuedPlanTurns"));
             Assert.That(viewerRefresh, Does.Contain("entry.Window.RefreshPlan("));
-            Assert.That(cancelPause, Does.Contain("TrySetPlanPauseState(current, pause: false")
-                .And.Contain("RemovePlanPauseRequestedEntries(plan.PlanId)"));
+            Assert.That(cancelPause, Does.Contain("ScheduleApprovalResumeWhenIdle(current.PlanId)")
+                .And.Not.Contain("IsPaused = false"));
             Assert.That(pauseCard, Does.Contain("RemovePlanPauseRequestedEntries(plan.PlanId)"));
             Assert.That(main, Does.Contain("if (pausedAfterStep && stoppedPlanId is not null)")
                 .And.Contain("RemovePlanPauseRequestedEntries(stoppedPlanId)"));
@@ -294,13 +294,13 @@ internal sealed class PlanContinuationReliabilityArchitectureTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(resumeCallback, Does.Contain("TrySetPlanPauseState(current, pause: false, out var resumed")
-                .And.Contain("RemovePlanPauseRequestedEntries(resumed.PlanId)")
-                .And.Contain("resumed.LifecycleStatus == PlanLifecycleStatus.AwaitingApproval")
-                .And.Contain("gate.Status == PlanGateStatus.AwaitingApproval")
-                .And.Contain("RestoreAwaitingApprovalGateUI(resumed.PlanId)"));
-            Assert.That(pauseCallback, Does.Contain("TrySetPlanPauseState(current, pause: true")
-                .And.Contain("RemoveApprovalCardsForPausedPlan(current.PlanId)"));
+            Assert.That(resumeCallback, Does.Contain("StartOrResumeDurablePlanAsync(current)")
+                .And.Contain("PlanLifecycleStatus.AwaitingApproval")
+                .And.Not.Contain("IsPaused = false"));
+            Assert.That(main, Does.Contain("PlanRuntimeEffectKind.RestoreApprovalSurface")
+                .And.Contain("RestoreAwaitingApprovalGateUI(plan.PlanId)"));
+            Assert.That(pauseCallback, Does.Contain("PausePlanThroughRuntimeAsync(current)")
+                .And.Not.Contain("IsPaused = true"));
         });
     }
 

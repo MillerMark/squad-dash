@@ -9155,6 +9155,11 @@ public partial class MainWindow : Window
     private void PausePlanForCleanWorktree(
         PlanPreflightBlockedException blocked,
         string? planIdOverride = null)
+        => _ = PausePlanForCleanWorktreeAsync(blocked, planIdOverride);
+
+    private async Task PausePlanForCleanWorktreeAsync(
+        PlanPreflightBlockedException blocked,
+        string? planIdOverride = null)
     {
         var identity = LoopRoundExecutionIdentity.ResolveFailure(
             _loopRoundExecutionIdentity,
@@ -9164,7 +9169,7 @@ public partial class MainWindow : Window
             _CodeHealthGroupRunner?.GetCurrentStepTitle());
         var planId = planIdOverride ?? identity.PlanId;
         var durable = planId is null ? null : _planStore?.Load(planId);
-        if (durable is null)
+        if (durable is null || _planRuntimeCoordinator is null)
         {
             // Without a durable plan there is no safe continuation identity; use ordinary error
             // handling rather than guessing from a projection.
@@ -9173,13 +9178,56 @@ public partial class MainWindow : Window
             return;
         }
 
-        var waiting = PlanStoreUpdater.ApplyWaitingForCleanWorktree(durable);
-        if (!TryPublishPlanProgress(waiting, out var saveError))
+        try
+        {
+            var operationId = durable.RuntimeState?.CurrentOperation?.OperationId;
+            if (string.IsNullOrWhiteSpace(operationId) ||
+                durable.RuntimeState?.CurrentOperation?.Status == PlanRuntimeOperationStatus.Completed)
+            {
+                operationId = Guid.NewGuid().ToString("N");
+                var begun = await _planRuntimeCoordinator.HandleAsync(new ResumePlanCommand(
+                    CommandId: $"workspace-block-preflight:{operationId}",
+                    OperationId: operationId,
+                    PlanId: durable.PlanId,
+                    ExpectedRevision: durable.Revision,
+                    OccurredAt: DateTimeOffset.UtcNow));
+                if (!begun.Applied && !begun.IsDuplicate)
+                    throw new InvalidOperationException(
+                        begun.RejectionReason ?? "The plan runtime rejected the workspace block.");
+                durable = begun.Plan;
+            }
+
+            var decision = await _planRuntimeCoordinator.HandleAndExecuteAsync(
+                new WorkspaceChangedEvent(
+                    CommandId: $"workspace-changed:{operationId}",
+                    OperationId: operationId!,
+                    PlanId: durable.PlanId,
+                    ExpectedRevision: durable.Revision,
+                    OccurredAt: DateTimeOffset.UtcNow,
+                    Condition: blocked.Condition,
+                    ChangedPaths: blocked.ChangedPaths,
+                    TargetBranch: blocked.TargetBranch),
+                [
+                    new DelegatingPlanRuntimeEffectHandler(
+                        PlanRuntimeEffectKind.PresentWorkspaceBlock,
+                        PresentWorkspaceBlockEffectAsync),
+                ]);
+            if (!decision.Applied && !decision.IsDuplicate)
+                throw new InvalidOperationException(
+                    decision.RejectionReason ?? "The plan runtime rejected the workspace block.");
+        }
+        catch (Exception ex)
         {
             _loopController.LastTerminalException = null;
-            OnNativeLoopError(saveError ?? blocked.Message);
-            return;
+            OnNativeLoopError(ex.Message);
         }
+    }
+
+    private void PresentWaitingForCleanWorktree(
+        Plan waiting,
+        PlanPreflightBlockedException blocked)
+    {
+        var durable = waiting;
 
         SetNativePlanRunnerActive(false, durable.PlanId);
         _settingsManager.Replace(_settingsStore.SaveLoopActive(false));
@@ -13609,48 +13657,58 @@ public partial class MainWindow : Window
                 "This plan is no longer at the saved continuation point. Reopen it to see the current action.");
             return false;
         }
-        if (!TrySetPlanPauseState(durablePlan, pause: false, out var resumable, out var resumeError))
-        {
-            ReportPlanActionIssue(
-                durablePlan.PlanId,
-                "Plan still paused",
-                resumeError ?? "SquadDash could not save the request to resume this plan.");
-            return false;
-        }
-
         ClearPlanActionIssue(durablePlan.PlanId);
         PrepareForHostRecoveryAction();
         ScheduleDecomposeSystemEntry(
-            $"Resume accepted for {resumable.Title}. The plan is no longer paused. " +
-            "SquadDash is checking its branch and worktree before continuing.");
-        await StartOrResumeDurablePlanAsync(resumable);
+            $"Resume accepted for {durablePlan.Title}. " +
+            "SquadDash is checking its branch and worktree before changing the paused state.");
+        await StartOrResumeDurablePlanAsync(durablePlan);
         return true;
     }
 
-    private bool TryResumePausedPlanForRecoveryExecution(
+    private async Task<Plan?> ResumePlanForRecoveryExecutionAsync(
         Plan durablePlan,
-        string taskId,
-        out Plan resumedPlan)
+        string taskId)
     {
-        resumedPlan = durablePlan;
         if (!durablePlan.IsPaused)
-            return true;
+            return durablePlan;
+        if (_planRuntimeCoordinator is null)
+            return null;
 
-        if (!TrySetPlanPauseState(
-                durablePlan,
-                pause: false,
-                out resumedPlan,
-                out var resumeError))
+        var operationId = Guid.NewGuid().ToString("N");
+        var decision = await _planRuntimeCoordinator.HandleAndExecuteAsync(
+            new ResumePlanCommand(
+                CommandId: $"resume-plan-recovery:{operationId}",
+                OperationId: operationId,
+                PlanId: durablePlan.PlanId,
+                ExpectedRevision: durablePlan.Revision,
+                OccurredAt: DateTimeOffset.UtcNow,
+                TaskId: taskId),
+            [
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.RunWorkspacePreflight,
+                    RunWorkspacePreflightEffectAsync),
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.BeginExecution,
+                    (plan, _) => Task.FromResult(
+                        new PlanRuntimeDecision(plan, [], Applied: true))),
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.PresentWorkspaceBlock,
+                    PresentWorkspaceBlockEffectAsync),
+            ]);
+        if (!decision.Applied || decision.Plan.IsPaused)
         {
             ReportPlanActionIssue(
                 durablePlan.PlanId,
                 "Plan still paused",
-                resumeError ?? "SquadDash could not save the request to resume this plan.");
-            return false;
+                decision.RejectionReason ?? "SquadDash could not safely resume this recovery action.");
+            return null;
         }
 
+        var resumedPlan = decision.Plan;
         ClearPlanActionIssue(resumedPlan.PlanId);
         _pausePlanAfterCurrentStepRequested = false;
+        SetPlanResultRepairQueueHold(resumedPlan.PlanId, hold: false);
         RemovePlanPauseRequestedEntries(resumedPlan.PlanId);
         var resumedTask = resumedPlan.Tasks.FirstOrDefault(task =>
             string.Equals(task.TaskId, taskId, StringComparison.Ordinal));
@@ -13658,10 +13716,10 @@ public partial class MainWindow : Window
             resumedTask?.DisplayStepLabel,
             resumedTask?.Title ?? taskId);
         ScheduleDecomposeSystemEntry(
-            $"Resume accepted for {resumedPlan.Title}. The plan is no longer paused. " +
-            $"SquadDash is checking its branch and preserved work before starting " +
+            $"Resume preflight passed for {resumedPlan.Title}. " +
+            $"SquadDash is continuing preserved work for " +
             $"{resumedStepLabel}.");
-        return true;
+        return resumedPlan;
     }
 
     private void QueueDecomposeReplan(
@@ -14269,7 +14327,8 @@ public partial class MainWindow : Window
                 "The plan has already moved beyond this recovery point. SquadDash left its current state unchanged.");
         }
 
-        if (!TryResumePausedPlanForRecoveryExecution(durablePlan, taskId, out durablePlan))
+        durablePlan = await ResumePlanForRecoveryExecutionAsync(durablePlan, taskId);
+        if (durablePlan is null)
             return false;
         plan = PendingDecomposePlanAdapter.FromPlan(durablePlan);
         currentRevision = durablePlan.Revision;
@@ -14496,6 +14555,7 @@ public partial class MainWindow : Window
             QueueNumber = NextQueueNumber(),
             IsSystemInjected = true,
             SourceTag = PlanContinuationQueueTag,
+            PlanScopeId = _activeDecomposeGroupId,
             IsLocked = true,
             DisplayLabel = presentation.Label,
             ReadOnlyDisplayText = presentation.Description,
@@ -15625,73 +15685,50 @@ public partial class MainWindow : Window
                                 PlanRecoveryResumePolicy.IsSafelyResumable(durablePlan);
         Action<Plan>? onResumePlan = allowDurableMutations && durablePlan is not null &&
                                      !PlanLifecycleStatus.IsTerminal(durablePlan.LifecycleStatus)
-            ? p =>
+            ? async p =>
               {
                   var current = _planStore?.Load(p.PlanId) ?? p;
-                  if (current.IsPaused &&
-                      current.LifecycleStatus == PlanLifecycleStatus.Executing &&
-                      string.Equals(_activeDecomposeGroupId, current.PlanId, StringComparison.Ordinal) &&
-                      IsLoopRunning)
-                  {
-                      CancelPlanPauseAfterCurrentStep(current);
-                      return;
-                  }
-                  if (!TrySetPlanPauseState(current, pause: false, out var resumed, out var resumeError))
-                  {
-                      ReportPlanActionIssue(
-                          current.PlanId,
-                          "Plan still paused",
-                          resumeError ?? "SquadDash could not save the request to resume this plan.");
-                      return;
-                  }
                   ClearPlanActionIssue(current.PlanId);
-                  _pausePlanAfterCurrentStepRequested = false;
-                  RemovePlanPauseRequestedEntries(resumed.PlanId);
-                  if (resumed.LifecycleStatus == PlanLifecycleStatus.AwaitingApproval &&
-                      resumed.ApprovalGates.Any(gate => gate.Status == PlanGateStatus.AwaitingApproval))
-                  {
-                      RestoreAwaitingApprovalGateUI(resumed.PlanId);
-                      return;
-                  }
-                  var executingWithoutRunner = resumed.LifecycleStatus == PlanLifecycleStatus.Executing &&
+                  var executingWithoutRunner = current.LifecycleStatus == PlanLifecycleStatus.Executing &&
                                                (!IsLoopRunning || !string.Equals(
                                                    _activeDecomposeGroupId,
-                                                   resumed.PlanId,
+                                                   current.PlanId,
                                                    StringComparison.Ordinal));
-                  if (resumed.LifecycleStatus == PlanLifecycleStatus.Approved ||
-                      PlanRecoveryResumePolicy.IsSafelyResumable(resumed) ||
+                  if (current.LifecycleStatus == PlanLifecycleStatus.Approved ||
+                      current.LifecycleStatus == PlanLifecycleStatus.AwaitingApproval ||
+                      PlanRecoveryResumePolicy.IsSafelyResumable(current) ||
                       executingWithoutRunner)
                   {
                       if (_isPromptRunning || IsLoopRunning || _queueDrainActive)
-                          ScheduleApprovalResumeWhenIdle(resumed.PlanId);
+                          ScheduleApprovalResumeWhenIdle(current.PlanId);
                       else
-                          _ = StartOrResumeDurablePlanAsync(resumed);
+                          await StartOrResumeDurablePlanAsync(current);
                   }
               }
             : null;
         Action<Plan>? onPausePlan = allowDurableMutations && durablePlan is not null &&
                                      !PlanLifecycleStatus.IsTerminal(durablePlan.LifecycleStatus)
-            ? p =>
+            ? async p =>
               {
                   var current = _planStore?.Load(p.PlanId) ?? p;
                   if (current.LifecycleStatus == PlanLifecycleStatus.Executing &&
                       string.Equals(_activeDecomposeGroupId, current.PlanId, StringComparison.Ordinal) &&
                       IsLoopRunning)
                   {
-                      RequestPlanPauseAfterCurrentStep(current);
+                      await RequestPlanPauseAfterCurrentStepAsync(current);
                       return;
                   }
 
-                  if (!TrySetPlanPauseState(current, pause: true, out _, out var pauseError))
+                  var pause = await PausePlanThroughRuntimeAsync(current);
+                  if (!pause.Success)
                   {
                       ReportPlanActionIssue(
                           current.PlanId,
                           "Pause not saved",
-                          pauseError ?? "SquadDash could not save the pause request.");
+                          pause.Error ?? "SquadDash could not save the pause request.");
                       return;
                   }
                   ClearPlanActionIssue(current.PlanId);
-                  RemoveApprovalCardsForPausedPlan(current.PlanId);
               }
             : null;
         var interruptedTaskId = durablePlan?.InterruptionData?.InterruptedTaskId;
@@ -62765,8 +62802,12 @@ public partial class MainWindow : Window
                 },
                 archivePlan: ArchivePlan,
                 restorePlan: ReactivatePlan,
-                pausePlan: RequestPlanPauseAfterCurrentStep,
-                togglePlanPause: TogglePlanPauseFromMenu,
+                pausePlan: plan =>
+                {
+                    _ = RequestPlanPauseAfterCurrentStepAsync(plan);
+                    return true;
+                },
+                togglePlanPause: plan => _ = TogglePlanPauseFromMenuAsync(plan),
                 abortPlan: AbortCurrentPlanWork,
                 isPromptRunning: () => _isPromptRunning,
                 attachFollowUp: plan => AttachPlanFollowUp(plan),
@@ -62833,52 +62874,121 @@ public partial class MainWindow : Window
 
     private async Task StartOrResumeDurablePlanAsync(Plan plan)
     {
+        if (_planStore is null || _planRuntimeCoordinator is null)
+            throw new InvalidOperationException("The authoritative plan runtime is unavailable.");
+
+        var current = _planStore.Load(plan.PlanId)
+            ?? throw new InvalidOperationException($"Plan '{plan.PlanId}' could not be loaded.");
+        var operationId = Guid.NewGuid().ToString("N");
+        var command = current.LifecycleStatus == PlanLifecycleStatus.Approved
+            ? (PlanRuntimeInput)new StartPlanCommand(
+                $"start-plan:{operationId}", operationId, current.PlanId, current.Revision,
+                DateTimeOffset.UtcNow)
+            : new ResumePlanCommand(
+                $"resume-plan:{operationId}", operationId, current.PlanId, current.Revision,
+                DateTimeOffset.UtcNow);
+        var decision = await _planRuntimeCoordinator.HandleAndExecuteAsync(
+            command,
+            [
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.RunWorkspacePreflight,
+                    RunWorkspacePreflightEffectAsync),
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.BeginExecution,
+                    BeginPlanExecutionEffectAsync),
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.RestoreApprovalSurface,
+                    RestorePlanApprovalSurfaceEffectAsync),
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.PresentWorkspaceBlock,
+                    PresentWorkspaceBlockEffectAsync),
+            ]);
+        if (!decision.Applied && !decision.IsDuplicate)
+            throw new InvalidOperationException(
+                decision.RejectionReason ?? "The plan runtime rejected the start or resume command.");
+    }
+
+    private async Task<PlanRuntimeDecision> RunWorkspacePreflightEffectAsync(
+        Plan plan,
+        PlanRuntimeEffect effect)
+    {
+        if (_currentWorkspace is null || _planRuntimeCoordinator is null)
+            throw new InvalidOperationException("No workspace is active.");
+
         try
         {
-            if (plan.LifecycleStatus != PlanLifecycleStatus.Approved &&
-                !await EnsureResumeBranchChoiceAsync(plan))
-                return;
-            if (!await StartDurablePlanExecutionAsync(plan))
-                AppendLine($"⚠ Plan “{plan.Title}” did not start. Open the plan to review its current state.");
+            if (plan.LifecycleStatus == PlanLifecycleStatus.Approved)
+                await PrepareDecomposeBranchAsync(
+                    _currentWorkspace.FolderPath, plan.Branch.Trim(), plan.PlanId);
+            else if (!await EnsureResumeBranchChoiceAsync(plan))
+                return await _planRuntimeCoordinator.HandleAsync(new WorkspacePreflightCancelledEvent(
+                    CommandId: $"workspace-preflight-cancelled:{effect.OperationId}",
+                    OperationId: effect.OperationId,
+                    PlanId: plan.PlanId,
+                    ExpectedRevision: plan.Revision,
+                    OccurredAt: DateTimeOffset.UtcNow));
+
+            await EnsurePlanWorktreeReadyAsync(_currentWorkspace.FolderPath, plan.PlanId);
+            var head = (await RunGitAsync(_currentWorkspace.FolderPath, "rev-parse HEAD")).Trim();
+            return await _planRuntimeCoordinator.HandleAsync(new WorkspacePreflightPassedEvent(
+                CommandId: $"workspace-preflight-passed:{effect.OperationId}",
+                OperationId: effect.OperationId,
+                PlanId: plan.PlanId,
+                ExpectedRevision: plan.Revision,
+                OccurredAt: DateTimeOffset.UtcNow,
+                ObservedWorkspaceHead: head));
         }
         catch (PlanPreflightBlockedException blocked)
         {
-            var latest = _planStore?.Load(plan.PlanId) ?? plan;
-            var pending = PendingDecomposePlanAdapter.FromPlan(latest);
-            var taskId = latest.InterruptionData?.InterruptedTaskId
-                ?? latest.Tasks.FirstOrDefault(task => task.Status == PlanTaskStatus.Pending)?.TaskId;
-            var taskTitle = latest.Tasks.FirstOrDefault(task =>
-                string.Equals(task.TaskId, taskId, StringComparison.Ordinal))?.Title ?? taskId ?? "reopened task";
-            var isReworkPause = PlanRecoveryResumePolicy.IsReworkPreflightPause(latest) ||
-                                PlanRecoveryResumePolicy.HasPendingRework(latest);
-            var isAmendmentPause = PlanRecoveryResumePolicy.IsAmendmentPreflightPause(latest) ||
-                                   PlanRecoveryResumePolicy.HasPendingAmendment(latest);
+            return await _planRuntimeCoordinator.HandleAsync(new WorkspaceChangedEvent(
+                CommandId: $"workspace-preflight-blocked:{effect.OperationId}",
+                OperationId: effect.OperationId,
+                PlanId: plan.PlanId,
+                ExpectedRevision: plan.Revision,
+                OccurredAt: DateTimeOffset.UtcNow,
+                Condition: blocked.Condition,
+                ChangedPaths: blocked.ChangedPaths,
+                TargetBranch: blocked.TargetBranch));
+        }
+    }
 
-            ShowTranscriptPlanPreflightRecovery(
-                pending,
-                action: "resume-plan",
-                branchOverride: latest.Branch,
-                exception: blocked,
-                sourceActionsPanel: null,
-                blocks: CoordinatorThread.Document.Blocks,
-                retryOverride: async () => await StartDurablePlanExecutionAsync(latest),
-                contentFactory: isAmendmentPause
-                    ? exception => PlanPreflightRecoveryContent.FromAmendment(
-                        exception,
-                        latest.Title,
-                        taskTitle)
-                    : isReworkPause
-                    ? exception => PlanPreflightRecoveryContent.FromRework(
-                        exception,
-                        latest.Title,
-                        taskTitle)
-                    : null,
-                retryLabel: isAmendmentPause ? "Resume Amendment" : isReworkPause ? "Resume Rework" : "Resume Plan");
-        }
-        catch (Exception ex)
-        {
-            HandleUiCallbackException("Resume plan", ex);
-        }
+    private async Task<PlanRuntimeDecision> BeginPlanExecutionEffectAsync(
+        Plan plan,
+        PlanRuntimeEffect effect)
+    {
+        _pausePlanAfterCurrentStepRequested = false;
+        SetPlanResultRepairQueueHold(plan.PlanId, hold: false);
+        RemovePlanPauseRequestedEntries(plan.PlanId);
+        if (!await StartDecomposeLoopAsync(plan.PlanId, expectedRevision: plan.Revision))
+            throw new InvalidOperationException(
+                $"Plan '{plan.DisplayName}' did not start after its workspace preflight passed.");
+        return new PlanRuntimeDecision(_planStore?.Load(plan.PlanId) ?? plan, [], Applied: true);
+    }
+
+    private Task<PlanRuntimeDecision> RestorePlanApprovalSurfaceEffectAsync(
+        Plan plan,
+        PlanRuntimeEffect effect)
+    {
+        _pausePlanAfterCurrentStepRequested = false;
+        SetPlanResultRepairQueueHold(plan.PlanId, hold: false);
+        RemovePlanPauseRequestedEntries(plan.PlanId);
+        RestoreAwaitingApprovalGateUI(plan.PlanId);
+        RefreshOpenPlanViewersAfterPauseTransition(plan);
+        return Task.FromResult(new PlanRuntimeDecision(plan, [], Applied: true));
+    }
+
+    private Task<PlanRuntimeDecision> PresentWorkspaceBlockEffectAsync(
+        Plan plan,
+        PlanRuntimeEffect effect)
+    {
+        var workspaceBlock = plan.RuntimeState?.WorkspaceBlock
+            ?? throw new InvalidOperationException("The durable workspace block is unavailable.");
+        var blocked = new PlanPreflightBlockedException(
+            workspaceBlock.Condition,
+            workspaceBlock.ChangedPaths,
+            workspaceBlock.TargetBranch);
+        PresentWaitingForCleanWorktree(plan, blocked);
+        return Task.FromResult(new PlanRuntimeDecision(plan, [], Applied: true));
     }
 
     private async Task<bool> EnsureResumeBranchChoiceAsync(Plan plan)
@@ -63164,25 +63274,22 @@ public partial class MainWindow : Window
             $"Archived {archivedPlanIds.Count} plan family/families: retired {archivedMessageIds.Count} active Inbox artifact(s) and all pending revisions.");
     }
 
-    private bool RequestPlanPauseAfterCurrentStep(Plan plan)
+    private async Task<bool> RequestPlanPauseAfterCurrentStepAsync(Plan plan)
     {
         if (!string.Equals(_activeDecomposeGroupId, plan.PlanId, StringComparison.Ordinal) || !IsLoopRunning)
             return false;
 
-        if (!TrySetPlanPauseState(plan, pause: true, out var current, out var pauseError))
+        var pause = await PausePlanThroughRuntimeAsync(plan);
+        if (!pause.Success)
         {
             ReportPlanActionIssue(
                 plan.PlanId,
                 "Pause not saved",
-                pauseError ?? "SquadDash could not save the pause request. Plan execution is still running.");
+                pause.Error ?? "SquadDash could not save the pause request. Plan execution is still running.");
             return false;
         }
-        if (_pausePlanAfterCurrentStepRequested)
-            return true;
 
         ClearPlanActionIssue(plan.PlanId);
-        _pausePlanAfterCurrentStepRequested = true;
-        ShowPlanPauseRequestedEntry(current);
         return true;
     }
 
@@ -63213,40 +63320,66 @@ public partial class MainWindow : Window
     private bool IsPlanRecoveryActionBusy(string planId) =>
         _isPromptRunning || IsLoopRunning || _loopController.IsRunning || HasActivePlanWork(planId);
 
-    private bool TrySetPlanPauseState(
-        Plan plan,
-        bool pause,
-        out Plan persistedPlan,
-        out string? error)
+    private async Task<(bool Success, Plan Plan, string? Error)> PausePlanThroughRuntimeAsync(Plan plan)
     {
-        persistedPlan = plan;
-        if (_planStore is null)
-        {
-            error = "The plan store is unavailable.";
-            return false;
-        }
+        if (_planStore is null || _planRuntimeCoordinator is null)
+            return (false, plan, "The authoritative plan runtime is unavailable.");
 
         var current = _planStore.Load(plan.PlanId);
         if (current is null)
-        {
-            error = $"The durable plan '{plan.PlanId}' is unavailable.";
-            return false;
-        }
+            return (false, plan, $"The durable plan '{plan.PlanId}' is unavailable.");
 
-        var applied = PlanPauseTransitionCoordinator.TryApply(
-            current,
-            pause,
-            candidate =>
-            {
-                var success = TryPublishPlanProgress(candidate, out var persistError);
-                return (success, persistError);
-            },
-            RefreshOpenPlanViewersAfterPauseTransition,
-            out persistedPlan,
-            out error);
-        if (applied)
-            SetPlanResultRepairQueueHold(plan.PlanId, pause);
-        return applied;
+        try
+        {
+            var operationId = Guid.NewGuid().ToString("N");
+            var decision = await _planRuntimeCoordinator.HandleAndExecuteAsync(
+                new PausePlanCommand(
+                    CommandId: $"pause-plan:{operationId}",
+                    OperationId: operationId,
+                    PlanId: current.PlanId,
+                    ExpectedRevision: current.Revision,
+                    OccurredAt: DateTimeOffset.UtcNow),
+                [
+                    new DelegatingPlanRuntimeEffectHandler(
+                        PlanRuntimeEffectKind.RetractQueuedPlanTurns,
+                        RetractQueuedPlanTurnsEffectAsync),
+                ]);
+            if (!decision.Applied && !decision.IsDuplicate)
+                return (false, decision.Plan, decision.RejectionReason ?? "The plan runtime rejected the pause request.");
+            return (true, decision.Plan, null);
+        }
+        catch (Exception ex)
+        {
+            return (false, _planStore.Load(plan.PlanId) ?? current, ex.Message);
+        }
+    }
+
+    private Task<PlanRuntimeDecision> RetractQueuedPlanTurnsEffectAsync(
+        Plan plan,
+        PlanRuntimeEffect effect)
+    {
+        if (_planRuntimeCoordinator is null)
+            throw new InvalidOperationException("The authoritative plan runtime is unavailable.");
+
+        var removed = _promptQueue.RemoveByTagAndPlanScope(PlanContinuationQueueTag, plan.PlanId);
+        SetPlanResultRepairQueueHold(plan.PlanId, hold: true);
+        RemoveApprovalCardsForPausedPlan(plan.PlanId);
+
+        if (string.Equals(_activeDecomposeGroupId, plan.PlanId, StringComparison.Ordinal) && IsLoopRunning)
+        {
+            _pausePlanAfterCurrentStepRequested = true;
+            ShowPlanPauseRequestedEntry(plan);
+        }
+        RefreshOpenPlanViewersAfterPauseTransition(plan);
+        if (removed > 0)
+            SyncQueuePanel();
+
+        return _planRuntimeCoordinator.HandleAsync(new PlanPauseAppliedEvent(
+            CommandId: $"pause-plan-applied:{effect.OperationId}",
+            OperationId: effect.OperationId,
+            PlanId: plan.PlanId,
+            ExpectedRevision: plan.Revision,
+            OccurredAt: DateTimeOffset.UtcNow));
     }
 
     private void SetPlanResultRepairQueueHold(string planId, bool hold)
@@ -63273,45 +63406,36 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Plans-panel-row "Pause plan"/"Resume plan" toggle. Flips <see cref="Plan.IsPaused"/> durably
-    /// (persist before any presentation change) via <see cref="PlanPauseTransitionCoordinator"/>.
-    /// On pause: removes any live approval/review card and, if the plan is the actively running one,
-    /// requests a safe pause at the next step boundary (never kills mid-flight work). On resume:
-    /// clears the boundary request and restores an approval card only if one is actually warranted.
+    /// Plans-panel-row "Pause plan"/"Resume plan" toggle. Commands the authoritative runtime.
+    /// Pause retracts plan-owned continuation effects after persistence; resume retains the paused
+    /// state until its correlated branch/worktree preflight succeeds.
     /// </summary>
-    private void TogglePlanPauseFromMenu(Plan plan)
+    private async Task TogglePlanPauseFromMenuAsync(Plan plan)
     {
         var current = _planStore?.Load(plan.PlanId) ?? plan;
         var pause = !current.IsPaused;
 
-        if (!TrySetPlanPauseState(current, pause, out var updated, out var error))
+        if (pause)
         {
-            ReportPlanActionIssue(
-                plan.PlanId,
-                pause ? "Pause not saved" : "Resume not saved",
-                error ?? "SquadDash could not save the pause state. The plan was not changed.");
+            var paused = await PausePlanThroughRuntimeAsync(current);
+            if (!paused.Success)
+            {
+                ReportPlanActionIssue(
+                    plan.PlanId,
+                    "Pause not saved",
+                    paused.Error ?? "SquadDash could not save the pause state. The plan was not changed.");
+                return;
+            }
+
+            ClearPlanActionIssue(plan.PlanId);
             return;
         }
 
         ClearPlanActionIssue(plan.PlanId);
-
-        if (pause)
-        {
-            RemoveApprovalCardsForPausedPlan(plan.PlanId);
-            if (string.Equals(_activeDecomposeGroupId, plan.PlanId, StringComparison.Ordinal) &&
-                IsLoopRunning &&
-                !_pausePlanAfterCurrentStepRequested)
-            {
-                _pausePlanAfterCurrentStepRequested = true;
-                ShowPlanPauseRequestedEntry(updated);
-            }
-        }
+        if (_isPromptRunning || IsLoopRunning || _queueDrainActive)
+            ScheduleApprovalResumeWhenIdle(current.PlanId);
         else
-        {
-            _pausePlanAfterCurrentStepRequested = false;
-            RemovePlanPauseRequestedEntries(plan.PlanId);
-            RefreshHumanReviewSurfaces(updated);
-        }
+            await StartOrResumeDurablePlanAsync(current);
     }
 
     /// <summary>
@@ -63380,32 +63504,23 @@ public partial class MainWindow : Window
         }
     }
 
-    private bool CancelPlanPauseAfterCurrentStep(Plan plan)
+    private Task<bool> CancelPlanPauseAfterCurrentStepAsync(Plan plan)
     {
         if (!string.Equals(_activeDecomposeGroupId, plan.PlanId, StringComparison.Ordinal) || !IsLoopRunning)
-            return false;
+            return Task.FromResult(false);
 
         var current = _planStore?.Load(plan.PlanId) ?? plan;
         if (!_pausePlanAfterCurrentStepRequested && !current.IsPaused)
         {
             RemovePlanPauseRequestedEntries(plan.PlanId);
-            return false;
-        }
-
-        if (!TrySetPlanPauseState(current, pause: false, out _, out var resumeError))
-        {
-            ReportPlanActionIssue(
-                plan.PlanId,
-                "Pause still active",
-                resumeError ?? "SquadDash could not save the request to keep the plan running.");
-            return false;
+            return Task.FromResult(false);
         }
 
         ClearPlanActionIssue(plan.PlanId);
-        _pausePlanAfterCurrentStepRequested = false;
-        RemovePlanPauseRequestedEntries(plan.PlanId);
-        ShowSystemTranscriptEntry("Pause canceled. Plan execution will continue after the current task completes.");
-        return true;
+        ScheduleApprovalResumeWhenIdle(current.PlanId);
+        ShowSystemTranscriptEntry(
+            "Resume requested. SquadDash will run branch and worktree preflight after the current task reaches its boundary.");
+        return Task.FromResult(true);
     }
 
     private void ShowPlanPauseRequestedEntry(Plan plan)
@@ -63424,10 +63539,10 @@ public partial class MainWindow : Window
             toolTip: ToolTipHelper.MakeThemedToolTip(
                 "Cancel the pause request. The current task continues and the next task may start normally."));
         keepRunning.Focusable = false;
-        keepRunning.Click += (_, _) =>
+        keepRunning.Click += async (_, _) =>
         {
             var current = _planStore?.Load(plan.PlanId) ?? plan;
-            if (!CancelPlanPauseAfterCurrentStep(current))
+            if (!await CancelPlanPauseAfterCurrentStepAsync(current))
                 OpenPlanFromStore(current);
         };
         panel.Children.Add(keepRunning);

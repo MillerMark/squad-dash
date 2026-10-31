@@ -77,7 +77,6 @@
     <Compile Include="..\SquadDash\PlanRuntimeEffectExecutor.cs" Link="Source\PlanRuntimeEffectExecutor.cs" />
     <Compile Include="..\SquadDash\PlanExecutionTransitionService.cs" Link="Source\PlanExecutionTransitionService.cs" />
     <Compile Include="..\SquadDash\PromptDispatchOutcome.cs" Link="Source\PromptDispatchOutcome.cs" />
-    <Compile Include="..\SquadDash\PlanPauseTransitionCoordinator.cs" Link="Source\PlanPauseTransitionCoordinator.cs" />
     <Compile Include="..\SquadDash\PlanPauseMenuPolicy.cs" Link="Source\PlanPauseMenuPolicy.cs" />
     <Compile Include="..\SquadDash\PlanArchivePolicy.cs" Link="Source\PlanArchivePolicy.cs" />
     <Compile Include="..\SquadDash\PlanApprovalControlLockPolicy.cs" Link="Source\PlanApprovalControlLockPolicy.cs" />

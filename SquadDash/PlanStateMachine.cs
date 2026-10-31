@@ -17,8 +17,13 @@ internal sealed record PausePlanCommand(
     string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt)
     : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
 
-internal sealed record ResumePlanCommand(
+internal sealed record PlanPauseAppliedEvent(
     string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt)
+    : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
+
+internal sealed record ResumePlanCommand(
+    string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
+    string? TaskId = null)
     : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
 
 internal sealed record AcceptStepAndContinueCommand(
@@ -43,7 +48,12 @@ internal sealed record WorkspacePreflightPassedEvent(
 
 internal sealed record WorkspaceChangedEvent(
     string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
+    string Condition, IReadOnlyList<string> ChangedPaths, string? TargetBranch = null,
     string? ObservedWorkspaceHead = null)
+    : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
+
+internal sealed record WorkspacePreflightCancelledEvent(
+    string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt)
     : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
 
 internal sealed record AutomatedReviewCandidatePreparedEvent(
@@ -111,6 +121,8 @@ internal static class PlanRuntimeEffectKind
     internal const string CommitAcceptedReview = "commit-accepted-review";
     internal const string ContinueAfterAcceptedStep = "continue-after-accepted-step";
     internal const string BeginExecution = "begin-execution";
+    internal const string RestoreApprovalSurface = "restore-approval-surface";
+    internal const string PresentWorkspaceBlock = "present-workspace-block";
     internal const string RetractQueuedPlanTurns = "retract-queued-plan-turns";
     internal const string RetryProviderSend = "retry-provider-send";
     internal const string StopExecution = "stop-execution";
@@ -150,18 +162,21 @@ internal sealed class PlanStateMachine
         return input switch
         {
             StartPlanCommand command => BeginPreflight(plan, state, command, PlanRuntimeOperationKind.Start),
-            ResumePlanCommand command => BeginPreflight(plan, state, command, PlanRuntimeOperationKind.Resume),
+            ResumePlanCommand command => BeginPreflight(
+                plan, state, command, PlanRuntimeOperationKind.Resume, command.TaskId),
             AcceptStepAndContinueCommand command => BeginPreflight(
                 plan, state, command, PlanRuntimeOperationKind.AcceptStepAndContinue, command.TaskId),
             RetryAutomatedReviewCommand command => BeginAutomatedReviewRetry(plan, state, command),
             CompleteAcceptedReviewCommand command => BeginAcceptedReviewCompletion(plan, state, command),
             WorkspacePreflightPassedEvent evt => ApplyPreflightPassed(plan, state, evt),
             WorkspaceChangedEvent evt => ApplyWorkspaceChanged(plan, state, evt),
+            WorkspacePreflightCancelledEvent evt => ApplyWorkspacePreflightCancelled(plan, state, evt),
             AutomatedReviewCandidatePreparedEvent evt => ApplyAutomatedReviewCandidatePrepared(plan, state, evt),
             AcceptedReviewCandidatePreparedEvent evt => ApplyAcceptedReviewCandidatePrepared(plan, state, evt),
             AcceptedReviewStepPreparedEvent evt => ApplyAcceptedReviewStepPrepared(plan, state, evt),
             PlanRuntimeEffectFailedEvent evt => ApplyEffectFailed(plan, state, evt),
             PausePlanCommand command => ApplyPause(plan, state, command),
+            PlanPauseAppliedEvent evt => ApplyPauseApplied(plan, state, evt),
             ProviderSendStartedEvent evt => ApplySendStarted(plan, state, evt),
             ProviderSendFailedEvent evt => ApplySendFailed(plan, state, evt),
             ProviderSendSucceededEvent evt => ApplySendSucceeded(plan, state, evt),
@@ -199,6 +214,7 @@ internal sealed class PlanStateMachine
             CurrentFailure = null,
             Recovery = new PlanRuntimeRecoveryState(),
             Verification = null,
+            WorkspaceBlock = null,
         };
         return Apply(plan, updatedState, input,
             new PlanRuntimeEffect(PlanRuntimeEffectKind.RunWorkspacePreflight, input.OperationId));
@@ -462,7 +478,27 @@ internal sealed class PlanStateMachine
         PlanRuntimeEffectFailedEvent input)
     {
         if (!OperationMatches(state, input.OperationId))
+        {
+            if (string.Equals(state.Pause?.OperationId, input.OperationId, StringComparison.Ordinal))
+            {
+                var pauseFailure = new PlanRuntimeFailure(
+                    input.OperationId,
+                    string.Empty,
+                    PlanRuntimeFailureDisposition.Recovered,
+                    input.Message,
+                    input.OccurredAt);
+                return Apply(plan, state with
+                {
+                    CurrentFailure = pauseFailure,
+                    Pause = state.Pause! with
+                    {
+                        Status = PlanRuntimePauseStatus.Failed,
+                        CompletedAt = input.OccurredAt,
+                    },
+                }, input);
+            }
             return RecordSuperseded(plan, state, input, input.Message);
+        }
 
         // Completion is already authoritative. A projection/continuation effect may report its
         // own problem, but it cannot rewrite accepted plan progress as a terminal lifecycle fault.
@@ -475,6 +511,20 @@ internal sealed class PlanStateMachine
                 input.Message,
                 input.OccurredAt);
             return Apply(plan, state with { CurrentFailure = postCommitFailure }, input);
+        }
+
+        if (string.Equals(
+                input.EffectKind,
+                PlanRuntimeEffectKind.PresentWorkspaceBlock,
+                StringComparison.Ordinal))
+        {
+            var presentationFailure = new PlanRuntimeFailure(
+                input.OperationId,
+                string.Empty,
+                PlanRuntimeFailureDisposition.Recovered,
+                input.Message,
+                input.OccurredAt);
+            return Apply(plan, state with { CurrentFailure = presentationFailure }, input);
         }
 
         var failure = new PlanRuntimeFailure(
@@ -529,15 +579,26 @@ internal sealed class PlanStateMachine
         var interruption = plan.InterruptionData is null
             ? null
             : plan.InterruptionData with { RecoveryState = PlanRecoveryState.Recovered };
+        var awaitingApproval = plan.LifecycleStatus == PlanLifecycleStatus.AwaitingApproval;
         var updatedState = state with
         {
-            Phase = PlanRuntimePhase.Executing,
-            CurrentOperation = state.CurrentOperation! with { Status = PlanRuntimeOperationStatus.Active },
+            Phase = awaitingApproval ? PlanRuntimePhase.AwaitingApproval : PlanRuntimePhase.Executing,
+            CurrentOperation = state.CurrentOperation! with
+            {
+                Status = awaitingApproval
+                    ? PlanRuntimeOperationStatus.Completed
+                    : PlanRuntimeOperationStatus.Active,
+                CompletedAt = awaitingApproval ? input.OccurredAt : null,
+            },
             ObservedWorkspaceHead = input.ObservedWorkspaceHead ?? state.ObservedWorkspaceHead,
+            WorkspaceBlock = null,
+            Pause = null,
         };
         var updatedPlan = plan with
         {
-            LifecycleStatus = PlanLifecycleStatus.Executing,
+            LifecycleStatus = awaitingApproval
+                ? PlanLifecycleStatus.AwaitingApproval
+                : PlanLifecycleStatus.Executing,
             IsPaused = false,
             InterruptionData = interruption,
             Timestamps = plan.Timestamps with
@@ -546,7 +607,11 @@ internal sealed class PlanStateMachine
             },
         };
         return Apply(updatedPlan, updatedState, input,
-            new PlanRuntimeEffect(PlanRuntimeEffectKind.BeginExecution, input.OperationId));
+            new PlanRuntimeEffect(
+                awaitingApproval
+                    ? PlanRuntimeEffectKind.RestoreApprovalSurface
+                    : PlanRuntimeEffectKind.BeginExecution,
+                input.OperationId));
     }
 
     private static PlanRuntimeDecision ApplyWorkspaceChanged(
@@ -557,13 +622,49 @@ internal sealed class PlanStateMachine
         if (!OperationMatches(state, input.OperationId))
             return RecordSuperseded(plan, state, input, "A stale workspace-change event was ignored.");
 
-        var updatedPlan = plan with { LifecycleStatus = PlanLifecycleStatus.WaitingForCleanWorktree };
+        var updatedPlan = plan with
+        {
+            LifecycleStatus = PlanLifecycleStatus.WaitingForCleanWorktree,
+            IsPaused = true,
+        };
         var updatedState = state with
         {
             Phase = PlanRuntimePhase.WaitingForCleanWorktree,
+            CurrentOperation = state.CurrentOperation! with
+            {
+                Status = PlanRuntimeOperationStatus.Blocked,
+                CompletedAt = input.OccurredAt,
+            },
             ObservedWorkspaceHead = input.ObservedWorkspaceHead ?? state.ObservedWorkspaceHead,
+            WorkspaceBlock = new PlanRuntimeWorkspaceBlockState(
+                input.OperationId,
+                input.Condition,
+                input.ChangedPaths,
+                input.OccurredAt,
+                input.TargetBranch),
         };
-        return Apply(updatedPlan, updatedState, input);
+        return Apply(updatedPlan, updatedState, input,
+            new PlanRuntimeEffect(PlanRuntimeEffectKind.PresentWorkspaceBlock, input.OperationId));
+    }
+
+    private static PlanRuntimeDecision ApplyWorkspacePreflightCancelled(
+        Plan plan,
+        PlanRuntimeState state,
+        WorkspacePreflightCancelledEvent input)
+    {
+        if (!OperationMatches(state, input.OperationId))
+            return RecordSuperseded(plan, state, input, "A stale workspace-preflight cancellation was ignored.");
+
+        var updatedState = state with
+        {
+            Phase = PlanRuntimePhase.Paused,
+            CurrentOperation = state.CurrentOperation! with
+            {
+                Status = PlanRuntimeOperationStatus.Completed,
+                CompletedAt = input.OccurredAt,
+            },
+        };
+        return Apply(plan with { IsPaused = true }, updatedState, input);
     }
 
     private static PlanRuntimeDecision ApplyPause(
@@ -578,12 +679,38 @@ internal sealed class PlanStateMachine
         var updatedState = state with
         {
             Phase = sendPending ? PlanRuntimePhase.PauseRequested : PlanRuntimePhase.Paused,
+            Pause = new PlanRuntimePauseState(
+                input.OperationId,
+                sendPending ? PlanRuntimePauseStatus.Requested : PlanRuntimePauseStatus.Paused,
+                input.OccurredAt,
+                sendPending ? null : input.OccurredAt),
         };
         return Apply(
             plan with { IsPaused = true },
             updatedState,
             input,
             new PlanRuntimeEffect(PlanRuntimeEffectKind.RetractQueuedPlanTurns, input.OperationId));
+    }
+
+    private static PlanRuntimeDecision ApplyPauseApplied(
+        Plan plan,
+        PlanRuntimeState state,
+        PlanPauseAppliedEvent input)
+    {
+        if (!string.Equals(state.Pause?.OperationId, input.OperationId, StringComparison.Ordinal))
+            return RecordSuperseded(plan, state, input, "A stale pause completion was ignored.");
+
+        var sendPending = state.CurrentSend?.Status == PlanRuntimeSendStatus.Pending;
+        var updatedState = state with
+        {
+            Phase = sendPending ? PlanRuntimePhase.PauseRequested : PlanRuntimePhase.Paused,
+            Pause = state.Pause! with
+            {
+                Status = sendPending ? PlanRuntimePauseStatus.Requested : PlanRuntimePauseStatus.Paused,
+                CompletedAt = input.OccurredAt,
+            },
+        };
+        return Apply(plan, updatedState, input);
     }
 
     private static PlanRuntimeDecision ApplySendStarted(
@@ -717,6 +844,13 @@ internal sealed class PlanStateMachine
             },
             CurrentFailure = recoveredFailure,
             Recovery = (state.Recovery ?? new PlanRuntimeRecoveryState()) with { ProviderSendFailures = 0 },
+            Pause = plan.IsPaused && state.Pause is not null
+                ? state.Pause with
+                {
+                    Status = PlanRuntimePauseStatus.Paused,
+                    CompletedAt = input.OccurredAt,
+                }
+                : state.Pause,
         };
         return Apply(plan, updatedState, input);
     }

@@ -65,6 +65,67 @@ internal sealed class PlanStateMachineTests
     }
 
     [Test]
+    public void WorkspacePreflightPassed_AwaitingApproval_RestoresBoundaryWithoutStartingWork()
+    {
+        var plan = BeginResume(MakePlan(PlanLifecycleStatus.AwaitingApproval) with { IsPaused = true });
+
+        var decision = _machine.Decide(plan, new WorkspacePreflightPassedEvent(
+            "command-2", "operation-1", plan.PlanId, plan.Revision, Now.AddSeconds(1), "abc123"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.AwaitingApproval));
+            Assert.That(decision.Plan.IsPaused, Is.False);
+            Assert.That(decision.Plan.RuntimeState!.Phase, Is.EqualTo(PlanRuntimePhase.AwaitingApproval));
+            Assert.That(decision.Plan.RuntimeState.CurrentOperation!.Status,
+                Is.EqualTo(PlanRuntimeOperationStatus.Completed));
+            Assert.That(decision.Effects.Single().Kind,
+                Is.EqualTo(PlanRuntimeEffectKind.RestoreApprovalSurface));
+        });
+    }
+
+    [Test]
+    public void WorkspaceChanged_MatchingResume_RemainsPausedAndPersistsStructuredBlock()
+    {
+        var plan = BeginResume(MakePlan(PlanLifecycleStatus.Interrupted) with { IsPaused = true });
+
+        var decision = _machine.Decide(plan, new WorkspaceChangedEvent(
+            "command-2", "operation-1", plan.PlanId, plan.Revision, Now.AddSeconds(1),
+            "Uncommitted changes", ["Feature.cs"], "feature/plan"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Plan.LifecycleStatus,
+                Is.EqualTo(PlanLifecycleStatus.WaitingForCleanWorktree));
+            Assert.That(decision.Plan.IsPaused, Is.True);
+            Assert.That(decision.Plan.RuntimeState!.CurrentOperation!.Status,
+                Is.EqualTo(PlanRuntimeOperationStatus.Blocked));
+            Assert.That(decision.Plan.RuntimeState.WorkspaceBlock!.ChangedPaths,
+                Is.EqualTo(new[] { "Feature.cs" }));
+            Assert.That(decision.Effects.Single().Kind,
+                Is.EqualTo(PlanRuntimeEffectKind.PresentWorkspaceBlock));
+        });
+    }
+
+    [Test]
+    public void WorkspacePreflightPassed_SupersededOperation_CannotClearPause()
+    {
+        var plan = BeginResume(MakePlan(PlanLifecycleStatus.Interrupted) with { IsPaused = true });
+
+        var decision = _machine.Decide(plan, new WorkspacePreflightPassedEvent(
+            "command-2", "older-operation", plan.PlanId, plan.Revision, Now.AddSeconds(1), "abc123"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Plan.IsPaused, Is.True);
+            Assert.That(decision.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Interrupted));
+            Assert.That(decision.Plan.RuntimeState!.LastSupersededFailure!.Disposition,
+                Is.EqualTo(PlanRuntimeFailureDisposition.Superseded));
+            Assert.That(decision.Effects, Is.Empty);
+        });
+    }
+
+    [Test]
     public void RetryAutomatedReview_CurrentUnexpectedState_PersistsCorrelatedCandidateBeforeEffects()
     {
         var plan = MakeAutomatedReviewFailurePlan() with { IsPaused = true };
@@ -359,8 +420,59 @@ internal sealed class PlanStateMachineTests
             Assert.That(decision.Plan.IsPaused, Is.True);
             Assert.That(decision.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Executing));
             Assert.That(decision.Plan.RuntimeState!.Phase, Is.EqualTo(PlanRuntimePhase.PauseRequested));
+            Assert.That(decision.Plan.RuntimeState.Pause!.OperationId, Is.EqualTo("operation-1"));
+            Assert.That(decision.Plan.RuntimeState.Pause.Status,
+                Is.EqualTo(PlanRuntimePauseStatus.Requested));
             Assert.That(decision.Effects.Single().Kind,
                 Is.EqualTo(PlanRuntimeEffectKind.RetractQueuedPlanTurns));
+        });
+    }
+
+    [Test]
+    public void Pause_EffectFailure_DoesNotOverwriteActiveExecutionOperationOrStopPlan()
+    {
+        var plan = BeginSend(MakePlan(PlanLifecycleStatus.Executing));
+        var paused = _machine.Decide(plan, new PausePlanCommand(
+            "pause-1", "pause-operation-1", plan.PlanId, plan.Revision, Now.AddSeconds(2))).Plan;
+
+        var failed = _machine.Decide(paused, new PlanRuntimeEffectFailedEvent(
+            "pause-effect-failed-1", "pause-operation-1", plan.PlanId, plan.Revision,
+            Now.AddSeconds(3), PlanRuntimeEffectKind.RetractQueuedPlanTurns,
+            "Queue presentation could not refresh."));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(failed.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Executing));
+            Assert.That(failed.Plan.IsPaused, Is.True);
+            Assert.That(failed.Plan.RuntimeState!.CurrentOperation!.OperationId,
+                Is.EqualTo("operation-1"));
+            Assert.That(failed.Plan.RuntimeState.Pause!.Status,
+                Is.EqualTo(PlanRuntimePauseStatus.Failed));
+            Assert.That(failed.Effects, Is.Empty);
+        });
+    }
+
+    [Test]
+    public void Pause_AppliedWhileSendPending_PreservesExecutionCorrelationUntilBoundary()
+    {
+        var plan = BeginSend(MakePlan(PlanLifecycleStatus.Executing));
+        plan = _machine.Decide(plan, new PausePlanCommand(
+            "pause-1", "pause-operation-1", plan.PlanId, plan.Revision, Now.AddSeconds(2))).Plan;
+
+        var applied = _machine.Decide(plan, new PlanPauseAppliedEvent(
+            "pause-applied-1", "pause-operation-1", plan.PlanId, plan.Revision,
+            Now.AddSeconds(3)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(applied.Plan.RuntimeState!.CurrentOperation!.OperationId,
+                Is.EqualTo("operation-1"));
+            Assert.That(applied.Plan.RuntimeState.CurrentSend!.Status,
+                Is.EqualTo(PlanRuntimeSendStatus.Pending));
+            Assert.That(applied.Plan.RuntimeState.Phase,
+                Is.EqualTo(PlanRuntimePhase.PauseRequested));
+            Assert.That(applied.Plan.RuntimeState.Pause!.Status,
+                Is.EqualTo(PlanRuntimePauseStatus.Requested));
         });
     }
 

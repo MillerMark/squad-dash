@@ -42,6 +42,7 @@ internal static class PlanRuntimeOperationStatus
 {
     internal const string Pending = "pending";
     internal const string Active = "active";
+    internal const string Blocked = "blocked";
     internal const string Completed = "completed";
     internal const string Failed = "failed";
 }
@@ -61,6 +62,20 @@ internal static class PlanRuntimeFailureDisposition
     internal const string Superseded = "superseded";
     internal const string Terminal = "terminal";
 }
+
+internal static class PlanRuntimePauseStatus
+{
+    internal const string Requested = "requested";
+    internal const string Paused = "paused";
+    internal const string Failed = "failed";
+}
+
+internal sealed record PlanRuntimePauseState(
+    [property: JsonPropertyName("operationId")] string OperationId,
+    [property: JsonPropertyName("status")] string Status,
+    [property: JsonPropertyName("requestedAt")] DateTimeOffset RequestedAt,
+    [property: JsonPropertyName("completedAt")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? CompletedAt = null);
 
 internal sealed record PlanRuntimeOperation(
     [property: JsonPropertyName("operationId")] string OperationId,
@@ -95,6 +110,14 @@ internal sealed record PlanRuntimeFailure(
 internal sealed record PlanRuntimeRecoveryState(
     [property: JsonPropertyName("providerSendFailures")] int ProviderSendFailures = 0,
     [property: JsonPropertyName("maxProviderSendRetries")] int MaxProviderSendRetries = 1);
+
+internal sealed record PlanRuntimeWorkspaceBlockState(
+    [property: JsonPropertyName("operationId")] string OperationId,
+    [property: JsonPropertyName("condition")] string Condition,
+    [property: JsonPropertyName("changedPaths")] IReadOnlyList<string> ChangedPaths,
+    [property: JsonPropertyName("recordedAt")] DateTimeOffset RecordedAt,
+    [property: JsonPropertyName("targetBranch")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TargetBranch = null);
 
 /// <summary>
 /// Durable verification candidate owned by one correlated runtime operation. This replaces
@@ -134,6 +157,10 @@ internal sealed record PlanRuntimeState(
     [property: JsonPropertyName("recovery")] PlanRuntimeRecoveryState? Recovery = null,
     [property: JsonPropertyName("verification")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PlanRuntimeVerificationState? Verification = null,
+    [property: JsonPropertyName("pause")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PlanRuntimePauseState? Pause = null,
+    [property: JsonPropertyName("workspaceBlock")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PlanRuntimeWorkspaceBlockState? WorkspaceBlock = null,
     [property: JsonPropertyName("processedCommandIds")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? ProcessedCommandIds = null,
     [property: JsonPropertyName("observedWorkspaceHead")]

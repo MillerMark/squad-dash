@@ -202,6 +202,24 @@ internal sealed class PromptQueue {
     }
 
     /// <summary>
+    /// Removes only host-managed items owned by one plan. Queue pause remains independent: this
+    /// retracts obsolete plan turns without disturbing user prompts or another plan's continuation.
+    /// </summary>
+    public int RemoveByTagAndPlanScope(string tag, string planId)
+    {
+        var toRemove = _items.Where(item =>
+            string.Equals(item.SourceTag, tag, StringComparison.Ordinal) &&
+            string.Equals(item.PlanScopeId, planId, StringComparison.Ordinal)).ToList();
+        foreach (var item in toRemove)
+        {
+            _items.Remove(item);
+            ItemRemoved?.Invoke(item);
+        }
+
+        return toRemove.Count;
+    }
+
+    /// <summary>
     /// Removes every item while preserving the same removal notifications used by
     /// dispatch and user deletion. Used when detaching a window from one workspace
     /// before hydrating another workspace's queue.
