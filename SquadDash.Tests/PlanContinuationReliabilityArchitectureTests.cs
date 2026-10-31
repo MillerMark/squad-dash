@@ -590,7 +590,8 @@ internal sealed class PlanContinuationReliabilityArchitectureTests
                     .And.Contain("PlanRuntimeEffectKind.PublishTerminalDiagnostics")
                     .And.Not.Contain("runtimeAction == PlanExecutionRecoveryAction.RequestRepair"));
             Assert.That(verificationFinalize,
-                Does.Contain("RecordAuthoritativeStepResultReceivedAsync(plan, taskId)"));
+                Does.Contain("RecordAuthoritativeVerificationResultReceivedAsync(")
+                    .And.Not.Contain("PlanStoreUpdater.ApplyTaskVerificationResult("));
         });
     }
 

@@ -125,6 +125,11 @@ internal sealed record StepResultReceivedEvent(
     string SendId, string TaskId)
     : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
 
+internal sealed record VerificationResultReceivedEvent(
+    string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
+    string SendId, string TaskId, string ResultText)
+    : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
+
 internal sealed record RepairFailedEvent(
     string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
     string SendId, string Message)
@@ -225,6 +230,7 @@ internal sealed class PlanStateMachine
             ProviderSendFailedEvent evt => ApplySendFailed(plan, state, evt),
             ProviderSendSucceededEvent evt => ApplySendSucceeded(plan, state, evt),
             StepResultReceivedEvent evt => ApplyStepResult(plan, state, evt),
+            VerificationResultReceivedEvent evt => ApplyVerificationResult(plan, state, evt),
             StepResultRejectedEvent evt => ApplyStepResultRejected(plan, state, evt),
             RepairFailedEvent evt => ApplyRepairFailed(plan, state, evt),
             ApproveGateCommand command => ApplyGateApproved(plan, state, command),
@@ -1165,6 +1171,83 @@ internal sealed class PlanStateMachine
             taskId,
             PlanRuntimeRepairKind.StepResultEnvelope,
             input.Message));
+    }
+
+    private static PlanRuntimeDecision ApplyVerificationResult(
+        Plan plan,
+        PlanRuntimeState state,
+        VerificationResultReceivedEvent input)
+    {
+        if (!SendMatches(state, input.OperationId, input.SendId) ||
+            !string.Equals(state.CurrentOperation?.TaskId, input.TaskId, StringComparison.Ordinal))
+            return RecordSuperseded(
+                plan,
+                state,
+                input,
+                "A stale verification result was ignored.",
+                input.SendId);
+        if (!PlanTaskVerificationResultParser.TryParse(
+                input.ResultText,
+                out var result,
+                out var resultError) ||
+            result is null)
+            return Reject(plan, resultError ?? "The verification result is invalid.");
+
+        var task = plan.Tasks.FirstOrDefault(candidate =>
+            string.Equals(candidate.TaskId, input.TaskId, StringComparison.Ordinal));
+        var handoffCommit = string.Equals(
+            task?.Handoff?.CompletionKind,
+            DecomposeStepCompletionKind.VerifiedNoOp,
+            StringComparison.Ordinal)
+            ? task?.Handoff?.EvaluatedCommit
+            : task?.Handoff?.Commit;
+        if (task is null ||
+            !string.Equals(result.PlanId, plan.PlanId, StringComparison.Ordinal) ||
+            !string.Equals(result.TaskId, input.TaskId, StringComparison.Ordinal) ||
+            !string.Equals(result.Revision, plan.Revision, StringComparison.Ordinal) ||
+            string.IsNullOrWhiteSpace(handoffCommit) ||
+            !RecoveryCommitValidator.CommitIdentifiersMatch(
+                result.EvaluatedCommit,
+                handoffCommit))
+            return Reject(
+                plan,
+                "The verification result does not match the active plan, task, revision, and candidate commit.");
+
+        var nextAction = PlanTaskVerificationRecoveryPolicy.Resolve(
+            result.Verdict,
+            PlanTaskVerificationRecoveryPolicy.CountCompletedAutomaticReworks(task));
+        var automaticReworkAvailable =
+            nextAction == PlanTaskVerificationNextAction.AutomaticRework;
+        var reviewed = PlanStoreUpdater.ApplyTaskVerificationResult(
+            plan,
+            input.TaskId,
+            result,
+            automaticReworkAvailable);
+        var updatedState = state with
+        {
+            Phase = reviewed.LifecycleStatus == PlanLifecycleStatus.AwaitingApproval
+                ? PlanRuntimePhase.AwaitingApproval
+                : PlanRuntimePhase.Executing,
+            CurrentOperation = state.CurrentOperation! with
+            {
+                Status = PlanRuntimeOperationStatus.Completed,
+                CompletedAt = input.OccurredAt,
+            },
+            CurrentFailure = state.CurrentFailure is null
+                ? null
+                : state.CurrentFailure with
+                {
+                    Disposition = PlanRuntimeFailureDisposition.Recovered,
+                    RecordedAt = input.OccurredAt,
+                },
+            Recovery = (state.Recovery ?? new PlanRuntimeRecoveryState()) with
+            {
+                ResultEnvelopeRepairRequests = 0,
+                VerificationEnvelopeRepairRequests = 0,
+                VerificationResultRecoveryRequests = 0,
+            },
+        };
+        return Apply(reviewed, updatedState, input);
     }
 
     private static PlanRuntimeDecision ApplyStepResultRejected(

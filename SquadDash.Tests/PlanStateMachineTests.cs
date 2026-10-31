@@ -756,6 +756,87 @@ internal sealed class PlanStateMachineTests
         });
     }
 
+    [Test]
+    public void VerificationResultReceived_AtomicallyPersistsVerdictAndCompletesCorrelatedOperation()
+    {
+        var source = BeginSend(MakeAutomatedReviewFailurePlan());
+        var result = new PlanTaskVerificationResult(
+            source.PlanId,
+            "PLAN-001-001",
+            source.Revision,
+            "abcdef1234567890",
+            PlanTaskVerificationVerdict.Accepted,
+            "Accepted by independent verification.",
+            [],
+            [],
+            "Tests passed.",
+            []);
+
+        var received = _machine.Decide(source, new VerificationResultReceivedEvent(
+            "verification-received-1",
+            "operation-1",
+            source.PlanId,
+            source.Revision,
+            Now.AddSeconds(2),
+            "send-1",
+            "PLAN-001-001",
+            JsonSerializer.Serialize(result)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(received.Applied, Is.True, received.RejectionReason);
+            Assert.That(received.Plan.Tasks.Single().VerificationHistory!.Last().Verdict,
+                Is.EqualTo(PlanTaskVerificationVerdict.Accepted));
+            Assert.That(received.Plan.RuntimeState!.CurrentOperation!.Status,
+                Is.EqualTo(PlanRuntimeOperationStatus.Completed));
+            Assert.That(received.Plan.RuntimeState.Recovery!.VerificationResultRecoveryRequests,
+                Is.Zero);
+        });
+    }
+
+    [Test]
+    public void VerificationResultReceived_LateSendCannotOverwriteNewerOperation()
+    {
+        var source = BeginSend(MakeAutomatedReviewFailurePlan());
+        var newer = _machine.Decide(source, new ResumePlanCommand(
+            "resume-newer",
+            "operation-2",
+            source.PlanId,
+            source.Revision,
+            Now.AddSeconds(2))).Plan;
+        var result = new PlanTaskVerificationResult(
+            source.PlanId,
+            "PLAN-001-001",
+            source.Revision,
+            "abcdef1234567890",
+            PlanTaskVerificationVerdict.Accepted,
+            "Late verdict.",
+            [],
+            [],
+            "Tests passed.",
+            []);
+
+        var late = _machine.Decide(newer, new VerificationResultReceivedEvent(
+            "verification-received-late",
+            "operation-1",
+            source.PlanId,
+            source.Revision,
+            Now.AddSeconds(3),
+            "send-1",
+            "PLAN-001-001",
+            JsonSerializer.Serialize(result)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(late.Plan.Tasks.Single().VerificationHistory!.Last().Summary,
+                Is.Not.EqualTo("Late verdict."));
+            Assert.That(late.Plan.RuntimeState!.CurrentOperation!.OperationId,
+                Is.EqualTo("operation-2"));
+            Assert.That(late.Plan.RuntimeState.LastSupersededFailure!.Disposition,
+                Is.EqualTo(PlanRuntimeFailureDisposition.Superseded));
+        });
+    }
+
     private Plan BeginResume(Plan plan) => _machine.Decide(plan, new ResumePlanCommand(
         "command-1", "operation-1", plan.PlanId, plan.Revision, Now)).Plan;
 

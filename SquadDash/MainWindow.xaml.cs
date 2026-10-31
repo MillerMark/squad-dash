@@ -17987,6 +17987,29 @@ public partial class MainWindow : Window
             TaskId: taskId));
     }
 
+    private async Task<PlanRuntimeDecision?> RecordAuthoritativeVerificationResultReceivedAsync(
+        Plan? plan,
+        string taskId,
+        PlanTaskVerificationResult result)
+    {
+        if (plan is null || _planRuntimeCoordinator is null)
+            return null;
+        var operation = plan.RuntimeState?.CurrentOperation;
+        var send = plan.RuntimeState?.CurrentSend;
+        if (operation is null || send is null ||
+            !string.Equals(operation.TaskId, taskId, StringComparison.Ordinal))
+            return null;
+        return await _planRuntimeCoordinator.HandleAsync(new VerificationResultReceivedEvent(
+            CommandId: $"verification-result-received:{send.SendId}",
+            OperationId: operation.OperationId,
+            PlanId: plan.PlanId,
+            ExpectedRevision: plan.Revision,
+            OccurredAt: DateTimeOffset.UtcNow,
+            SendId: send.SendId,
+            TaskId: taskId,
+            ResultText: JsonSerializer.Serialize(result)));
+    }
+
     private async Task<PlanRuntimeDecision?> RecordAuthoritativeVerificationRejectionAsync(
         Plan? plan,
         string taskId,
@@ -18167,18 +18190,21 @@ public partial class MainWindow : Window
 
         var plan = _planStore.Load(groupId);
         if (plan is null) return;
-        await RecordAuthoritativeStepResultReceivedAsync(plan, taskId);
-        plan = _planStore.Load(groupId) ?? plan;
+        var verificationDecision = await RecordAuthoritativeVerificationResultReceivedAsync(
+            plan,
+            taskId,
+            verification);
+        if (verificationDecision is null || !verificationDecision.Applied)
+            throw new InvalidOperationException(
+                verificationDecision?.RejectionReason ??
+                "The authoritative plan runtime could not record the verification result.");
+        plan = verificationDecision.Plan;
         var nextVerificationAction = PlanTaskVerificationRecoveryPolicy.Resolve(
             verification.Verdict,
             activeExecution.VerificationReworkCount);
         var automaticReworkAvailable =
             nextVerificationAction == PlanTaskVerificationNextAction.AutomaticRework;
-        var reviewedPlan = PlanStoreUpdater.ApplyTaskVerificationResult(
-            plan,
-            taskId,
-            verification,
-            automaticReworkAvailable);
+        var reviewedPlan = plan;
         var humanReviewWorkflow = nextVerificationAction == PlanTaskVerificationNextAction.HumanReview
             ? PlanHumanReviewWorkflowResolver.Resolve(reviewedPlan, taskId)
             : null;
