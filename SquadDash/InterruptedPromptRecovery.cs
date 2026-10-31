@@ -50,7 +50,8 @@ internal sealed record InterruptedPromptRecoveryState(
     DateTimeOffset? LastConfirmedActivityAt = null,
     string? LastConfirmedActivity = null,
     int? PendingChangedFileCount = null,
-    bool AutomaticContinuationAttempted = false) {
+    bool AutomaticContinuationAttempted = false,
+    string? WorkstreamStableId = null) {
 
     internal const int CurrentSchemaVersion = 1;
 }
@@ -98,7 +99,8 @@ internal sealed record InterruptedPromptDispatch(
     string? TargetAgentHandle = null,
     string? HandoffContext = null,
     string? SessionId = null,
-    bool PreserveExistingRecovery = false);
+    bool PreserveExistingRecovery = false,
+    string? WorkstreamStableId = null);
 
 internal sealed class InterruptedPromptRecoveryStore {
     private const string FileName = "interrupted-prompt-recovery.json";

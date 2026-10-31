@@ -16,6 +16,31 @@ namespace SquadDash.Tests;
 internal sealed class TranscriptConversationManagerTests {
 
     [Test, Apartment(ApartmentState.STA)]
+    public async Task PressureCountsOnlyAuthoritativeCompletion_AndPreservesItAcrossRepeatedSnapshots() {
+        using var workspace = new TestWorkspace();
+        var store = new WorkspaceConversationStore(workspace.GetPath("private"));
+        var thread = new TranscriptThreadState("coordinator", TranscriptThreadKind.Coordinator,
+            "Squad", DateTimeOffset.UtcNow);
+        var section = new Section();
+        var turn = new TranscriptTurnView(thread, "prompt", DateTimeOffset.UtcNow, section, [section]);
+        turn.ResponseTextBuilder.Append("streamed text");
+        var manager = MakeManager(workspace: SessionWorkspace.Create(workspace.RootPath),
+            coordinatorThread: thread, currentTurn: turn, conversationStore: store);
+        manager.ConversationState = store.Load(workspace.RootPath) with {
+            ContextBoundaryOriginAt = turn.StartedAt.AddMinutes(-1)
+        };
+        manager.SaveCurrentTurnToConversation(DateTimeOffset.UtcNow, "snapshot");
+        Assert.That(manager.ConversationState.CompletedCoordinatorTurnCount, Is.EqualTo(0));
+        manager.SaveCurrentTurnToConversation(DateTimeOffset.UtcNow, "completed", completedProviderTurn: true);
+        Assert.That(manager.ConversationState.CompletedCoordinatorTurnCount, Is.EqualTo(1));
+        manager.SaveCurrentTurnToConversation(DateTimeOffset.UtcNow, "late-snapshot");
+        manager.SaveCurrentTurnToConversation(DateTimeOffset.UtcNow, "completed-again", completedProviderTurn: true);
+        Assert.That(manager.ConversationState.CompletedCoordinatorTurnCount, Is.EqualTo(1));
+        Assert.That(manager.ConversationState.Turns.Single().CountsTowardsContextPressure, Is.True);
+        await manager.WaitForPendingSavesAsync();
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
     public void RestoredIncompleteTool_RemainsPendingUntilAuthoritativeSnapshotIsTerminal()
     {
         var manager = MakeManager();

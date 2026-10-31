@@ -9,6 +9,201 @@ namespace SquadDash.Tests;
 
 [TestFixture]
 internal sealed class PromptExecutionControllerTests {
+    [TestCase("prompt")]
+    [TestCase("delegation")]
+    [TestCase("direct")]
+    [TestCase("code-health")]
+    [TestCase("recovery")]
+    [TestCase("plan")]
+    [TestCase("activate")]
+    [Apartment(System.Threading.ApartmentState.STA)]
+    public async Task WorkstreamOwnership_AllProviderEntryPointsRetainLeaseThroughFinalization(string entryPoint) {
+        using var sandbox = new TestWorkspace();
+        var folder = sandbox.GetPath("repo");
+        Directory.CreateDirectory(folder);
+        var store = new WorkspaceConversationStore(sandbox.GetPath("private"));
+        var id = store.Load(folder).WorkstreamStableId!;
+        var host = new PromptQueueCoordinator(new PromptQueue());
+        var idle = true;
+        host.ConfigureWorkstreams(store, folder, () => idle);
+        var order = new List<string>();
+        host.CoordinatorActivationRequested += _ => order.Add("activation");
+        host.QueuedIndicatorsChanged += () => order.Add("indicators");
+        var waitingForFinalization = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var controller = BuildPromptExecutionControllerForLocalCommandTests(
+            () => null, [],
+            workspace: new SessionWorkspace(folder, null, null), store: store,
+            runProvider: () => {
+                Assert.That(host.RunningWorkstreamId, Is.EqualTo(id));
+                Assert.That(order.Take(2), Is.EqualTo(new[] { "activation", "indicators" }));
+                Assert.That(WorkspaceExecutionLease.TryAcquire(folder), Is.Null);
+                idle = false;
+                order.Add("provider-done");
+                return Task.CompletedTask;
+            });
+        controller.WorkstreamCoordinator = host;
+        controller.IsWorkspaceFullyIdle = () => idle;
+        controller.WaitForWorkspaceFullyIdleAsync = async () => {
+            waitingForFinalization.TrySetResult();
+            await finish.Task;
+            idle = true;
+        };
+        host.Queue.Enqueue("queued", 1);
+        var item = host.Queue.Items.Single();
+        if (entryPoint != "code-health")
+            controller.CurrentDispatchedItem = item;
+        var execution = entryPoint switch {
+            "delegation" => controller.ExecuteNamedAgentDelegationAsync("continue", "worker", false, false),
+            "direct" => controller.ExecuteNamedAgentDirectAsync("worker", "continue", null, false, false),
+            "code-health" => controller.ExecuteCodeHealthTurnAsync("worker", "check"),
+            "recovery" => controller.ExecutePromptAsync("recover", false, false,
+                preserveExistingRecovery: true, targetWorkstreamIdOverride: id),
+            "plan" => controller.ExecutePromptAsync("/plan add a feature", false, false),
+            "activate" => controller.ExecutePromptAsync("/activate worker", false, false),
+            _ => controller.ExecutePromptAsync("continue", false, false)
+        };
+        try {
+            await waitingForFinalization.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Multiple(() => {
+                Assert.That(order, Does.Contain("provider-done"));
+                Assert.That(execution.IsCompleted, Is.False);
+                Assert.That(host.RunningWorkstreamId, Is.EqualTo(id));
+                Assert.That(host.Queue.Items, Does.Contain(item));
+                Assert.That(WorkspaceExecutionLease.TryAcquire(folder), Is.Null);
+            });
+        }
+        finally {
+            finish.TrySetResult();
+            await execution;
+        }
+        Assert.That(host.RunningWorkstreamId, Is.Null);
+        Assert.That(store.LoadWorkstreams(folder).LastRunWorkstreamIdentity, Is.EqualTo(id));
+        if (entryPoint != "code-health")
+            Assert.That(host.Queue.Items, Is.Empty);
+    }
+
+    [TestCase("continue")]
+    [TestCase("/plan add a feature")]
+    [Apartment(System.Threading.ApartmentState.STA)]
+    public async Task WorkstreamOwnership_ProviderFailureDoesNotConsumeOrSkipQueueItem(string prompt) {
+        using var sandbox = new TestWorkspace();
+        var folder = sandbox.GetPath("repo");
+        Directory.CreateDirectory(folder);
+        var store = new WorkspaceConversationStore(sandbox.GetPath("private"));
+        var host = new PromptQueueCoordinator(new PromptQueue());
+        host.ConfigureWorkstreams(store, folder, () => true);
+        var lines = new List<string>();
+        var controller = BuildPromptExecutionControllerForLocalCommandTests(
+            () => null, lines,
+            workspace: new SessionWorkspace(folder, null, null), store: store,
+            runProvider: () => Task.FromException(new InvalidOperationException("provider rejected the request")));
+        controller.WorkstreamCoordinator = host;
+        host.Queue.Enqueue("first", 1);
+        host.Queue.Enqueue("second", 2);
+        var first = host.Queue.Items[0];
+        controller.CurrentDispatchedItem = first;
+        await controller.ExecutePromptAsync(prompt, false, false);
+        Assert.Multiple(() => {
+            Assert.That(controller.LastDispatchSucceeded, Is.False);
+            Assert.That(host.Queue.Items, Has.Count.EqualTo(2));
+            Assert.That(host.Queue.Items[0], Is.SameAs(first));
+            Assert.That(first.DispatchError, Is.Not.Empty);
+            Assert.That(first.IsClaimed, Is.False);
+            Assert.That(host.Queue.GetAutoDispatchCandidate(null, false), Is.Null);
+            Assert.That(host.RunningWorkstreamId, Is.Null);
+        });
+    }
+
+    [TestCase("continue")]
+    [TestCase("/plan add a feature")]
+    [TestCase("/resume missing-session")]
+    [TestCase("/freshen")]
+    [TestCase("/session fresh")]
+    [Apartment(System.Threading.ApartmentState.STA)]
+    public void WorkstreamOwnership_QueuedTargetLoadsItsSessionWithoutChangingViewed(string prompt) {
+        using var sandbox = new TestWorkspace();
+        var folder = sandbox.GetPath("repo");
+        Directory.CreateDirectory(folder);
+        var store = new WorkspaceConversationStore(sandbox.GetPath("private"));
+        var viewed = store.Load(folder).WorkstreamStableId!;
+        var target = Guid.NewGuid().ToString("D");
+        store.SaveWorkstream(folder, target, WorkspaceConversationState.Empty with { SessionId = "target-session" });
+        var host = new PromptQueueCoordinator(new PromptQueue());
+        host.ConfigureWorkstreams(store, folder, () => true);
+        TranscriptConversationManager? manager = null;
+        var sent = false;
+        var controller = BuildPromptExecutionControllerForLocalCommandTests(
+            () => null, [], workspace: new SessionWorkspace(folder, null, null), store: store,
+            persistConversation: true, observeConversation: value => manager = value,
+            prepareSession: (_, _, configDirectory) => {
+                Assert.That(manager!.ConversationState.WorkstreamStableId, Is.EqualTo(target));
+                Assert.That(configDirectory, Is.EqualTo(store.GetSessionConfigDirectory(folder, target)));
+                Assert.That(WorkspaceExecutionLease.TryAcquire(folder), Is.Null);
+                return prompt == "/session fresh"
+                    ? Task.FromException<string>(new InvalidOperationException("preparation failed"))
+                    : Task.FromResult("target-new-session");
+            },
+            runProvider: () => {
+                sent = true;
+                Assert.That(manager!.CurrentSessionId, Is.EqualTo("target-session"));
+                Assert.That(manager.ConversationState.WorkstreamStableId, Is.EqualTo(target));
+                Assert.That(host.ViewedWorkstreamId, Is.EqualTo(viewed));
+                Assert.That(WorkspaceExecutionLease.TryAcquire(folder), Is.Null);
+                return Task.CompletedTask;
+            });
+        controller.WorkstreamCoordinator = host;
+        host.Queue.Enqueue(prompt, 1);
+        var item = host.Queue.Items.Single();
+        host.RetargetQueuedItem(item.Id, target);
+        controller.CurrentDispatchedItem = item;
+        var task = controller.ExecutePromptAsync(prompt, false, false);
+        var dispatcher = Dispatcher.CurrentDispatcher;
+        var frame = new DispatcherFrame();
+        _ = task.ContinueWith(_ => dispatcher.BeginInvoke(() => frame.Continue = false), TaskScheduler.Default);
+        Dispatcher.PushFrame(frame);
+        if (prompt.StartsWith("/resume", StringComparison.Ordinal) || prompt == "/session fresh") {
+            Assert.Throws<InvalidOperationException>(() => task.GetAwaiter().GetResult());
+            Assert.That(item.DispatchError, Is.Not.Empty);
+            Assert.That(host.Queue.Items, Does.Contain(item));
+            Assert.That(sent, Is.False);
+            Assert.That(store.LoadWorkstream(folder, target, markViewed: false).SessionId, Is.EqualTo("target-session"));
+        }
+        else {
+            task.GetAwaiter().GetResult();
+            Assert.That(sent, Is.EqualTo(prompt != "/freshen"));
+            Assert.That(host.Queue.Items, Is.Empty);
+            if (prompt == "/freshen")
+                Assert.That(store.LoadWorkstream(folder, target, markViewed: false).SessionId, Is.EqualTo("target-new-session"));
+        }
+        Assert.That(host.RunningWorkstreamId, Is.Null);
+        Assert.That(store.LoadWorkstreams(folder).ActiveWorkstreamId, Is.EqualTo(viewed));
+    }
+
+    [Test, Apartment(System.Threading.ApartmentState.STA)]
+    public async Task WorkstreamOwnership_ContinuousExecutionRetainsOwnerUntilExplicitStop() {
+        using var sandbox = new TestWorkspace();
+        var folder = sandbox.GetPath("repo");
+        Directory.CreateDirectory(folder);
+        var store = new WorkspaceConversationStore(sandbox.GetPath("private"));
+        var host = new PromptQueueCoordinator(new PromptQueue());
+        host.ConfigureWorkstreams(store, folder, () => true);
+        var controller = BuildPromptExecutionControllerForLocalCommandTests(
+            () => null, [], workspace: new SessionWorkspace(folder, null, null), store: store);
+        controller.WorkstreamCoordinator = host;
+        await controller.BeginContinuousExecutionAsync();
+        try {
+            await controller.ExecutePromptAsync("first iteration", false, false);
+            Assert.That(host.RunningWorkstreamId, Is.Not.Null);
+            Assert.That(WorkspaceExecutionLease.TryAcquire(folder), Is.Null);
+            await controller.ExecutePromptAsync("second iteration", false, false);
+            Assert.That(host.RunningWorkstreamId, Is.Not.Null);
+        }
+        finally {
+            await controller.EndContinuousExecutionAsync(true);
+        }
+        Assert.That(host.RunningWorkstreamId, Is.Null);
+    }
 
     [Test]
     public void ShouldInjectTasksContext_SuppressesOrdinaryBacklogDuringPlanIteration()
@@ -666,8 +861,14 @@ internal sealed class PromptExecutionControllerTests {
         List<string> transcriptLines,
         Func<bool>? getIsPromptRunning = null,
         Action<string, bool>? enqueuePrompt = null,
-        Func<int>? getVisibleCoordinatorResponseLength = null) {
-        IWorkspaceContext workspaceContext = new StubWorkspaceContext();
+        Func<int>? getVisibleCoordinatorResponseLength = null,
+        SessionWorkspace? workspace = null,
+        WorkspaceConversationStore? store = null,
+        Func<Task>? runProvider = null,
+        bool persistConversation = false,
+        Action<TranscriptConversationManager>? observeConversation = null,
+        Func<string, string?, string?, Task<string>>? prepareSession = null) {
+        IWorkspaceContext workspaceContext = new StubWorkspaceContext(workspace);
         IPromptBoxState promptBoxState = new StubPromptBoxState();
 
         var coordinatorThread = new TranscriptThreadState(
@@ -695,14 +896,20 @@ internal sealed class PromptExecutionControllerTests {
             getAgents: () => [],
             getCurrentSessionState: () => null);
 
-        var conversationManager = MakeConversationManager(coordinatorThread);
+        var conversationManager = MakeConversationManager(coordinatorThread, store,
+            persistConversation ? workspace : null);
+        observeConversation?.Invoke(conversationManager);
+        if (workspace is not null && store is not null) {
+            conversationManager.ConversationState = store.Load(workspace.FolderPath);
+            conversationManager.CurrentSessionId = "test-session";
+        }
         var backgroundTaskPresenter = MakeBackgroundTaskPresenter();
         var squadCliAdapter = new SquadCliAdapter(new FakeWorkspacePaths(), new StubResolutionService());
 
         return new PromptExecutionController(
-            runPromptAsync: (_, _, _, _) => Task.CompletedTask,
-            runNamedAgentDelegationAsync: (_, _, _, _, _) => Task.CompletedTask,
-            runNamedAgentDirectAsync: (_, _, _, _, _, _) => Task.CompletedTask,
+            runPromptAsync: (_, _, _, _) => runProvider?.Invoke() ?? Task.CompletedTask,
+            runNamedAgentDelegationAsync: (_, _, _, _, _) => runProvider?.Invoke() ?? Task.CompletedTask,
+            runNamedAgentDirectAsync: (_, _, _, _, _, _) => runProvider?.Invoke() ?? Task.CompletedTask,
             workspaceContext: workspaceContext,
             promptBoxState: promptBoxState,
             transcriptSink: transcriptSink,
@@ -748,7 +955,8 @@ internal sealed class PromptExecutionControllerTests {
             waitForBridgeUiEventsAppliedAsync: () => Task.CompletedTask,
             getModelObservedThisSession: () => false,
             workspacePaths: new FakeWorkspacePaths(),
-            getVisibleCoordinatorResponseLength: getVisibleCoordinatorResponseLength);
+            getVisibleCoordinatorResponseLength: getVisibleCoordinatorResponseLength,
+            prepareSessionAsync: prepareSession);
     }
 
     private static TranscriptThreadState BuildCompletedBackgroundAgentThread() {
@@ -768,9 +976,11 @@ internal sealed class PromptExecutionControllerTests {
         return thread;
     }
 
-    private static TranscriptConversationManager MakeConversationManager(TranscriptThreadState coordinatorThread) {
+    private static TranscriptConversationManager MakeConversationManager(
+        TranscriptThreadState coordinatorThread, WorkspaceConversationStore? store = null,
+        SessionWorkspace? workspace = null) {
         return new TranscriptConversationManager(
-            getWorkspace: () => null,
+            getWorkspace: () => workspace,
             getPromptText: () => string.Empty,
             setPromptText: (_, _, _, _) => { },
             getPromptCaretState: () => (0, 0, 0),
@@ -792,7 +1002,8 @@ internal sealed class PromptExecutionControllerTests {
             getScrollableHeight: () => 0d,
             getVerticalOffset: () => 0d,
             scrollToAbsoluteOffset: _ => { },
-            updateScrollLayout: () => { });
+            updateScrollLayout: () => { },
+            conversationStore: store);
     }
 
     private static BackgroundTaskPresenter MakeBackgroundTaskPresenter() {
@@ -861,8 +1072,8 @@ internal sealed class PromptExecutionControllerTests {
         public string ScreenshotsDirectory => Path.Combine(ApplicationRoot, "docs", "screenshots");
     }
 
-    private sealed class StubWorkspaceContext : IWorkspaceContext {
-        public SessionWorkspace? GetCurrentWorkspace() => null;
+    private sealed class StubWorkspaceContext(SessionWorkspace? workspace = null) : IWorkspaceContext {
+        public SessionWorkspace? GetCurrentWorkspace() => workspace;
 
         public ApplicationSettingsSnapshot GetSettingsSnapshot() =>
             new(

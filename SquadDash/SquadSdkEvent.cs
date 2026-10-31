@@ -4,6 +4,12 @@ using System.Text.Json.Serialization;
 namespace SquadDash;
 
 public sealed class SquadSdkEvent {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? WorkstreamStableId { get; internal set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? WorkstreamContextBoundaryId { get; internal set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public long? WorkstreamContextRevision { get; internal set; }
     [JsonIgnore]
     public int BridgeProcessGeneration { get; set; }
 

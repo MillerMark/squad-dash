@@ -32,6 +32,71 @@ internal sealed class PromptExecutionController {
     /// coming automatically and can signal if it needs human input first.
     /// </summary>
     internal int PendingQueueItemCount { get; set; }
+    internal PromptQueueCoordinator? WorkstreamCoordinator { get; set; }
+    internal Func<bool> IsWorkspaceFullyIdle { get; set; } = () => true;
+    internal Func<Task> WaitForWorkspaceFullyIdleAsync { get; set; } = () => Task.CompletedTask;
+    internal bool LastDispatchSucceeded { get; private set; }
+    internal WorkstreamPressureMonitor PressureMonitor { get; } = new();
+    private LocalCommandDispatch? _localCommandDispatch;
+    private bool OwnsQueuedLocalSessionMutation =>
+        CurrentDispatchedItem is { IsClaimed: true } item &&
+        WorkstreamCoordinator?.RunningWorkstreamId == item.TargetWorkstreamStableId &&
+        _conversationManager.ConversationState.WorkstreamStableId == item.TargetWorkstreamStableId;
+
+    private sealed class LocalCommandDispatch {
+        public Task? Completion { get; set; }
+        public bool StartsProvider { get; set; }
+    }
+
+    private void StartLocalCommandOperation(Func<Task> operation, bool startsProvider = false) {
+        var dispatch = _localCommandDispatch;
+        var completion = operation();
+        if (dispatch is not null) {
+            dispatch.Completion = completion;
+            dispatch.StartsProvider = startsProvider;
+        }
+    }
+
+    internal async Task BeginContinuousExecutionAsync(string? targetId = null) {
+        var item = CurrentDispatchedItem;
+        await BeginWorkstreamExecutionAsync(
+            item is null ? targetId ?? WorkstreamCoordinator?.DraftTargetWorkstreamId
+                : item.TargetWorkstreamStableId, item, beginProviderTurn: false);
+        if (WorkstreamCoordinator is not null)
+            WorkstreamCoordinator.IsContinuousExecution = true;
+    }
+
+    internal async Task EndContinuousExecutionAsync(bool succeeded) {
+        await WaitForWorkspaceFullyIdleAsync();
+        await _waitForBridgeUiEventsAppliedAsync();
+        await _conversationManager.WaitForPendingSavesAsync();
+        if (WorkstreamCoordinator is { IsContinuousExecution: true } coordinator) {
+            coordinator.IsContinuousExecution = false;
+            coordinator.FinishWorkstreamDispatch(succeeded);
+        }
+    }
+
+    private async Task BeginWorkstreamExecutionAsync(string? targetId, PromptQueueItem? item, bool beginProviderTurn = true) {
+        if (WorkstreamCoordinator is not { } coordinator)
+            return;
+        var workspace = _workspaceContext.GetCurrentWorkspace()
+            ?? throw new InvalidOperationException("The target workspace is unavailable.");
+        if (!coordinator.IsConfigured)
+            coordinator.ConfigureWorkstreams(_conversationManager.ConversationStore, workspace.FolderPath, IsWorkspaceFullyIdle);
+        targetId ??= item is null ? coordinator.DraftTargetWorkstreamId : item.TargetWorkstreamStableId;
+        if (targetId is null) {
+            const string message = "The queued workstream target is missing. Retarget the prompt before retrying.";
+            if (item is not null)
+                item.DispatchError = message;
+            throw new InvalidOperationException(message);
+        }
+        await coordinator.BeginWorkstreamDispatchAsync(targetId, item, async id => {
+            if (_conversationManager.ConversationState.WorkstreamStableId != id)
+                await _conversationManager.LoadWorkspaceConversationAsync(id);
+        });
+        if (beginProviderTurn)
+            PressureMonitor.BeginTurn(targetId);
+    }
 
     /// <summary>
     /// Sentinel the AI must append (verbatim, at the end of its response) to signal that
@@ -606,6 +671,7 @@ internal sealed class PromptExecutionController {
     }
 
     internal void MarkActivity(SquadSdkEvent evt) {
+        PressureMonitor.Observe(_conversationManager.ConversationState, evt);
         var activityName = evt.Type ?? "event";
         if (!_getIsPromptRunning())
             return;
@@ -952,19 +1018,23 @@ internal sealed class PromptExecutionController {
     internal bool TryHandleLocalCommand(
         string prompt,
         bool addToHistory,
-        bool clearPromptBox) {
+        bool clearPromptBox) =>
+        GetLocalCommandHandler(prompt, addToHistory, clearPromptBox)?.Invoke() ?? false;
+
+    private Func<bool>? GetLocalCommandHandler(string prompt, bool addToHistory, bool clearPromptBox) {
         var trimmed = prompt.Trim();
 
         // Intercept universe selection responses — only if the input matches a known option.
         // Free-typed text cancels the pending prompt and falls through to normal processing.
         if (_universeSelectionPending) {
             if (MainWindow.UniverseSelectorOptions.Any(u => string.Equals(u, trimmed, StringComparison.OrdinalIgnoreCase)))
-                return HandleUniverseSelection(trimmed);
+                return () => HandleUniverseSelection(trimmed);
             _universeSelectionPending = false;
         }
 
         // Intercept onboarding answer (typed or quick-reply)
         if (_newProjectOnboardingPending) {
+            return () => {
             _newProjectOnboardingPending = false;
             var universeName = _pendingUniverseName ?? SquadInstallerService.SquadDashUniverseName;
             _pendingUniverseName = null;
@@ -974,86 +1044,87 @@ internal sealed class PromptExecutionController {
             else
                 FireHirePromptForUniverse(universeName);
             return true;
+            };
         }
 
         if (TryMatchCommandWithArguments(trimmed, "/activate", out var activateArgs))
-            return HandleLocalActivateCommand(prompt, activateArgs, addToHistory, clearPromptBox);
+            return () => HandleLocalActivateCommand(prompt, activateArgs, addToHistory, clearPromptBox);
 
         if (TryMatchCommandWithArguments(trimmed, "/deactivate", out var deactivateArgs))
-            return HandleLocalDeactivateCommand(prompt, deactivateArgs, addToHistory, clearPromptBox);
+            return () => HandleLocalDeactivateCommand(prompt, deactivateArgs, addToHistory, clearPromptBox);
 
         if (TryMatchCommandWithArguments(trimmed, "/retire", out var retireArgs))
-            return HandleLocalRetireCommand(prompt, retireArgs, addToHistory, clearPromptBox);
+            return () => HandleLocalRetireCommand(prompt, retireArgs, addToHistory, clearPromptBox);
 
         if (TryMatchCommandWithBody(trimmed, "/plan", out var planBody))
-            return HandleLocalPlanCommand(prompt, planBody, addToHistory, clearPromptBox);
+            return () => HandleLocalPlanCommand(prompt, planBody, addToHistory, clearPromptBox);
 
         if (TryMatchCommandWithArguments(trimmed, "/session", out var sessionArgs))
-            return HandleLocalSessionCommand(prompt, sessionArgs, addToHistory, clearPromptBox);
+            return () => HandleLocalSessionCommand(prompt, sessionArgs, addToHistory, clearPromptBox);
 
         if (string.Equals(trimmed, "/freshen", StringComparison.OrdinalIgnoreCase))
-            return HandleLocalFreshSessionCommand(prompt, addToHistory, clearPromptBox);
+            return () => HandleLocalFreshSessionCommand(prompt, addToHistory, clearPromptBox);
 
         if (string.Equals(trimmed, "/tasks", StringComparison.OrdinalIgnoreCase))
-            return HandleLocalTasksCommand(prompt, addToHistory, clearPromptBox);
+            return () => HandleLocalTasksCommand(prompt, addToHistory, clearPromptBox);
 
         if (string.Equals(trimmed, "/approval", StringComparison.OrdinalIgnoreCase))
-            return HandleLocalApprovalCommand(prompt, addToHistory, clearPromptBox);
+            return () => HandleLocalApprovalCommand(prompt, addToHistory, clearPromptBox);
 
         if (string.Equals(trimmed, "/dropTasks", StringComparison.OrdinalIgnoreCase))
-            return HandleLocalDropTasksCommand(prompt, addToHistory, clearPromptBox);
+            return () => HandleLocalDropTasksCommand(prompt, addToHistory, clearPromptBox);
 
         if (string.Equals(trimmed, "/trace", StringComparison.OrdinalIgnoreCase))
-            return HandleLocalTraceCommand(prompt, addToHistory, clearPromptBox);
+            return () => HandleLocalTraceCommand(prompt, addToHistory, clearPromptBox);
 
         if (string.Equals(trimmed, "/health", StringComparison.OrdinalIgnoreCase))
-            return HandleLocalHealthCommand(prompt, addToHistory, clearPromptBox);
+            return () => HandleLocalHealthCommand(prompt, addToHistory, clearPromptBox);
 
         if (string.Equals(trimmed, "/doctor", StringComparison.OrdinalIgnoreCase))
-            return HandleLocalDoctorCommand(prompt, addToHistory, clearPromptBox);
+            return () => HandleLocalDoctorCommand(prompt, addToHistory, clearPromptBox);
 
         if (string.Equals(trimmed, "/help", StringComparison.OrdinalIgnoreCase))
-            return HandleLocalHelpCommand(prompt, addToHistory, clearPromptBox);
+            return () => HandleLocalHelpCommand(prompt, addToHistory, clearPromptBox);
 
         if (string.Equals(trimmed, "/cast", StringComparison.OrdinalIgnoreCase))
-            return HandleLocalCastCommand(prompt, addToHistory, clearPromptBox);
+            return () => HandleLocalCastCommand(prompt, addToHistory, clearPromptBox);
 
         if (string.Equals(trimmed, "/hire", StringComparison.OrdinalIgnoreCase))
-            return HandleLocalHireCommand(prompt, addToHistory, clearPromptBox);
+            return () => HandleLocalHireCommand(prompt, addToHistory, clearPromptBox);
 
         if (string.Equals(trimmed, "/model", StringComparison.OrdinalIgnoreCase))
-            return HandleLocalModelCommand(prompt, addToHistory, clearPromptBox);
+            return () => HandleLocalModelCommand(prompt, addToHistory, clearPromptBox);
 
         if (string.Equals(trimmed, "/status", StringComparison.OrdinalIgnoreCase))
-            return HandleLocalStatusCommand(prompt, addToHistory, clearPromptBox);
+            return () => HandleLocalStatusCommand(prompt, addToHistory, clearPromptBox);
 
         if (string.Equals(trimmed, "/sessions", StringComparison.OrdinalIgnoreCase))
-            return HandleLocalSessionsCommand(prompt, addToHistory, clearPromptBox);
+            return () => HandleLocalSessionsCommand(prompt, addToHistory, clearPromptBox);
 
         if (TryMatchCommandWithArguments(trimmed, "/resume", out var resumeArgs))
-            return HandleLocalResumeCommand(prompt, resumeArgs, addToHistory, clearPromptBox);
+            return () => HandleLocalResumeCommand(prompt, resumeArgs, addToHistory, clearPromptBox);
 
         if (string.Equals(trimmed, "/agents", StringComparison.OrdinalIgnoreCase))
-            return HandleLocalAgentsCommand(prompt, addToHistory, clearPromptBox);
+            return () => HandleLocalAgentsCommand(prompt, addToHistory, clearPromptBox);
 
         if (string.Equals(trimmed, "/version", StringComparison.OrdinalIgnoreCase))
-            return HandleLocalVersionCommand(prompt, addToHistory, clearPromptBox);
+            return () => HandleLocalVersionCommand(prompt, addToHistory, clearPromptBox);
 
         if (string.Equals(trimmed, "/testtable", StringComparison.OrdinalIgnoreCase))
-            return HandleLocalTestTableCommand(prompt, addToHistory, clearPromptBox);
+            return () => HandleLocalTestTableCommand(prompt, addToHistory, clearPromptBox);
 
         if (string.Equals(trimmed, "/clear", StringComparison.OrdinalIgnoreCase))
-            return HandleLocalClearCommand(prompt, addToHistory, clearPromptBox);
+            return () => HandleLocalClearCommand(prompt, addToHistory, clearPromptBox);
 
         if (TryMatchCommandWithBody(trimmed, "/test-queue", out var testQueueBody))
-            return HandleLocalTestQueueCommand(prompt, testQueueBody, addToHistory, clearPromptBox);
+            return () => HandleLocalTestQueueCommand(prompt, testQueueBody, addToHistory, clearPromptBox);
         if (TryMatchCommandWithBody(trimmed, "/queue-sim", out var queueSimBody))
-            return HandleLocalTestQueueCommand(prompt, queueSimBody, addToHistory, clearPromptBox);
+            return () => HandleLocalTestQueueCommand(prompt, queueSimBody, addToHistory, clearPromptBox);
 
         if (string.Equals(trimmed, "/codehealth", StringComparison.OrdinalIgnoreCase))
-            return HandleLocalCodeHealthCommand(prompt, addToHistory, clearPromptBox);
+            return () => HandleLocalCodeHealthCommand(prompt, addToHistory, clearPromptBox);
 
-        return false;
+        return null;
     }
 
     private bool HandleLocalTasksCommand(string prompt, bool addToHistory, bool clearPromptBox) {
@@ -1250,7 +1321,8 @@ internal sealed class PromptExecutionController {
         }
 
         var lifecyclePrompt = BuildLifecyclePrompt(targetName, summaryInstruction, guidanceLines);
-        _ = ExecutePromptAsync(lifecyclePrompt, addToHistory: false, clearPromptBox: false);
+        StartLocalCommandOperation(() => ExecutePromptAsync(lifecyclePrompt, addToHistory: false, clearPromptBox: false),
+            startsProvider: true);
         return true;
     }
 
@@ -1560,7 +1632,8 @@ internal sealed class PromptExecutionController {
             "Do not implement anything in this response.\n\n" +
             $"Plan request: {body}";
 
-        _ = ExecutePromptAsync(planPrompt, addToHistory: true, clearPromptBox: clearPromptBox);
+        StartLocalCommandOperation(() => ExecutePromptAsync(planPrompt, addToHistory: true, clearPromptBox: clearPromptBox),
+            startsProvider: true);
         return true;
     }
 
@@ -1653,7 +1726,7 @@ internal sealed class PromptExecutionController {
             prompt,
             addToHistory,
             clearPromptBox,
-            () => _ = RunFreshSessionMutationAsync());
+            () => StartLocalCommandOperation(() => RunFreshSessionMutationAsync(_localCommandDispatch is not null)));
     }
 
     private bool HandleLocalResumeCommand(string prompt, string arguments, bool addToHistory, bool clearPromptBox) {
@@ -1665,7 +1738,18 @@ internal sealed class PromptExecutionController {
             addToHistory,
             clearPromptBox,
             () => {
+                var workspace = _workspaceContext.GetCurrentWorkspace()
+                    ?? throw new InvalidOperationException("Cannot resume a session without an active workspace.");
+                var alreadyOwned = OwnsQueuedLocalSessionMutation;
+                using var ownership = alreadyOwned ? null : WorkspaceExecutionLease.TryAcquire(workspace.FolderPath);
+                if (!alreadyOwned && ownership is null) {
+                    _transcriptSink.AppendLine("Another operation owns execution in this workspace. Retry after it finishes.",
+                        ThemeBrush("SystemWarningText"));
+                    return;
+                }
                 var result = _conversationManager.TryResumeSession(normalizedArgs);
+                if (!result.Succeeded && alreadyOwned)
+                    throw new InvalidOperationException(result.ErrorMessage ?? "Unable to resume that session.");
                 _transcriptSink.AppendLine("## Session", null);
                 if (!result.Succeeded) {
                     _transcriptSink.AppendLine(result.ErrorMessage ?? "Unable to resume that session.", ThemeBrush("SystemErrorText"));
@@ -1784,7 +1868,7 @@ internal sealed class PromptExecutionController {
             prompt,
             addToHistory: false,
             clearPromptBox,
-            () => _ = RunClearSessionMutationAsync());
+            () => StartLocalCommandOperation(() => RunClearSessionMutationAsync(_localCommandDispatch is not null)));
         return true;
     }
 
@@ -1873,7 +1957,7 @@ internal sealed class PromptExecutionController {
             refreshLeadAgentBackgroundStatusAfterCompletion: true);
     }
 
-    private async Task RunFreshSessionMutationAsync() {
+    private async Task RunFreshSessionMutationAsync(bool propagateFailure = false) {
         if (!await _sessionMutationGate.WaitAsync(0).ConfigureAwait(true)) {
             RenderSessionMutationMessage("Another session operation is already running.");
             return;
@@ -1893,7 +1977,11 @@ internal sealed class PromptExecutionController {
 
             var workstreamId = _conversationManager.ConversationState.WorkstreamStableId;
             var sessionId = _conversationManager.CurrentSessionId;
-            var configDirectory = _conversationManager.ConversationStore.GetSessionConfigDirectory(workspace.FolderPath);
+            using var ownership = OwnsQueuedLocalSessionMutation ? null : WorkspaceExecutionLease.TryAcquire(workspace.FolderPath)
+                ?? throw new InvalidOperationException("Another operation owns execution in this workspace.");
+            var configDirectory = workstreamId is null
+                ? _conversationManager.ConversationStore.GetSessionConfigDirectory(workspace.FolderPath)
+                : _conversationManager.ConversationStore.GetSessionConfigDirectory(workspace.FolderPath, workstreamId);
             var preparedSessionId = await _prepareSessionAsync(workspace.FolderPath, null, configDirectory).ConfigureAwait(true);
             ValidateSessionMutationTarget(workspace, workstreamId, sessionId);
             var previousSessionId = _conversationManager.StartFreshSessionPreservingTranscript(preparedSessionId);
@@ -1917,13 +2005,15 @@ internal sealed class PromptExecutionController {
             RenderSessionMutationMessage(
                 $"Could not start a fresh SDK session. Keeping the current session and transcript. ({ex.Message})",
                 brushKey: "SystemErrorText");
+            if (propagateFailure)
+                throw;
         }
         finally {
             _sessionMutationGate.Release();
         }
     }
 
-    private async Task RunClearSessionMutationAsync() {
+    private async Task RunClearSessionMutationAsync(bool propagateFailure = false) {
         if (!await _sessionMutationGate.WaitAsync(0).ConfigureAwait(true)) {
             RenderSessionMutationMessage("Another session operation is already running.");
             return;
@@ -1942,7 +2032,11 @@ internal sealed class PromptExecutionController {
             }
             var workstreamId = _conversationManager.ConversationState.WorkstreamStableId;
             var sessionId = _conversationManager.CurrentSessionId;
-            var configDirectory = _conversationManager.ConversationStore.GetSessionConfigDirectory(workspace.FolderPath);
+            using var ownership = OwnsQueuedLocalSessionMutation ? null : WorkspaceExecutionLease.TryAcquire(workspace.FolderPath)
+                ?? throw new InvalidOperationException("Another operation owns execution in this workspace.");
+            var configDirectory = workstreamId is null
+                ? _conversationManager.ConversationStore.GetSessionConfigDirectory(workspace.FolderPath)
+                : _conversationManager.ConversationStore.GetSessionConfigDirectory(workspace.FolderPath, workstreamId);
             var preparedSessionId = await _prepareSessionAsync(workspace.FolderPath, null, configDirectory).ConfigureAwait(true);
             ValidateSessionMutationTarget(workspace, workstreamId, sessionId);
             _conversationManager.ClearAndPersist(workspace.FolderPath, preparedSessionId);
@@ -1954,6 +2048,8 @@ internal sealed class PromptExecutionController {
             RenderSessionMutationMessage(
                 $"Could not clear transcript safely. Keeping existing session and transcript. ({ex.Message})",
                 brushKey: "SystemErrorText");
+            if (propagateFailure)
+                throw;
         }
         finally {
             _sessionMutationGate.Release();
@@ -1982,6 +2078,8 @@ internal sealed class PromptExecutionController {
     private bool TryRenderSessionMutationBusyMessage(string prompt, bool addToHistory, bool clearPromptBox) {
         if (!TryGetSessionMutationBusyMessage(out var message))
             return false;
+        if (OwnsQueuedLocalSessionMutation)
+            throw new InvalidOperationException(message);
 
         return ExecuteLocalCoordinatorCommand(
             prompt,
@@ -2005,7 +2103,7 @@ internal sealed class PromptExecutionController {
             return true;
         }
 
-        if (_backgroundTaskPresenter.HasRestartBlockingBackgroundWork()) {
+        if (_backgroundTaskPresenter.HasRestartBlockingBackgroundWork() || !IsWorkspaceFullyIdle()) {
             message = "Wait for active child agent or tool work to finish before switching SDK sessions.";
             return true;
         }
@@ -2099,12 +2197,14 @@ internal sealed class PromptExecutionController {
     }
 
     private void FireHirePromptForUniverse(string universeName) {
-        _ = ExecutePromptAsync(BuildUniverseHireClause(universeName), addToHistory: false, clearPromptBox: false);
+        StartLocalCommandOperation(() => ExecutePromptAsync(BuildUniverseHireClause(universeName),
+            addToHistory: false, clearPromptBox: false), startsProvider: true);
     }
 
     private void FireHirePromptForUniverseWithAppType(string universeName, string appTypeDescription) {
         var combinedPrompt = $"{BuildUniverseHireClause(universeName)} The user wants to build: {appTypeDescription}";
-        _ = ExecutePromptAsync(combinedPrompt, addToHistory: false, clearPromptBox: false);
+        StartLocalCommandOperation(() => ExecutePromptAsync(combinedPrompt, addToHistory: false, clearPromptBox: false),
+            startsProvider: true);
     }
 
     // ─────────────────────────────────────────────────────────────────────
@@ -2117,7 +2217,8 @@ internal sealed class PromptExecutionController {
         bool clearPromptBox,
         string? sessionIdOverride = null,
         string? displayPrompt = null,
-        bool preserveExistingRecovery = false) {
+        bool preserveExistingRecovery = false,
+        string? targetWorkstreamIdOverride = null) {
         await ExecuteCoordinatorTurnAsync(
             displayPrompt ?? prompt,
             addToHistory,
@@ -2128,7 +2229,8 @@ internal sealed class PromptExecutionController {
                 prompt,
                 displayPrompt ?? prompt,
                 SessionId: sessionIdOverride ?? _conversationManager.CurrentSessionId,
-                PreserveExistingRecovery: preserveExistingRecovery),
+                PreserveExistingRecovery: preserveExistingRecovery,
+                WorkstreamStableId: targetWorkstreamIdOverride),
             async (workspace, configDirectory, forceFreshSession) => {
                 var freshnessInstruction = _consumeInterruptedPromptFreshnessInstructionAsync is null
                     ? null
@@ -2159,7 +2261,8 @@ internal sealed class PromptExecutionController {
         bool addToHistory,
         bool clearPromptBox,
         string? sessionIdOverride = null,
-        bool preserveExistingRecovery = false) {
+        bool preserveExistingRecovery = false,
+        string? targetWorkstreamIdOverride = null) {
         if (string.IsNullOrWhiteSpace(targetAgentHandle))
             throw new ArgumentException("Target agent handle cannot be empty.", nameof(targetAgentHandle));
 
@@ -2174,7 +2277,8 @@ internal sealed class PromptExecutionController {
                 selectedOption,
                 targetAgentHandle,
                 SessionId: sessionIdOverride ?? _conversationManager.CurrentSessionId,
-                PreserveExistingRecovery: preserveExistingRecovery),
+                PreserveExistingRecovery: preserveExistingRecovery,
+                WorkstreamStableId: targetWorkstreamIdOverride),
             async (workspace, configDirectory, _) => {
                 var currentSessionId = sessionIdOverride ?? _conversationManager.CurrentSessionId;
                 if (string.IsNullOrWhiteSpace(currentSessionId))
@@ -2197,7 +2301,8 @@ internal sealed class PromptExecutionController {
         bool addToHistory,
         bool clearPromptBox,
         string? sessionIdOverride = null,
-        bool preserveExistingRecovery = false) {
+        bool preserveExistingRecovery = false,
+        string? targetWorkstreamIdOverride = null) {
         if (string.IsNullOrWhiteSpace(targetAgentHandle))
             throw new ArgumentException("Target agent handle cannot be empty.", nameof(targetAgentHandle));
 
@@ -2213,7 +2318,7 @@ internal sealed class PromptExecutionController {
                 targetAgentHandle,
                 handoffContext,
                 sessionIdOverride ?? _conversationManager.CurrentSessionId,
-                preserveExistingRecovery),
+                preserveExistingRecovery, targetWorkstreamIdOverride),
             async (workspace, configDirectory, _) => {
                 var currentSessionId = sessionIdOverride ?? _conversationManager.CurrentSessionId;
                 await _runNamedAgentDirectAsync(
@@ -2238,14 +2343,17 @@ internal sealed class PromptExecutionController {
         var workspace = _workspaceContext.GetCurrentWorkspace();
         if (workspace is null) return;
 
-        _prepareBridgeForTurn();
-        _setIsPromptRunning(true);
-        _updateInteractiveControlState();
-        ActiveToolName = null;
-
+        await BeginWorkstreamExecutionAsync(WorkstreamCoordinator?.ExecutionWorkstreamId, null);
+        var succeeded = false;
         try {
+            _prepareBridgeForTurn();
+            _setIsPromptRunning(true);
+            _updateInteractiveControlState();
+            ActiveToolName = null;
             var configDirectory = _conversationManager.ConversationStore
-                .GetSessionConfigDirectory(workspace.FolderPath);
+                .GetSessionConfigDirectory(workspace.FolderPath,
+                    _conversationManager.ConversationState.WorkstreamStableId
+                    ?? _conversationManager.ConversationStore.GetDefaultWorkstreamStableId(workspace.FolderPath));
             var currentSessionId = _conversationManager.CurrentSessionId;
 
             await _runNamedAgentDirectAsync(
@@ -2255,6 +2363,7 @@ internal sealed class PromptExecutionController {
                 workspace.FolderPath,
                 currentSessionId,
                 configDirectory);
+            succeeded = true;
 
             _clearRuntimeIssue();
             _refreshAgentCards();
@@ -2265,8 +2374,12 @@ internal sealed class PromptExecutionController {
             SquadDashTrace.Write("UI", $"ExecuteCodeHealthTurnAsync failed: {ex}");
         }
         finally {
+            await WaitForWorkspaceFullyIdleAsync();
             await _waitForBridgeUiEventsAppliedAsync();
+            await _conversationManager.WaitForPendingSavesAsync();
             _transcriptSink.CoordinatorThread.CurrentTurn = null;
+            if (WorkstreamCoordinator?.RunningWorkstreamId is not null)
+                WorkstreamCoordinator.FinishWorkstreamDispatch(succeeded);
             _setIsPromptRunning(false);
             _updateInteractiveControlState();
             if (_promptBoxState.IsPromptTextBoxEnabled)
@@ -2284,10 +2397,66 @@ internal sealed class PromptExecutionController {
         if (_workspaceContext.GetCurrentWorkspace() is null)
             return;
 
-        if (allowLocalCommandHandling && TryHandleLocalCommand(visiblePrompt, addToHistory, clearPromptBox))
+        var localHandler = allowLocalCommandHandling
+            ? GetLocalCommandHandler(visiblePrompt, addToHistory, clearPromptBox) : null;
+        if (localHandler is not null) {
+            var queuedCommand = CurrentDispatchedItem;
+            var alreadyContinuous = WorkstreamCoordinator?.IsContinuousExecution == true;
+            var acquired = false;
+            var localGateHeld = false;
+            var dispatch = new LocalCommandDispatch();
+            LastDispatchSucceeded = false;
+            try {
+                if (queuedCommand is not null) {
+                    await _coordinatorTurnGate.WaitAsync();
+                    localGateHeld = true;
+                    await BeginContinuousExecutionAsync(queuedCommand.TargetWorkstreamStableId);
+                    acquired = true;
+                }
+                var previousDispatch = _localCommandDispatch;
+                _localCommandDispatch = dispatch;
+                try {
+                    if (!localHandler())
+                        throw new InvalidOperationException("The local command could not be handled.");
+                }
+                finally {
+                    _localCommandDispatch = previousDispatch;
+                }
+                if (dispatch.StartsProvider && localGateHeld) {
+                    _coordinatorTurnGate.Release();
+                    localGateHeld = false;
+                }
+                if (dispatch.Completion is not null)
+                    await dispatch.Completion;
+                if (!dispatch.StartsProvider)
+                    LastDispatchSucceeded = true;
+            }
+            finally {
+                try {
+                    if (acquired) {
+                        if (alreadyContinuous) {
+                            await WaitForWorkspaceFullyIdleAsync();
+                            await _waitForBridgeUiEventsAppliedAsync();
+                            await _conversationManager.WaitForPendingSavesAsync();
+                            WorkstreamCoordinator?.FinishWorkstreamDispatch(LastDispatchSucceeded);
+                        }
+                        else
+                            await EndContinuousExecutionAsync(LastDispatchSucceeded);
+                    }
+                }
+                finally {
+                    if (localGateHeld)
+                        _coordinatorTurnGate.Release();
+                }
+            }
             return;
+        }
 
         var queuedAt = DateTimeOffset.UtcNow;
+        var dispatchItem = CurrentDispatchedItem;
+        var targetWorkstreamId = dispatchItem is not null ? dispatchItem.TargetWorkstreamStableId : recoveryDispatch.WorkstreamStableId ??
+            (addToHistory && WorkstreamCoordinator?.IsContinuousExecution != true ? WorkstreamCoordinator?.DraftTargetWorkstreamId
+                : WorkstreamCoordinator?.ExecutionWorkstreamId);
         var existingTurn = _transcriptSink.CoordinatorThread.CurrentTurn;
         var gateWasContended = _coordinatorTurnGate.CurrentCount == 0 || _getIsPromptRunning() || existingTurn is not null;
         if (gateWasContended)
@@ -2298,7 +2467,15 @@ internal sealed class PromptExecutionController {
         }
 
         await _coordinatorTurnGate.WaitAsync();
+        LastDispatchSucceeded = false;
         bool gateHeld = true;
+        try {
+            await BeginWorkstreamExecutionAsync(targetWorkstreamId, dispatchItem);
+        }
+        catch {
+            _coordinatorTurnGate.Release();
+            throw;
+        }
         if (gateWasContended)
         {
             SquadDashTrace.Write(
@@ -2320,6 +2497,10 @@ internal sealed class PromptExecutionController {
             // declares the bridge dead, before the awaited bridge task can throw and enter the
             // ordinary timeout-recovery catch block.
             _activeRecoveryWorkspace = workspace;
+            recoveryDispatch = recoveryDispatch with {
+                WorkstreamStableId = WorkstreamCoordinator?.RunningWorkstreamId,
+                SessionId = _conversationManager.CurrentSessionId
+            };
             _activeRecoveryDispatch = recoveryDispatch;
             _activeRecoveryAttachments = submittedAttachments;
             _activePromptRestartCheckpointed = false;
@@ -2360,7 +2541,9 @@ internal sealed class PromptExecutionController {
             _updateSessionState("Running");
             StartPromptHealthMonitoring();
 
-            var configDirectory = _conversationManager.ConversationStore.GetSessionConfigDirectory(workspace.FolderPath);
+            var configDirectory = _conversationManager.ConversationStore.GetSessionConfigDirectory(
+                workspace.FolderPath, _conversationManager.ConversationState.WorkstreamStableId
+                    ?? _conversationManager.ConversationStore.GetDefaultWorkstreamStableId(workspace.FolderPath));
             var settings = _workspaceContext.GetSettingsSnapshot();
             if (settings.GetRuntimeIssueSimulation(workspace.FolderPath) != DeveloperRuntimeIssueSimulation.None) {
                 throw new InvalidOperationException(
@@ -2391,6 +2574,7 @@ internal sealed class PromptExecutionController {
                 _refreshSidebar();
             }
             ClearInterruptedPromptRecovery(workspace, "prompt-completed");
+            LastDispatchSucceeded = true;
             SquadDashTrace.Write("UI", "ExecutePromptAsync completed successfully.");
         }
         catch (OperationCanceledException ex) {
@@ -2466,56 +2650,63 @@ internal sealed class PromptExecutionController {
             }
         }
         finally {
-            // The bridge resolves a prompt after publishing its terminal event, but UI dispatch
-            // can be temporarily suppressed by a deferred close. Apply every queued bridge event
-            // before persisting and clearing the live turn so successful tool completions and the
-            // coordinator's tail response cannot be stranded or misclassified as failures.
-            await _waitForBridgeUiEventsAppliedAsync();
+            try {
+                // Apply terminal UI events and persistence before exposing an idle workspace.
+                await WaitForWorkspaceFullyIdleAsync();
+                await _waitForBridgeUiEventsAppliedAsync();
 
-            if (_currentPromptStartedAt is not null)
-                StopPromptHealthMonitoring("completed");
+                if (_currentPromptStartedAt is not null)
+                    StopPromptHealthMonitoring("completed");
 
-            _conversationManager.SaveCurrentTurnToConversation(DateTimeOffset.UtcNow, "execute-coordinator-finally");
-            SquadDashTrace.Write("Persistence", "Coordinator CurrentTurn cleared reason=execute-coordinator-finally");
-            _transcriptSink.CoordinatorThread.CurrentTurn = null;
-            var shouldRecheckRoutingRepair = _getPendingRoutingRepairRecheck();
-            _setPendingRoutingRepairRecheck(false);
-            _clearPendingSupplementalInstruction();
+                _conversationManager.SaveCurrentTurnToConversation(DateTimeOffset.UtcNow, "execute-coordinator-finally",
+                    completedProviderTurn: LastDispatchSucceeded);
+                await _conversationManager.WaitForPendingSavesAsync();
+                PressureMonitor.NotifyHistoryChanged(_conversationManager.ConversationState);
+                SquadDashTrace.Write("Persistence", "Coordinator CurrentTurn cleared reason=execute-coordinator-finally");
+                _transcriptSink.CoordinatorThread.CurrentTurn = null;
+                var shouldRecheckRoutingRepair = _getPendingRoutingRepairRecheck();
+                _setPendingRoutingRepairRecheck(false);
+                _clearPendingSupplementalInstruction();
 
-            if (shouldRecheckRoutingRepair) {
-                await _waitForRoutingRepairSettleAsync();
-                _refreshAgentCards();
-                _refreshSidebar();
-                _maybePublishRoutingIssue("repair-recheck", true);
+                if (shouldRecheckRoutingRepair) {
+                    await _waitForRoutingRepairSettleAsync();
+                    _refreshAgentCards();
+                    _refreshSidebar();
+                    _maybePublishRoutingIssue("repair-recheck", true);
+                }
+                else {
+                    _maybePublishRoutingIssue("prompt-finished", false);
+                }
+
+                if (gateHeld) {
+                    if (WorkstreamCoordinator?.RunningWorkstreamId is not null)
+                        WorkstreamCoordinator.FinishWorkstreamDispatch(LastDispatchSucceeded);
+                    CurrentDispatchedItem = null;
+                    PendingQueueItemCount = 0;
+                    _coordinatorTurnGate.Release();
+                    gateHeld = false;
+                    SquadDashTrace.Write("PromptHealth", $"Coordinator turn gate released promptChars={visiblePrompt.Length} queueDispatchMetadataCleared=true");
+                }
+
+                // MainWindow may drain another prompt as soon as idle is published.
+                _setIsPromptRunning(false);
+                _activeRecoveryWorkspace = null;
+                _activeRecoveryDispatch = null;
+                _activeRecoveryAttachments = [];
+                _activePromptRestartCheckpointed = false;
+                _updateInteractiveControlState();
+
+                if (_getRestartPending() && !_getIsClosing()) {
+                    _close();
+                }
+                else if (!_getIsClosing()) {
+                    if (_promptBoxState.IsPromptTextBoxEnabled)
+                        _promptBoxState.FocusPromptTextBox();
+                }
             }
-            else {
-                _maybePublishRoutingIssue("prompt-finished", false);
-            }
-
-            if (gateHeld)
-            {
-                CurrentDispatchedItem = null;
-                PendingQueueItemCount = 0;
-                _coordinatorTurnGate.Release();
-                SquadDashTrace.Write("PromptHealth", $"Coordinator turn gate released promptChars={visiblePrompt.Length} queueDispatchMetadataCleared=true");
-            }
-
-            // Idle is an externally observable completion signal: MainWindow may drain another
-            // prompt or resume a saved plan immediately. Publish it only after this turn has
-            // finished its settle work and released the coordinator serialization gate.
-            _setIsPromptRunning(false);
-            _activeRecoveryWorkspace = null;
-            _activeRecoveryDispatch = null;
-            _activeRecoveryAttachments = [];
-            _activePromptRestartCheckpointed = false;
-            _updateInteractiveControlState();
-
-            if (_getRestartPending() && !_getIsClosing()) {
-                _close();
-            }
-            else if (!_getIsClosing()) {
-                if (_promptBoxState.IsPromptTextBoxEnabled)
-                    _promptBoxState.FocusPromptTextBox();
+            finally {
+                if (gateHeld)
+                    _coordinatorTurnGate.Release();
             }
         }
     }
@@ -2655,7 +2846,8 @@ internal sealed class PromptExecutionController {
             interruptedPlanAttempt?.Revision,
             interruptedPlanAttempt?.AttemptId,
             latestActiveThread?.LastObservedActivityAt,
-            lastConfirmedActivity);
+            lastConfirmedActivity,
+            WorkstreamStableId: dispatch.WorkstreamStableId ?? WorkstreamCoordinator?.RunningWorkstreamId);
         recoveryStore.Save(state);
         _onInterruptedPromptRecoverySaved?.Invoke(state);
         return state;

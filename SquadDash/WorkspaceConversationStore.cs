@@ -90,8 +90,8 @@ internal sealed class WorkspaceConversationStore {
             ProviderSessionIdentity = normalized.ProviderSessionIdentity ?? normalizedSessionIdentity,
             CompletedCoordinatorTurnCount = CompletedCoordinatorTurnCount(existing, normalized)
         };
-        var queue = ExtractQueue(normalized, workstreamId);
-        ValidateQueue(queue, index.Workstreams.Select(stream => stream.StableId).Append(workstreamId));
+        var queue = RecoverQueueTargets(ExtractQueue(normalized, workstreamId, state.WorkstreamStableId is null),
+            index.Workstreams.Select(stream => stream.StableId).Append(workstreamId));
         normalized = ApplyQueue(normalized, WorkspaceQueueState.Empty);
 
         // Yield point 2: after reading the existing state but before writing.
@@ -155,13 +155,16 @@ internal sealed class WorkspaceConversationStore {
 
     public WorkspaceConversationState LoadWorkstream(
         string workspaceFolder,
-        string stableWorkstreamId) {
+        string stableWorkstreamId,
+        bool markViewed = true) {
         var normalizedWorkspace = NormalizeWorkspaceFolder(workspaceFolder);
         using var mutex = AcquireMutex(normalizedWorkspace);
         var index = EnsureWorkstreamIndex(normalizedWorkspace);
         EnsureWorkstreamExists(index, stableWorkstreamId);
-        var loaded = LoadStateWithRecovery(normalizedWorkspace, stableWorkstreamId, repairPrimary: true)
-            with { LastViewedAt = DateTimeOffset.UtcNow };
+        var loaded = LoadStateWithRecovery(normalizedWorkspace, stableWorkstreamId, repairPrimary: true);
+        if (!markViewed)
+            return ApplyQueue(loaded, index.Queue);
+        loaded = loaded with { LastViewedAt = DateTimeOffset.UtcNow };
         TouchWorkstreamIndex(
             normalizedWorkspace,
             index,
@@ -183,16 +186,22 @@ internal sealed class WorkspaceConversationStore {
         var index = EnsureWorkstreamIndex(normalizedWorkspace);
         ct.ThrowIfCancellationRequested();
         // Stream-only saves do not replace the workspace queue. Queue mutation has its own API.
-        return SaveWorkstreamCore(normalizedWorkspace, index, stableWorkstreamId, ApplyQueue(state, index.Queue), ct);
+        return SaveWorkstreamCore(normalizedWorkspace, index, stableWorkstreamId,
+            ApplyQueue(state with { WorkstreamStableId = stableWorkstreamId }, index.Queue), ct);
     }
 
     public void DeleteWorkstream(
         string workspaceFolder,
-        string stableWorkstreamId) {
+        string stableWorkstreamId,
+        bool requireIdle = false) {
         var normalizedWorkspace = NormalizeWorkspaceFolder(workspaceFolder);
         using var mutex = AcquireMutex(normalizedWorkspace);
         var index = EnsureWorkstreamIndex(normalizedWorkspace);
         EnsureWorkstreamExists(index, stableWorkstreamId);
+        if (requireIdle && (index.RunningWorkstreamIdentity == stableWorkstreamId ||
+            index.Queue.Entries.Any(entry => entry.TargetWorkstreamStableId == stableWorkstreamId) ||
+            index.Workstreams.Count <= 1))
+            throw new InvalidOperationException("The workstream is running, queued, or the last remaining workstream.");
         // Validate before mutating, including future conversation schemas.
         LoadCore(normalizedWorkspace, stableWorkstreamId);
 
@@ -203,12 +212,16 @@ internal sealed class WorkspaceConversationStore {
             SaveCore(normalizedWorkspace, replacementId, NewWorkstreamState(replacementId, WorkspaceConversationState.Empty, now));
             remaining = [new WorkstreamDescriptor(replacementId, DefaultWorkstreamName, now, now, now, null)];
         }
+        var fallback = remaining.Where(stream => stream.LastViewedAt > DateTimeOffset.MinValue)
+            .OrderByDescending(stream => stream.LastViewedAt).FirstOrDefault()?.StableId
+            ?? remaining.FirstOrDefault(stream => stream.StableId == index.DefaultWorkstreamId)?.StableId
+            ?? remaining[0].StableId;
         var updated = index with {
             Workstreams = remaining,
             DefaultWorkstreamId = index.DefaultWorkstreamId == stableWorkstreamId ? remaining[0].StableId : index.DefaultWorkstreamId,
-            ActiveWorkstreamId = index.ActiveWorkstreamId == stableWorkstreamId ? remaining[0].StableId : index.ActiveWorkstreamId,
+            ActiveWorkstreamId = index.ActiveWorkstreamId == stableWorkstreamId ? fallback : index.ActiveWorkstreamId,
             RunningWorkstreamIdentity = index.RunningWorkstreamIdentity == stableWorkstreamId ? null : index.RunningWorkstreamIdentity,
-            LastRunWorkstreamIdentity = index.LastRunWorkstreamIdentity == stableWorkstreamId ? null : index.LastRunWorkstreamIdentity,
+            LastRunWorkstreamIdentity = index.LastRunWorkstreamIdentity == stableWorkstreamId ? fallback : index.LastRunWorkstreamIdentity,
             Queue = index.Queue with { Entries = index.Queue.Entries.Where(entry => entry.TargetWorkstreamStableId != stableWorkstreamId).ToArray() },
             DeletedWorkstreams = MergeTombstones(index.Tombstones, stableWorkstreamId, now)
         };
@@ -279,8 +292,7 @@ internal sealed class WorkspaceConversationStore {
             ValidateWorkstreamId(tombstone.StableId);
         if (index.Workstreams.Any(stream => index.Tombstones.Any(deleted => deleted.StableId == stream.StableId)))
             throw new InvalidDataException("Workstream index contains a deleted live identity.");
-        ValidateQueue(index.Queue, index.Workstreams.Select(stream => stream.StableId));
-        return index;
+        return index with { Queue = RecoverQueueTargets(index.Queue, index.Workstreams.Select(stream => stream.StableId)) };
     }
 
     private WorkstreamIndexState MigrateLegacyConversation(string normalizedWorkspace, WorkstreamMigrationMarker? previous) {
@@ -305,8 +317,7 @@ internal sealed class WorkspaceConversationStore {
         JsonFileStorage.AtomicWritePreservingPrevious(markerPath, marker);
         MigrationCheckpoint?.Invoke("backed-up");
         var legacy = LoadLegacyStateWithRecovery(normalizedWorkspace);
-        var queue = ExtractQueue(legacy, defaultWorkstreamId);
-        ValidateQueue(queue, [defaultWorkstreamId]);
+        var queue = RecoverQueueTargets(ExtractQueue(legacy, defaultWorkstreamId, migrateLegacy: true), [defaultWorkstreamId]);
         var migratedState = NewWorkstreamState(defaultWorkstreamId, ApplyQueue(legacy, WorkspaceQueueState.Empty), now);
 
         var index = new WorkstreamIndexState(
@@ -322,9 +333,9 @@ internal sealed class WorkspaceConversationStore {
                     null)
             ],
             now,
+            defaultWorkstreamId,
             null,
-            null,
-            null,
+            defaultWorkstreamId,
             Array.Empty<WorkstreamDeletionTombstone>()) { Queue = queue };
         SaveCore(normalizedWorkspace, defaultWorkstreamId, migratedState);
         var stagedIndexPath = GetStagedIndexPath(normalizedWorkspace);
@@ -364,7 +375,11 @@ internal sealed class WorkspaceConversationStore {
         };
 
     private static int CountCompletedCoordinatorTurns(WorkspaceConversationState state) =>
-        state.Turns.Count(turn => !turn.IsSessionBoundary && !turn.IsTourInjected && !turn.IsSystemInjected && turn.CompletedAt is not null);
+        state.Turns.Count(turn => !turn.IsSessionBoundary && !turn.IsTourInjected &&
+            (turn.CountsTowardsContextPressure ?? !turn.IsSystemInjected) &&
+            turn.CompletedAt is not null &&
+            (!string.IsNullOrWhiteSpace(turn.Prompt) || !string.IsNullOrWhiteSpace(turn.ResponseText)) &&
+            (state.ContextBoundaryOriginAt is null || turn.StartedAt >= state.ContextBoundaryOriginAt));
 
     private static int CompletedCoordinatorTurnCount(WorkspaceConversationState existing, WorkspaceConversationState incoming) {
         if (HasClearedTranscriptMarker(incoming))
@@ -538,11 +553,24 @@ internal sealed class WorkspaceConversationStore {
         return EnsureWorkstreamIndex(normalized);
     }
 
+    public void SetViewedWorkstream(string workspaceFolder, string stableWorkstreamId) {
+        var normalized = NormalizeWorkspaceFolder(workspaceFolder);
+        using var mutex = AcquireMutex(normalized);
+        var index = EnsureWorkstreamIndex(normalized);
+        EnsureWorkstreamExists(index, stableWorkstreamId);
+        var now = DateTimeOffset.UtcNow;
+        SaveWorkstreamIndex(normalized, index with {
+            ActiveWorkstreamId = stableWorkstreamId,
+            Workstreams = index.Workstreams.Select(stream => stream.StableId == stableWorkstreamId
+                ? stream with { LastViewedAt = now } : stream).ToArray()
+        });
+    }
+
     public void SaveWorkspaceQueue(string workspaceFolder, WorkspaceQueueState queue) {
         var normalized = NormalizeWorkspaceFolder(workspaceFolder);
         using var mutex = AcquireMutex(normalized);
         var index = EnsureWorkstreamIndex(normalized);
-        ValidateQueue(queue, index.Workstreams.Select(stream => stream.StableId));
+        queue = RecoverQueueTargets(queue, index.Workstreams.Select(stream => stream.StableId));
         SaveWorkstreamIndex(normalized, index with { Queue = queue });
     }
 
@@ -591,9 +619,9 @@ internal sealed class WorkspaceConversationStore {
         return SaveWorkstreamCore(normalized, index, stableWorkstreamId, ApplyQueue(cleared, queue), default);
     }
 
-    private static WorkspaceQueueState ExtractQueue(WorkspaceConversationState state, string defaultId) =>
+    private static WorkspaceQueueState ExtractQueue(WorkspaceConversationState state, string defaultId, bool migrateLegacy = false) =>
         new((state.QueuedPromptEntries ?? state.QueuedPrompts?.Select(text => new QueuedPromptEntry(text, false)).ToArray() ?? [])
-            .Select(entry => entry with { TargetWorkstreamStableId = entry.TargetWorkstreamStableId ?? defaultId }).ToArray(),
+            .Select(entry => entry with { TargetWorkstreamStableId = entry.TargetWorkstreamStableId ?? (migrateLegacy ? defaultId : null) }).ToArray(),
             state.QueueRightmostHeld, state.QueueRecoveryHold, state.QueueLastChangedAt, state.QueueActiveTabIndex,
             state.QueueDayCounter, state.QueueCounterDate);
 
@@ -609,11 +637,17 @@ internal sealed class WorkspaceConversationStore {
             QueueCounterDate = queue.CounterDate
         };
 
-    private static void ValidateQueue(WorkspaceQueueState queue, IEnumerable<string> workstreams) {
+    private static WorkspaceQueueState RecoverQueueTargets(WorkspaceQueueState queue, IEnumerable<string> workstreams) {
         ArgumentNullException.ThrowIfNull(queue);
         var ids = workstreams.ToHashSet(StringComparer.Ordinal);
-        if (queue.Entries is null || queue.Entries.Any(entry => entry is null || entry.TargetWorkstreamStableId is null || !ids.Contains(entry.TargetWorkstreamStableId)))
-            throw new InvalidDataException("Workspace queue contains an unknown workstream target.");
+        if (queue.Entries is null || queue.Entries.Any(entry => entry is null))
+            throw new InvalidDataException("Workspace queue contains an invalid entry.");
+        return queue with {
+            Entries = queue.Entries.Select(entry =>
+                entry.TargetWorkstreamStableId is null || !ids.Contains(entry.TargetWorkstreamStableId)
+                    ? entry with { DispatchError = "The workstream target is missing. Restore or explicitly retarget this prompt." }
+                    : entry).ToArray()
+        };
     }
 
     private string GetClearCheckpointPath(string workspace, string id) =>
@@ -1710,7 +1744,8 @@ internal sealed record ActiveLoopExecutionState(
     PlanBranchLease? BranchLease = null,
     string? PendingInboxLinkRepairError = null,
     string? PendingInboxDeliveryRawResponse = null,
-    DateTimeOffset? RestartCheckpointRequestedAt = null)
+    DateTimeOffset? RestartCheckpointRequestedAt = null,
+    string? WorkstreamStableId = null)
 {
     internal bool IsExecutingPlan => !string.IsNullOrWhiteSpace(DecomposeGroupId);
 
@@ -1893,7 +1928,8 @@ internal sealed record QueuedPromptEntry(
     string? HoldReason = null,
     bool IsHeld = false,
     string? SourceQueueItemId = null,
-    string? TargetPlanId = null);
+    string? TargetPlanId = null,
+    string? DispatchError = null);
 
 internal sealed record InactiveSecondaryPaneState(
     string PaneId,
@@ -1957,6 +1993,7 @@ internal sealed record TranscriptTurnRecord(
     /// "↩ Following up…" notice instead of the user name and full prompt text.
     /// </summary>
     public bool IsSystemInjected { get; init; }
+    public bool? CountsTowardsContextPressure { get; init; }
 
     /// <summary>
     /// When <c>true</c>, this turn was injected by a guided tour step and is not a real

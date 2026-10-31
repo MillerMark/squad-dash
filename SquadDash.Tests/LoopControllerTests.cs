@@ -21,6 +21,37 @@ internal sealed class LoopControllerTests {
     private static LoopMdConfig MakeConfig(double intervalMinutes = 0.0001)
         => new(intervalMinutes, TimeoutMinutes: 5, Description: "", Instructions: "test prompt");
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task OwnershipFinalizationPrecedesEveryTerminalCallback(bool fail) {
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finalizing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finalized = false;
+        LoopController? controller = null;
+        controller = new LoopController(
+            executePromptAsync: (_, _) => fail
+                ? Task.FromException(new InvalidOperationException("provider failed")) : Task.CompletedTask,
+            abortPrompt: () => { },
+            onIterationStarted: _ => { if (!fail) controller!.RequestStop(); },
+            onStopped: () => { Assert.That(finalized, Is.True); stopped.TrySetResult(); },
+            onError: _ => { Assert.That(finalized, Is.True); stopped.TrySetResult(); },
+            onIterationCompleted: _ => { },
+            onWaiting: _ => { });
+        controller.AfterStopAsync = async succeeded => {
+            Assert.That(succeeded, Is.EqualTo(!fail));
+            finalizing.SetResult();
+            await release.Task;
+            finalized = true;
+        };
+        await controller.StartAsync(MakeConfig(), true);
+        await finalizing.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.That(controller.IsRunning, Is.True);
+        Assert.That(stopped.Task.IsCompleted, Is.False);
+        release.SetResult();
+        await stopped.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
     [Test]
     public async Task PromptFailure_PreservesTypedTerminalExceptionForHostClassification()
     {

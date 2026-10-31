@@ -32,6 +32,31 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
     internal event EventHandler<SquadSdkProcessResetEventArgs>? ProcessReset;
 
     private readonly SemaphoreSlim _promptLock = new(1, 1);
+    private readonly WorkstreamActivityTracker _workstreamActivity = new();
+    private int _processFinalizations;
+    private Exception? _processFinalizationFailure;
+    internal string? ExecutionWorkstreamId { get; set; }
+    internal string? ExecutionContextBoundaryId { get; set; }
+    internal long ExecutionContextRevision { get; set; }
+    private readonly Dictionary<string, string> _sessionWorkstreamOwners = new(StringComparer.Ordinal);
+
+    internal bool IsExecutionIdle {
+        get {
+            lock (_stateLock)
+                return _pendingRequests.Count == 0 && _pendingBackgroundCancels.Count == 0 &&
+                    _pendingSteers.Count == 0 && _processFinalizations == 0 && _workstreamActivity.IsIdle;
+        }
+    }
+
+    internal async Task WaitForExecutionIdleAsync() {
+        while (!IsExecutionIdle) {
+            lock (_stateLock) {
+                if (_processFinalizationFailure is { } failure)
+                    throw new InvalidOperationException("Bridge shutdown could not be finalized. Execution remains blocked.", failure);
+            }
+            await Task.Delay(25).ConfigureAwait(false);
+        }
+    }
     private readonly SemaphoreSlim _stdinWriteLock = new(1, 1);
     private readonly Func<ProcessStartInfo>? _processStartInfoFactory;
     private readonly object _stateLock = new();
@@ -534,8 +559,14 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
             sessionId,
             allowRecoverableSessionReset,
             suppressSessionReadyPublication: request is SquadSdkPrepareSessionRequest);
+        pendingRequest.WorkstreamStableId = ExecutionWorkstreamId;
+        pendingRequest.ContextBoundaryId = ExecutionContextBoundaryId;
+        pendingRequest.ContextRevision = ExecutionContextRevision;
+        pendingRequest.IsLoop = request is SquadSdkRunLoopRequest;
 
         lock (_stateLock) {
+            if (sessionId is not null && pendingRequest.WorkstreamStableId is { } owner)
+                _sessionWorkstreamOwners[sessionId] = owner;
             _pendingRequests[requestId] = pendingRequest;
             if (request is SquadSdkPrepareSessionRequest)
                 _sessionPreparationRequestIds.Add(requestId);
@@ -545,7 +576,9 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         try {
             await SendBridgeRequestWithRestartAsync(request, pendingRequest).ConfigureAwait(false);
             pendingRequest.MarkActivity();
-            var outcome = await WaitForPromptOutcomeAsync(pendingRequest).ConfigureAwait(false);
+            var outcome = pendingRequest.IsLoop
+                ? await pendingRequest.Completion.Task.ConfigureAwait(false)
+                : await WaitForPromptOutcomeAsync(pendingRequest).ConfigureAwait(false);
             if (outcome == BridgeRequestOutcome.Aborted) {
                 // A system interruption is more specific than the generic user-abort
                 // signal. Prefer it even if both signals raced for the same request.
@@ -1110,6 +1143,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
     }
 
     private void HandleBridgeEvent(SquadSdkEvent evt) {
+        _workstreamActivity.Observe(evt);
         if (TryCompleteBridgeHealthCheck(evt))
             return;
 
@@ -1119,8 +1153,20 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         var backgroundCancelHandled = TryCompleteBackgroundCancel(evt);
 
         var pendingRequest = ResolvePendingRequest(evt);
+        if (evt.RequestId is not null && pendingRequest is not null) {
+            evt.WorkstreamContextBoundaryId = pendingRequest.ContextBoundaryId;
+            evt.WorkstreamContextRevision = pendingRequest.ContextRevision;
+        }
         bool suppressPreparationPublication;
         lock (_stateLock) {
+            if (evt.SessionId is { } eventSession &&
+                _sessionWorkstreamOwners.TryGetValue(eventSession, out var sessionOwner))
+                evt.WorkstreamStableId = sessionOwner;
+            else if (evt.RequestId is not null)
+                evt.WorkstreamStableId = pendingRequest?.WorkstreamStableId;
+            if (evt.Type == "session_ready" && evt.SessionId is { } readySession &&
+                pendingRequest?.WorkstreamStableId is { } readyOwner)
+                _sessionWorkstreamOwners[readySession] = evt.WorkstreamStableId = readyOwner;
             suppressPreparationPublication = pendingRequest?.SuppressSessionReadyPublication == true ||
                 (evt.RequestId is not null && _sessionPreparationRequestIds.Contains(evt.RequestId));
         }
@@ -1154,7 +1200,8 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
             pendingRequest.ObserveSessionReady(evt.SessionId);
 
         switch (evt.Type) {
-            case "done":
+            case "done" when !pendingRequest.IsLoop:
+            case "loop_stopped":
                 pendingRequest.Completion.TrySetResult(BridgeRequestOutcome.Completed);
                 break;
 
@@ -1162,6 +1209,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
                 pendingRequest.Completion.TrySetResult(BridgeRequestOutcome.Aborted);
                 break;
 
+            case "loop_error":
             case "error":
                 if (isRecoverableSessionReset) {
                     pendingRequest.Completion.TrySetException(
@@ -1305,6 +1353,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
     }
 
     private void HandleProcessExited(Process process) {
+        int processGeneration;
         string[] pendingRequestIds;
         PendingBridgeRequest[] pendingRequests;
         PendingBackgroundCancelRequest[] pendingCancels;
@@ -1326,6 +1375,8 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
             pendingSteerIds = _pendingSteers.Keys.ToArray();
             pendingSteers = _pendingSteers.Values.ToArray();
             outputReaderTask = _outputReaderTask;
+            processGeneration = _activeProcessGeneration;
+            _processFinalizations++;
             _activeProcess = null;
             _activeProcessGeneration = 0;
             _activeProcessInput = null;
@@ -1339,9 +1390,6 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         foreach (var pendingHealthCheck in pendingHealthChecks)
             pendingHealthCheck.TrySetResult(false);
 
-        if (pendingRequests.Length == 0 && pendingSteers.Length == 0)
-            return;
-
         SquadDashTrace.Write(
             "Bridge",
             $"Bridge process exited with {pendingRequests.Length} pending prompt request(s) and {pendingSteers.Length} pending steering request(s); waiting for stdout reader before failing them.");
@@ -1350,7 +1398,8 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
             pendingRequests,
             pendingSteerIds,
             pendingSteers,
-            outputReaderTask);
+            outputReaderTask,
+            processGeneration);
     }
 
     private async Task CompleteExitedProcessRequestsAsync(
@@ -1358,12 +1407,14 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         PendingBridgeRequest[] pendingRequests,
         string[] pendingSteerIds,
         TaskCompletionSource<SquadSdkSteerResult>[] pendingSteers,
-        Task? outputReaderTask) {
+        Task? outputReaderTask,
+        int processGeneration) {
         if (outputReaderTask is not null) {
             try {
                 await outputReaderTask.ConfigureAwait(false);
             }
-            catch {
+            catch (Exception ex) {
+                SquadDashTrace.Write("Bridge", $"Exited bridge stdout reader failed: {ex}");
             }
         }
 
@@ -1372,6 +1423,8 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
                 _pendingRequests.Remove(requestId);
             foreach (var requestId in pendingSteerIds)
                 _pendingSteers.Remove(requestId);
+            _workstreamActivity.RetireProcess(processGeneration);
+            _processFinalizations--;
         }
 
         var message = BuildFailureMessage("The Squad SDK process exited before the prompt completed.");
@@ -1510,6 +1563,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
 
     private SquadSdkForceStopResult ResetProcess(Exception? pendingPromptException = null) {
         Process? processToKill;
+        Task? retiringOutputReader;
         int processGeneration;
         PendingBridgeRequest[] pendingRequests = [];
         PendingBackgroundCancelRequest[] pendingCancels;
@@ -1518,6 +1572,9 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
 
         lock (_stateLock) {
             processToKill = _activeProcess;
+            retiringOutputReader = _outputReaderTask;
+            if (processToKill is not null)
+                _processFinalizations++;
             processGeneration = _activeProcessGeneration;
             if (pendingPromptException is not null) {
                 SquadDashTrace.Write(
@@ -1553,8 +1610,10 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
                 pendingRequest.Completion.TrySetException(promptException);
         }
 
-        if (processToKill is not null)
+        if (processToKill is not null) {
             TryKill(processToKill);
+            _ = FinishRetiringProcessAsync(processToKill, retiringOutputReader, processGeneration);
+        }
 
         var result = new SquadSdkForceStopResult(
             processGeneration,
@@ -1574,6 +1633,24 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         }
 
         return result;
+    }
+
+    private async Task FinishRetiringProcessAsync(Process process, Task? outputReader, int generation) {
+        try {
+            await process.WaitForExitAsync().ConfigureAwait(false);
+            if (outputReader is not null)
+                await outputReader.ConfigureAwait(false);
+            lock (_stateLock) {
+                _workstreamActivity.RetireProcess(generation);
+                _processFinalizations--;
+            }
+        }
+        catch (Exception ex) {
+            lock (_stateLock)
+                _processFinalizationFailure = ex;
+            SquadDashTrace.Write("Bridge", $"Bridge shutdown could not be finalized; execution remains blocked: {ex}");
+            ErrorReceived?.Invoke(this, $"Bridge shutdown could not be finalized: {ex.Message}");
+        }
     }
 
     private static void TryKill(Process process) {
@@ -1681,12 +1758,12 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         var requestId = Guid.NewGuid().ToString("N");
         SquadDashTrace.Write("Bridge", $"RunLoopAsync loopMdPath={loopMdPath} cwd={cwd} sessionId={sessionId ?? "(auto)"}");
 
-        await SendBridgeRequestWithRestartAsync(new SquadSdkRunLoopRequest(
+        await RunBridgeRequestOnceAsync(new SquadSdkRunLoopRequest(
                 loopMdPath.Trim(),
                 cwd.Trim(),
                 requestId,
                 sessionId?.Trim(),
-                displayLoopMdPath?.Trim()))
+                displayLoopMdPath?.Trim()), requestId, sessionId, allowRecoverableSessionReset: false)
             .ConfigureAwait(false);
     }
 
@@ -2151,6 +2228,10 @@ internal enum BridgeRequestOutcome {
 }
 
 internal sealed class PendingBridgeRequest {
+    public bool IsLoop { get; set; }
+    public string? WorkstreamStableId { get; set; }
+    public string? ContextBoundaryId { get; set; }
+    public long ContextRevision { get; set; }
     private long _lastActivityAtUtcTicks;
     private string? _preparedSessionId;
 

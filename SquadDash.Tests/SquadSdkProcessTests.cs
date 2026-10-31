@@ -22,6 +22,62 @@ internal sealed class SquadSdkProcessTests {
         Assert.That(options.PromptInactivityTimeout, Is.EqualTo(TimeSpan.FromMinutes(15)));
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task ExecutionIdle_HoldsAfterCoordinatorDoneUntilChildEndsOrProcessRetires(bool forceStop) {
+        var release = _workspace.GetPath("release");
+        await using var sut = new SquadSdkProcess(() => BuildPowerShellScriptStartInfo($$"""
+            $request = [Console]::In.ReadLine() | ConvertFrom-Json
+            Write-Output ('{"type":"session_ready","sessionId":"owner-session","requestId":"' + $request.requestId + '"}')
+            Write-Output '{"type":"subagent_started","sessionId":"owner-session","agentId":"child","toolCallId":"parent"}'
+            Write-Output '{"type":"subagent_tool_start","sessionId":"owner-session","parentToolCallId":"parent","toolCallId":"tool"}'
+            Write-Output ('{"type":"done","sessionId":"owner-session","requestId":"' + $request.requestId + '"}')
+            while (!(Test-Path -LiteralPath {{PowerShellSingleQuoted(release)}})) { Start-Sleep -Milliseconds 10 }
+            Write-Output '{"type":"subagent_completed","sessionId":"owner-session","agentId":"child","toolCallId":"parent"}'
+            [Console]::In.ReadLine() | Out-Null
+            """));
+        sut.ExecutionWorkstreamId = "owner";
+        string? observedOwner = null;
+        sut.EventReceived += (_, evt) => {
+            if (evt.Type == "subagent_started")
+                observedOwner = evt.WorkstreamStableId;
+        };
+        await sut.RunPromptAsync("work", _workspace.RootPath);
+        Assert.That(observedOwner, Is.EqualTo("owner"));
+        Assert.That(sut.IsExecutionIdle, Is.False);
+        var idle = sut.WaitForExecutionIdleAsync();
+        Assert.That(idle.IsCompleted, Is.False);
+        if (forceStop)
+            sut.ForceStopRunningWork("ownership-test");
+        else
+            File.WriteAllText(release, "release");
+        await idle.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(sut.IsExecutionIdle, Is.True);
+    }
+
+    [Test]
+    public async Task RunLoopAsync_OwnsPendingExecutionUntilLoopTerminal_NotIterationDone() {
+        var release = _workspace.GetPath("release");
+        var iterationDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var sut = new SquadSdkProcess(() => BuildPowerShellScriptStartInfo($$"""
+            $request = [Console]::In.ReadLine() | ConvertFrom-Json
+            Write-Output ('{"type":"done","requestId":"' + $request.requestId + '"}')
+            while (!(Test-Path -LiteralPath {{PowerShellSingleQuoted(release)}})) { Start-Sleep -Milliseconds 10 }
+            Write-Output ('{"type":"loop_stopped","requestId":"' + $request.requestId + '"}')
+            """));
+        sut.EventReceived += (_, evt) => {
+            if (evt.Type == "done")
+                iterationDone.TrySetResult();
+        };
+        var execution = sut.RunLoopAsync(_workspace.GetPath("loop.md"), _workspace.RootPath);
+        await iterationDone.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(execution.IsCompleted, Is.False);
+        Assert.That(sut.IsExecutionIdle, Is.False);
+        File.WriteAllText(release, "release");
+        await execution.WaitAsync(TimeSpan.FromSeconds(10));
+        await sut.WaitForExecutionIdleAsync().WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
     // ------------------------------------------------------------------
     // Argument validation (no process needed)
     // ------------------------------------------------------------------

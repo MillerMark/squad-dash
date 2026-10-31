@@ -1921,10 +1921,21 @@ public partial class MainWindow : Window
             getSubmittedAttachments: () => _pendingTranscriptAttachments ?? Array.Empty<FollowUpAttachment>(),
             promptBuilder: serviceProvider?.GetRequiredService<ISquadBridgePromptBuilder>(),
             consumeInterruptedPromptFreshnessInstructionAsync: ConsumeInterruptedPromptFreshnessInstructionAsync,
-            prepareBridgeForTurn: RefreshBridgeModelSettingsBeforeDispatch,
+            prepareBridgeForTurn: () => {
+                _bridge.ExecutionWorkstreamId = _promptQueueCoordinator.RunningWorkstreamId;
+                _bridge.ExecutionContextBoundaryId = _conversationManager.ConversationState.ContextBoundaryId;
+                _bridge.ExecutionContextRevision = _bridge.ExecutionWorkstreamId is { } id
+                    ? _pec.PressureMonitor.Revision(id) : 0;
+                return RefreshBridgeModelSettingsBeforeDispatch();
+            },
             onInterruptedPromptRecoverySaved: HandleInterruptedPromptRecoverySaved,
             onInterruptedPromptRecoveryCleared: ReleaseInterruptedPromptRecoveryHold,
             getVisibleCoordinatorResponseLength: () => GetSanitizedTurnResponseText(CoordinatorThread.CurrentTurn).Trim().Length);
+        _pec.WorkstreamCoordinator = _promptQueueCoordinator;
+        _pec.IsWorkspaceFullyIdle = () => _bridge.IsExecutionIdle;
+        _pec.WaitForWorkspaceFullyIdleAsync = _bridge.WaitForExecutionIdleAsync;
+        _promptQueueCoordinator.CoordinatorActivationRequested += _ => AutoActivateCoordinatorTranscriptOnPromptSubmit();
+        _promptQueueCoordinator.QueuedIndicatorsChanged += SyncQueuePanel;
         _pec.TryHandlePlanRuntimeFailure = error =>
             TryHandleActivePlanValidationProviderFailure(error, confirmedProviderEvent: false);
 
@@ -1954,6 +1965,11 @@ public partial class MainWindow : Window
                 Dispatcher.InvokeAsync(() => DrainQueueIfNeededAsync())
                           .Task.Unwrap(),
             isIterationTimeoutSuspended: () => _restartPending);
+        _loopController.BeforeStartAsync = () => _promptQueueCoordinator.IsContinuousExecution
+            ? Task.CompletedTask : _pec.BeginContinuousExecutionAsync(
+                _conversationManager.ConversationState.ActiveLoopExecution?.WorkstreamStableId);
+        _loopController.AfterStopAsync = succeeded =>
+            Dispatcher.InvokeAsync(() => _pec.EndContinuousExecutionAsync(succeeded)).Task.Unwrap();
 
         var transcriptCommitResolver = new GitCommitReferenceResolver(
             () => _currentWorkspace?.FolderPath);
@@ -2837,26 +2853,11 @@ public partial class MainWindow : Window
                     return;
                 }
 
-                // A slash command in a queued tab must execute immediately regardless of
-                // queue state — remove the slot, restore the main draft, then dispatch.
+                // A queued command keeps its captured target and slot until dispatch succeeds.
                 var queuedText = PromptTextBox.GetPlainText().Trim();
                 if (LocalPromptSubmissionPolicy.IsImmediateLocalCommand(queuedText))
                 {
-                    var capturedId = _activeTabId;
-                    _promptQueue.Remove(capturedId);
-                    _activeTabId = null;
-                    SetPromptTextBoxLogicalBuffer(
-                        _queuePreEditDraft ?? string.Empty,
-                        _queuePreEditDraftCaretIndex,
-                        _queuePreEditDraftSelectionStart,
-                        _queuePreEditDraftSelectionLength,
-                        "slash-command-from-queued-tab");
-                    _queuePreEditDraft = null;
-                    UpdateFollowUpStrip();
-                    SyncQueuePanel();
-                    SquadDashTrace.Write("UI", $"Slash command {queuedText} executed from queued tab — slot removed");
-                    await _pec.ExecutePromptAsync(queuedText, addToHistory: true, clearPromptBox: false);
-                    SyncPromptTextBoxSimBorder();
+                    await DispatchQueuedTabAsync(_activeTabId);
                     return;
                 }
 
@@ -3968,7 +3969,6 @@ public partial class MainWindow : Window
             return;
         }
 
-        _promptQueue.Remove(id);
         // Resuming via Send: clear any manual pause so the queue continues after dispatch.
         if (_queueManuallyPaused || _queuePausePending)
             SetQueuePaused(false);
@@ -3978,7 +3978,7 @@ public partial class MainWindow : Window
         {
             ResetQueuePausedState();
             HandleOpenEditorsBeforeSend(id);
-            _pec.PendingQueueItemCount = _promptQueue.Count;
+            _pec.PendingQueueItemCount = Math.Max(0, _promptQueue.Count - 1);
             _pec.CurrentDispatchedItem = item;
             _pendingPromptIsSystemInjected = item.IsSystemInjected;
             _pendingPromptSuppressTranscript = ShouldSuppressQueuedPromptTranscript(item);
@@ -4026,7 +4026,6 @@ public partial class MainWindow : Window
         _queuePreEditDraft = null;
         UpdateFollowUpStrip();
 
-        _promptQueue.Remove(id);
         if (_queueManuallyPaused || _queuePausePending)
             SetQueuePaused(false);
         ResetQueuePausedState();
@@ -4035,7 +4034,7 @@ public partial class MainWindow : Window
         try
         {
             SquadDashTrace.Write("UI", $"Prompt sent: rightmost queued tab as quick-reply answer id={id}");
-            _pec.PendingQueueItemCount = _promptQueue.Count;
+            _pec.PendingQueueItemCount = Math.Max(0, _promptQueue.Count - 1);
             _pec.CurrentDispatchedItem = item;
             _pendingPromptIsSystemInjected = item.IsSystemInjected;
             _pendingPromptSuppressTranscript = ShouldSuppressQueuedPromptTranscript(item);
@@ -4074,7 +4073,7 @@ public partial class MainWindow : Window
             _pendingPlanRecoveryAssessment is not null &&
             _promptQueue.Items.Any(item => string.Equals(
                 item.SourceTag, PlanRecoveryAssessmentQueueTag, StringComparison.Ordinal));
-        if (_steeringPromptInProgress || _isPromptRunning || _queueDrainActive || IsNativeLoopRunning || _isClosing ||
+        if (!_bridge.IsExecutionIdle || _steeringPromptInProgress || _isPromptRunning || _queueDrainActive || IsNativeLoopRunning || _isClosing ||
             (_restartPending && !recoveryAssessmentMayFinishBeforeRestart))
             return false;
 
@@ -4141,11 +4140,11 @@ public partial class MainWindow : Window
 
         if (string.Equals(item.SourceTag, QueuedPlanStartTag, StringComparison.Ordinal))
         {
-            _promptQueue.Remove(item.Id);
-            SyncQueuePanel();
             if (!QueuedPlanStart.TryDecode(item.Text, out var request) || request is null)
             {
-                AppendLine("⚠ A queued plan start was invalid and was discarded.",
+                item.DispatchError = "The queued plan start is invalid. Repair or remove it before retrying.";
+                SyncQueuePanel();
+                AppendLine("⚠ A queued plan start is invalid and remains queued.",
                     (Brush)FindResource("SubtleText"));
                 if (_promptQueue.Count > 0)
                     _ = DrainQueueAsync();
@@ -4155,8 +4154,10 @@ public partial class MainWindow : Window
             var plan = _planStore?.Load(request.PlanId);
             if (plan is null || PlanLifecycleStatus.IsTerminal(plan.LifecycleStatus))
             {
+                item.DispatchError = "The queued plan is missing or no longer pending.";
+                SyncQueuePanel();
                 AppendLine(
-                    $"⚠ Queued start for plan “{request.DisplayName}” was discarded because the plan is no longer pending.",
+                    $"⚠ Queued start for plan “{request.DisplayName}” is blocked because the plan is no longer pending.",
                     (Brush)FindResource("SubtleText"));
                 if (_promptQueue.Count > 0)
                     _ = DrainQueueAsync();
@@ -4164,13 +4165,12 @@ public partial class MainWindow : Window
             }
 
             SquadDashTrace.Write("Queue", $"Dispatching queued plan start plan={request.PlanId}.");
-            await StartOrResumeDurablePlanAsync(plan);
+            await DispatchQueuedHostOperationAsync(item, () => StartOrResumeDurablePlanAsync(plan));
             return;
         }
 
         HandleOpenEditorsBeforeSend(item.Id);
         SquadDashTrace.Write("Queue", $"DrainQueueAsync: dispatching {DescribeQueueItemForTrace(item)} queueCount={_promptQueue.Count}");
-        _promptQueue.Remove(item.Id);
         SyncQueuePanel();
 
         if (!item.IsSystemInjected)
@@ -4180,7 +4180,7 @@ public partial class MainWindow : Window
         {
             if (_remoteAccessActive && !item.IsFromRemote)
                 _ = _bridge.BroadcastRcPromptAsync(item.Text);
-            _pec.PendingQueueItemCount = _promptQueue.Count;
+            _pec.PendingQueueItemCount = Math.Max(0, _promptQueue.Count - 1);
             _pec.CurrentDispatchedItem = item;
             AutoActivateCoordinatorTranscriptOnPromptSubmit();
             _queueDrainActive = true;
@@ -4296,50 +4296,52 @@ public partial class MainWindow : Window
 
             if (string.Equals(item.SourceTag, PlanContinuationQueueTag, StringComparison.Ordinal))
             {
-                _promptQueue.Remove(item.Id);
+                item.DispatchError = "The originating plan execution must be resumed before this continuation.";
                 SyncQueuePanel();
-                SquadDashTrace.Write("Queue", "Discarded stale plan-continuation queue item outside plan execution.");
-                continue;
+                break;
             }
 
             if (string.Equals(item.SourceTag, QueuedLoopJobTag, StringComparison.Ordinal))
             {
-                _promptQueue.Remove(item.Id);
-                SyncQueuePanel();
                 if (!QueuedLoopJob.TryDecode(item.Text, out var job) || job is null)
                 {
-                    AppendLoopOutputLine("⚠ A queued filtered loop was invalid and was discarded.", LoopLifecycleBrush);
-                    continue;
+                    item.DispatchError = "The queued loop is invalid. Repair or remove it before retrying.";
+                    SyncQueuePanel();
+                    AppendLoopOutputLine("⚠ A queued filtered loop is invalid and remains queued.", LoopLifecycleBrush);
+                    break;
                 }
 
                 SquadDashTrace.Write("Queue",
                     $"Starting queued loop job label='{job.DisplayLabel}' tasks={job.TaskCount}.");
-                await QueueOrStartLoopAsync(LoopMode.NativeAgents, job.Execution);
+                await DispatchQueuedHostOperationAsync(item,
+                    () => QueueOrStartLoopAsync(LoopMode.NativeAgents, job.Execution));
                 break;
             }
 
             if (string.Equals(item.SourceTag, QueuedPlanStartTag, StringComparison.Ordinal))
             {
-                _promptQueue.Remove(item.Id);
-                SyncQueuePanel();
                 if (!QueuedPlanStart.TryDecode(item.Text, out var request) || request is null)
                 {
-                    AppendLine("⚠ A queued plan start was invalid and was discarded.",
+                    item.DispatchError = "The queued plan start is invalid. Repair or remove it before retrying.";
+                    SyncQueuePanel();
+                    AppendLine("⚠ A queued plan start is invalid and remains queued.",
                         (Brush)FindResource("SubtleText"));
-                    continue;
+                    break;
                 }
 
                 var plan = _planStore?.Load(request.PlanId);
                 if (plan is null || PlanLifecycleStatus.IsTerminal(plan.LifecycleStatus))
                 {
+                    item.DispatchError = "The queued plan is missing or no longer pending.";
+                    SyncQueuePanel();
                     AppendLine(
-                        $"⚠ Queued start for plan “{request.DisplayName}” was discarded because the plan is no longer pending.",
+                        $"⚠ Queued start for plan “{request.DisplayName}” is blocked because the plan is no longer pending.",
                         (Brush)FindResource("SubtleText"));
-                    continue;
+                    break;
                 }
 
                 SquadDashTrace.Write("Queue", $"Dispatching queued plan start plan={request.PlanId}.");
-                await StartOrResumeDurablePlanAsync(plan);
+                await DispatchQueuedHostOperationAsync(item, () => StartOrResumeDurablePlanAsync(plan));
                 break;
             }
 
@@ -4356,7 +4358,6 @@ public partial class MainWindow : Window
             HandleOpenEditorsBeforeSend(item.Id);
             SquadDashTrace.Write("Queue", $"DrainQueueIfNeededAsync: dispatching {DescribeQueueItemForTrace(item)} queueCount={_promptQueue.Count}");
             SquadDashTrace.Write("UI", "Prompt sent: queue drain (item dispatched)");
-            _promptQueue.Remove(item.Id);
             SyncQueuePanel();
 
             if (!item.IsSystemInjected)
@@ -4366,7 +4367,7 @@ public partial class MainWindow : Window
             {
                 if (_remoteAccessActive && !item.IsFromRemote)
                     _ = _bridge.BroadcastRcPromptAsync(item.Text);
-                _pec.PendingQueueItemCount = _promptQueue.Count;
+                _pec.PendingQueueItemCount = Math.Max(0, _promptQueue.Count - 1);
                 _pec.CurrentDispatchedItem = item;
                 _queueDrainActive = true;
                 _pendingPromptIsSystemInjected = item.IsSystemInjected;
@@ -4440,10 +4441,16 @@ public partial class MainWindow : Window
         {
             var item = GetAutoDispatchCandidate();
             if (item is null) break;
+            if (_promptQueueCoordinator.IsContinuousExecution &&
+                item.TargetWorkstreamStableId != _promptQueueCoordinator.RunningWorkstreamId) {
+                _loopInterruptedByQueue = true;
+                _loopController.RequestStop();
+                return;
+            }
 
             if (string.Equals(item.SourceTag, PlanContinuationQueueTag, StringComparison.Ordinal))
             {
-                _promptQueue.Remove(item.Id);
+                _pec.CurrentDispatchedItem = item;
                 SyncQueuePanel();
                 SquadDashTrace.Write("Queue",
                     $"Plan continuation released at iteration boundary plan={_activeDecomposeGroupId ?? "(none)"}.");
@@ -4474,7 +4481,6 @@ public partial class MainWindow : Window
             dispatched = true;
             HandleOpenEditorsBeforeSend(item.Id);
             SquadDashTrace.Write("Queue", $"DrainQueueBeforeLoopIterationAsync: dispatching {DescribeQueueItemForTrace(item)} queueCount={_promptQueue.Count}");
-            _promptQueue.Remove(item.Id);
             SyncQueuePanel();
 
             if (!item.IsSystemInjected)
@@ -4484,7 +4490,7 @@ public partial class MainWindow : Window
             {
                 if (_remoteAccessActive && !item.IsFromRemote)
                     _ = _bridge.BroadcastRcPromptAsync(item.Text);
-                _pec.PendingQueueItemCount = _promptQueue.Count;
+                _pec.PendingQueueItemCount = Math.Max(0, _promptQueue.Count - 1);
                 _pec.CurrentDispatchedItem = item;
                 _queueDrainActive = true;
                 _pendingPromptIsSystemInjected = item.IsSystemInjected;
@@ -6879,7 +6885,9 @@ public partial class MainWindow : Window
                 var doneCurrentTurn = CoordinatorThread.CurrentTurn;
                 FinalizeCurrentTurnResponse();
                 CollapseCurrentTurnThinking();
-                _conversationManager.SaveCurrentTurnToConversation(DateTimeOffset.Now, "bridge-done-event");
+                _conversationManager.SaveCurrentTurnToConversation(DateTimeOffset.Now, "bridge-done-event",
+                    completedProviderTurn: true);
+                _pec.PressureMonitor.NotifyHistoryChanged(_conversationManager.ConversationState);
                 _backgroundTaskPresenter.RefreshLeadAgentBackgroundStatus();
                 FlushDeferredSystemLines();
                 _leadAgent?.NotifyTurnEnded();
@@ -8525,9 +8533,8 @@ public partial class MainWindow : Window
             var item = GetAutoDispatchCandidate();
             if (item is null) continue;
 
-            _promptQueue.Remove(item.Id);
             SyncQueuePanel();
-            _pec.PendingQueueItemCount = _promptQueue.Count;
+            _pec.PendingQueueItemCount = Math.Max(0, _promptQueue.Count - 1);
             _pec.CurrentDispatchedItem = item;
             _queueDrainActive = true;
             _pendingPromptIsSystemInjected = item.IsSystemInjected;
@@ -10516,7 +10523,9 @@ public partial class MainWindow : Window
         var activeExecution = new ActiveLoopExecutionState(
             loopMdPath,
             filterText,
-            LastCompletedIteration: Math.Max(0, resumeFromIteration));
+            LastCompletedIteration: Math.Max(0, resumeFromIteration),
+            WorkstreamStableId: resumeExecution?.WorkstreamStableId ??
+                _promptQueueCoordinator.RunningWorkstreamId ?? _promptQueueCoordinator.DraftTargetWorkstreamId);
         _conversationManager.UpdateActiveLoopExecutionState(activeExecution);
 
         if (_activeLoopMode == LoopMode.NativeAgents)
@@ -10542,19 +10551,31 @@ public partial class MainWindow : Window
                 filterText,
                 featureGroups: _featureGroupStore?.Load());
             _activeLoopCliProjection = projection;
+            await _pec.BeginContinuousExecutionAsync(activeExecution.WorkstreamStableId);
+            var succeeded = false;
             try
             {
+                _bridge.ExecutionWorkstreamId = _promptQueueCoordinator.RunningWorkstreamId;
+                if (_bridge.ExecutionWorkstreamId is { } loopOwner)
+                    _pec.PressureMonitor.BeginTurn(loopOwner);
+                _bridge.ExecutionContextBoundaryId = _conversationManager.ConversationState.ContextBoundaryId;
+                _bridge.ExecutionContextRevision = _bridge.ExecutionWorkstreamId is { } ownerId
+                    ? _pec.PressureMonitor.Revision(ownerId) : 0;
                 await _bridge.RunLoopAsync(
                     projection.FilePath,
                     _currentWorkspace.FolderPath,
                     _conversationManager.CurrentSessionId,
                     displayLoopMdPath: loopMdPath);
+                succeeded = true;
             }
             catch
             {
                 if (ReferenceEquals(_activeLoopCliProjection, projection))
                     CleanupActiveLoopCliProjection("start-failed");
                 throw;
+            }
+            finally {
+                await _pec.EndContinuousExecutionAsync(succeeded);
             }
         }
     }
@@ -14250,11 +14271,31 @@ public partial class MainWindow : Window
         !item.IsEditing && !item.IsHeld && !IsHostQueueItem(item));
 
     private bool HasQueuedWorkAheadOfNewLoop() =>
-        HasReadyPromptQueueItems() ||
+        _pec.CurrentDispatchedItem is null && (HasReadyPromptQueueItems() ||
         _promptQueue.Items.Any(item => string.Equals(
             item.SourceTag,
             QueuedPlanStartTag,
-            StringComparison.Ordinal));
+            StringComparison.Ordinal)));
+
+    private async Task DispatchQueuedHostOperationAsync(PromptQueueItem item, Func<Task> operation) {
+        _pec.CurrentDispatchedItem = item;
+        try {
+            await _pec.BeginContinuousExecutionAsync();
+            await operation();
+            if (!_loopController.IsRunning && _promptQueueCoordinator.IsContinuousExecution)
+                await _pec.EndContinuousExecutionAsync(false);
+        }
+        catch (Exception ex) {
+            item.DispatchError = ex.Message;
+            if (_promptQueueCoordinator.IsContinuousExecution && !_loopController.IsRunning)
+                await _pec.EndContinuousExecutionAsync(false);
+            throw;
+        }
+        finally {
+            _pec.CurrentDispatchedItem = null;
+            SyncQueuePanel();
+        }
+    }
 
     private void PlaceNewQueueItemBeforePlanContinuation(PromptQueueItem item)
     {
@@ -14307,6 +14348,7 @@ public partial class MainWindow : Window
             QueueNumber = NextQueueNumber(),
             IsSystemInjected = true,
             SourceTag = QueuedLoopJobTag,
+            TargetWorkstreamStableId = job.Execution.WorkstreamStableId ?? _promptQueueCoordinator.DraftTargetWorkstreamId,
             IsLocked = true,
             DisplayLabel = job.DisplayLabel,
             ReadOnlyDisplayText =
@@ -14356,6 +14398,7 @@ public partial class MainWindow : Window
             QueueNumber = NextQueueNumber(),
             IsSystemInjected = true,
             SourceTag = QueuedPlanStartTag,
+            TargetWorkstreamStableId = _promptQueueCoordinator.DraftTargetWorkstreamId,
             IsLocked = true,
             DisplayLabel = $"Start plan: {plan.DisplayName}",
             ReadOnlyDisplayText =
@@ -42954,6 +42997,9 @@ public partial class MainWindow : Window
             isProtected: _inboxStore is not null ? _inboxStore.IsReferencedByInboxMessage : null);
 
         // Restore loop-queued-to-dequeue state from previous session.
+        if (_currentWorkspace is not null)
+            _promptQueueCoordinator.ConfigureWorkstreams(
+                _conversationManager.ConversationStore, _currentWorkspace.FolderPath, () => _bridge.IsExecutionIdle);
         _loopQueued = _conversationManager.ConversationState.LoopQueuedToDequeue == true;
 
         // Restore day counter if saved date matches today; otherwise start fresh.
@@ -43005,6 +43051,10 @@ public partial class MainWindow : Window
             {
                 _promptQueue.Enqueue(entry.Text, _promptQueueCoordinator.NextSequenceNumber(), entry.IsDictated, isSystemInjected: entry.IsSystemInjected, sourceTag: entry.SourceTag);
                 var restoredItem = _promptQueue.Items[^1];
+                if (!string.IsNullOrWhiteSpace(entry.SourceQueueItemId))
+                    restoredItem.Id = entry.SourceQueueItemId;
+                restoredItem.TargetWorkstreamStableId = entry.TargetWorkstreamStableId;
+                restoredItem.DispatchError = entry.DispatchError;
                 restoredItem.QueueNumber = entry.QueueNumber > 0 ? entry.QueueNumber : NextQueueNumber();
                 restoredItem.IsLocked = entry.IsLocked;
                 restoredItem.DisplayLabel = entry.DisplayLabel;
@@ -43215,6 +43265,7 @@ public partial class MainWindow : Window
         // All queue-owned startup state is now coherent. Publish one canonical
         // snapshot before queued dispatcher work or loop/plan resume callbacks run.
         CompleteQueueStateHydration();
+        _promptQueueCoordinator.NotifyQueueRestored();
         if (recoveredPlanPreflightWasEnqueued)
         {
             _ = Dispatcher.BeginInvoke(
@@ -47906,7 +47957,8 @@ public partial class MainWindow : Window
         string? ContinuationAgentLabel,
         string? RouteMode,
         string? TargetAgentHandle,
-        string? DraftPrompt = null);
+        string? DraftPrompt = null,
+        string? WorkstreamStableId = null);
 
     /// <summary>Tag type for tour-injected quick reply buttons.</summary>
     private sealed record TourQuickReplyPayload(string Option);
@@ -47975,7 +48027,8 @@ public partial class MainWindow : Window
                 rd.Decision.ContinuationAgentLabel,
                 rd.Decision.RouteMode,
                 rd.Decision.TargetAgentHandle,
-                rd.Option.Prompt))
+                rd.Option.Prompt,
+                _conversationManager.ConversationState.WorkstreamStableId))
             .ToArray();
         var captionText = QuickReplyRoutePresentation.BuildCaption(
             routeDecisions.Select(item => new QuickReplyRoutePresentation.RouteInfo(
@@ -48020,7 +48073,8 @@ public partial class MainWindow : Window
                     routedQuickReply.ContinuationAgentLabel,
                     routedQuickReply.RouteMode,
                     routedQuickReply.TargetAgentHandle,
-                    routeDecision.Option.Prompt),
+                    routeDecision.Option.Prompt,
+                    _conversationManager.ConversationState.WorkstreamStableId),
                 QuickReplyRoutePresentation.BuildButtonToolTip(
                     new QuickReplyRoutePresentation.RouteInfo(
                         routedQuickReply.RouteMode,
@@ -48795,7 +48849,7 @@ public partial class MainWindow : Window
         ShowSystemTranscriptEntry(RoutingIssueWorkflow.BuildIgnoredMessage());
     }
 
-    private async Task HandleRoutingRepairQuickReplyAsync(TranscriptResponseEntry entry)
+    private async Task HandleRoutingRepairQuickReplyAsync(TranscriptResponseEntry entry, string? workstreamId)
     {
         if (!CanRunRoutingRepairPrompt())
         {
@@ -48814,12 +48868,16 @@ public partial class MainWindow : Window
         _pendingSupplementalPromptInstruction = RoutingIssueWorkflow.BuildRepairInstruction();
         _pendingRoutingRepairRecheck = true;
 
-        await _pec.ExecutePromptAsync(string.Empty, addToHistory: false, clearPromptBox: false);
+        await _pec.ExecutePromptAsync(string.Empty, addToHistory: false, clearPromptBox: false,
+            targetWorkstreamIdOverride: workstreamId);
     }
 
-    private async Task HandleResendLastPromptAsync()
+    private async Task HandleResendLastPromptAsync(string? workstreamId)
     {
-        var lastPrompt = _conversationManager.PromptHistory.LastOrDefault();
+        var lastPrompt = workstreamId is not null && _currentWorkspace is not null
+            ? _conversationManager.ConversationStore.LoadWorkstream(
+                _currentWorkspace.FolderPath, workstreamId, markViewed: false).PromptHistory.LastOrDefault()
+            : _conversationManager.PromptHistory.LastOrDefault();
         if (string.IsNullOrWhiteSpace(lastPrompt))
         {
             AppendLine("[info] No previous prompt found to resend.", null);
@@ -48829,7 +48887,8 @@ public partial class MainWindow : Window
         SquadDashTrace.Write("UI", $"Interrupt recovery: resending last prompt ({lastPrompt.Length} chars).");
         ResumeQueueAfterStoppedWorkResponseIfNeeded();
         ResetQueuePausedState();
-        await _pec.ExecutePromptAsync(lastPrompt, addToHistory: false, clearPromptBox: false);
+        await _pec.ExecutePromptAsync(lastPrompt, addToHistory: false, clearPromptBox: false,
+            targetWorkstreamIdOverride: workstreamId);
     }
 
     private InterruptedPromptRecoveryStore? GetInterruptedPromptRecoveryStore()
@@ -49150,7 +49209,8 @@ public partial class MainWindow : Window
                     addToHistory: false,
                     clearPromptBox: false,
                     sessionIdOverride: recovery.SessionId,
-                    preserveExistingRecovery: true);
+                    preserveExistingRecovery: true,
+                    targetWorkstreamIdOverride: recovery.WorkstreamStableId);
                 break;
 
             case InterruptedPromptExecutionKind.NamedAgentDelegation when !string.IsNullOrWhiteSpace(recovery.TargetAgentHandle):
@@ -49160,7 +49220,8 @@ public partial class MainWindow : Window
                     addToHistory: false,
                     clearPromptBox: false,
                     sessionIdOverride: recovery.SessionId,
-                    preserveExistingRecovery: true);
+                    preserveExistingRecovery: true,
+                    targetWorkstreamIdOverride: recovery.WorkstreamStableId);
                 break;
 
             default:
@@ -49170,7 +49231,8 @@ public partial class MainWindow : Window
                     clearPromptBox: false,
                     sessionIdOverride: recovery.SessionId,
                     displayPrompt: $"Continue interrupted work from {recovery.InterruptedAt.ToLocalTime():g}",
-                    preserveExistingRecovery: true);
+                    preserveExistingRecovery: true,
+                    targetWorkstreamIdOverride: recovery.WorkstreamStableId);
                 break;
         }
     }
@@ -49286,7 +49348,7 @@ public partial class MainWindow : Window
             "Interrupted work recovery dismissed. Queued prompts and any preserved loop may continue.");
     }
 
-    private async Task HandleCheckGitDiffAsync()
+    private async Task HandleCheckGitDiffAsync(string? workstreamId)
     {
         var workspacePath = _currentWorkspace?.FolderPath;
         if (string.IsNullOrWhiteSpace(workspacePath))
@@ -49324,7 +49386,8 @@ public partial class MainWindow : Window
         ResumeQueueAfterStoppedWorkResponseIfNeeded();
         ResetQueuePausedState();
         var prompt = $"The prompt was interrupted. Here is the current git diff — please review for partial changes and advise:\n\n```\n{diffOutput}\n```";
-        await _pec.ExecutePromptAsync(prompt, addToHistory: false, clearPromptBox: false);
+        await _pec.ExecutePromptAsync(prompt, addToHistory: false, clearPromptBox: false,
+            targetWorkstreamIdOverride: workstreamId);
     }
 
     private void HandleDraftQuickReply(string? draftText, TranscriptResponseEntry? entry)
@@ -49405,7 +49468,7 @@ public partial class MainWindow : Window
 
                 if (string.Equals(option, RoutingIssueWorkflow.RepairQuickReply, StringComparison.OrdinalIgnoreCase))
                 {
-                    await HandleRoutingRepairQuickReplyAsync(payload.Entry);
+                    await HandleRoutingRepairQuickReplyAsync(payload.Entry, payload.WorkstreamStableId);
                     return;
                 }
             }
@@ -49471,7 +49534,7 @@ public partial class MainWindow : Window
             {
                 _pec.DisableQuickReplies(payload.Entry);
                 ClearActiveQuickReplyState(payload.Entry);
-                await HandleResendLastPromptAsync();
+                await HandleResendLastPromptAsync(payload.WorkstreamStableId);
                 return;
             }
 
@@ -49479,7 +49542,7 @@ public partial class MainWindow : Window
             {
                 _pec.DisableQuickReplies(payload.Entry);
                 ClearActiveQuickReplyState(payload.Entry);
-                await HandleCheckGitDiffAsync();
+                await HandleCheckGitDiffAsync(payload.WorkstreamStableId);
                 return;
             }
 
@@ -49529,11 +49592,13 @@ public partial class MainWindow : Window
                     promptText,
                     handoffContext,
                     addToHistory: true,
-                    clearPromptBox: false);
+                    clearPromptBox: false,
+                    targetWorkstreamIdOverride: payload.WorkstreamStableId);
             }
             else
             {
-                await _pec.ExecutePromptAsync(promptText, addToHistory: true, clearPromptBox: false);
+                await _pec.ExecutePromptAsync(promptText, addToHistory: true, clearPromptBox: false,
+                    targetWorkstreamIdOverride: payload.WorkstreamStableId);
             }
 
             MaybeReportPendingQuickReplyLaunchFailure(pendingLaunch);

@@ -119,15 +119,18 @@ internal sealed class LoopController {
         }
     }
 
+    internal Func<Task> BeforeStartAsync { get; set; } = () => Task.CompletedTask;
+    internal Func<bool, Task> AfterStopAsync { get; set; } = _ => Task.CompletedTask;
+
     /// <summary>
-    /// Starts the loop on a background Task and returns immediately.
+    /// Reserves execution, then starts the loop on a background Task.
     /// Does nothing if already running.
     /// </summary>
     /// <param name="resumeFromIteration">
     /// When resuming after an auto-pause (e.g. queue interrupt), pass the last
     /// completed iteration number so the counter continues rather than restarting at 1.
     /// </param>
-    internal Task StartAsync(
+    internal async Task StartAsync(
         LoopMdConfig config,
         bool continuousContext,
         string? workspacePath = null,
@@ -136,7 +139,16 @@ internal sealed class LoopController {
         IReadOnlyList<string>? featureGroups = null,
         bool hostAssignsExactPlanTask = false) {
         if (IsRunning)
-            return Task.CompletedTask;
+            return;
+
+        IsRunning = true;
+        try {
+            await BeforeStartAsync();
+        }
+        catch {
+            IsRunning = false;
+            throw;
+        }
 
         _stopRequested = false;
         _recoveryHoldRequested = false;
@@ -148,7 +160,6 @@ internal sealed class LoopController {
         _cts           = new CancellationTokenSource();
         // Fire-and-forget; the loop reports completion via callbacks.
         _ = Task.Run(() => RunLoopAsync(config, continuousContext, _cts.Token, resumeFromIteration));
-        return Task.CompletedTask;
     }
 
     /// <summary>Graceful stop: finishes the current iteration then halts.</summary>
@@ -196,6 +207,7 @@ internal sealed class LoopController {
         StopState = LoopStopState.None;
         int iteration = resumeFromIteration;
         bool terminalErrorReported = false;
+        string? terminalError = null;
 
         try {
             while (!_stopRequested && !ct.IsCancellationRequested) {
@@ -263,10 +275,7 @@ internal sealed class LoopController {
                     // Timeout fired before the prompt finished — abort it, then report.
                     _abortPrompt();
                     try { await promptTask; } catch { /* swallow post-abort exception */ }
-                    IsRunning = false;
-                    ReportTerminalError(
-                        $"Iteration {iteration} timed out after {config.TimeoutMinutes} min without confirmed progress",
-                        ref terminalErrorReported);
+                    terminalError = $"Iteration {iteration} timed out after {config.TimeoutMinutes} min without confirmed progress";
                     break;
                 }
 
@@ -325,19 +334,25 @@ internal sealed class LoopController {
             }
         } catch (Exception ex) {
             if (_cts?.IsCancellationRequested != true) {
-                IsRunning = false;
                 LastTerminalException = ex;
-                var message = ex is PlanRecoverySourceChangedException
+                terminalError = ex is PlanRecoverySourceChangedException
                     ? $"Plan recovery paused: {ex.Message}"
                     : $"Loop stopped after an unexpected error: {ex.Message}";
-                ReportTerminalError(
-                    message,
-                    ref terminalErrorReported);
             }
             SquadDashTrace.Write("Loop", $"RunLoopAsync unhandled: {ex}");
         } finally {
+            try {
+                await AfterStopAsync(terminalError is null && StopState != LoopStopState.Aborted);
+            }
+            catch (Exception ex) {
+                LastTerminalException = ex;
+                terminalError = $"Loop finalization failed: {ex.Message}";
+                SquadDashTrace.Write("Loop", $"Ownership finalization failed: {ex}");
+            }
             IsRunning = false;
-            if (StopState == LoopStopState.Aborted) {
+            if (terminalError is not null) {
+                ReportTerminalError(terminalError, ref terminalErrorReported);
+            } else if (StopState == LoopStopState.Aborted) {
                 if (!terminalErrorReported)
                     ReportTerminalError("Loop aborted.", ref terminalErrorReported);
             } else if (!terminalErrorReported) {

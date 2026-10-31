@@ -46,6 +46,8 @@ internal sealed class TranscriptConversationManager {
     private readonly object _conversationStoreSaveGate = new();
     private (string FolderPath, WorkspaceConversationState State, long Version)? _queuedConversationSave;
     private bool _backgroundSaveLoopRunning;
+    private int _backgroundSaveWorkers;
+    private Exception? _backgroundSaveFailure;
     private volatile CancellationTokenSource? _backgroundSaveCts;
     private long _nextConversationSaveVersion;
     private long _latestRequestedConversationSaveVersion;
@@ -264,9 +266,14 @@ internal sealed class TranscriptConversationManager {
         // Run the file I/O + JSON parse off the UI thread to avoid blocking Loaded/OpenWorkspace.
         var dataSw = Stopwatch.StartNew();
         var folderPath = workspace.FolderPath;
-        _conversationState = await Task.Run(() => workstreamStableId is null
-            ? _conversationStore.Load(folderPath)
-            : _conversationStore.LoadWorkstream(folderPath, workstreamStableId)).ConfigureAwait(true);
+        _conversationState = await Task.Run(() => {
+            var id = workstreamStableId;
+            if (id is null) {
+                var index = _conversationStore.LoadWorkstreams(folderPath);
+                id = index.ActiveWorkstreamId ?? index.DefaultWorkstreamId;
+            }
+            return _conversationStore.LoadWorkstream(folderPath, id, markViewed: workstreamStableId is null);
+        }).ConfigureAwait(true);
         dataSw.Stop();
         var dataLoadMs = dataSw.ElapsedMilliseconds;
 
@@ -1097,7 +1104,8 @@ internal sealed class TranscriptConversationManager {
 
     // ── Save operations ─────────────────────────────────────────────────────────
 
-    internal void SaveCurrentTurnToConversation(DateTimeOffset completedAt, string reason = "current-turn") {
+    internal void SaveCurrentTurnToConversation(DateTimeOffset completedAt, string reason = "current-turn",
+        bool? completedProviderTurn = null) {
         var currentTurn = _getCurrentTurn();
         if (_getWorkspace() is null || currentTurn is null) {
             SquadDashTrace.Write(
@@ -1109,10 +1117,11 @@ internal sealed class TranscriptConversationManager {
         SquadDashTrace.Write(
             "Persistence",
             $"SaveCurrentTurnToConversation: saving reason={reason} {BuildCurrentTurnTrace(currentTurn)}");
-        SaveTranscriptTurnToConversation(currentTurn, completedAt, reason);
+        SaveTranscriptTurnToConversation(currentTurn, completedAt, reason, completedProviderTurn);
     }
 
-    internal void SaveTranscriptTurnToConversation(TranscriptTurnView turn, DateTimeOffset completedAt, string reason = "turn") {
+    internal void SaveTranscriptTurnToConversation(TranscriptTurnView turn, DateTimeOffset completedAt, string reason = "turn",
+        bool? completedProviderTurn = null) {
         if (_getWorkspace() is null || turn.SuppressTranscript)
             return;
 
@@ -1120,6 +1129,10 @@ internal sealed class TranscriptConversationManager {
             turn,
             completedAt,
             _conversationState.Turns);
+        turnRecord = turnRecord with {
+            CountsTowardsContextPressure = reason == "local-command-execute"
+                ? false : completedProviderTurn ?? turnRecord.CountsTowardsContextPressure
+        };
         var turns = _conversationState.Turns
             .Where(existing =>
                 existing.StartedAt != turnRecord.StartedAt ||
@@ -1139,8 +1152,12 @@ internal sealed class TranscriptConversationManager {
 
         var nextCompletedCoordinatorTurnCount = _conversationState.CompletedCoordinatorTurnCount;
         if (!string.Equals(reason, "local-command-execute", StringComparison.Ordinal) &&
-            ShouldIncrementCompletedCoordinatorTurnCount(turnRecord))
-            nextCompletedCoordinatorTurnCount++;
+            ShouldIncrementCompletedCoordinatorTurnCount(turnRecord) &&
+            (_conversationState.ContextBoundaryOriginAt is null ||
+                turnRecord.StartedAt >= _conversationState.ContextBoundaryOriginAt) &&
+            !_conversationState.Turns.Any(existing => existing.StartedAt == turnRecord.StartedAt &&
+                existing.Prompt == turnRecord.Prompt && ShouldIncrementCompletedCoordinatorTurnCount(existing)))
+            nextCompletedCoordinatorTurnCount = (nextCompletedCoordinatorTurnCount ?? 0) + 1;
 
         PersistConversationStateInBackground(_conversationState with {
             SessionId = _currentSessionId,
@@ -1671,6 +1688,8 @@ internal sealed class TranscriptConversationManager {
         IReadOnlyList<TranscriptTurnRecord> existingTurns) {
         var record = BuildTranscriptTurnRecord(turn, completedAt);
         var existingRecord = existingTurns.FirstOrDefault(existing => IsSameTranscriptTurn(existing, record));
+        if (existingRecord is not null)
+            record = record with { CountsTowardsContextPressure = existingRecord.CountsTowardsContextPressure };
         if (existingRecord?.AgentReports is not { Count: > 0 })
             return record;
 
@@ -1746,6 +1765,7 @@ internal sealed class TranscriptConversationManager {
             hostNotices) {
             AgentReports     = turn.AgentReports.Count > 0 ? turn.AgentReports.ToArray() : null,
             IsSystemInjected = turn.IsSystemInjected,
+            CountsTowardsContextPressure = false,
             PlanId           = turn.PlanId,
             PlanWorkItemKind = turn.PlanWorkItemKind,
             PlanWorkItemId   = turn.PlanWorkItemId,
@@ -1943,7 +1963,9 @@ internal sealed class TranscriptConversationManager {
                     i.SimDelaySeconds, i.QueueNumber, i.SourceTag, i.IsLocked, i.DisplayLabel,
                     i.ReadOnlyDisplayText, i.CaretIndex, i.SelectionStart, i.SelectionLength,
                     i.IsEditing, HoldReason: i.HoldReason, IsHeld: i.IsHeld,
-                    TargetPlanId: i.PlanScopeId);
+                    TargetPlanId: i.PlanScopeId,
+                    TargetWorkstreamStableId: i.TargetWorkstreamStableId,
+                    SourceQueueItemId: i.Id, DispatchError: i.DispatchError);
             }).ToArray();
         }
         var previousState = _conversationState;
@@ -2018,6 +2040,9 @@ internal sealed class TranscriptConversationManager {
                 a.HoldReason       != b.HoldReason ||
                 a.IsHeld           != b.IsHeld ||
                 a.TargetPlanId     != b.TargetPlanId ||
+                a.TargetWorkstreamStableId != b.TargetWorkstreamStableId ||
+                a.SourceQueueItemId != b.SourceQueueItemId ||
+                a.DispatchError != b.DispatchError ||
                 !FollowUpAttachmentDtosEqual(a.Attachments, b.Attachments))
                 return false;
         }
@@ -2087,6 +2112,8 @@ internal sealed class TranscriptConversationManager {
 
     internal void UpdateActiveLoopExecutionState(ActiveLoopExecutionState? execution) {
         var normalized = ActiveLoopExecutionState.Normalize(execution);
+        if (normalized is not null && normalized.WorkstreamStableId is null)
+            normalized = normalized with { WorkstreamStableId = _conversationState.WorkstreamStableId };
         if (Equals(_conversationState.ActiveLoopExecution, normalized) &&
             string.Equals(
                 _conversationState.ActiveExecutingPlanGroupId,
@@ -2332,13 +2359,18 @@ internal sealed class TranscriptConversationManager {
 
     private void QueueConversationSave(string folderPath, WorkspaceConversationState state, long version) {
         var shouldStartWorker = false;
+        var workerToken = CancellationToken.None;
         var replacedPendingSave = false;
         lock (_backgroundSaveGate) {
             replacedPendingSave = _queuedConversationSave is not null;
             _queuedConversationSave = (folderPath, state, version);
             if (!_backgroundSaveLoopRunning) {
                 _backgroundSaveLoopRunning = true;
+                if (_backgroundSaveWorkers == 0)
+                    _backgroundSaveFailure = null;
+                _backgroundSaveWorkers++;
                 _backgroundSaveCts = new CancellationTokenSource();
+                workerToken = _backgroundSaveCts.Token;
                 shouldStartWorker = true;
             }
         }
@@ -2348,13 +2380,25 @@ internal sealed class TranscriptConversationManager {
             $"QueueConversationSave: queued background save version={version} workerStart={shouldStartWorker} coalesced={replacedPendingSave} turns={state.Turns.Count} threads={state.GetThreads().Count}");
 
         if (shouldStartWorker)
-            _ = Task.Run(ProcessQueuedConversationSavesAsync);
+            _ = Task.Run(() => ProcessQueuedConversationSavesAsync(workerToken));
     }
 
-    private Task ProcessQueuedConversationSavesAsync() {
-        // Snapshot the token once for the lifetime of this worker loop.
-        // EmergencySave can cancel it to interrupt any in-flight background save.
-        var ct = _backgroundSaveCts?.Token ?? CancellationToken.None;
+    internal async Task WaitForPendingSavesAsync() {
+        while (true) {
+            lock (_backgroundSaveGate) {
+                if (_backgroundSaveWorkers == 0) {
+                    if (_backgroundSaveFailure is { } failure)
+                        throw new InvalidOperationException("Workstream persistence failed; execution remains blocked.", failure);
+                    if (_queuedConversationSave is not null)
+                        throw new InvalidOperationException("Workstream persistence was interrupted before completion.");
+                    return;
+                }
+            }
+            await Task.Delay(25).ConfigureAwait(false);
+        }
+    }
+
+    private Task ProcessQueuedConversationSavesAsync(CancellationToken ct) {
         try {
             while (true) {
                 (string FolderPath, WorkspaceConversationState State, long Version)? nextSave;
@@ -2401,12 +2445,18 @@ internal sealed class TranscriptConversationManager {
                     break;
                 }
                 catch (Exception ex) {
+                    lock (_backgroundSaveGate)
+                        _backgroundSaveFailure = ex;
                     SquadDashTrace.Write("Persistence", $"Background conversation save failed: {ex.Message}");
                 }
             }
         }
         finally {
-            lock (_backgroundSaveGate) _backgroundSaveLoopRunning = false;
+            lock (_backgroundSaveGate) {
+                _backgroundSaveWorkers--;
+                if (_backgroundSaveWorkers == 0)
+                    _backgroundSaveLoopRunning = false;
+            }
         }
         return Task.CompletedTask;
     }
@@ -2495,11 +2545,12 @@ internal sealed class TranscriptConversationManager {
 
     private static IReadOnlyList<TranscriptTurnRecord> GetCompletedCoordinatorTurns(WorkspaceConversationState state) =>
         state.Turns
-            .Where(turn => !turn.IsSessionBoundary && !turn.IsTourInjected && !turn.IsSystemInjected && turn.CompletedAt is not null)
+            .Where(ShouldIncrementCompletedCoordinatorTurnCount)
             .ToArray();
 
     private static bool ShouldIncrementCompletedCoordinatorTurnCount(TranscriptTurnRecord turnRecord) {
-        if (turnRecord.IsSessionBoundary || turnRecord.IsTourInjected || turnRecord.IsSystemInjected)
+        if (turnRecord.IsSessionBoundary || turnRecord.IsTourInjected ||
+            !(turnRecord.CountsTowardsContextPressure ?? !turnRecord.IsSystemInjected))
             return false;
 
         if (turnRecord.CompletedAt is null)

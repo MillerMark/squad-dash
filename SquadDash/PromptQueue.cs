@@ -5,7 +5,10 @@ using System.Linq;
 namespace SquadDash;
 
 internal sealed class PromptQueueItem {
-    public string Id             { get; } = Guid.NewGuid().ToString("N");
+    public string Id             { get; internal set; } = Guid.NewGuid().ToString("N");
+    public string? TargetWorkstreamStableId { get; internal set; }
+    public bool IsClaimed { get; internal set; }
+    public string? DispatchError { get; internal set; }
     public string Text           { get; set; } = "";
     public bool   IsDictated     { get; set; }
     public bool   IsFromRemote   { get; set; }
@@ -54,16 +57,46 @@ internal sealed class PromptQueue {
 
     /// <summary>Fired whenever a new item is added to the queue by any enqueue path.</summary>
     public event EventHandler? ItemEnqueued;
+    public event Action<PromptQueueItem>? TargetChanged;
+    internal Func<PromptQueueItem, string?>? ResolveEnqueuedTarget { get; set; }
+    internal Action<PromptQueueItem>? PersistTargetChange { get; set; }
+
+    private void CaptureTarget(PromptQueueItem item) {
+        if (item.DispatchError is null)
+            item.TargetWorkstreamStableId ??= ResolveEnqueuedTarget?.Invoke(item);
+    }
+
+    public void Retarget(string id, string targetWorkstreamId) {
+        if (!Guid.TryParseExact(targetWorkstreamId, "D", out var guid) || guid == Guid.Empty)
+            throw new ArgumentException("A stable workstream GUID is required.", nameof(targetWorkstreamId));
+        var item = _items.FirstOrDefault(i => i.Id == id)
+            ?? throw new InvalidOperationException("The queued item no longer exists.");
+        if (item.IsClaimed || item.IsLocked || item.IsSystemInjected)
+            throw new InvalidOperationException("Claimed and system-managed prompts cannot be retargeted.");
+        var previousTarget = item.TargetWorkstreamStableId;
+        var previousError = item.DispatchError;
+        try {
+            item.TargetWorkstreamStableId = targetWorkstreamId;
+            item.DispatchError = null;
+            PersistTargetChange?.Invoke(item);
+        }
+        catch {
+            item.TargetWorkstreamStableId = previousTarget;
+            item.DispatchError = previousError;
+            throw;
+        }
+        TargetChanged?.Invoke(item);
+    }
 
     public void Enqueue(string text, int seqNum, bool isDictated = false, bool isFromRemote = false, bool isSystemInjected = false, string? sourceTag = null)
     {
-        _items.Add(new PromptQueueItem { Text = text, SequenceNumber = seqNum, IsDictated = isDictated, IsFromRemote = isFromRemote, IsSystemInjected = isSystemInjected, SourceTag = sourceTag });
-        ItemEnqueued?.Invoke(this, EventArgs.Empty);
+        EnqueueItem(new PromptQueueItem { Text = text, SequenceNumber = seqNum, IsDictated = isDictated, IsFromRemote = isFromRemote, IsSystemInjected = isSystemInjected, SourceTag = sourceTag });
     }
 
     /// <summary>Adds a fully-constructed item (e.g. a sim item) to the back of the queue.</summary>
     public void EnqueueItem(PromptQueueItem item)
     {
+        CaptureTarget(item);
         _items.Add(item);
         ItemEnqueued?.Invoke(this, EventArgs.Empty);
     }
@@ -71,6 +104,7 @@ internal sealed class PromptQueue {
     /// <summary>Adds a fully-constructed item to the front of the queue.</summary>
     public void EnqueueItemAtFront(PromptQueueItem item)
     {
+        CaptureTarget(item);
         _items.Insert(0, item);
         ItemEnqueued?.Invoke(this, EventArgs.Empty);
     }
@@ -78,6 +112,8 @@ internal sealed class PromptQueue {
     /// <summary>Removes and returns the first dispatchable item, or null if none exists.</summary>
     public PromptQueueItem? DequeueFirstReady() {
         var item = _items.FirstOrDefault(i => !i.IsEditing && !i.IsHeld && i.SourceTag != "guided-tour-dummy" && i.SourceTag != "guided-tour-type");
+        if (item is { IsClaimed: true } || item?.DispatchError is not null)
+            return null;
         if (item is not null)
         {
             _items.Remove(item);
@@ -108,6 +144,7 @@ internal sealed class PromptQueue {
             SourceTag = sourceTag,
             IsSystemInjected = isSystemInjected,
         };
+        CaptureTarget(item);
         _items.Insert(0, item);
         ItemEnqueued?.Invoke(this, EventArgs.Empty);
         return item;
@@ -206,7 +243,11 @@ internal sealed class PromptQueue {
 
         foreach (var item in _items)
         {
+            if (item.IsClaimed || item.DispatchError is not null)
+                return null;
             if (item.IsHeld)
+                continue;
+            if (item.IsEditing && !item.IsLocked)
                 continue;
             if (excludedSourceTags.Contains(item.SourceTag, StringComparer.Ordinal))
                 continue;

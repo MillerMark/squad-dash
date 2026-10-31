@@ -9,6 +9,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\SquadDash\ContextPressurePolicy.cs" Link="Source\ContextPressurePolicy.cs" />
+    <Compile Include="..\SquadDash\WorkspaceExecutionLease.cs" Link="Source\WorkspaceExecutionLease.cs" />
+    <Compile Include="..\SquadDash\WorkstreamActivityTracker.cs" Link="Source\WorkstreamActivityTracker.cs" />
+    <Compile Include="..\SquadDash\WorkstreamPressureMonitor.cs" Link="Source\WorkstreamPressureMonitor.cs" />
+    <Compile Include="..\SquadDash\PromptQueueCoordinator.Workstreams.cs" Link="Source\PromptQueueCoordinator.Workstreams.cs" />
     <Compile Include="..\SquadDash\SystemSteeringPolicy.cs" Link="Source\SystemSteeringPolicy.cs" />
     <Compile Include="..\SquadDash\WorkMetrics.cs" Link="Source\WorkMetrics.cs" />
     <Compile Include="..\SquadDash\WorkMetricsWindow.cs" Link="Source\WorkMetricsWindow.cs" />

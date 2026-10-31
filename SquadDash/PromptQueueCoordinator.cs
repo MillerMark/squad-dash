@@ -7,7 +7,7 @@ using System;
 /// MainWindow holds a reference to this coordinator and delegates all queue
 /// state through it, eliminating direct queue ownership from the window class.
 /// </summary>
-internal sealed class PromptQueueCoordinator
+internal sealed partial class PromptQueueCoordinator
 {
     private int _promptQueueSeq;
 
@@ -25,6 +25,13 @@ internal sealed class PromptQueueCoordinator
     {
         Queue = promptQueue ?? throw new ArgumentNullException(nameof(promptQueue));
         Queue.ItemRemoved += OnQueueItemRemoved;
+        Queue.ResolveEnqueuedTarget = item => item.IsSystemInjected
+            ? ExecutionWorkstreamId ?? ViewedWorkstreamId : ViewedWorkstreamId;
+        Queue.PersistTargetChange = _ => PersistQueueTargets();
+        Queue.TargetChanged += item => {
+            QueuedTargetChanged?.Invoke(item);
+            QueuedIndicatorsChanged?.Invoke();
+        };
     }
 
     // ── Sequence-number helpers ───────────────────────────────────────────────
