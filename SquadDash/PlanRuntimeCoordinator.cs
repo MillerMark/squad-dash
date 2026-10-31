@@ -59,8 +59,47 @@ internal sealed class PlanRuntimeCoordinator
         IReadOnlyList<IPlanRuntimeEffectHandler> handlers,
         CancellationToken cancellationToken = default)
     {
+        var existing = _store.Load(input.PlanId)
+            ?? throw new InvalidOperationException($"Plan '{input.PlanId}' could not be loaded.");
+        var pending = existing.RuntimeState?.PendingEffects ?? [];
+        if (pending.Count > 0)
+        {
+            var unhandled = pending.FirstOrDefault(effect =>
+                !handlers.Any(handler => handler.CanHandle(effect)));
+            if (unhandled is not null)
+            {
+                throw new InvalidOperationException(
+                    $"Plan '{input.PlanId}' has pending runtime effect '{unhandled.Kind}' " +
+                    "that this command cannot safely resume.");
+            }
+
+            await new PlanRuntimeEffectExecutor(this, handlers).ExecuteAsync(
+                new PlanRuntimeDecision(existing, pending, Applied: true),
+                cancellationToken);
+        }
+
         var decision = await HandleAsync(input, cancellationToken);
         if (!decision.Applied || decision.Effects.Count == 0)
+            return decision;
+        return await new PlanRuntimeEffectExecutor(this, handlers)
+            .ExecuteAsync(decision, cancellationToken);
+    }
+
+    /// <summary>
+    /// Replays effects that were durably committed before a process stop. Effect IDs and
+    /// completion events make replay idempotent; handlers must preserve the same property for
+    /// their external side effects.
+    /// </summary>
+    internal async Task<PlanRuntimeDecision> ResumePendingEffectsAsync(
+        string planId,
+        IReadOnlyList<IPlanRuntimeEffectHandler> handlers,
+        CancellationToken cancellationToken = default)
+    {
+        var plan = _store.Load(planId)
+            ?? throw new InvalidOperationException($"Plan '{planId}' could not be loaded.");
+        var pending = plan.RuntimeState?.PendingEffects ?? [];
+        var decision = new PlanRuntimeDecision(plan, pending, Applied: pending.Count > 0);
+        if (pending.Count == 0)
             return decision;
         return await new PlanRuntimeEffectExecutor(this, handlers)
             .ExecuteAsync(decision, cancellationToken);

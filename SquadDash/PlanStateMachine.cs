@@ -92,7 +92,12 @@ internal sealed record StepAcceptancePreparedEvent(
 
 internal sealed record PlanRuntimeEffectFailedEvent(
     string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
-    string EffectKind, string Message)
+    string EffectKind, string Message, string? EffectId = null)
+    : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
+
+internal sealed record PlanRuntimeEffectCompletedEvent(
+    string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
+    string EffectId)
     : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
 
 internal sealed record ProviderSendStartedEvent(
@@ -161,7 +166,8 @@ internal static class PlanRuntimeEffectKind
 internal sealed record PlanRuntimeEffect(
     string Kind,
     string OperationId,
-    string? SendId = null);
+    string? SendId = null,
+    string? EffectId = null);
 
 internal sealed record PlanRuntimeDecision(
     Plan Plan,
@@ -205,6 +211,7 @@ internal sealed class PlanStateMachine
             AcceptedReviewStepPreparedEvent evt => ApplyAcceptedReviewStepPrepared(plan, state, evt),
             StepAcceptancePreparedEvent evt => ApplyStepAcceptancePrepared(plan, state, evt),
             PlanRuntimeEffectFailedEvent evt => ApplyEffectFailed(plan, state, evt),
+            PlanRuntimeEffectCompletedEvent evt => ApplyEffectCompleted(plan, state, evt),
             PausePlanCommand command => ApplyPause(plan, state, command),
             PlanPauseAppliedEvent evt => ApplyPauseApplied(plan, state, evt),
             ProviderSendStartedEvent evt => ApplySendStarted(plan, state, evt),
@@ -254,6 +261,13 @@ internal sealed class PlanStateMachine
         PlanRuntimeState state,
         RetryAutomatedReviewCommand input)
     {
+        var recovery = state.Recovery ?? new PlanRuntimeRecoveryState();
+        if (recovery.AutomatedReviewAttempts >= recovery.MaxAutomatedReviewAttempts)
+            return Reject(
+                plan,
+                $"Automated review retry limit reached ({recovery.MaxAutomatedReviewAttempts}). " +
+                "The preserved candidate requires an explicit alternative recovery decision.");
+
         if (!PlanRuntimeVerificationPolicy.TryGetRetryCandidate(
                 plan, input.TaskId, out _, out var candidateCommit, out var error))
             return Reject(plan, error ?? "The automated review candidate cannot be retried.");
@@ -277,10 +291,10 @@ internal sealed class PlanStateMachine
             CurrentOperation = operation,
             CurrentSend = null,
             CurrentFailure = null,
-            Recovery = (state.Recovery ?? new PlanRuntimeRecoveryState()) with
+            Recovery = recovery with
             {
                 AutomatedReviewAttempts =
-                    (state.Recovery?.AutomatedReviewAttempts ?? 0) + 1,
+                    recovery.AutomatedReviewAttempts + 1,
             },
             Verification = verification,
         };
@@ -635,6 +649,7 @@ internal sealed class PlanStateMachine
         PlanRuntimeState state,
         PlanRuntimeEffectFailedEvent input)
     {
+        state = RemovePendingEffect(state, input.EffectId);
         if (!OperationMatches(state, input.OperationId))
         {
             if (string.Equals(state.Pause?.OperationId, input.OperationId, StringComparison.Ordinal))
@@ -724,6 +739,21 @@ internal sealed class PlanStateMachine
         };
         return Apply(updatedPlan, updatedState, input,
             new PlanRuntimeEffect(PlanRuntimeEffectKind.PublishTerminalDiagnostics, input.OperationId));
+    }
+
+    private static PlanRuntimeDecision ApplyEffectCompleted(
+        Plan plan,
+        PlanRuntimeState state,
+        PlanRuntimeEffectCompletedEvent input)
+    {
+        var pending = state.PendingEffects ?? [];
+        if (!pending.Any(effect => string.Equals(
+                effect.EffectId,
+                input.EffectId,
+                StringComparison.Ordinal)))
+            return Apply(plan, state, input);
+
+        return Apply(plan, RemovePendingEffect(state, input.EffectId), input);
     }
 
     private static PlanRuntimeDecision ApplyPreflightPassed(
@@ -1040,6 +1070,7 @@ internal sealed class PlanStateMachine
             {
                 ResultEnvelopeRepairRequests = 0,
                 VerificationEnvelopeRepairRequests = 0,
+                VerificationResultRecoveryRequests = 0,
             },
         };
         return Apply(plan, updatedState, input);
@@ -1085,14 +1116,16 @@ internal sealed class PlanStateMachine
                 input.RepairKind, PlanRuntimeRepairKind.StepResultEnvelope, StringComparison.Ordinal))
             return Reject(plan, $"Unknown plan repair kind '{input.RepairKind}'.");
 
-        var repairRequests = verificationRepair || verificationNoResult
-            ? recovery.VerificationEnvelopeRepairRequests + 1
-            : recovery.ResultEnvelopeRepairRequests + 1;
-        var maximum = verificationNoResult
-            ? 0
+        var repairRequests = verificationNoResult
+            ? recovery.VerificationResultRecoveryRequests + 1
             : verificationRepair
-            ? recovery.MaxVerificationEnvelopeRepairRequests
-            : recovery.MaxResultEnvelopeRepairRequests;
+                ? recovery.VerificationEnvelopeRepairRequests + 1
+                : recovery.ResultEnvelopeRepairRequests + 1;
+        var maximum = verificationNoResult
+            ? recovery.MaxVerificationResultRecoveryRequests
+            : verificationRepair
+                ? recovery.MaxVerificationEnvelopeRepairRequests
+                : recovery.MaxResultEnvelopeRepairRequests;
         var retrying = repairRequests <= maximum;
         var failure = new PlanRuntimeFailure(
             input.OperationId,
@@ -1100,9 +1133,11 @@ internal sealed class PlanStateMachine
             retrying ? PlanRuntimeFailureDisposition.Retrying : PlanRuntimeFailureDisposition.Terminal,
             input.Message,
             input.OccurredAt);
-        var updatedRecovery = verificationRepair || verificationNoResult
-            ? recovery with { VerificationEnvelopeRepairRequests = repairRequests }
-            : recovery with { ResultEnvelopeRepairRequests = repairRequests };
+        var updatedRecovery = verificationNoResult
+            ? recovery with { VerificationResultRecoveryRequests = repairRequests }
+            : verificationRepair
+                ? recovery with { VerificationEnvelopeRepairRequests = repairRequests }
+                : recovery with { ResultEnvelopeRepairRequests = repairRequests };
         var updatedState = state with
         {
             Phase = retrying ? PlanRuntimePhase.Recovering : PlanRuntimePhase.Interrupted,
@@ -1231,15 +1266,46 @@ internal sealed class PlanStateMachine
             .Append(input.CommandId)
             .TakeLast(ProcessedCommandLimit)
             .ToArray();
+        var durableEffects = effects
+            .Select((effect, index) => string.IsNullOrWhiteSpace(effect.EffectId)
+                ? effect with
+                {
+                    EffectId = $"{input.CommandId}:effect:{index}:{effect.Kind}",
+                }
+                : effect)
+            .ToArray();
+        var pendingEffects = (state.PendingEffects ?? [])
+            .Concat(durableEffects)
+            .GroupBy(effect => effect.EffectId, StringComparer.Ordinal)
+            .Select(group => group.Last())
+            .ToArray();
         var versioned = state with
         {
             Version = state.Version + 1,
             ProcessedCommandIds = processed,
+            PendingEffects = pendingEffects,
         };
         return new PlanRuntimeDecision(
             plan with { RuntimeState = versioned },
-            effects,
+            durableEffects,
             Applied: true);
+    }
+
+    private static PlanRuntimeState RemovePendingEffect(
+        PlanRuntimeState state,
+        string? effectId)
+    {
+        if (string.IsNullOrWhiteSpace(effectId))
+            return state;
+        return state with
+        {
+            PendingEffects = (state.PendingEffects ?? [])
+                .Where(effect => !string.Equals(
+                    effect.EffectId,
+                    effectId,
+                    StringComparison.Ordinal))
+                .ToArray(),
+        };
     }
 
     private static PlanRuntimeDecision Reject(Plan plan, string reason) =>

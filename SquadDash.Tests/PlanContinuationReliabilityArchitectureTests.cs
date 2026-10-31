@@ -27,6 +27,25 @@ internal sealed class PlanContinuationReliabilityArchitectureTests
     }
 
     [Test]
+    public void AssessedRecoveryFailure_NeverRestoresAnOlderPlanSnapshot()
+    {
+        var main = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        var acceptance = Method(
+            main,
+            "private async Task AcceptAssessedPlanRecoveryAsync(",
+            "private void KeepPlanStoppedAfterAssessment(");
+        var catchStart = acceptance.LastIndexOf("catch (Exception ex)", StringComparison.Ordinal);
+        var catchBody = acceptance[catchStart..];
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(catchBody, Does.Not.Contain("_planStore.Save(durable)"));
+            Assert.That(catchBody, Does.Contain("_planStore.Load(durable.PlanId)")
+                .And.Contain("PendingDecomposePlanAdapter.FromPlan(latest)"));
+        });
+    }
+
+    [Test]
     public void BusyResume_IsDurablyQueuedWithOriginalOperationCorrelation()
     {
         var main = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
@@ -536,10 +555,10 @@ internal sealed class PlanContinuationReliabilityArchitectureTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(finalize, Does.Contain(
-                "retryKind == PlanTaskVerificationRetryKind.EnvelopeRepair &&"));
-            Assert.That(finalize, Does.Contain(
-                "SquadDash did not automatically repeat the full review."));
+            Assert.That(main, Does.Contain("PlanTaskVerificationPromptBuilder.BuildMissingResultRecovery(")
+                .And.Contain("SquadDash did not repeat the full review."));
+            Assert.That(finalize, Does.Contain("PlanRuntimeEffectKind.RequestResultRepair")
+                .And.Contain("RequestVerificationResultRepairEffectAsync("));
             Assert.That(finalize, Does.Not.Contain("retrying the review once"));
         });
     }
@@ -564,7 +583,10 @@ internal sealed class PlanContinuationReliabilityArchitectureTests
                     .And.Contain("recoveryAction == PlanExecutionRecoveryAction.RequestRepair"));
             Assert.That(verificationFinalize,
                 Does.Contain("RecordAuthoritativeVerificationRejectionAsync(")
-                    .And.Contain("runtimeAction == PlanExecutionRecoveryAction.RequestRepair"));
+                    .And.Contain("PlanRuntimeEffectKind.RequestResultRepair")
+                    .And.Contain("PlanRuntimeEffectKind.StopExecution")
+                    .And.Contain("PlanRuntimeEffectKind.PublishTerminalDiagnostics")
+                    .And.Not.Contain("runtimeAction == PlanExecutionRecoveryAction.RequestRepair"));
             Assert.That(verificationFinalize,
                 Does.Contain("RecordAuthoritativeStepResultReceivedAsync(plan, taskId)"));
         });

@@ -174,6 +174,33 @@ internal static class PlanTaskVerificationPromptBuilder
         return builder.ToString();
     }
 
+    internal static string BuildMissingResultRecovery(
+        Plan plan,
+        PlanTask task,
+        DecomposeStepResult candidate,
+        string? validationError = null)
+    {
+        var builder = new StringBuilder();
+        builder.AppendLine("The independent verification turn completed, but its structured verdict was not delivered to SquadDash.");
+        if (!string.IsNullOrWhiteSpace(validationError))
+            builder.AppendLine($"Exact delivery error: {validationError.Trim()}");
+        builder.AppendLine("This is result recovery, not another repository review. Do not inspect files, run tests, modify the repository, or repeat verification work.");
+        builder.AppendLine("Call `delegate_roster_agent` exactly once with `agent_handle` set to `fact-checker`. Ask the existing fact-checker workstream to return the conclusion already reached as the required PLAN_TASK_VERIFICATION_JSON. The delegated prompt must forbid new inspection and include the schema below.");
+        builder.AppendLine("After the fact-checker returns, relay its result exactly as the only top-level result. Do not substitute a coordinator assessment.");
+        builder.AppendLine(PlanDelegationRequestContext.Build(
+            plan.PlanId,
+            plan.Revision,
+            task.TaskId,
+            "verification-result-recovery",
+            candidate.ExecutionAttemptId,
+            plan.Branch));
+        builder.AppendLine();
+        builder.AppendLine("Return only the recovered PLAN_TASK_VERIFICATION_JSON object. Do not add prose before or after it.");
+        AppendVerdictRules(builder);
+        AppendSchema(builder, plan, task, candidate);
+        return builder.ToString();
+    }
+
     private static void AppendVerificationLevelInstructions(StringBuilder builder, PlanTask task)
     {
         var level = PlanTaskVerificationLevel.Normalize(task.VerificationLevel);

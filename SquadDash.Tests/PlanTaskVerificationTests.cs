@@ -37,9 +37,9 @@ internal sealed class PlanTaskVerificationTests
         });
     }
 
-    [TestCase(null, PlanTaskVerificationRetryKind.StopForDecision)]
-    [TestCase("", PlanTaskVerificationRetryKind.StopForDecision)]
-    [TestCase("   ", PlanTaskVerificationRetryKind.StopForDecision)]
+    [TestCase(null, PlanTaskVerificationRetryKind.MissingResultRecovery)]
+    [TestCase("", PlanTaskVerificationRetryKind.MissingResultRecovery)]
+    [TestCase("   ", PlanTaskVerificationRetryKind.MissingResultRecovery)]
     [TestCase("{}", PlanTaskVerificationRetryKind.EnvelopeRepair)]
     [TestCase("PLAN_TASK_VERIFICATION_JSON: { malformed }", PlanTaskVerificationRetryKind.EnvelopeRepair)]
     public void RetryPolicy_UsesFreshReviewOnlyWhenNoResponseWasReturned(

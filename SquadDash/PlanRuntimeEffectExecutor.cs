@@ -61,6 +61,15 @@ internal sealed class PlanRuntimeEffectExecutor(
                 decision = await handler.HandleAsync(decision, effect, cancellationToken);
                 foreach (var nextEffect in decision.Effects)
                     pending.Enqueue(nextEffect);
+                decision = await coordinator.HandleAsync(new PlanRuntimeEffectCompletedEvent(
+                    CommandId: $"plan-runtime-effect-completed:{effect.EffectId}",
+                    OperationId: effect.OperationId,
+                    PlanId: decision.Plan.PlanId,
+                    ExpectedRevision: decision.Plan.Revision,
+                    OccurredAt: DateTimeOffset.UtcNow,
+                    EffectId: effect.EffectId
+                        ?? throw new InvalidOperationException(
+                            "A persisted runtime effect must have an effect ID.")), cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -75,7 +84,8 @@ internal sealed class PlanRuntimeEffectExecutor(
                     ExpectedRevision: decision.Plan.Revision,
                     OccurredAt: DateTimeOffset.UtcNow,
                     EffectKind: effect.Kind,
-                    Message: ex.Message), cancellationToken);
+                    Message: ex.Message,
+                    EffectId: effect.EffectId), cancellationToken);
                 if (failed.Plan.RuntimeState?.CurrentOperation?.Status ==
                     PlanRuntimeOperationStatus.Completed)
                     return failed;

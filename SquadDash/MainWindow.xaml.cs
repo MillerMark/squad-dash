@@ -8255,14 +8255,26 @@ public partial class MainWindow : Window
                 : PlanRuntimeFailureHandling.NotHandled;
         }
 
-        var decision = await _planRuntimeCoordinator.HandleAsync(new ProviderSendFailedEvent(
-            CommandId: $"provider-send-failed:{context.SendId}",
-            OperationId: context.OperationId,
-            PlanId: context.PlanId,
-            ExpectedRevision: context.Revision,
-            OccurredAt: DateTimeOffset.UtcNow,
-            SendId: context.SendId,
-            Message: error));
+        var decision = await _planRuntimeCoordinator.HandleAndExecuteAsync(
+            new ProviderSendFailedEvent(
+                CommandId: $"provider-send-failed:{context.SendId}",
+                OperationId: context.OperationId,
+                PlanId: context.PlanId,
+                ExpectedRevision: context.Revision,
+                OccurredAt: DateTimeOffset.UtcNow,
+                SendId: context.SendId,
+                Message: error),
+            [
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.RetryProviderSend,
+                    RetryPlanProviderSendEffectAsync),
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.StopExecution,
+                    StopPlanRuntimeExecutionEffectAsync),
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.PublishTerminalDiagnostics,
+                    PublishPlanRuntimeTerminalDiagnosticsEffectAsync),
+            ]);
         var state = decision.Plan.RuntimeState;
         var supersededFailure = state?.LastSupersededFailure;
         var wasSuperseded = string.Equals(
@@ -8285,21 +8297,48 @@ public partial class MainWindow : Window
             return PlanRuntimeFailureHandling.Superseded;
 
         if (failure.Disposition == PlanRuntimeFailureDisposition.Retrying)
-        {
-            TryHandleActivePlanValidationProviderFailure(error, confirmedProviderEvent: false);
-            ScheduleDecomposeSystemEntry(
-                "The provider send stopped before this plan phase completed. Retry the preserved plan phase using a fresh provider session; do not repeat any accepted step.");
-            SquadDashTrace.Write(
-                "PlanRuntime",
-                $"Provider failure scheduled for bounded recovery plan={context.PlanId} operation={context.OperationId} send={context.SendId} attempt={context.Attempt}.");
             return PlanRuntimeFailureHandling.Retrying;
-        }
 
         if (failure.Disposition != PlanRuntimeFailureDisposition.Terminal)
             return PlanRuntimeFailureHandling.Superseded;
 
-        SuppressLoopResume("authoritative-plan-provider-failure");
+        SquadDashTrace.Write(
+            "PlanRuntime",
+            $"Provider failure stopped authoritative plan execution plan={context.PlanId} operation={context.OperationId} send={context.SendId}.");
+        return PlanRuntimeFailureHandling.Terminal;
+    }
+
+    private Task<PlanRuntimeDecision> RetryPlanProviderSendEffectAsync(
+        Plan plan,
+        PlanRuntimeEffect effect)
+    {
+        var message = plan.RuntimeState?.CurrentFailure?.Message ??
+                      "The provider send stopped before this plan phase completed.";
+        TryHandleActivePlanValidationProviderFailure(message, confirmedProviderEvent: false);
+        ScheduleDecomposeSystemEntry(
+            "The provider send stopped before this plan phase completed. Retry the preserved plan phase using a fresh provider session; do not repeat any accepted step.");
+        SquadDashTrace.Write(
+            "PlanRuntime",
+            $"Provider failure scheduled for bounded recovery plan={plan.PlanId} operation={effect.OperationId} send={effect.SendId}.");
+        return Task.FromResult(new PlanRuntimeDecision(plan, [], Applied: true));
+    }
+
+    private Task<PlanRuntimeDecision> StopPlanRuntimeExecutionEffectAsync(
+        Plan plan,
+        PlanRuntimeEffect effect)
+    {
+        SuppressLoopResume("authoritative-plan-runtime-stop");
         _loopController.RequestStop();
+        return Task.FromResult(new PlanRuntimeDecision(plan, [], Applied: true));
+    }
+
+    private Task<PlanRuntimeDecision> PublishPlanRuntimeTerminalDiagnosticsEffectAsync(
+        Plan plan,
+        PlanRuntimeEffect effect)
+    {
+        var error = plan.RuntimeState?.CurrentFailure?.Message ??
+                    plan.InterruptionData?.Reason ??
+                    "Plan execution stopped.";
         var issue = ShowRuntimeIssue(error);
         ProviderFailureTranscriptBlockFactory.Append(
             CoordinatorThread,
@@ -8313,10 +8352,7 @@ public partial class MainWindow : Window
                 issue.HelpWindowTitle ?? "Squad Runtime Diagnostics",
                 issue.HelpWindowContent);
         }
-        SquadDashTrace.Write(
-            "PlanRuntime",
-            $"Provider failure stopped authoritative plan execution plan={context.PlanId} operation={context.OperationId} send={context.SendId}.");
-        return PlanRuntimeFailureHandling.Terminal;
+        return Task.FromResult(new PlanRuntimeDecision(plan, [], Applied: true));
     }
 
     private void HandlePromptFailure(SquadSdkEvent evt)
@@ -16413,6 +16449,8 @@ public partial class MainWindow : Window
                 _capturedTaskVerificationRawResponse);
             var isEnvelopeRepair = isVerificationRetry &&
                 retryKind == PlanTaskVerificationRetryKind.EnvelopeRepair;
+            var isMissingResultRecovery = isVerificationRetry &&
+                retryKind == PlanTaskVerificationRetryKind.MissingResultRecovery;
             string verificationPrompt;
             if (isEnvelopeRepair)
             {
@@ -16421,6 +16459,14 @@ public partial class MainWindow : Window
                     task,
                     candidate,
                     _capturedTaskVerificationRawResponse,
+                    _capturedTaskVerificationResultError);
+            }
+            else if (isMissingResultRecovery)
+            {
+                verificationPrompt = PlanTaskVerificationPromptBuilder.BuildMissingResultRecovery(
+                    plan,
+                    task,
+                    candidate,
                     _capturedTaskVerificationResultError);
             }
             else
@@ -17883,26 +17929,43 @@ public partial class MainWindow : Window
             !string.Equals(operation.TaskId, taskId, StringComparison.Ordinal))
             return null;
 
-        var decision = await _planRuntimeCoordinator.HandleAsync(new StepResultRejectedEvent(
-            CommandId: $"step-result-rejected:{send.SendId}:{Guid.NewGuid():N}",
-            OperationId: operation.OperationId,
-            PlanId: plan.PlanId,
-            ExpectedRevision: plan.Revision,
-            OccurredAt: DateTimeOffset.UtcNow,
-            SendId: send.SendId,
-            TaskId: taskId,
-            RepairKind: PlanRuntimeRepairKind.StepResultEnvelope,
-            Message: message));
-        var failure = decision.Plan.RuntimeState?.CurrentFailure;
-        if (failure is null ||
-            !string.Equals(failure.OperationId, operation.OperationId, StringComparison.Ordinal) ||
-            !string.Equals(failure.SendId, send.SendId, StringComparison.Ordinal))
-            return null;
-        return failure.Disposition == PlanRuntimeFailureDisposition.Retrying
-            ? PlanExecutionRecoveryAction.RequestRepair
-            : failure.Disposition == PlanRuntimeFailureDisposition.Terminal
-                ? PlanExecutionRecoveryAction.Block
-                : null;
+        PlanExecutionRecoveryAction? emittedAction = null;
+        await _planRuntimeCoordinator.HandleAndExecuteAsync(
+            new StepResultRejectedEvent(
+                CommandId: $"step-result-rejected:{send.SendId}:{Guid.NewGuid():N}",
+                OperationId: operation.OperationId,
+                PlanId: plan.PlanId,
+                ExpectedRevision: plan.Revision,
+                OccurredAt: DateTimeOffset.UtcNow,
+                SendId: send.SendId,
+                TaskId: taskId,
+                RepairKind: PlanRuntimeRepairKind.StepResultEnvelope,
+                Message: message),
+            [
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.RequestResultRepair,
+                    (current, _) =>
+                    {
+                        emittedAction = PlanExecutionRecoveryAction.RequestRepair;
+                        return Task.FromResult(new PlanRuntimeDecision(current, [], Applied: true));
+                    }),
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.StopExecution,
+                    async (current, effect) =>
+                    {
+                        emittedAction = PlanExecutionRecoveryAction.Block;
+                        return await StopPlanRuntimeExecutionEffectAsync(current, effect);
+                    }),
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.PublishTerminalDiagnostics,
+                    (current, _) =>
+                    {
+                        // The caller renders the task-specific preserved-work recovery surface.
+                        emittedAction = PlanExecutionRecoveryAction.Block;
+                        return Task.FromResult(new PlanRuntimeDecision(current, [], Applied: true));
+                    }),
+            ]);
+        return emittedAction;
     }
 
     private async Task RecordAuthoritativeStepResultReceivedAsync(Plan? plan, string taskId)
@@ -17924,11 +17987,12 @@ public partial class MainWindow : Window
             TaskId: taskId));
     }
 
-    private async Task<PlanExecutionRecoveryAction?> RecordAuthoritativeVerificationRejectionAsync(
+    private async Task<PlanRuntimeDecision?> RecordAuthoritativeVerificationRejectionAsync(
         Plan? plan,
         string taskId,
         string message,
-        bool allowEnvelopeRepair)
+        bool allowEnvelopeRepair,
+        IReadOnlyList<IPlanRuntimeEffectHandler> handlers)
     {
         if (plan is null || _planRuntimeCoordinator is null)
             return null;
@@ -17937,24 +18001,86 @@ public partial class MainWindow : Window
         if (operation is null || send is null ||
             !string.Equals(operation.TaskId, taskId, StringComparison.Ordinal))
             return null;
-        var decision = await _planRuntimeCoordinator.HandleAsync(new StepResultRejectedEvent(
-            CommandId: $"verification-result-rejected:{send.SendId}:{Guid.NewGuid():N}",
-            OperationId: operation.OperationId,
-            PlanId: plan.PlanId,
-            ExpectedRevision: plan.Revision,
-            OccurredAt: DateTimeOffset.UtcNow,
-            SendId: send.SendId,
-            TaskId: taskId,
-            RepairKind: allowEnvelopeRepair
-                ? PlanRuntimeRepairKind.VerificationEnvelope
-                : PlanRuntimeRepairKind.VerificationNoResult,
-            Message: message));
-        var failure = decision.Plan.RuntimeState?.CurrentFailure;
-        return failure?.Disposition == PlanRuntimeFailureDisposition.Retrying
-            ? PlanExecutionRecoveryAction.RequestRepair
-            : failure?.Disposition == PlanRuntimeFailureDisposition.Terminal
-                ? PlanExecutionRecoveryAction.Block
-                : null;
+        return await _planRuntimeCoordinator.HandleAndExecuteAsync(
+            new StepResultRejectedEvent(
+                CommandId: $"verification-result-rejected:{send.SendId}:{Guid.NewGuid():N}",
+                OperationId: operation.OperationId,
+                PlanId: plan.PlanId,
+                ExpectedRevision: plan.Revision,
+                OccurredAt: DateTimeOffset.UtcNow,
+                SendId: send.SendId,
+                TaskId: taskId,
+                RepairKind: allowEnvelopeRepair
+                    ? PlanRuntimeRepairKind.VerificationEnvelope
+                    : PlanRuntimeRepairKind.VerificationNoResult,
+                Message: message),
+            handlers);
+    }
+
+    private Task<PlanRuntimeDecision> RequestVerificationResultRepairEffectAsync(
+        Plan plan,
+        PlanRuntimeEffect effect,
+        ActiveLoopExecutionState activeExecution,
+        PlanTaskVerificationRetryKind retryKind)
+    {
+        var recovery = plan.RuntimeState?.Recovery;
+        var repairCount = retryKind == PlanTaskVerificationRetryKind.EnvelopeRepair
+            ? recovery?.VerificationEnvelopeRepairRequests ?? 1
+            : recovery?.VerificationResultRecoveryRequests ?? 1;
+        _conversationManager.UpdateActiveLoopExecutionState(
+            activeExecution with { VerificationEnvelopeRepairCount = repairCount });
+        ScheduleDecomposeSystemEntry(
+            retryKind == PlanTaskVerificationRetryKind.EnvelopeRepair
+                ? "SquadDash could not read the automated review response and is requesting one corrected " +
+                  "structured response from the same review context. It will not repeat repository inspection."
+                : "SquadDash did not receive the completed automated-review verdict and is requesting only " +
+                  "that existing verdict from the fact-checker workstream. It will not repeat repository inspection.");
+        return Task.FromResult(new PlanRuntimeDecision(plan, [], Applied: true));
+    }
+
+    private Task<PlanRuntimeDecision> PublishVerificationTerminalEffectAsync(
+        Plan plan,
+        PlanRuntimeEffect effect,
+        ActiveLoopExecutionState activeExecution,
+        PendingTaskVerification pending,
+        DecomposeStepResult candidate,
+        PlanTaskVerificationRetryKind retryKind,
+        string? verificationError)
+    {
+        var attentionSummary = PlanAutomatedReviewInterruptionPolicy.BuildAttentionSummary(
+            _capturedTaskVerificationRawResponse);
+        _capturedTaskVerificationRawResponse = null;
+        _conversationManager.UpdateActiveLoopExecutionState(
+            activeExecution with
+            {
+                ActiveVerificationTaskId = null,
+                VerificationEnvelopeRepairCount = 0,
+            });
+        var unavailableResultReason = retryKind == PlanTaskVerificationRetryKind.MissingResultRecovery
+            ? "Automated review result recovery was exhausted without receiving the existing verdict. " +
+              "SquadDash did not repeat the full review. Response problem: " +
+              (verificationError ?? "No result was returned.")
+            : "Automated review failed after one envelope repair. Last response problem: " +
+              (verificationError ?? "No result was returned.");
+        var unavailableCommitEvidence = candidate.IsVerifiedNoOp
+            ? null
+            : new PlanTaskCommitEvidence(
+                pending.TaskId,
+                candidate.ExecutionAttemptId,
+                pending.BaselineCommit,
+                candidate.Commit ?? string.Empty,
+                candidate.Summary,
+                candidate.Verification,
+                ChangedFiles: pending.ChangedFiles);
+        StopAndOfferDecomposeRecovery(
+            pending.PlanId,
+            pending.TaskId,
+            pending.Revision,
+            unavailableResultReason,
+            unavailableCommitEvidence,
+            attentionCategory: PlanAttentionCategory.AutomatedReviewIncomplete,
+            attentionSummary: attentionSummary);
+        return Task.FromResult(new PlanRuntimeDecision(plan, [], Applied: true));
     }
 
     private async Task FinalizeTaskVerificationTurnAsync(
@@ -18006,57 +18132,34 @@ public partial class MainWindow : Window
         {
             var retryKind = PlanTaskVerificationRetryPolicy.Resolve(
                 _capturedTaskVerificationRawResponse);
-            var runtimeAction = await RecordAuthoritativeVerificationRejectionAsync(
+            var runtimeDecision = await RecordAuthoritativeVerificationRejectionAsync(
                 _planStore.Load(groupId),
                 taskId,
                 verificationError ?? "No verification result was returned.",
-                allowEnvelopeRepair: retryKind == PlanTaskVerificationRetryKind.EnvelopeRepair);
-            if (retryKind == PlanTaskVerificationRetryKind.EnvelopeRepair &&
-                runtimeAction == PlanExecutionRecoveryAction.RequestRepair)
-            {
-                _conversationManager.UpdateActiveLoopExecutionState(
-                    activeExecution with
-                    {
-                        VerificationEnvelopeRepairCount = 1,
-                    });
-                ScheduleDecomposeSystemEntry(
-                    "SquadDash could not read the automated review response and is requesting one corrected " +
-                    "structured response from the same review context. It will not repeat repository inspection.");
-                return;
-            }
-
-            var attentionSummary = PlanAutomatedReviewInterruptionPolicy.BuildAttentionSummary(
-                _capturedTaskVerificationRawResponse);
-            _capturedTaskVerificationRawResponse = null;
-            _conversationManager.UpdateActiveLoopExecutionState(
-                activeExecution with
-                {
-                    ActiveVerificationTaskId = null,
-                    VerificationEnvelopeRepairCount = 0,
-                });
-            var unavailableResultReason = retryKind == PlanTaskVerificationRetryKind.StopForDecision
-                ? "Automated review returned no response. SquadDash did not automatically repeat the full review. " +
-                  "Response problem: " + (verificationError ?? "No result was returned.")
-                : "Automated review failed after one envelope repair. Last response problem: " +
-                (verificationError ?? "No result was returned.");
-            var unavailableCommitEvidence = candidate.IsVerifiedNoOp
-                ? null
-                : new PlanTaskCommitEvidence(
-                    taskId,
-                    candidate.ExecutionAttemptId,
-                    pending.BaselineCommit,
-                    candidate.Commit ?? string.Empty,
-                    candidate.Summary,
-                    candidate.Verification,
-                    ChangedFiles: pending.ChangedFiles);
-            StopAndOfferDecomposeRecovery(
-                groupId,
-                taskId,
-                pending.Revision,
-                unavailableResultReason,
-                unavailableCommitEvidence,
-                attentionCategory: PlanAttentionCategory.AutomatedReviewIncomplete,
-                attentionSummary: attentionSummary);
+                allowEnvelopeRepair: retryKind == PlanTaskVerificationRetryKind.EnvelopeRepair,
+                handlers:
+                [
+                    new DelegatingPlanRuntimeEffectHandler(
+                        PlanRuntimeEffectKind.RequestResultRepair,
+                        (plan, effect) => RequestVerificationResultRepairEffectAsync(
+                            plan, effect, activeExecution, retryKind)),
+                    new DelegatingPlanRuntimeEffectHandler(
+                        PlanRuntimeEffectKind.StopExecution,
+                        StopPlanRuntimeExecutionEffectAsync),
+                    new DelegatingPlanRuntimeEffectHandler(
+                        PlanRuntimeEffectKind.PublishTerminalDiagnostics,
+                        (plan, effect) => PublishVerificationTerminalEffectAsync(
+                            plan,
+                            effect,
+                            activeExecution,
+                            pending,
+                            candidate,
+                            retryKind,
+                            verificationError)),
+                ]);
+            if (runtimeDecision is null)
+                throw new InvalidOperationException(
+                    "The authoritative plan runtime could not correlate the verification result.");
             return;
         }
 
@@ -25496,11 +25599,13 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            _planStore.Save(durable);
-            _broker.Publish(new PlanProgressEvent(durable.PlanId, durable));
+            // Never roll an aggregate back to the snapshot captured before this recovery action.
+            // A preceding transition may already have durably accepted work or advanced a gate.
+            var latest = _planStore.Load(durable.PlanId) ?? durable;
+            _broker.Publish(new PlanProgressEvent(latest.PlanId, latest));
             LoadTasksPanel();
             KeepPlanStoppedAfterAssessment(
-                context,
+                context with { Plan = PendingDecomposePlanAdapter.FromPlan(latest) },
                 "SquadDash could not safely accept and continue the assessed work. " + ex.Message);
             return;
         }

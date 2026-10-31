@@ -622,11 +622,11 @@ internal sealed class PlanStateMachineTests
     }
 
     [Test]
-    public void EmptyVerificationResult_IsTerminalWithoutSpendingAFullReviewRetry()
+    public void EmptyVerificationResult_UsesBoundedResultRecoveryWithoutSpendingAFullReviewRetry()
     {
         var plan = BeginSend(MakePlan(PlanLifecycleStatus.Executing));
 
-        var stopped = _machine.Decide(plan, new StepResultRejectedEvent(
+        var recovering = _machine.Decide(plan, new StepResultRejectedEvent(
             "empty-review-1", "operation-1", plan.PlanId, plan.Revision,
             Now.AddSeconds(2), "send-1", "PLAN-001-001",
             PlanRuntimeRepairKind.VerificationNoResult,
@@ -634,14 +634,75 @@ internal sealed class PlanStateMachineTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(stopped.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Interrupted));
-            Assert.That(stopped.Plan.RuntimeState!.Recovery!.VerificationEnvelopeRepairRequests,
+            Assert.That(recovering.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Executing));
+            Assert.That(recovering.Plan.RuntimeState!.Recovery!.VerificationResultRecoveryRequests,
                 Is.EqualTo(1));
-            Assert.That(stopped.Plan.RuntimeState.Recovery.AutomatedReviewAttempts, Is.Zero);
+            Assert.That(recovering.Plan.RuntimeState.Recovery.AutomatedReviewAttempts, Is.Zero);
+            Assert.That(recovering.Plan.RuntimeState.CurrentFailure!.Disposition,
+                Is.EqualTo(PlanRuntimeFailureDisposition.Retrying));
+            Assert.That(recovering.Effects.Single().Kind,
+                Is.EqualTo(PlanRuntimeEffectKind.RequestResultRepair));
+        });
+    }
+
+    [Test]
+    public void EmptyVerificationResult_StopsAfterTwoCheapRecoveryRequests()
+    {
+        var plan = BeginSend(MakePlan(PlanLifecycleStatus.Executing));
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            plan = _machine.Decide(plan, new StepResultRejectedEvent(
+                $"empty-review-{attempt}", "operation-1", plan.PlanId, plan.Revision,
+                Now.AddSeconds(attempt + 1), "send-1", "PLAN-001-001",
+                PlanRuntimeRepairKind.VerificationNoResult,
+                "Automated review returned no response.")).Plan;
+        }
+
+        var stopped = _machine.Decide(plan, new StepResultRejectedEvent(
+            "empty-review-3", "operation-1", plan.PlanId, plan.Revision,
+            Now.AddSeconds(4), "send-1", "PLAN-001-001",
+            PlanRuntimeRepairKind.VerificationNoResult,
+            "Automated review returned no response."));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(stopped.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Interrupted));
+            Assert.That(stopped.Plan.RuntimeState!.Recovery!.VerificationResultRecoveryRequests,
+                Is.EqualTo(3));
             Assert.That(stopped.Plan.RuntimeState.CurrentFailure!.Disposition,
                 Is.EqualTo(PlanRuntimeFailureDisposition.Terminal));
-            Assert.That(stopped.Effects.Any(effect =>
-                effect.Kind == PlanRuntimeEffectKind.RequestResultRepair), Is.False);
+            Assert.That(stopped.Effects.Select(effect => effect.Kind), Is.EqualTo(new[]
+            {
+                PlanRuntimeEffectKind.StopExecution,
+                PlanRuntimeEffectKind.PublishTerminalDiagnostics,
+            }));
+        });
+    }
+
+    [Test]
+    public void RetryAutomatedReview_RejectsAttemptBeyondDurableMaximum()
+    {
+        var source = MakeAutomatedReviewFailurePlan() with
+        {
+            IsPaused = true,
+            RuntimeState = PlanRuntimeState.FromLegacy(MakeAutomatedReviewFailurePlan()) with
+            {
+                Recovery = new PlanRuntimeRecoveryState(
+                    AutomatedReviewAttempts: 2,
+                    MaxAutomatedReviewAttempts: 2),
+            },
+        };
+
+        var rejected = _machine.Decide(source, new RetryAutomatedReviewCommand(
+            "retry-review-3", "review-operation-3", source.PlanId, source.Revision,
+            Now, "PLAN-001-001"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(rejected.Applied, Is.False);
+            Assert.That(rejected.RejectionReason, Does.Contain("retry limit reached"));
+            Assert.That(rejected.Plan.RuntimeState!.Recovery!.AutomatedReviewAttempts,
+                Is.EqualTo(2));
         });
     }
 

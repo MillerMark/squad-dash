@@ -114,6 +114,8 @@ internal sealed record PlanRuntimeRecoveryState(
     [property: JsonPropertyName("maxResultEnvelopeRepairRequests")] int MaxResultEnvelopeRepairRequests = 3,
     [property: JsonPropertyName("verificationEnvelopeRepairRequests")] int VerificationEnvelopeRepairRequests = 0,
     [property: JsonPropertyName("maxVerificationEnvelopeRepairRequests")] int MaxVerificationEnvelopeRepairRequests = 1,
+    [property: JsonPropertyName("verificationResultRecoveryRequests")] int VerificationResultRecoveryRequests = 0,
+    [property: JsonPropertyName("maxVerificationResultRecoveryRequests")] int MaxVerificationResultRecoveryRequests = 2,
     [property: JsonPropertyName("automatedReviewAttempts")] int AutomatedReviewAttempts = 0,
     [property: JsonPropertyName("maxAutomatedReviewAttempts")] int MaxAutomatedReviewAttempts = 2);
 
@@ -169,6 +171,8 @@ internal sealed record PlanRuntimeState(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PlanRuntimeWorkspaceBlockState? WorkspaceBlock = null,
     [property: JsonPropertyName("processedCommandIds")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? ProcessedCommandIds = null,
+    [property: JsonPropertyName("pendingEffects")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<PlanRuntimeEffect>? PendingEffects = null,
     [property: JsonPropertyName("observedWorkspaceHead")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ObservedWorkspaceHead = null)
 {
@@ -192,6 +196,7 @@ internal sealed record PlanRuntimeState(
             Version: 0,
             Phase: phase,
             Recovery: new PlanRuntimeRecoveryState(),
-            ProcessedCommandIds: []);
+            ProcessedCommandIds: [],
+            PendingEffects: []);
     }
 }
