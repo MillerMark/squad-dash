@@ -295,7 +295,12 @@ internal sealed class PlanStoreUpdaterTests
         var candidate = new DecomposeStepResult(
             "GROUP-001", "GROUP-001-001", "rev1", "complete", "abcdef1",
             "Candidate work", null,
-            new DecomposeStepVerification("passed", "dotnet test", "green"));
+            new DecomposeStepVerification("passed", "dotnet test", "green"),
+            ProofEvidence:
+            [
+                new DecomposeStepProofEvidence(
+                    "focused-tests", "automated-test", "Focused tests passed.", ["test-results.trx"]),
+            ]);
         existing = PlanStoreUpdater.ApplyTaskVerificationPending(
             existing, "GROUP-001-001", candidate, ["src/Candidate.cs"]);
 
@@ -307,6 +312,8 @@ internal sealed class PlanStoreUpdaterTests
         {
             Assert.That(resumed.Tasks[0].Status, Is.EqualTo(PlanTaskStatus.VerificationPending));
             Assert.That(resumed.Tasks[0].Handoff?.ChangedFiles, Does.Contain("src/Candidate.cs"));
+            Assert.That(resumed.Tasks[0].Handoff?.ProofEvidence?.Single().RequirementId,
+                Is.EqualTo("focused-tests"));
             Assert.That(repaired.Progress.ExecutingTaskId, Is.EqualTo("GROUP-001-001"));
             Assert.That(ApprovalGateReadinessEvaluator.SelectNextUngatedTask(resumed),
                 Is.Null,

@@ -84,6 +84,49 @@ internal static class PlanRuntimeVerificationPolicy
                state?.CurrentOperation?.Kind == PlanRuntimeOperationKind.RetryAutomatedReview;
     }
 
+    internal static bool TryGetAcceptedCandidate(
+        Plan plan,
+        string taskId,
+        out PlanTask? task,
+        out string? candidateCommit,
+        out string? error)
+    {
+        task = plan.Tasks.FirstOrDefault(candidate =>
+            string.Equals(candidate.TaskId, taskId, StringComparison.Ordinal));
+        candidateCommit = null;
+        error = null;
+        if (plan.LifecycleStatus is not (
+                PlanLifecycleStatus.Executing or
+                PlanLifecycleStatus.Interrupted or
+                PlanLifecycleStatus.Blocked or
+                PlanLifecycleStatus.WaitingForCleanWorktree))
+        {
+            error = "An accepted automated review can be completed only from an active or recoverable plan state.";
+            return false;
+        }
+
+        var report = task?.VerificationHistory?.LastOrDefault();
+        var handoff = task?.Handoff;
+        candidateCommit = string.Equals(
+            handoff?.CompletionKind,
+            DecomposeStepCompletionKind.VerifiedNoOp,
+            StringComparison.Ordinal)
+            ? handoff?.EvaluatedCommit
+            : handoff?.Commit;
+        if (task is null ||
+            report is null ||
+            !string.Equals(report.Verdict, PlanTaskVerificationVerdict.Accepted, StringComparison.Ordinal) ||
+            !IsSafeGitCommitIdentifier(candidateCommit) ||
+            !RecoveryCommitValidator.CommitIdentifiersMatch(report.EvaluatedCommit, candidateCommit) ||
+            !string.Equals(handoff?.Verification?.Status, "passed", StringComparison.OrdinalIgnoreCase))
+        {
+            error = $"Task {taskId} does not have a correlated accepted review and passed candidate handoff.";
+            return false;
+        }
+
+        return true;
+    }
+
     private static bool ContainsKnownFailure(string? text) =>
         text?.Contains(MissingStructuredResultText, StringComparison.OrdinalIgnoreCase) == true ||
         text?.Contains(UntrustworthyStructuredVerdictText, StringComparison.OrdinalIgnoreCase) == true;

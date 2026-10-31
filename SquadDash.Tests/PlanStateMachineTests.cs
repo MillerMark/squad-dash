@@ -1,4 +1,5 @@
 using System;
+using System.Text.Json;
 
 namespace SquadDash.Tests;
 
@@ -150,6 +151,113 @@ internal sealed class PlanStateMachineTests
             Assert.That(decision.Plan, Is.SameAs(plan));
             Assert.That(decision.RejectionReason, Does.Contain("reason other than"));
             Assert.That(decision.Effects, Is.Empty);
+        });
+    }
+
+    [Test]
+    public void CompleteAcceptedReview_RestartCheckpoint_DoesNotRunVerificationAgain()
+    {
+        var plan = MakeAcceptedReviewPlan();
+        var decision = _machine.Decide(plan, new CompleteAcceptedReviewCommand(
+            "complete-review-1", "completion-operation-1", plan.PlanId, plan.Revision, Now,
+            "PLAN-001-001"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Applied, Is.True, decision.RejectionReason);
+            Assert.That(decision.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Interrupted));
+            Assert.That(decision.Plan.RuntimeState!.Verification!.Status,
+                Is.EqualTo(PlanRuntimeVerificationStatus.PreparingCompletion));
+            Assert.That(decision.Effects.Select(effect => effect.Kind),
+                Is.EqualTo(new[] { PlanRuntimeEffectKind.PrepareAcceptedReviewCandidate }));
+            Assert.That(decision.Effects.Any(effect =>
+                effect.Kind == PlanRuntimeEffectKind.BeginAutomatedReview), Is.False);
+        });
+    }
+
+    [Test]
+    public void CompleteAcceptedReview_CorrelatedCandidate_CommitsStepIdempotently()
+    {
+        var plan = _machine.Decide(
+            MakeAcceptedReviewPlan(),
+            new CompleteAcceptedReviewCommand(
+                "complete-review-1", "completion-operation-1", "PLAN-001", "revision-1", Now,
+                "PLAN-001-001"))
+            .Plan;
+        var candidate = MakeAcceptedCandidate();
+        var prepared = _machine.Decide(plan, new AcceptedReviewCandidatePreparedEvent(
+            "candidate-ready-1",
+            "completion-operation-1",
+            plan.PlanId,
+            plan.Revision,
+            Now.AddSeconds(1),
+            "PLAN-001-001",
+            "abcdef1234567890",
+            "1234567abcdef0",
+            JsonSerializer.Serialize(candidate),
+            ["Feature.cs"],
+            Now.AddMinutes(-5)));
+        var completed = _machine.Decide(prepared.Plan, new AcceptedReviewStepPreparedEvent(
+            "step-ready-1",
+            "completion-operation-1",
+            plan.PlanId,
+            plan.Revision,
+            Now.AddSeconds(2),
+            "PLAN-001-001",
+            JsonSerializer.Serialize(candidate),
+            DecomposeGroupExecutionState.Complete,
+            null));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(prepared.Plan.Tasks.Single().Handoff!.ProofEvidence?.Single().RequirementId,
+                Is.EqualTo("focused-tests"));
+            Assert.That(prepared.Effects.Single().Kind,
+                Is.EqualTo(PlanRuntimeEffectKind.CommitAcceptedReview));
+            Assert.That(completed.Plan.Tasks.Single().Status, Is.EqualTo(PlanTaskStatus.Complete));
+            Assert.That(completed.Plan.Tasks.Single().ProofEvidence?.Single().RequirementId,
+                Is.EqualTo("focused-tests"));
+            Assert.That(completed.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Completed));
+            Assert.That(completed.Plan.RuntimeState!.Verification!.Status,
+                Is.EqualTo(PlanRuntimeVerificationStatus.Completed));
+            Assert.That(completed.Effects.Single().Kind,
+                Is.EqualTo(PlanRuntimeEffectKind.ContinueAfterAcceptedStep));
+        });
+    }
+
+    [Test]
+    public void CompleteAcceptedReview_PostCommitEffectFailure_CannotStopAcceptedPlan()
+    {
+        var plan = _machine.Decide(
+            MakeAcceptedReviewPlan(),
+            new CompleteAcceptedReviewCommand(
+                "complete-review-1", "completion-operation-1", "PLAN-001", "revision-1", Now,
+                "PLAN-001-001"))
+            .Plan;
+        var candidate = MakeAcceptedCandidate();
+        plan = _machine.Decide(plan, new AcceptedReviewCandidatePreparedEvent(
+            "candidate-ready-1", "completion-operation-1", plan.PlanId, plan.Revision,
+            Now.AddSeconds(1), "PLAN-001-001", "abcdef1234567890", "1234567abcdef0",
+            JsonSerializer.Serialize(candidate), ["Feature.cs"], Now.AddMinutes(-5))).Plan;
+        plan = _machine.Decide(plan, new AcceptedReviewStepPreparedEvent(
+            "step-ready-1", "completion-operation-1", plan.PlanId, plan.Revision,
+            Now.AddSeconds(2), "PLAN-001-001", JsonSerializer.Serialize(candidate),
+            DecomposeGroupExecutionState.Complete, null)).Plan;
+
+        var failed = _machine.Decide(plan, new PlanRuntimeEffectFailedEvent(
+            "post-commit-failure-1", "completion-operation-1", plan.PlanId, plan.Revision,
+            Now.AddSeconds(3), PlanRuntimeEffectKind.ContinueAfterAcceptedStep,
+            "The plan panel could not refresh."));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(failed.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Completed));
+            Assert.That(failed.Plan.Tasks.Single().Status, Is.EqualTo(PlanTaskStatus.Complete));
+            Assert.That(failed.Plan.RuntimeState!.CurrentOperation!.Status,
+                Is.EqualTo(PlanRuntimeOperationStatus.Completed));
+            Assert.That(failed.Plan.RuntimeState.CurrentFailure!.Disposition,
+                Is.EqualTo(PlanRuntimeFailureDisposition.Recovered));
+            Assert.That(failed.Effects, Is.Empty);
         });
     }
 
@@ -332,4 +440,61 @@ internal sealed class PlanStateMachineTests
                 AttentionSummary: "Plan execution stopped before the current task was accepted."),
         };
     }
+
+    private static Plan MakeAcceptedReviewPlan()
+    {
+        var report = new PlanTaskVerificationReport(
+            PlanTaskVerificationVerdict.Accepted,
+            "Independent verification accepted the candidate.",
+            [],
+            [],
+            "Focused tests passed.",
+            [],
+            "abcdef1234567890",
+            Now.AddMinutes(-1));
+        var task = new PlanTask(
+            "PLAN-001-001",
+            "Step",
+            "Work",
+            [],
+            "high",
+            PlanTaskStatus.Executing,
+            ProofRequirements:
+            [
+                new PlanTaskProofRequirement(
+                    "focused-tests", "automated-test", "Run focused tests."),
+            ],
+            Handoff: new PlanTaskHandoff(
+                "abcdef1234567890",
+                "Candidate",
+                ["Feature.cs"],
+                new DecomposeStepVerification("passed", "dotnet test", "Passed."),
+                Now.AddMinutes(-2)),
+            VerificationHistory: [report]);
+        return MakePlan(PlanLifecycleStatus.Interrupted) with
+        {
+            Tasks = [task],
+            InterruptionData = new PlanInterruptionData(
+                "Accepted result could not be recorded.",
+                PlanRecoveryState.PendingRecovery,
+                0,
+                InterruptedTaskId: task.TaskId),
+        };
+    }
+
+    private static DecomposeStepResult MakeAcceptedCandidate() => new(
+        "PLAN-001",
+        "PLAN-001-001",
+        "revision-1",
+        "complete",
+        "abcdef1234567890",
+        "Candidate",
+        [],
+        new DecomposeStepVerification("passed", "dotnet test", "Passed."),
+        ProofEvidence:
+        [
+            new DecomposeStepProofEvidence(
+                "focused-tests", "automated-test", "Focused tests passed.", []),
+        ],
+        CompletionKind: DecomposeStepCompletionKind.Changed);
 }

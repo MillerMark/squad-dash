@@ -23,6 +23,7 @@ internal static class PlanRuntimeOperationKind
     internal const string AcceptStepAndContinue = "accept-step-and-continue";
     internal const string ExecuteStep = "execute-step";
     internal const string RetryAutomatedReview = "retry-automated-review";
+    internal const string CompleteAcceptedReview = "complete-accepted-review";
     internal const string ApproveGate = "approve-gate";
     internal const string Abort = "abort";
 }
@@ -31,6 +32,9 @@ internal static class PlanRuntimeVerificationStatus
 {
     internal const string Preparing = "preparing";
     internal const string Running = "running";
+    internal const string PreparingCompletion = "preparing-completion";
+    internal const string Completing = "completing";
+    internal const string Completed = "completed";
     internal const string Failed = "failed";
 }
 

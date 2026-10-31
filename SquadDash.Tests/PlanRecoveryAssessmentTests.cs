@@ -775,14 +775,14 @@ internal sealed class PlanRecoveryAssessmentTests
             ["SquadDash/MainWindow.xaml.cs"],
             new DecomposeStepVerification("passed", "dotnet build", "Build succeeded."),
             DateTimeOffset.UtcNow,
-            []);
-        var task = new PlanTask(
-            "TASK-1", "Task", "Task", [], "high", PlanTaskStatus.Verifying,
-            Handoff: handoff,
+            [],
             ProofEvidence:
             [
                 new PlanTaskProofEvidence("build", "build", "Build succeeded.", ["build.log"]),
             ]);
+        var task = new PlanTask(
+            "TASK-1", "Task", "Task", [], "high", PlanTaskStatus.Verifying,
+            Handoff: handoff);
         var plan = new Plan(
             "PLAN-1", "rev-1", PlanSource.Inbox, PlanLifecycleStatus.Interrupted,
             "Plan", "feature/plan", "Summary", [task], [], new PlanProgress(0, 1),

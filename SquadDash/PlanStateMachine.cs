@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace SquadDash;
 
 internal abstract record PlanRuntimeInput(
@@ -29,6 +31,11 @@ internal sealed record RetryAutomatedReviewCommand(
     string TaskId)
     : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
 
+internal sealed record CompleteAcceptedReviewCommand(
+    string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
+    string TaskId)
+    : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
+
 internal sealed record WorkspacePreflightPassedEvent(
     string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
     string? ObservedWorkspaceHead = null)
@@ -43,6 +50,17 @@ internal sealed record AutomatedReviewCandidatePreparedEvent(
     string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
     string TaskId, string CandidateCommit, string BaselineCommit, string CandidateResultJson,
     IReadOnlyList<string> ChangedFiles, DateTimeOffset SubmittedAt)
+    : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
+
+internal sealed record AcceptedReviewCandidatePreparedEvent(
+    string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
+    string TaskId, string CandidateCommit, string BaselineCommit, string CandidateResultJson,
+    IReadOnlyList<string> ChangedFiles, DateTimeOffset SubmittedAt)
+    : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
+
+internal sealed record AcceptedReviewStepPreparedEvent(
+    string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
+    string TaskId, string CandidateResultJson, DecomposeGroupExecutionState NextState, string? NextTaskId)
     : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
 
 internal sealed record PlanRuntimeEffectFailedEvent(
@@ -89,6 +107,9 @@ internal static class PlanRuntimeEffectKind
     internal const string RunWorkspacePreflight = "run-workspace-preflight";
     internal const string PrepareAutomatedReviewCandidate = "prepare-automated-review-candidate";
     internal const string BeginAutomatedReview = "begin-automated-review";
+    internal const string PrepareAcceptedReviewCandidate = "prepare-accepted-review-candidate";
+    internal const string CommitAcceptedReview = "commit-accepted-review";
+    internal const string ContinueAfterAcceptedStep = "continue-after-accepted-step";
     internal const string BeginExecution = "begin-execution";
     internal const string RetractQueuedPlanTurns = "retract-queued-plan-turns";
     internal const string RetryProviderSend = "retry-provider-send";
@@ -133,9 +154,12 @@ internal sealed class PlanStateMachine
             AcceptStepAndContinueCommand command => BeginPreflight(
                 plan, state, command, PlanRuntimeOperationKind.AcceptStepAndContinue, command.TaskId),
             RetryAutomatedReviewCommand command => BeginAutomatedReviewRetry(plan, state, command),
+            CompleteAcceptedReviewCommand command => BeginAcceptedReviewCompletion(plan, state, command),
             WorkspacePreflightPassedEvent evt => ApplyPreflightPassed(plan, state, evt),
             WorkspaceChangedEvent evt => ApplyWorkspaceChanged(plan, state, evt),
             AutomatedReviewCandidatePreparedEvent evt => ApplyAutomatedReviewCandidatePrepared(plan, state, evt),
+            AcceptedReviewCandidatePreparedEvent evt => ApplyAcceptedReviewCandidatePrepared(plan, state, evt),
+            AcceptedReviewStepPreparedEvent evt => ApplyAcceptedReviewStepPrepared(plan, state, evt),
             PlanRuntimeEffectFailedEvent evt => ApplyEffectFailed(plan, state, evt),
             PausePlanCommand command => ApplyPause(plan, state, command),
             ProviderSendStartedEvent evt => ApplySendStarted(plan, state, evt),
@@ -215,6 +239,40 @@ internal sealed class PlanStateMachine
             new PlanRuntimeEffect(PlanRuntimeEffectKind.PrepareAutomatedReviewCandidate, input.OperationId));
     }
 
+    private static PlanRuntimeDecision BeginAcceptedReviewCompletion(
+        Plan plan,
+        PlanRuntimeState state,
+        CompleteAcceptedReviewCommand input)
+    {
+        if (!PlanRuntimeVerificationPolicy.TryGetAcceptedCandidate(
+                plan, input.TaskId, out _, out var candidateCommit, out var error))
+            return Reject(plan, error ?? "The accepted automated review cannot be completed.");
+
+        var operation = new PlanRuntimeOperation(
+            input.OperationId,
+            PlanRuntimeOperationKind.CompleteAcceptedReview,
+            PlanRuntimeOperationStatus.Pending,
+            input.OccurredAt,
+            input.TaskId);
+        var verification = new PlanRuntimeVerificationState(
+            input.OperationId,
+            input.TaskId,
+            plan.Revision,
+            PlanRuntimeVerificationStatus.PreparingCompletion,
+            candidateCommit!,
+            Math.Max(0, plan.InterruptionData?.LoopIteration ?? 0));
+        var updatedState = state with
+        {
+            Phase = PlanRuntimePhase.Recovering,
+            CurrentOperation = operation,
+            CurrentSend = null,
+            CurrentFailure = null,
+            Verification = verification,
+        };
+        return Apply(plan, updatedState, input,
+            new PlanRuntimeEffect(PlanRuntimeEffectKind.PrepareAcceptedReviewCandidate, input.OperationId));
+    }
+
     private static PlanRuntimeDecision ApplyAutomatedReviewCandidatePrepared(
         Plan plan,
         PlanRuntimeState state,
@@ -262,6 +320,142 @@ internal sealed class PlanStateMachine
             new PlanRuntimeEffect(PlanRuntimeEffectKind.BeginAutomatedReview, input.OperationId));
     }
 
+    private static PlanRuntimeDecision ApplyAcceptedReviewCandidatePrepared(
+        Plan plan,
+        PlanRuntimeState state,
+        AcceptedReviewCandidatePreparedEvent input)
+    {
+        var verification = state.Verification;
+        if (!OperationMatches(state, input.OperationId) ||
+            state.CurrentOperation?.Kind != PlanRuntimeOperationKind.CompleteAcceptedReview ||
+            verification?.Status != PlanRuntimeVerificationStatus.PreparingCompletion ||
+            !string.Equals(verification.TaskId, input.TaskId, StringComparison.Ordinal))
+            return RecordSuperseded(plan, state, input, "A stale accepted-review candidate was ignored.");
+        if (!TryReadCandidate(plan, input.TaskId, input.CandidateCommit, input.CandidateResultJson,
+                out var candidate, out var candidateError))
+            return Reject(plan, candidateError ?? "The accepted-review candidate is incomplete.");
+
+        var evidence = candidate!.ProofEvidence?.Select(item => new PlanTaskProofEvidence(
+            item.RequirementId,
+            item.ProofType,
+            item.Summary,
+            item.Artifacts)).ToArray();
+        var updatedTasks = plan.Tasks.Select(task =>
+            string.Equals(task.TaskId, input.TaskId, StringComparison.Ordinal) && task.Handoff is not null
+                ? task with { Handoff = task.Handoff with { ProofEvidence = evidence } }
+                : task).ToArray();
+        var updatedPlan = plan with { Tasks = updatedTasks };
+        var updatedState = state with
+        {
+            Phase = PlanRuntimePhase.Recovering,
+            CurrentOperation = state.CurrentOperation! with { Status = PlanRuntimeOperationStatus.Active },
+            Verification = verification with
+            {
+                Status = PlanRuntimeVerificationStatus.Completing,
+                CandidateCommit = input.CandidateCommit,
+                BaselineCommit = input.BaselineCommit,
+                CandidateResultJson = input.CandidateResultJson,
+                ChangedFiles = input.ChangedFiles,
+                SubmittedAt = input.SubmittedAt,
+            },
+        };
+        return Apply(updatedPlan, updatedState, input,
+            new PlanRuntimeEffect(PlanRuntimeEffectKind.CommitAcceptedReview, input.OperationId));
+    }
+
+    private static PlanRuntimeDecision ApplyAcceptedReviewStepPrepared(
+        Plan plan,
+        PlanRuntimeState state,
+        AcceptedReviewStepPreparedEvent input)
+    {
+        var verification = state.Verification;
+        if (!OperationMatches(state, input.OperationId) ||
+            state.CurrentOperation?.Kind != PlanRuntimeOperationKind.CompleteAcceptedReview ||
+            verification?.Status != PlanRuntimeVerificationStatus.Completing ||
+            !string.Equals(verification.TaskId, input.TaskId, StringComparison.Ordinal))
+            return RecordSuperseded(plan, state, input, "A stale accepted-step completion was ignored.");
+        if (!TryReadCandidate(plan, input.TaskId, verification.CandidateCommit,
+                input.CandidateResultJson, out var candidate, out var candidateError))
+            return Reject(plan, candidateError ?? "The accepted-step completion is invalid.");
+        if (input.NextState is not (
+                DecomposeGroupExecutionState.Eligible or
+                DecomposeGroupExecutionState.AwaitingApproval or
+                DecomposeGroupExecutionState.Complete))
+            return Reject(plan, $"The accepted step has no valid next execution state ({input.NextState}).");
+        if (input.NextState == DecomposeGroupExecutionState.Eligible &&
+            (string.IsNullOrWhiteSpace(input.NextTaskId) ||
+             !plan.Tasks.Any(task => string.Equals(task.TaskId, input.NextTaskId, StringComparison.Ordinal))))
+            return Reject(plan, "The accepted step did not identify its next eligible task.");
+
+        var accepted = PlanStoreUpdater.ApplyStepAccepted(plan, input.NextTaskId, candidate!);
+        var completed = input.NextState == DecomposeGroupExecutionState.Complete &&
+                        PlanValidationReadinessEvaluator.AllRequiredPassed(accepted) &&
+                        ApprovalGateReadinessEvaluator.AllRequiredApproved(accepted);
+        var updatedPlan = completed
+            ? PlanStoreUpdater.ApplyCompleted(accepted)
+            : accepted with
+            {
+                LifecycleStatus = PlanLifecycleStatus.Executing,
+                IsPaused = false,
+                InterruptionData = accepted.InterruptionData is null
+                    ? null
+                    : accepted.InterruptionData with { RecoveryState = PlanRecoveryState.Recovered },
+            };
+        var updatedState = state with
+        {
+            Phase = completed ? PlanRuntimePhase.Completed : PlanRuntimePhase.Executing,
+            CurrentOperation = state.CurrentOperation! with
+            {
+                Status = PlanRuntimeOperationStatus.Completed,
+                CompletedAt = input.OccurredAt,
+            },
+            Verification = verification with
+            {
+                Status = PlanRuntimeVerificationStatus.Completed,
+                CandidateResultJson = input.CandidateResultJson,
+            },
+        };
+        return Apply(updatedPlan, updatedState, input,
+            new PlanRuntimeEffect(PlanRuntimeEffectKind.ContinueAfterAcceptedStep, input.OperationId));
+    }
+
+    private static bool TryReadCandidate(
+        Plan plan,
+        string taskId,
+        string candidateCommit,
+        string candidateResultJson,
+        out DecomposeStepResult? candidate,
+        out string? error)
+    {
+        candidate = null;
+        error = null;
+        try
+        {
+            candidate = JsonSerializer.Deserialize<DecomposeStepResult>(candidateResultJson);
+        }
+        catch (JsonException ex)
+        {
+            error = "The accepted candidate could not be read: " + ex.Message;
+            return false;
+        }
+        if (candidate is null ||
+            !string.Equals(candidate.GroupId, plan.PlanId, StringComparison.Ordinal) ||
+            !string.Equals(candidate.TaskId, taskId, StringComparison.Ordinal) ||
+            !string.Equals(candidate.Revision, plan.Revision, StringComparison.Ordinal) ||
+            !RecoveryCommitValidator.CommitIdentifiersMatch(
+                candidate.VerificationTargetCommit,
+                candidateCommit))
+        {
+            error = "The accepted candidate does not match the active plan, task, revision, and commit.";
+            return false;
+        }
+
+        var proofTask = PendingDecomposePlanAdapter.FromPlan(plan).Group.Tasks.FirstOrDefault(task =>
+            string.Equals(task.Id, taskId, StringComparison.Ordinal));
+        error = PlanStepProofPolicy.Validate(proofTask, candidate);
+        return error is null;
+    }
+
     private static PlanRuntimeDecision ApplyEffectFailed(
         Plan plan,
         PlanRuntimeState state,
@@ -269,6 +463,19 @@ internal sealed class PlanStateMachine
     {
         if (!OperationMatches(state, input.OperationId))
             return RecordSuperseded(plan, state, input, input.Message);
+
+        // Completion is already authoritative. A projection/continuation effect may report its
+        // own problem, but it cannot rewrite accepted plan progress as a terminal lifecycle fault.
+        if (state.CurrentOperation?.Status == PlanRuntimeOperationStatus.Completed)
+        {
+            var postCommitFailure = new PlanRuntimeFailure(
+                input.OperationId,
+                string.Empty,
+                PlanRuntimeFailureDisposition.Recovered,
+                input.Message,
+                input.OccurredAt);
+            return Apply(plan, state with { CurrentFailure = postCommitFailure }, input);
+        }
 
         var failure = new PlanRuntimeFailure(
             input.OperationId,

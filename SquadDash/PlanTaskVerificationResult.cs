@@ -64,7 +64,7 @@ internal static class PlanTaskVerificationRecoveryPolicy
 
 internal enum PlanTaskVerificationRetryKind
 {
-    FullReview,
+    StopForDecision,
     EnvelopeRepair,
 }
 
@@ -72,7 +72,7 @@ internal static class PlanTaskVerificationRetryPolicy
 {
     internal static PlanTaskVerificationRetryKind Resolve(string? priorRawResponse) =>
         string.IsNullOrWhiteSpace(priorRawResponse)
-            ? PlanTaskVerificationRetryKind.FullReview
+            ? PlanTaskVerificationRetryKind.StopForDecision
             : PlanTaskVerificationRetryKind.EnvelopeRepair;
 }
 

@@ -225,6 +225,9 @@ internal static class PlanVerificationRecoveryPolicy
         if (PlanRuntimeVerificationPolicy.TryGetRetryCandidate(
                 plan, taskId, out _, out _, out _))
             return true;
+        if (PlanRuntimeVerificationPolicy.TryGetAcceptedCandidate(
+                plan, taskId, out _, out _, out _))
+            return true;
 
         var task = plan.Tasks.FirstOrDefault(candidate =>
             string.Equals(candidate.TaskId, taskId, StringComparison.Ordinal));
@@ -269,7 +272,9 @@ internal static class PlanVerificationRecoveryPolicy
             handoff.CompletionKind,
             DecomposeStepCompletionKind.VerifiedNoOp,
             StringComparison.Ordinal);
-        var proofEvidence = (task.ProofEvidence ?? [])
+        // Candidate proof belongs to the unaccepted handoff. Task-level proof is populated only
+        // after acceptance, so it is a compatibility fallback for older durable records.
+        var proofEvidence = (handoff.ProofEvidence ?? task.ProofEvidence ?? [])
             .Select(item => new DecomposeStepProofEvidence(
                 item.RequirementId,
                 item.ProofType,

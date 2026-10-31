@@ -194,7 +194,12 @@ internal static class PlanStoreUpdater
                             baselineCommit,
                             candidate.CompletionKind,
                             candidate.EvaluatedCommit,
-                            candidate.NoOpEvidence),
+                            candidate.NoOpEvidence,
+                            candidate.ProofEvidence?.Select(evidence => new PlanTaskProofEvidence(
+                                evidence.RequirementId,
+                                evidence.ProofType,
+                                evidence.Summary,
+                                evidence.Artifacts)).ToArray()),
                     }
                     : task).ToArray(),
             Progress = existing.Progress with { ExecutingTaskId = taskId },

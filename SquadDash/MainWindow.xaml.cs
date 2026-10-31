@@ -17798,19 +17798,19 @@ public partial class MainWindow : Window
 
         if (verification is null)
         {
-            if (activeExecution.VerificationEnvelopeRepairCount < 1)
+            var retryKind = PlanTaskVerificationRetryPolicy.Resolve(
+                _capturedTaskVerificationRawResponse);
+            if (retryKind == PlanTaskVerificationRetryKind.EnvelopeRepair &&
+                activeExecution.VerificationEnvelopeRepairCount < 1)
             {
                 _conversationManager.UpdateActiveLoopExecutionState(
                     activeExecution with
                     {
                         VerificationEnvelopeRepairCount = 1,
                     });
-                var retryKind = PlanTaskVerificationRetryPolicy.Resolve(
-                    _capturedTaskVerificationRawResponse);
                 ScheduleDecomposeSystemEntry(
-                    retryKind == PlanTaskVerificationRetryKind.EnvelopeRepair
-                        ? "SquadDash could not read the automated review response and is requesting one corrected response."
-                        : "The automated reviewer returned no response text, so SquadDash is retrying the review once.");
+                    "SquadDash could not read the automated review response and is requesting one corrected " +
+                    "structured response from the same review context. It will not repeat repository inspection.");
                 return;
             }
 
@@ -17823,8 +17823,10 @@ public partial class MainWindow : Window
                     ActiveVerificationTaskId = null,
                     VerificationEnvelopeRepairCount = 0,
                 });
-            var unavailableResultReason =
-                "Automated review failed after two attempts. Last response problem: " +
+            var unavailableResultReason = retryKind == PlanTaskVerificationRetryKind.StopForDecision
+                ? "Automated review returned no response. SquadDash did not automatically repeat the full review. " +
+                  "Response problem: " + (verificationError ?? "No result was returned.")
+                : "Automated review failed after one envelope repair. Last response problem: " +
                 (verificationError ?? "No result was returned.");
             var unavailableCommitEvidence = candidate.IsVerifiedNoOp
                 ? null
@@ -17892,8 +17894,7 @@ public partial class MainWindow : Window
             _conversationManager.UpdateActiveLoopExecutionState(cleared);
             ScheduleDecomposeSystemEntry(
                 $"Work verified · \"{_CodeHealthGroupRunner.GetCurrentStepTitle() ?? taskId}\". {verification.Summary}");
-            await AcceptVerifiedTaskAsync(
-                groupId, taskId, pending.Revision, candidate, cleared, pending.BaselineCommit);
+            await CompleteAcceptedReviewAsync(groupId, taskId, cleared);
             return;
         }
 
@@ -17975,67 +17976,6 @@ public partial class MainWindow : Window
             attentionCategory: humanReviewWorkflow is { HasActionableInstructions: false }
                 ? PlanAttentionCategory.HumanVerificationRequired
                 : PlanAttentionCategory.RecoveryDecisionRequired);
-    }
-
-    private async Task AcceptVerifiedTaskAsync(
-        string groupId,
-        string taskId,
-        string revision,
-        DecomposeStepResult result,
-        ActiveLoopExecutionState activeExecution,
-        string verificationBaselineCommit)
-    {
-        if (_CodeHealthGroupRunner is null || _planStore is null) return;
-        if (_currentWorkspace is not null && !string.IsNullOrWhiteSpace(result.Commit))
-        {
-            var commitOutput = await RunGitAsync(
-                _currentWorkspace.FolderPath,
-                $"rev-list --reverse \"{verificationBaselineCommit}..{result.Commit}\"");
-            var commits = commitOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Select(commit => new PlanEvidenceCommit(
-                    commit, PlanRecoveryCommitRelation.Task, "Commit produced within this step's host-recorded baseline range."))
-                .ToArray();
-            if (commits.Length > 0) result = result with { Commits = commits };
-        }
-        _conversationManager.UpdateActiveLoopExecutionState(
-            activeExecution with
-            {
-                PlanExecutionAttempt = activeExecution.PlanExecutionAttempt is { } attempt
-                    ? attempt with { Status = "accepted" }
-                    : null,
-            });
-        if (!TryPublishPlanStepAccepted(groupId, result, out var state, out var persistenceError))
-        {
-            StopAndOfferDecomposeRecovery(
-                groupId, taskId, revision,
-                "SquadDash accepted the verified result but could not durably record plan progress: " +
-                (persistenceError ?? "unknown persistence failure"));
-            return;
-        }
-        LoadTasksPanel();
-
-        var durable = _planStore.Load(groupId);
-        var readyValidation = durable is null ? null : PlanExecutionBoundaryPolicy.SelectValidation(durable);
-        if (readyValidation is not null)
-        {
-            ActivateValidationForNextIteration(groupId, durable!, readyValidation);
-            return;
-        }
-        if (state == DecomposeGroupExecutionState.Complete &&
-            durable?.LifecycleStatus == PlanLifecycleStatus.Completed)
-        {
-            SuppressLoopResume("plan-complete");
-            _loopController.RequestStop();
-            PublishPlanCompletionSummary(durable);
-            ScheduleDecomposeSystemEntry(
-                PlanLoopTranscriptPresentation.BuildPlanCompleteMessage(durable));
-        }
-        else if (durable is not null &&
-                 (state is DecomposeGroupExecutionState.Eligible or DecomposeGroupExecutionState.AwaitingApproval ||
-                  HasReadyPendingApprovalGate(durable)))
-        {
-            await ProcessPlanApprovalsAfterStepAsync(groupId, revision, result.TaskId, state, durable);
-        }
     }
 
     private void PublishPlanCompletionSummary(Plan plan)
@@ -24117,22 +24057,26 @@ public partial class MainWindow : Window
                 "The interrupted plan changed before verification could resume. Reopen the current plan state.");
 
         var operationId = Guid.NewGuid().ToString("N");
-        var decision = await _planRuntimeCoordinator.HandleAndExecuteAsync(
-            new RetryAutomatedReviewCommand(
-                CommandId: $"retry-automated-review:{operationId}",
-                OperationId: operationId,
-                PlanId: current.PlanId,
-                ExpectedRevision: current.Revision,
-                OccurredAt: DateTimeOffset.UtcNow,
-                TaskId: taskId),
-            [
-                new DelegatingPlanRuntimeEffectHandler(
-                    PlanRuntimeEffectKind.PrepareAutomatedReviewCandidate,
-                    PrepareAutomatedReviewCandidateEffectAsync),
-                new DelegatingPlanRuntimeEffectHandler(
-                    PlanRuntimeEffectKind.BeginAutomatedReview,
-                    BeginAutomatedReviewEffectAsync),
-            ]);
+        var acceptedReviewPending = PlanRuntimeVerificationPolicy.TryGetAcceptedCandidate(
+            current, taskId, out _, out _, out _);
+        var decision = acceptedReviewPending
+            ? await CompleteAcceptedReviewAsync(current.PlanId, taskId)
+            : await _planRuntimeCoordinator.HandleAndExecuteAsync(
+                new RetryAutomatedReviewCommand(
+                    CommandId: $"retry-automated-review:{operationId}",
+                    OperationId: operationId,
+                    PlanId: current.PlanId,
+                    ExpectedRevision: current.Revision,
+                    OccurredAt: DateTimeOffset.UtcNow,
+                    TaskId: taskId),
+                [
+                    new DelegatingPlanRuntimeEffectHandler(
+                        PlanRuntimeEffectKind.PrepareAutomatedReviewCandidate,
+                        PrepareAutomatedReviewCandidateEffectAsync),
+                    new DelegatingPlanRuntimeEffectHandler(
+                        PlanRuntimeEffectKind.BeginAutomatedReview,
+                        BeginAutomatedReviewEffectAsync),
+                ]);
         if (!decision.Applied && !decision.IsDuplicate)
             throw new InvalidOperationException(
                 decision.RejectionReason ?? "The plan runtime rejected the automated-review retry.");
@@ -24177,11 +24121,7 @@ public partial class MainWindow : Window
                 "The saved verified-no-op candidate no longer matches the current repository HEAD.");
         await RunGitAsync(workspace, $"merge-base --is-ancestor \"{baseline}\" \"{candidateCommit}\"");
         await RunGitAsync(workspace, $"merge-base --is-ancestor \"{candidateCommit}\" \"{head}\"");
-        if (!PlanVerificationRecoveryPolicy.TryCreateCandidate(
-                plan, verification.TaskId, candidateCommit, out var candidate, out var candidateError) ||
-            candidate is null)
-            throw new InvalidOperationException(candidateError ??
-                "SquadDash could not reconstruct the saved candidate for verification.");
+        var candidate = RecoverVerificationCandidate(plan, verification.TaskId, candidateCommit);
 
         var changedFiles = (handoff.ChangedFiles ?? [])
             .Where(path => !string.IsNullOrWhiteSpace(path))
@@ -24200,6 +24140,249 @@ public partial class MainWindow : Window
             CandidateResultJson: JsonSerializer.Serialize(candidate),
             ChangedFiles: changedFiles,
             SubmittedAt: handoff.SubmittedAt));
+    }
+
+    private async Task<PlanRuntimeDecision> CompleteAcceptedReviewAsync(
+        string planId,
+        string taskId,
+        ActiveLoopExecutionState? activeExecution = null)
+    {
+        if (_planStore is null || _planRuntimeCoordinator is null)
+            throw new InvalidOperationException("The authoritative plan runtime is unavailable.");
+
+        var current = _planStore.Load(planId)
+            ?? throw new InvalidOperationException($"Plan '{planId}' could not be loaded.");
+        var operationId = Guid.NewGuid().ToString("N");
+        var decision = await _planRuntimeCoordinator.HandleAndExecuteAsync(
+            new CompleteAcceptedReviewCommand(
+                CommandId: $"complete-accepted-review:{operationId}",
+                OperationId: operationId,
+                PlanId: current.PlanId,
+                ExpectedRevision: current.Revision,
+                OccurredAt: DateTimeOffset.UtcNow,
+                TaskId: taskId),
+            [
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.PrepareAcceptedReviewCandidate,
+                    PrepareAcceptedReviewCandidateEffectAsync),
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.CommitAcceptedReview,
+                    CommitAcceptedReviewEffectAsync),
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.ContinueAfterAcceptedStep,
+                    (plan, effect) => ContinueAfterAcceptedStepEffectAsync(
+                        plan, effect, activeExecution)),
+            ]);
+        if (!decision.Applied && !decision.IsDuplicate)
+            throw new InvalidOperationException(
+                decision.RejectionReason ?? "The plan runtime rejected accepted-review completion.");
+        return decision;
+    }
+
+    private async Task<PlanRuntimeDecision> PrepareAcceptedReviewCandidateEffectAsync(
+        Plan plan,
+        PlanRuntimeEffect effect)
+    {
+        if (_currentWorkspace is null || _planRuntimeCoordinator is null)
+            throw new InvalidOperationException("No workspace is active.");
+
+        var verification = plan.RuntimeState?.Verification;
+        if (verification is null ||
+            verification.Status != PlanRuntimeVerificationStatus.PreparingCompletion ||
+            !string.Equals(verification.OperationId, effect.OperationId, StringComparison.Ordinal))
+            throw new InvalidOperationException(
+                "The durable plan runtime no longer owns accepted-review completion.");
+
+        var workspace = _currentWorkspace.FolderPath;
+        var activeBranch = ReadGitBranch(workspace);
+        if (!string.Equals(activeBranch, plan.Branch, StringComparison.Ordinal))
+            throw new InvalidOperationException(
+                $"Plan {plan.PlanId} requires branch '{plan.Branch}', but '{activeBranch}' is active.");
+        await EnsurePlanWorktreeReadyAsync(workspace, plan.PlanId);
+
+        var task = plan.Tasks.Single(candidate =>
+            string.Equals(candidate.TaskId, verification.TaskId, StringComparison.Ordinal));
+        var handoff = task.Handoff
+            ?? throw new InvalidOperationException(
+                $"Task {verification.TaskId} no longer has its accepted candidate handoff.");
+        var baseline = await ResolvePlanRecoveryBaselineAsync(workspace, plan, verification.TaskId);
+        var candidateCommit = (await RunGitAsync(
+            workspace,
+            $"rev-parse --verify \"{verification.CandidateCommit}^{{commit}}\"")).Trim();
+        var head = (await RunGitAsync(workspace, "rev-parse HEAD")).Trim();
+        await RunGitAsync(workspace, $"merge-base --is-ancestor \"{baseline}\" \"{candidateCommit}\"");
+        await RunGitAsync(workspace, $"merge-base --is-ancestor \"{candidateCommit}\" \"{head}\"");
+
+        var candidate = RecoverVerificationCandidate(plan, verification.TaskId, candidateCommit);
+        var changedFiles = (handoff.ChangedFiles ?? [])
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .Select(path => path.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        return await _planRuntimeCoordinator.HandleAsync(new AcceptedReviewCandidatePreparedEvent(
+            CommandId: $"accepted-review-candidate-prepared:{effect.OperationId}",
+            OperationId: effect.OperationId,
+            PlanId: plan.PlanId,
+            ExpectedRevision: plan.Revision,
+            OccurredAt: DateTimeOffset.UtcNow,
+            TaskId: verification.TaskId,
+            CandidateCommit: candidateCommit,
+            BaselineCommit: baseline,
+            CandidateResultJson: JsonSerializer.Serialize(candidate),
+            ChangedFiles: changedFiles,
+            SubmittedAt: handoff.SubmittedAt));
+    }
+
+    private async Task<PlanRuntimeDecision> CommitAcceptedReviewEffectAsync(
+        Plan plan,
+        PlanRuntimeEffect effect)
+    {
+        if (_currentWorkspace is null || _planRuntimeCoordinator is null || _CodeHealthGroupRunner is null)
+            throw new InvalidOperationException("The plan scheduler is unavailable.");
+
+        var verification = plan.RuntimeState?.Verification;
+        if (verification is null ||
+            verification.Status != PlanRuntimeVerificationStatus.Completing ||
+            !string.Equals(verification.OperationId, effect.OperationId, StringComparison.Ordinal) ||
+            string.IsNullOrWhiteSpace(verification.CandidateResultJson) ||
+            string.IsNullOrWhiteSpace(verification.BaselineCommit))
+            throw new InvalidOperationException("The durable plan runtime no longer owns step completion.");
+        var candidate = JsonSerializer.Deserialize<DecomposeStepResult>(verification.CandidateResultJson)
+            ?? throw new InvalidOperationException("The accepted candidate could not be read.");
+        if (!string.IsNullOrWhiteSpace(candidate.Commit))
+        {
+            var commitOutput = await RunGitAsync(
+                _currentWorkspace.FolderPath,
+                $"rev-list --reverse \"{verification.BaselineCommit}..{candidate.Commit}\"");
+            var commits = commitOutput
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(commit => new PlanEvidenceCommit(
+                    commit,
+                    PlanRecoveryCommitRelation.Task,
+                    "Commit produced within this step's host-recorded baseline range."))
+                .ToArray();
+            if (commits.Length > 0)
+                candidate = candidate with { Commits = commits };
+        }
+
+        var provisional = PlanStoreUpdater.ApplyStepAccepted(plan, nextExecutingTaskId: null, candidate);
+        var nextState = _CodeHealthGroupRunner.TrackFirstEligibleStep(
+            provisional,
+            UnionBlockedTaskIds(provisional));
+        var nextTaskId = nextState == DecomposeGroupExecutionState.Eligible
+            ? _CodeHealthGroupRunner.CurrentStepId
+            : null;
+        return await _planRuntimeCoordinator.HandleAsync(new AcceptedReviewStepPreparedEvent(
+            CommandId: $"accepted-review-step-prepared:{effect.OperationId}",
+            OperationId: effect.OperationId,
+            PlanId: plan.PlanId,
+            ExpectedRevision: plan.Revision,
+            OccurredAt: DateTimeOffset.UtcNow,
+            TaskId: verification.TaskId,
+            CandidateResultJson: JsonSerializer.Serialize(candidate),
+            NextState: nextState,
+            NextTaskId: nextTaskId));
+    }
+
+    private async Task<PlanRuntimeDecision> ContinueAfterAcceptedStepEffectAsync(
+        Plan plan,
+        PlanRuntimeEffect effect,
+        ActiveLoopExecutionState? activeExecution)
+    {
+        if (_planStore is null)
+            throw new InvalidOperationException("The plan store is unavailable.");
+        if (!string.Equals(
+                plan.RuntimeState?.CurrentOperation?.OperationId,
+                effect.OperationId,
+                StringComparison.Ordinal) ||
+            plan.RuntimeState?.CurrentOperation?.Status != PlanRuntimeOperationStatus.Completed)
+            throw new InvalidOperationException("The accepted-step continuation is stale.");
+
+        if (activeExecution is not null)
+        {
+            _conversationManager.UpdateActiveLoopExecutionState(
+                activeExecution with
+                {
+                    PlanExecutionAttempt = activeExecution.PlanExecutionAttempt is { } attempt
+                        ? attempt with { Status = "accepted" }
+                        : null,
+                    PendingTaskVerification = null,
+                    ActiveVerificationTaskId = null,
+                    PendingRepairResult = null,
+                });
+        }
+        RefreshPlanProjectionBestEffort(plan, "runtime-step-accepted");
+        PromotePendingPlanRevisionAtBoundary(plan.PlanId);
+        LoadTasksPanel();
+
+        var durable = _planStore.Load(plan.PlanId) ?? plan;
+        var readyValidation = PlanExecutionBoundaryPolicy.SelectValidation(durable);
+        if (readyValidation is not null)
+            ActivateValidationForNextIteration(plan.PlanId, durable, readyValidation);
+        else if (durable.LifecycleStatus == PlanLifecycleStatus.Completed)
+        {
+            SuppressLoopResume("plan-complete");
+            _loopController.RequestStop();
+            PublishPlanCompletionSummary(durable);
+            ScheduleDecomposeSystemEntry(PlanLoopTranscriptPresentation.BuildPlanCompleteMessage(durable));
+        }
+        else if (_CodeHealthGroupRunner is not null)
+        {
+            var state = _CodeHealthGroupRunner.TrackFirstEligibleStep(
+                durable,
+                UnionBlockedTaskIds(durable));
+            if (state is DecomposeGroupExecutionState.Eligible or DecomposeGroupExecutionState.AwaitingApproval ||
+                HasReadyPendingApprovalGate(durable))
+                await ProcessPlanApprovalsAfterStepAsync(
+                    plan.PlanId,
+                    plan.Revision,
+                    plan.RuntimeState?.CurrentOperation?.TaskId ?? string.Empty,
+                    state,
+                    durable);
+        }
+
+        return new PlanRuntimeDecision(durable, [], Applied: true);
+    }
+
+    private DecomposeStepResult RecoverVerificationCandidate(
+        Plan plan,
+        string taskId,
+        string candidateCommit)
+    {
+        if (PlanVerificationRecoveryPolicy.TryCreateCandidate(
+                plan, taskId, candidateCommit, out var candidate, out var candidateError) &&
+            candidate is not null)
+        {
+            var task = PendingDecomposePlanAdapter.FromPlan(plan).Group.Tasks.First(item =>
+                string.Equals(item.Id, taskId, StringComparison.Ordinal));
+            if (PlanStepProofPolicy.Validate(task, candidate) is null)
+                return candidate;
+        }
+
+        if (_currentWorkspace is not null)
+        {
+            var stateDirectory = _conversationManager.ConversationStore.GetWorkspaceStateDirectory(
+                _currentWorkspace.FolderPath);
+            if (PlanExecutionJournal.TryReadLatestCandidate(
+                    stateDirectory,
+                    plan.PlanId,
+                    taskId,
+                    plan.Revision,
+                    candidateCommit,
+                    out var journalCandidate) &&
+                journalCandidate is not null)
+            {
+                var proofTask = PendingDecomposePlanAdapter.FromPlan(plan).Group.Tasks.First(item =>
+                    string.Equals(item.Id, taskId, StringComparison.Ordinal));
+                var proofError = PlanStepProofPolicy.Validate(proofTask, journalCandidate);
+                if (proofError is null)
+                    return journalCandidate;
+                candidateError = proofError;
+            }
+        }
+
+        throw new InvalidOperationException(candidateError ??
+            "SquadDash could not reconstruct the exact saved candidate with its structured proof evidence.");
     }
 
     private async Task<PlanRuntimeDecision> BeginAutomatedReviewEffectAsync(

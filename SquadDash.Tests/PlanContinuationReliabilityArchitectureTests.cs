@@ -430,7 +430,7 @@ internal sealed class PlanContinuationReliabilityArchitectureTests
         var finalize = Method(
             main,
             "private async Task FinalizeTaskVerificationTurnAsync(",
-            "private async Task AcceptVerifiedTaskAsync(");
+            "private void PublishPlanCompletionSummary(");
         var humanReviewStart = finalize.IndexOf(
             "if (combinableHumanReview is not null)",
             StringComparison.Ordinal);
@@ -451,6 +451,49 @@ internal sealed class PlanContinuationReliabilityArchitectureTests
             Assert.That(humanReview, Does.Contain("PlanStoreUpdater.ApplyGateReady("));
             Assert.That(humanReview, Does.Contain("await RestoreAwaitingApprovalGateUIAsync(groupId);"));
             Assert.That(humanReview, Does.Not.Contain("AppendDecomposeRecoveryActions("));
+        });
+    }
+
+    [Test]
+    public void AcceptedVerification_CompletesThroughAuthoritativeRuntimeCoordinator()
+    {
+        var main = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        var finalize = Method(
+            main,
+            "private async Task FinalizeTaskVerificationTurnAsync(",
+            "private void PublishPlanCompletionSummary(");
+        var completion = Method(
+            main,
+            "private async Task<PlanRuntimeDecision> CompleteAcceptedReviewAsync(",
+            "private async Task<PlanRuntimeDecision> PrepareAcceptedReviewCandidateEffectAsync(");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(main, Does.Not.Contain("private async Task AcceptVerifiedTaskAsync("));
+            Assert.That(finalize, Does.Contain("await CompleteAcceptedReviewAsync("));
+            Assert.That(completion, Does.Contain("new CompleteAcceptedReviewCommand(")
+                .And.Contain("PlanRuntimeEffectKind.PrepareAcceptedReviewCandidate")
+                .And.Contain("PlanRuntimeEffectKind.CommitAcceptedReview")
+                .And.Contain("PlanRuntimeEffectKind.ContinueAfterAcceptedStep"));
+        });
+    }
+
+    [Test]
+    public void EmptyVerificationResponse_DoesNotAutomaticallyRepeatFullReview()
+    {
+        var main = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        var finalize = Method(
+            main,
+            "private async Task FinalizeTaskVerificationTurnAsync(",
+            "private void PublishPlanCompletionSummary(");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(finalize, Does.Contain(
+                "retryKind == PlanTaskVerificationRetryKind.EnvelopeRepair &&"));
+            Assert.That(finalize, Does.Contain(
+                "SquadDash did not automatically repeat the full review."));
+            Assert.That(finalize, Does.Not.Contain("retrying the review once"));
         });
     }
 

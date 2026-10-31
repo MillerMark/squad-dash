@@ -76,6 +76,9 @@ internal sealed class PlanRuntimeEffectExecutor(
                     OccurredAt: DateTimeOffset.UtcNow,
                     EffectKind: effect.Kind,
                     Message: ex.Message), cancellationToken);
+                if (failed.Plan.RuntimeState?.CurrentOperation?.Status ==
+                    PlanRuntimeOperationStatus.Completed)
+                    return failed;
                 throw new PlanRuntimeEffectExecutionException(
                     "SquadDash could not complete the authoritative plan-runtime effect. " +
                     "The durable runtime state preserves the failed operation.",

@@ -259,7 +259,10 @@ internal sealed record PlanTaskHandoff(
                                                 string? EvaluatedCommit = null,
     [property: JsonPropertyName("noOpEvidence")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-                                                IReadOnlyList<PlanTaskNoOpEvidence>? NoOpEvidence = null);
+                                                IReadOnlyList<PlanTaskNoOpEvidence>? NoOpEvidence = null,
+    [property: JsonPropertyName("proofEvidence")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+                                                IReadOnlyList<PlanTaskProofEvidence>? ProofEvidence = null);
 
 internal sealed record PlanTaskVerificationFinding(
     [property: JsonPropertyName("claim")] string Claim,
