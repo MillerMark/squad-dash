@@ -64,6 +64,96 @@ internal sealed class PlanStateMachineTests
     }
 
     [Test]
+    public void RetryAutomatedReview_CurrentUnexpectedState_PersistsCorrelatedCandidateBeforeEffects()
+    {
+        var plan = MakeAutomatedReviewFailurePlan() with { IsPaused = true };
+        var command = new RetryAutomatedReviewCommand(
+            "retry-review-1", "review-operation-1", plan.PlanId, plan.Revision, Now, "PLAN-001-001");
+
+        var decision = _machine.Decide(plan, command);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Applied, Is.True, decision.RejectionReason);
+            Assert.That(decision.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Interrupted));
+            Assert.That(decision.Plan.IsPaused, Is.True);
+            Assert.That(decision.Plan.RuntimeState!.Phase, Is.EqualTo(PlanRuntimePhase.Preflighting));
+            Assert.That(decision.Plan.RuntimeState.CurrentOperation!.Kind,
+                Is.EqualTo(PlanRuntimeOperationKind.RetryAutomatedReview));
+            Assert.That(decision.Plan.RuntimeState.Verification!.TaskId, Is.EqualTo("PLAN-001-001"));
+            Assert.That(decision.Plan.RuntimeState.Verification.Status,
+                Is.EqualTo(PlanRuntimeVerificationStatus.Preparing));
+            Assert.That(decision.Effects.Single().Kind,
+                Is.EqualTo(PlanRuntimeEffectKind.PrepareAutomatedReviewCandidate));
+        });
+    }
+
+    [Test]
+    public void AutomatedReviewCandidatePrepared_MatchingOperation_AtomicallyStartsReview()
+    {
+        var plan = _machine.Decide(
+            MakeAutomatedReviewFailurePlan() with { IsPaused = true },
+            new RetryAutomatedReviewCommand(
+                "retry-review-1", "review-operation-1", "PLAN-001", "revision-1", Now, "PLAN-001-001"))
+            .Plan;
+        var evt = new AutomatedReviewCandidatePreparedEvent(
+            "candidate-ready-1",
+            "review-operation-1",
+            plan.PlanId,
+            plan.Revision,
+            Now.AddSeconds(1),
+            "PLAN-001-001",
+            "abcdef1234567890",
+            "1234567abcdef0",
+            "{}",
+            ["Feature.cs"],
+            Now.AddMinutes(-5));
+
+        var decision = _machine.Decide(plan, evt);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Executing));
+            Assert.That(decision.Plan.IsPaused, Is.False);
+            Assert.That(decision.Plan.InterruptionData!.RecoveryState, Is.EqualTo(PlanRecoveryState.Recovered));
+            Assert.That(decision.Plan.RuntimeState!.Verification!.Status,
+                Is.EqualTo(PlanRuntimeVerificationStatus.Running));
+            Assert.That(decision.Plan.RuntimeState.Verification.BaselineCommit,
+                Is.EqualTo("1234567abcdef0"));
+            Assert.That(decision.Effects.Single().Kind,
+                Is.EqualTo(PlanRuntimeEffectKind.BeginAutomatedReview));
+        });
+    }
+
+    [Test]
+    public void RetryAutomatedReview_OrdinaryHumanReview_IsRejectedWithoutMutation()
+    {
+        var plan = MakePlan(PlanLifecycleStatus.Interrupted) with
+        {
+            Tasks =
+            [
+                new PlanTask(
+                    "PLAN-001-001", "Step", "Work", [], "high", PlanTaskStatus.HumanReviewRequired,
+                    Handoff: new PlanTaskHandoff(
+                        "abcdef1", "Candidate", [],
+                        new DecomposeStepVerification("passed", "dotnet test", "Passed."),
+                        Now)),
+            ],
+        };
+
+        var decision = _machine.Decide(plan, new RetryAutomatedReviewCommand(
+            "retry-review-1", "review-operation-1", plan.PlanId, plan.Revision, Now, "PLAN-001-001"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Applied, Is.False);
+            Assert.That(decision.Plan, Is.SameAs(plan));
+            Assert.That(decision.RejectionReason, Does.Contain("reason other than"));
+            Assert.That(decision.Effects, Is.Empty);
+        });
+    }
+
+    [Test]
     public void ProviderFailure_FirstCurrentFailure_IsRetryingAndDoesNotStopPlan()
     {
         var plan = BeginSend(MakePlan(PlanLifecycleStatus.Executing));
@@ -204,4 +294,42 @@ internal sealed class PlanStateMachineTests
         [],
         new PlanProgress(0, 1),
         new PlanTimestamps(Now));
+
+    private static Plan MakeAutomatedReviewFailurePlan()
+    {
+        var report = new PlanTaskVerificationReport(
+            PlanTaskVerificationVerdict.HumanReviewRequired,
+            "Independent verification could not produce a trustworthy structured verdict after one envelope repair.",
+            [],
+            ["Missing verification result."],
+            "Test adequacy could not be independently classified.",
+            [],
+            "abcdef1234567890",
+            Now.AddMinutes(-1));
+        var task = new PlanTask(
+            "PLAN-001-001",
+            "Step",
+            "Work",
+            [],
+            "high",
+            PlanTaskStatus.HumanReviewRequired,
+            Handoff: new PlanTaskHandoff(
+                "abcdef1234567890",
+                "Candidate",
+                ["Feature.cs"],
+                new DecomposeStepVerification("passed", "dotnet test", "Passed."),
+                Now.AddMinutes(-2)),
+            VerificationHistory: [report]);
+        return MakePlan(PlanLifecycleStatus.Interrupted) with
+        {
+            Tasks = [task],
+            InterruptionData = new PlanInterruptionData(
+                "Plan execution stopped before the current task was accepted.",
+                PlanRecoveryState.PendingRecovery,
+                0,
+                InterruptedTaskId: task.TaskId,
+                AttentionCategory: PlanAttentionCategory.UnexpectedState,
+                AttentionSummary: "Plan execution stopped before the current task was accepted."),
+        };
+    }
 }

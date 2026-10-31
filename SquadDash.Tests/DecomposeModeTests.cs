@@ -1598,7 +1598,7 @@ internal sealed class CodeHealthGroupRunnerTests
     }
 
     [Test]
-    public void TryRestoreVerificationStep_BindsLegacyAutomatedReviewInterruption()
+    public void TryRestoreVerificationStep_BindsAuthoritativeRuntimeCandidateAfterPlanStart()
     {
         var runner = new CodeHealthGroupRunner(new DecomposedTasksWriter(), _tasksFile);
         var group = MakeLinearGroup();
@@ -1608,7 +1608,7 @@ internal sealed class CodeHealthGroupRunnerTests
         var taskId = "PROJ-20240101-001";
         var plan = canonical with
         {
-            LifecycleStatus = PlanLifecycleStatus.Interrupted,
+            LifecycleStatus = PlanLifecycleStatus.Executing,
             Tasks = canonical.Tasks.Select(task => task.TaskId == taskId
                 ? task with
                 {
@@ -1621,11 +1621,27 @@ internal sealed class CodeHealthGroupRunnerTests
                         DateTimeOffset.UtcNow),
                 }
                 : task).ToArray(),
-            InterruptionData = new PlanInterruptionData(
-                "Independent verification did not return the required structured result after two attempts.",
-                PlanRecoveryState.PendingRecovery,
-                LoopIteration: 3,
-                InterruptedTaskId: taskId),
+            InterruptionData = null,
+            RuntimeState = new PlanRuntimeState(
+                2,
+                PlanRuntimePhase.Executing,
+                CurrentOperation: new PlanRuntimeOperation(
+                    "review-operation-1",
+                    PlanRuntimeOperationKind.RetryAutomatedReview,
+                    PlanRuntimeOperationStatus.Active,
+                    DateTimeOffset.UtcNow,
+                    taskId),
+                Verification: new PlanRuntimeVerificationState(
+                    "review-operation-1",
+                    taskId,
+                    "canonical-revision",
+                    PlanRuntimeVerificationStatus.Running,
+                    "abcdef1",
+                    3,
+                    "1234567",
+                    "{}",
+                    ["Feature.cs"],
+                    DateTimeOffset.UtcNow)),
         };
 
         var restored = runner.TryRestoreVerificationStep(plan, taskId, out var error);

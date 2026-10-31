@@ -24,6 +24,11 @@ internal sealed record AcceptStepAndContinueCommand(
     string TaskId)
     : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
 
+internal sealed record RetryAutomatedReviewCommand(
+    string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
+    string TaskId)
+    : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
+
 internal sealed record WorkspacePreflightPassedEvent(
     string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
     string? ObservedWorkspaceHead = null)
@@ -32,6 +37,17 @@ internal sealed record WorkspacePreflightPassedEvent(
 internal sealed record WorkspaceChangedEvent(
     string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
     string? ObservedWorkspaceHead = null)
+    : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
+
+internal sealed record AutomatedReviewCandidatePreparedEvent(
+    string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
+    string TaskId, string CandidateCommit, string BaselineCommit, string CandidateResultJson,
+    IReadOnlyList<string> ChangedFiles, DateTimeOffset SubmittedAt)
+    : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
+
+internal sealed record PlanRuntimeEffectFailedEvent(
+    string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
+    string EffectKind, string Message)
     : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
 
 internal sealed record ProviderSendStartedEvent(
@@ -71,6 +87,8 @@ internal sealed record AbortPlanCommand(
 internal static class PlanRuntimeEffectKind
 {
     internal const string RunWorkspacePreflight = "run-workspace-preflight";
+    internal const string PrepareAutomatedReviewCandidate = "prepare-automated-review-candidate";
+    internal const string BeginAutomatedReview = "begin-automated-review";
     internal const string BeginExecution = "begin-execution";
     internal const string RetractQueuedPlanTurns = "retract-queued-plan-turns";
     internal const string RetryProviderSend = "retry-provider-send";
@@ -114,8 +132,11 @@ internal sealed class PlanStateMachine
             ResumePlanCommand command => BeginPreflight(plan, state, command, PlanRuntimeOperationKind.Resume),
             AcceptStepAndContinueCommand command => BeginPreflight(
                 plan, state, command, PlanRuntimeOperationKind.AcceptStepAndContinue, command.TaskId),
+            RetryAutomatedReviewCommand command => BeginAutomatedReviewRetry(plan, state, command),
             WorkspacePreflightPassedEvent evt => ApplyPreflightPassed(plan, state, evt),
             WorkspaceChangedEvent evt => ApplyWorkspaceChanged(plan, state, evt),
+            AutomatedReviewCandidatePreparedEvent evt => ApplyAutomatedReviewCandidatePrepared(plan, state, evt),
+            PlanRuntimeEffectFailedEvent evt => ApplyEffectFailed(plan, state, evt),
             PausePlanCommand command => ApplyPause(plan, state, command),
             ProviderSendStartedEvent evt => ApplySendStarted(plan, state, evt),
             ProviderSendFailedEvent evt => ApplySendFailed(plan, state, evt),
@@ -153,9 +174,141 @@ internal sealed class PlanStateMachine
             CurrentSend = null,
             CurrentFailure = null,
             Recovery = new PlanRuntimeRecoveryState(),
+            Verification = null,
         };
         return Apply(plan, updatedState, input,
             new PlanRuntimeEffect(PlanRuntimeEffectKind.RunWorkspacePreflight, input.OperationId));
+    }
+
+    private static PlanRuntimeDecision BeginAutomatedReviewRetry(
+        Plan plan,
+        PlanRuntimeState state,
+        RetryAutomatedReviewCommand input)
+    {
+        if (!PlanRuntimeVerificationPolicy.TryGetRetryCandidate(
+                plan, input.TaskId, out _, out var candidateCommit, out var error))
+            return Reject(plan, error ?? "The automated review candidate cannot be retried.");
+
+        var operation = new PlanRuntimeOperation(
+            input.OperationId,
+            PlanRuntimeOperationKind.RetryAutomatedReview,
+            PlanRuntimeOperationStatus.Pending,
+            input.OccurredAt,
+            input.TaskId);
+        var verification = new PlanRuntimeVerificationState(
+            input.OperationId,
+            input.TaskId,
+            plan.Revision,
+            PlanRuntimeVerificationStatus.Preparing,
+            candidateCommit!,
+            Math.Max(0, plan.InterruptionData?.LoopIteration ?? 0));
+        var updatedState = state with
+        {
+            Phase = PlanRuntimePhase.Preflighting,
+            CurrentOperation = operation,
+            CurrentSend = null,
+            CurrentFailure = null,
+            Recovery = new PlanRuntimeRecoveryState(),
+            Verification = verification,
+        };
+        return Apply(plan, updatedState, input,
+            new PlanRuntimeEffect(PlanRuntimeEffectKind.PrepareAutomatedReviewCandidate, input.OperationId));
+    }
+
+    private static PlanRuntimeDecision ApplyAutomatedReviewCandidatePrepared(
+        Plan plan,
+        PlanRuntimeState state,
+        AutomatedReviewCandidatePreparedEvent input)
+    {
+        var verification = state.Verification;
+        if (!OperationMatches(state, input.OperationId) ||
+            state.CurrentOperation?.Kind != PlanRuntimeOperationKind.RetryAutomatedReview ||
+            verification?.Status != PlanRuntimeVerificationStatus.Preparing ||
+            !string.Equals(verification.TaskId, input.TaskId, StringComparison.Ordinal))
+            return RecordSuperseded(plan, state, input, "A stale automated-review candidate was ignored.");
+        if (string.IsNullOrWhiteSpace(input.CandidateCommit) ||
+            string.IsNullOrWhiteSpace(input.BaselineCommit) ||
+            string.IsNullOrWhiteSpace(input.CandidateResultJson))
+            return Reject(plan, "The prepared automated-review candidate is incomplete.");
+
+        var interruption = plan.InterruptionData is null
+            ? null
+            : plan.InterruptionData with { RecoveryState = PlanRecoveryState.Recovered };
+        var updatedPlan = plan with
+        {
+            LifecycleStatus = PlanLifecycleStatus.Executing,
+            IsPaused = false,
+            InterruptionData = interruption,
+            Timestamps = plan.Timestamps with
+            {
+                StartedAt = plan.Timestamps.StartedAt ?? input.OccurredAt,
+            },
+        };
+        var updatedState = state with
+        {
+            Phase = PlanRuntimePhase.Executing,
+            CurrentOperation = state.CurrentOperation! with { Status = PlanRuntimeOperationStatus.Active },
+            Verification = verification with
+            {
+                Status = PlanRuntimeVerificationStatus.Running,
+                CandidateCommit = input.CandidateCommit,
+                BaselineCommit = input.BaselineCommit,
+                CandidateResultJson = input.CandidateResultJson,
+                ChangedFiles = input.ChangedFiles,
+                SubmittedAt = input.SubmittedAt,
+            },
+        };
+        return Apply(updatedPlan, updatedState, input,
+            new PlanRuntimeEffect(PlanRuntimeEffectKind.BeginAutomatedReview, input.OperationId));
+    }
+
+    private static PlanRuntimeDecision ApplyEffectFailed(
+        Plan plan,
+        PlanRuntimeState state,
+        PlanRuntimeEffectFailedEvent input)
+    {
+        if (!OperationMatches(state, input.OperationId))
+            return RecordSuperseded(plan, state, input, input.Message);
+
+        var failure = new PlanRuntimeFailure(
+            input.OperationId,
+            string.Empty,
+            PlanRuntimeFailureDisposition.Terminal,
+            input.Message,
+            input.OccurredAt);
+        var interruption = plan.InterruptionData is null
+            ? new PlanInterruptionData(
+                input.Message,
+                PlanRecoveryState.PendingRecovery,
+                LoopIteration: state.Verification?.ResumeFromIteration ?? 0,
+                InterruptedTaskId: state.CurrentOperation?.TaskId)
+            : plan.InterruptionData with
+            {
+                Reason = input.Message,
+                RecoveryState = PlanRecoveryState.PendingRecovery,
+                InterruptedTaskId = state.CurrentOperation?.TaskId ?? plan.InterruptionData.InterruptedTaskId,
+            };
+        var updatedPlan = plan with
+        {
+            LifecycleStatus = PlanLifecycleStatus.Interrupted,
+            InterruptionData = interruption,
+            Timestamps = plan.Timestamps with { InterruptedAt = input.OccurredAt },
+        };
+        var updatedState = state with
+        {
+            Phase = PlanRuntimePhase.Interrupted,
+            CurrentOperation = state.CurrentOperation! with
+            {
+                Status = PlanRuntimeOperationStatus.Failed,
+                CompletedAt = input.OccurredAt,
+            },
+            CurrentFailure = failure,
+            Verification = state.Verification is null
+                ? null
+                : state.Verification with { Status = PlanRuntimeVerificationStatus.Failed },
+        };
+        return Apply(updatedPlan, updatedState, input,
+            new PlanRuntimeEffect(PlanRuntimeEffectKind.PublishTerminalDiagnostics, input.OperationId));
     }
 
     private static PlanRuntimeDecision ApplyPreflightPassed(

@@ -71,6 +71,7 @@
     <Compile Include="..\SquadDash\QueuedPlanStart.cs" Link="Source\QueuedPlanStart.cs" />
     <Compile Include="..\SquadDash\PendingPlanGateEditor.cs" Link="Source\PendingPlanGateEditor.cs" />
     <Compile Include="..\SquadDash\PlanRuntimeState.cs" Link="Source\PlanRuntimeState.cs" />
+    <Compile Include="..\SquadDash\PlanRuntimeVerificationPolicy.cs" Link="Source\PlanRuntimeVerificationPolicy.cs" />
     <Compile Include="..\SquadDash\PlanStateMachine.cs" Link="Source\PlanStateMachine.cs" />
     <Compile Include="..\SquadDash\PlanRuntimeCoordinator.cs" Link="Source\PlanRuntimeCoordinator.cs" />
     <Compile Include="..\SquadDash\PlanExecutionTransitionService.cs" Link="Source\PlanExecutionTransitionService.cs" />

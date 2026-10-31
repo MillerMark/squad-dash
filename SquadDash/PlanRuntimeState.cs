@@ -22,8 +22,16 @@ internal static class PlanRuntimeOperationKind
     internal const string Resume = "resume";
     internal const string AcceptStepAndContinue = "accept-step-and-continue";
     internal const string ExecuteStep = "execute-step";
+    internal const string RetryAutomatedReview = "retry-automated-review";
     internal const string ApproveGate = "approve-gate";
     internal const string Abort = "abort";
+}
+
+internal static class PlanRuntimeVerificationStatus
+{
+    internal const string Preparing = "preparing";
+    internal const string Running = "running";
+    internal const string Failed = "failed";
 }
 
 internal static class PlanRuntimeOperationStatus
@@ -85,6 +93,26 @@ internal sealed record PlanRuntimeRecoveryState(
     [property: JsonPropertyName("maxProviderSendRetries")] int MaxProviderSendRetries = 1);
 
 /// <summary>
+/// Durable verification candidate owned by one correlated runtime operation. This replaces
+/// interruption text and live transcript controls as the authority for restoring a review.
+/// </summary>
+internal sealed record PlanRuntimeVerificationState(
+    [property: JsonPropertyName("operationId")] string OperationId,
+    [property: JsonPropertyName("taskId")] string TaskId,
+    [property: JsonPropertyName("revision")] string Revision,
+    [property: JsonPropertyName("status")] string Status,
+    [property: JsonPropertyName("candidateCommit")] string CandidateCommit,
+    [property: JsonPropertyName("resumeFromIteration")] int ResumeFromIteration,
+    [property: JsonPropertyName("baselineCommit")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? BaselineCommit = null,
+    [property: JsonPropertyName("candidateResultJson")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CandidateResultJson = null,
+    [property: JsonPropertyName("changedFiles")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? ChangedFiles = null,
+    [property: JsonPropertyName("submittedAt")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? SubmittedAt = null);
+
+/// <summary>
 /// Authoritative, durable execution state for one plan. The legacy lifecycle fields remain as
 /// compatibility projections while behavior is migrated into <see cref="PlanStateMachine"/>.
 /// </summary>
@@ -100,6 +128,8 @@ internal sealed record PlanRuntimeState(
     [property: JsonPropertyName("lastSupersededFailure")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PlanRuntimeFailure? LastSupersededFailure = null,
     [property: JsonPropertyName("recovery")] PlanRuntimeRecoveryState? Recovery = null,
+    [property: JsonPropertyName("verification")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PlanRuntimeVerificationState? Verification = null,
     [property: JsonPropertyName("processedCommandIds")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? ProcessedCommandIds = null,
     [property: JsonPropertyName("observedWorkspaceHead")]

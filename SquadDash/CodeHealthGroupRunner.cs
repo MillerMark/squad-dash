@@ -190,7 +190,8 @@ internal sealed class CodeHealthGroupRunner
     /// tasks are intentionally excluded from normal implementation scheduling, so restart must
     /// bind them directly instead of asking the next-task selector to rediscover them. A legacy
     /// automated-review interruption may have synthesized human-review-required after preserving
-    /// the same candidate; the recovery policy is the only authority allowed to admit that state.
+    /// the same candidate. Only an active candidate in the durable plan-runtime state may admit
+    /// that status after interruption presentation state has been cleared.
     /// </summary>
     internal bool TryRestoreVerificationStep(Plan plan, string taskId, out string? error)
     {
@@ -212,7 +213,7 @@ internal sealed class CodeHealthGroupRunner
         }
         var isRecoverableAutomatedReviewInterruption =
             task.Status == PlanTaskStatus.HumanReviewRequired &&
-            PlanVerificationRecoveryPolicy.CanResume(plan, taskId);
+            PlanRuntimeVerificationPolicy.IsActiveCandidate(plan, taskId);
         if (task.Status != PlanTaskStatus.VerificationPending &&
             !PlanTaskStatus.IsVerifying(task.Status) &&
             !isRecoverableAutomatedReviewInterruption)
