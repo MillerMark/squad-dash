@@ -90,6 +90,40 @@ internal sealed class PlanTurnResultResolverTests
         Assert.That(resolved.Source, Is.EqualTo(PlanTurnResultSource.None));
     }
 
+    [Test]
+    public void PersistedDelegatedVerdict_IsRecoveredOnlyForExactPlanTaskRevisionAndCommit()
+    {
+        var candidate = new PlanTurnResultCandidate(
+            "call-verifier",
+            "delegate_roster_agent",
+            VerificationJson(),
+            IsCompleted: true,
+            Success: true);
+
+        var found = PlanTurnResultResolver.TryRecoverVerification(
+            [candidate],
+            "PLAN-001",
+            "PLAN-001-003",
+            "revision-1",
+            "abcdef1",
+            out var recovered);
+        var stale = PlanTurnResultResolver.TryRecoverVerification(
+            [candidate],
+            "PLAN-001",
+            "PLAN-001-003",
+            "revision-2",
+            "abcdef1",
+            out _);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(found, Is.True);
+            Assert.That(recovered!.Result.Verdict, Is.EqualTo(PlanTaskVerificationVerdict.Accepted));
+            Assert.That(recovered.ToolCallId, Is.EqualTo("call-verifier"));
+            Assert.That(stale, Is.False);
+        });
+    }
+
     private static string VerificationJson(string summary = "Accepted")
     {
         var result = new PlanTaskVerificationResult(

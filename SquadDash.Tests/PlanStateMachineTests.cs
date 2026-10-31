@@ -706,6 +706,56 @@ internal sealed class PlanStateMachineTests
         });
     }
 
+    [Test]
+    public void RecoverAutomatedReviewResult_ExactAcceptedVerdictBypassesFullReviewRetryBudget()
+    {
+        var source = MakeAutomatedReviewFailurePlan() with
+        {
+            IsPaused = true,
+            RuntimeState = PlanRuntimeState.FromLegacy(MakeAutomatedReviewFailurePlan()) with
+            {
+                Recovery = new PlanRuntimeRecoveryState(
+                    AutomatedReviewAttempts: 2,
+                    MaxAutomatedReviewAttempts: 2),
+            },
+        };
+        var result = new PlanTaskVerificationResult(
+            source.PlanId,
+            "PLAN-001-001",
+            source.Revision,
+            "abcdef1234567890",
+            PlanTaskVerificationVerdict.Accepted,
+            "Existing verdict recovered.",
+            [],
+            [],
+            "Tests passed.",
+            []);
+        var resultText = PlanTaskVerificationResultParser.Marker + "\n" +
+                         JsonSerializer.Serialize(result);
+
+        var recovered = _machine.Decide(source, new RecoverAutomatedReviewResultCommand(
+            "recover-review-1",
+            "recover-operation-1",
+            source.PlanId,
+            source.Revision,
+            Now,
+            "PLAN-001-001",
+            resultText));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(recovered.Applied, Is.True, recovered.RejectionReason);
+            Assert.That(recovered.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Executing));
+            Assert.That(recovered.Plan.Tasks.Single().VerificationHistory!.Last().Verdict,
+                Is.EqualTo(PlanTaskVerificationVerdict.Accepted));
+            Assert.That(recovered.Plan.RuntimeState!.CurrentOperation!.Kind,
+                Is.EqualTo(PlanRuntimeOperationKind.RecoverAutomatedReviewResult));
+            Assert.That(recovered.Plan.RuntimeState.Recovery!.AutomatedReviewAttempts,
+                Is.EqualTo(2));
+            Assert.That(recovered.Effects, Is.Empty);
+        });
+    }
+
     private Plan BeginResume(Plan plan) => _machine.Decide(plan, new ResumePlanCommand(
         "command-1", "operation-1", plan.PlanId, plan.Revision, Now)).Plan;
 

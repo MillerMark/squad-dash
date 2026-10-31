@@ -84,6 +84,8 @@ internal sealed class PlanContinuationReliabilityArchitectureTests
         Assert.Multiple(() =>
         {
             Assert.That(retry, Does.Contain("new RetryAutomatedReviewCommand(")
+                .And.Contain("new RecoverAutomatedReviewResultCommand(")
+                .And.Contain("TryRecoverPersistedAutomatedReviewVerdict(")
                 .And.Contain("_planRuntimeCoordinator.HandleAndExecuteAsync(")
                 .And.Not.Contain("TrySetPlanPauseState(")
                 .And.Not.Contain("TryPublishPlanProgress("));

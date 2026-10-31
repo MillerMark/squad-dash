@@ -24400,6 +24400,37 @@ public partial class MainWindow : Window
                 "The interrupted plan changed before verification could resume. Reopen the current plan state.");
 
         var operationId = Guid.NewGuid().ToString("N");
+        if (TryRecoverPersistedAutomatedReviewVerdict(
+                current,
+                taskId,
+                out var recoveredVerdict) &&
+            recoveredVerdict is not null)
+        {
+            var recovered = await _planRuntimeCoordinator.HandleAsync(
+                new RecoverAutomatedReviewResultCommand(
+                    CommandId: $"recover-automated-review-result:{operationId}",
+                    OperationId: operationId,
+                    PlanId: current.PlanId,
+                    ExpectedRevision: current.Revision,
+                    OccurredAt: DateTimeOffset.UtcNow,
+                    TaskId: taskId,
+                    ResultText: recoveredVerdict.RawText));
+            if (!recovered.Applied && !recovered.IsDuplicate)
+                throw new InvalidOperationException(
+                    recovered.RejectionReason ??
+                    "The saved automated-review verdict could not be recovered.");
+            AppendPlanExecutionJournal(
+                current.PlanId,
+                taskId,
+                "delegated-verification-result-recovered",
+                PlanExecutionJournal.Serialize(recoveredVerdict.Result));
+            ShowSystemTranscriptEntry(
+                "Recovered the existing independent verification verdict from its completed " +
+                "fact-checker handoff. SquadDash did not repeat repository inspection.");
+            await CompleteAcceptedReviewAsync(current.PlanId, taskId);
+            return;
+        }
+
         var acceptedReviewPending = PlanRuntimeVerificationPolicy.TryGetAcceptedCandidate(
             current, taskId, out _, out _, out _);
         var decision = acceptedReviewPending
@@ -24423,6 +24454,39 @@ public partial class MainWindow : Window
         if (!decision.Applied && !decision.IsDuplicate)
             throw new InvalidOperationException(
                 decision.RejectionReason ?? "The plan runtime rejected the automated-review retry.");
+    }
+
+    private bool TryRecoverPersistedAutomatedReviewVerdict(
+        Plan plan,
+        string taskId,
+        out RecoveredPlanVerificationResult? recovered)
+    {
+        recovered = null;
+        if (!PlanRuntimeVerificationPolicy.TryGetRetryCandidate(
+                plan,
+                taskId,
+                out _,
+                out var candidateCommit,
+                out _) ||
+            string.IsNullOrWhiteSpace(candidateCommit))
+            return false;
+
+        var candidates = CoordinatorThread.SavedTurns
+            .OrderBy(turn => turn.StartedAt)
+            .SelectMany(turn => turn.Tools)
+            .Select(tool => new PlanTurnResultCandidate(
+                tool.ToolCallId ?? string.Empty,
+                tool.Descriptor.ToolName,
+                tool.OutputText,
+                tool.IsCompleted,
+                tool.Success));
+        return PlanTurnResultResolver.TryRecoverVerification(
+            candidates,
+            plan.PlanId,
+            taskId,
+            plan.Revision,
+            candidateCommit,
+            out recovered);
     }
 
     private async Task<PlanRuntimeDecision> PrepareAutomatedReviewCandidateEffectAsync(

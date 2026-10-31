@@ -19,6 +19,11 @@ internal sealed record PlanTurnResultResolution(
     string Source,
     string? ToolCallId = null);
 
+internal sealed record RecoveredPlanVerificationResult(
+    PlanTaskVerificationResult Result,
+    string RawText,
+    string ToolCallId);
+
 /// <summary>
 /// Selects the protocol artifact produced by the current coordinator turn. A named-agent
 /// delegation returns its final answer as tool output; it is authoritative when the coordinator
@@ -61,8 +66,51 @@ internal static class PlanTurnResultResolver
                 : PlanTurnResultSource.CoordinatorResponse);
     }
 
+    internal static bool TryRecoverVerification(
+        IEnumerable<PlanTurnResultCandidate> candidates,
+        string planId,
+        string taskId,
+        string revision,
+        string evaluatedCommit,
+        out RecoveredPlanVerificationResult? recovered)
+    {
+        recovered = null;
+        foreach (var candidate in candidates.Reverse())
+        {
+            if (!candidate.IsCompleted ||
+                !candidate.Success ||
+                !string.Equals(
+                    candidate.ToolName,
+                    "delegate_roster_agent",
+                    StringComparison.OrdinalIgnoreCase) ||
+                string.IsNullOrWhiteSpace(candidate.OutputText) ||
+                !PlanTaskVerificationResultParser.TryParse(
+                    candidate.OutputText,
+                    out var result,
+                    out _) ||
+                result is null ||
+                !string.Equals(result.PlanId, planId, StringComparison.Ordinal) ||
+                !string.Equals(result.TaskId, taskId, StringComparison.Ordinal) ||
+                !string.Equals(result.Revision, revision, StringComparison.Ordinal) ||
+                !CommitIdentifiersMatch(result.EvaluatedCommit, evaluatedCommit))
+                continue;
+
+            recovered = new RecoveredPlanVerificationResult(
+                result,
+                candidate.OutputText,
+                candidate.ToolCallId);
+            return true;
+        }
+
+        return false;
+    }
+
     private static bool ContainsPlanProtocolResult(string? text) =>
         PlanTaskVerificationResultParser.TryParse(text, out _, out _) ||
         PlanValidationResultParser.TryParse(text, out _, out _) ||
         DecomposeStepResultParser.TryParse(text, out _, out _);
+
+    private static bool CommitIdentifiersMatch(string left, string right) =>
+        left.StartsWith(right, StringComparison.OrdinalIgnoreCase) ||
+        right.StartsWith(left, StringComparison.OrdinalIgnoreCase);
 }

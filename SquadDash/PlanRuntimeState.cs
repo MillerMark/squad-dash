@@ -23,6 +23,7 @@ internal static class PlanRuntimeOperationKind
     internal const string AcceptStepAndContinue = "accept-step-and-continue";
     internal const string ExecuteStep = "execute-step";
     internal const string RetryAutomatedReview = "retry-automated-review";
+    internal const string RecoverAutomatedReviewResult = "recover-automated-review-result";
     internal const string CompleteAcceptedReview = "complete-accepted-review";
     internal const string ApproveGate = "approve-gate";
     internal const string Abort = "abort";

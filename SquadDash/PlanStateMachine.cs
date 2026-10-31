@@ -45,6 +45,11 @@ internal sealed record RetryAutomatedReviewCommand(
     string TaskId)
     : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
 
+internal sealed record RecoverAutomatedReviewResultCommand(
+    string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
+    string TaskId, string ResultText)
+    : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
+
 internal sealed record CompleteAcceptedReviewCommand(
     string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
     string TaskId)
@@ -202,6 +207,8 @@ internal sealed class PlanStateMachine
                 plan, state, command, PlanRuntimeOperationKind.Resume, command.TaskId),
             AcceptStepAndContinueCommand command => ApplyAcceptStepAndContinue(plan, state, command),
             RetryAutomatedReviewCommand command => BeginAutomatedReviewRetry(plan, state, command),
+            RecoverAutomatedReviewResultCommand command => ApplyRecoveredAutomatedReviewResult(
+                plan, state, command),
             CompleteAcceptedReviewCommand command => BeginAcceptedReviewCompletion(plan, state, command),
             WorkspacePreflightPassedEvent evt => ApplyPreflightPassed(plan, state, evt),
             WorkspaceChangedEvent evt => ApplyWorkspaceChanged(plan, state, evt),
@@ -334,6 +341,70 @@ internal sealed class PlanStateMachine
         };
         return Apply(plan, updatedState, input,
             new PlanRuntimeEffect(PlanRuntimeEffectKind.PrepareAcceptedReviewCandidate, input.OperationId));
+    }
+
+    private static PlanRuntimeDecision ApplyRecoveredAutomatedReviewResult(
+        Plan plan,
+        PlanRuntimeState state,
+        RecoverAutomatedReviewResultCommand input)
+    {
+        if (!PlanRuntimeVerificationPolicy.TryGetRetryCandidate(
+                plan,
+                input.TaskId,
+                out _,
+                out var candidateCommit,
+                out var candidateError))
+            return Reject(plan, candidateError ?? "The saved verification result cannot be recovered.");
+        if (!PlanTaskVerificationResultParser.TryParse(
+                input.ResultText,
+                out var result,
+                out var resultError) ||
+            result is null)
+            return Reject(plan, resultError ?? "The saved verification result is invalid.");
+        if (!string.Equals(result.PlanId, plan.PlanId, StringComparison.Ordinal) ||
+            !string.Equals(result.TaskId, input.TaskId, StringComparison.Ordinal) ||
+            !string.Equals(result.Revision, plan.Revision, StringComparison.Ordinal) ||
+            !RecoveryCommitValidator.CommitIdentifiersMatch(
+                result.EvaluatedCommit,
+                candidateCommit) ||
+            !string.Equals(
+                result.Verdict,
+                PlanTaskVerificationVerdict.Accepted,
+                StringComparison.Ordinal))
+            return Reject(
+                plan,
+                "The saved verification result does not exactly accept the active plan, task, revision, and candidate commit.");
+
+        var reviewed = PlanStoreUpdater.ApplyTaskVerificationResult(
+            plan,
+            input.TaskId,
+            result,
+            automaticReworkAvailable: false);
+        var operation = new PlanRuntimeOperation(
+            input.OperationId,
+            PlanRuntimeOperationKind.RecoverAutomatedReviewResult,
+            PlanRuntimeOperationStatus.Completed,
+            input.OccurredAt,
+            input.TaskId,
+            input.OccurredAt);
+        var updatedState = state with
+        {
+            Phase = PlanRuntimePhase.Executing,
+            CurrentOperation = operation,
+            CurrentFailure = state.CurrentFailure is null
+                ? null
+                : state.CurrentFailure with
+                {
+                    Disposition = PlanRuntimeFailureDisposition.Recovered,
+                    RecordedAt = input.OccurredAt,
+                },
+            Recovery = (state.Recovery ?? new PlanRuntimeRecoveryState()) with
+            {
+                VerificationEnvelopeRepairRequests = 0,
+                VerificationResultRecoveryRequests = 0,
+            },
+        };
+        return Apply(reviewed, updatedState, input);
     }
 
     private static PlanRuntimeDecision ApplyAcceptStepAndContinue(
