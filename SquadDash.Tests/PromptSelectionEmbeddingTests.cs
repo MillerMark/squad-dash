@@ -1,5 +1,6 @@
 using System.Threading;
 using System.Windows.Controls;
+using System.IO;
 
 namespace SquadDash.Tests;
 
@@ -157,6 +158,22 @@ internal sealed class PromptSelectionEmbeddingTests
         Assert.That(box.GetPlainText(), Is.EqualTo("word"));
     }
 
+    [Test]
+    public void MainWindow_Source_SelectionEmbedding_ClearsOverlayBeforeAndRefreshesAfterEmbed()
+    {
+        var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        Assert.Multiple(() =>
+        {
+            Assert.That(source, Does.Contain("private bool TryApplySelectionEmbeddingWithOverlayRefresh(Func<bool> applyEmbedding)"));
+            Assert.That(source, Does.Contain("PromptTextStyling.ClearOverlayForContentSwap(PromptTextBox);"));
+            Assert.That(source, Does.Contain("PromptTextStyling.RefreshOverlayAfterContentSwap(PromptTextBox);"));
+            Assert.That(source, Does.Contain("MarkdownEditorCommands.ApplyInlineParens(PromptTextBox, e.Text)"));
+            Assert.That(source, Does.Contain("MarkdownEditorCommands.ApplyInlineCodeOrFence("));
+            Assert.That(source, Does.Contain("MarkdownEditorCommands.ApplyInlineQuote(PromptTextBox, _promptUndoHistory)"));
+            Assert.That(source, Does.Contain("MarkdownEditorCommands.ApplyInlineBraces(PromptTextBox, _promptUndoHistory, e.Text[0])"));
+        });
+    }
+
     private static bool Embed(RichTextBox box, PromptUndoHistory history, char key) => key switch
     {
         '"' => MarkdownEditorCommands.ApplyInlineQuote(box, history),
@@ -164,6 +181,20 @@ internal sealed class PromptSelectionEmbeddingTests
         '{' or '}' => MarkdownEditorCommands.ApplyInlineBraces(box, history, key),
         _ => throw new ArgumentOutOfRangeException(nameof(key)),
     };
+
+    private static string FindRepoFile(params string[] pathParts)
+    {
+        var current = new DirectoryInfo(TestContext.CurrentContext.TestDirectory);
+        while (current is not null)
+        {
+            var candidate = Path.Combine([current.FullName, .. pathParts]);
+            if (File.Exists(candidate))
+                return candidate;
+            current = current.Parent;
+        }
+
+        throw new FileNotFoundException($"Could not find repository file '{Path.Combine(pathParts)}'.");
+    }
 
     private static (RichTextBox Box, PromptUndoHistory History) CreateEditor(
         string text, int start, int length, bool backward = false)

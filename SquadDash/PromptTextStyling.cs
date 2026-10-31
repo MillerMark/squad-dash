@@ -34,6 +34,12 @@ internal static class PromptTextStyling
             adorner.ClearOverlayForContentSwap();
     }
 
+    internal static void RefreshOverlayAfterContentSwap(RichTextBox editor)
+    {
+        if (editor.GetValue(AdornerProperty) is PromptTextAdorner adorner)
+            adorner.RefreshTokens();
+    }
+
     private static void OnIsEnabledChanged(DependencyObject target, DependencyPropertyChangedEventArgs e)
     {
         if (target is not RichTextBox editor)

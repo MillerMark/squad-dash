@@ -29181,7 +29181,8 @@ public partial class MainWindow : Window
         }
 
         if (e.Text is "{" or "}"
-            && MarkdownEditorCommands.ApplyInlineBraces(PromptTextBox, _promptUndoHistory, e.Text[0]))
+            && TryApplySelectionEmbeddingWithOverlayRefresh(
+                () => MarkdownEditorCommands.ApplyInlineBraces(PromptTextBox, _promptUndoHistory, e.Text[0])))
         {
             e.Handled = true;
             return;
@@ -29191,12 +29192,21 @@ public partial class MainWindow : Window
         if ((e.Text == "(" || e.Text == ")") && PromptTextBox.GetSelectionLength() > 0
             && !PromptTextBox.GetSelectedText().Contains('\n'))
         {
-            if (MarkdownEditorCommands.ApplyInlineParens(PromptTextBox, e.Text))
+            if (TryApplySelectionEmbeddingWithOverlayRefresh(
+                () => MarkdownEditorCommands.ApplyInlineParens(PromptTextBox, e.Text)))
             {
                 e.Handled = true;
                 return;
             }
         }
+    }
+
+    private bool TryApplySelectionEmbeddingWithOverlayRefresh(Func<bool> applyEmbedding)
+    {
+        PromptTextStyling.ClearOverlayForContentSwap(PromptTextBox);
+        var applied = applyEmbedding();
+        PromptTextStyling.RefreshOverlayAfterContentSwap(PromptTextBox);
+        return applied;
     }
 
     private void PromptTextBox_PreviewDragEnter(object sender, DragEventArgs e)
@@ -29590,8 +29600,9 @@ public partial class MainWindow : Window
             if ((e.Key == Key.OemTilde || e.Key == Key.OemQuotes) && modifiers == ModifierKeys.None
                 && PromptTextBox.GetSelectionLength() > 0)
             {
-                if (MarkdownEditorCommands.ApplyInlineCodeOrFence(
-                    PromptTextBox, _promptUndoHistory, e.Key == Key.OemTilde ? '`' : '\''))
+                if (TryApplySelectionEmbeddingWithOverlayRefresh(
+                    () => MarkdownEditorCommands.ApplyInlineCodeOrFence(
+                        PromptTextBox, _promptUndoHistory, e.Key == Key.OemTilde ? '`' : '\'')))
                 {
                     _suppressPromptNextTextInput = true;
                     e.Handled = true;
@@ -29603,7 +29614,8 @@ public partial class MainWindow : Window
             if (e.Key == Key.OemQuotes && modifiers == ModifierKeys.Shift
                 && PromptTextBox.GetSelectionLength() > 0)
             {
-                if (MarkdownEditorCommands.ApplyInlineQuote(PromptTextBox, _promptUndoHistory))
+                if (TryApplySelectionEmbeddingWithOverlayRefresh(
+                    () => MarkdownEditorCommands.ApplyInlineQuote(PromptTextBox, _promptUndoHistory)))
                 {
                     _suppressPromptNextTextInput = true;
                     e.Handled = true;
