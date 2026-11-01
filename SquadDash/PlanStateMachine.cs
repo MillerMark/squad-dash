@@ -191,6 +191,28 @@ internal sealed class PlanStateMachine
 {
     private const int ProcessedCommandLimit = 64;
 
+    internal static bool CanSupersedePendingEffects(Plan plan, PlanRuntimeInput input)
+    {
+        var state = plan.RuntimeState;
+        var pending = state?.PendingEffects ?? [];
+        return input is CompleteAcceptedReviewCommand command &&
+               state?.CurrentOperation?.Status == PlanRuntimeOperationStatus.Failed &&
+               state.Verification?.Status == PlanRuntimeVerificationStatus.Failed &&
+               string.Equals(state.Verification.TaskId, command.TaskId, StringComparison.Ordinal) &&
+               pending.Count > 0 &&
+               pending.All(effect =>
+                   string.Equals(
+                       effect.Kind,
+                       PlanRuntimeEffectKind.PublishTerminalDiagnostics,
+                       StringComparison.Ordinal) &&
+                   string.Equals(
+                       effect.OperationId,
+                       state.CurrentOperation.OperationId,
+                       StringComparison.Ordinal)) &&
+               PlanRuntimeVerificationPolicy.TryGetAcceptedCandidate(
+                   plan, command.TaskId, out _, out _, out _);
+    }
+
     internal PlanRuntimeDecision Decide(Plan plan, PlanRuntimeInput input)
     {
         ArgumentNullException.ThrowIfNull(plan);
@@ -323,6 +345,30 @@ internal sealed class PlanStateMachine
         if (!PlanRuntimeVerificationPolicy.TryGetAcceptedCandidate(
                 plan, input.TaskId, out _, out var candidateCommit, out var error))
             return Reject(plan, error ?? "The accepted automated review cannot be completed.");
+
+        if (CanSupersedePendingEffects(plan, input))
+        {
+            var failedOperationId = state.CurrentOperation!.OperationId;
+            state = state with
+            {
+                PendingEffects = (state.PendingEffects ?? [])
+                    .Where(effect => !(
+                        string.Equals(
+                            effect.Kind,
+                            PlanRuntimeEffectKind.PublishTerminalDiagnostics,
+                            StringComparison.Ordinal) &&
+                        string.Equals(effect.OperationId, failedOperationId, StringComparison.Ordinal)))
+                    .ToArray(),
+                LastSupersededFailure = state.CurrentFailure is null
+                    ? state.LastSupersededFailure
+                    : state.CurrentFailure with
+                    {
+                        Disposition = PlanRuntimeFailureDisposition.Superseded,
+                        RecordedAt = input.OccurredAt,
+                    },
+                CurrentFailure = null,
+            };
+        }
 
         var operation = new PlanRuntimeOperation(
             input.OperationId,

@@ -14711,13 +14711,19 @@ public partial class MainWindow : Window
             return;
         }
 
+        EnsureDurablePlanStartQueued(plan);
+    }
+
+    private bool EnsureDurablePlanStartQueued(Plan plan)
+    {
         var alreadyQueued = _promptQueue.Items.Any(item =>
             string.Equals(item.SourceTag, QueuedPlanStartTag, StringComparison.Ordinal) &&
             QueuedPlanStart.TryDecode(item.Text, out var queued) &&
             string.Equals(queued?.PlanId, plan.PlanId, StringComparison.Ordinal));
         if (alreadyQueued)
-            return;
+            return false;
 
+        var isContinuation = plan.LifecycleStatus != PlanLifecycleStatus.Approved;
         var request = new QueuedPlanStart(plan.PlanId, plan.DisplayName);
         _promptQueue.EnqueueItem(new PromptQueueItem
         {
@@ -14729,15 +14735,17 @@ public partial class MainWindow : Window
             PlanScopeId = plan.PlanId,
             TargetWorkstreamStableId = _promptQueueCoordinator.DraftTargetWorkstreamId,
             IsLocked = true,
-            DisplayLabel = $"Start plan: {plan.DisplayName}",
+            DisplayLabel = $"{(isContinuation ? "Resume" : "Start")} plan: {plan.DisplayName}",
             ReadOnlyDisplayText =
-                $"Start plan “{plan.DisplayName}” when the coordinator and all earlier queued work are idle.\n\n" +
-                "This start request is saved across restarts. Delete this queued item to cancel it; the approved plan will remain pending.",
+                $"{(isContinuation ? "Resume" : "Start")} plan “{plan.DisplayName}” when the coordinator and all earlier queued work are idle.\n\n" +
+                "This request is saved across restarts. Delete this queued item to cancel it; the durable plan state will remain preserved.",
         });
         SyncQueuePanel();
         SquadDashTrace.Write(
             "Queue",
-            $"Queued plan start plan={plan.PlanId} title='{plan.DisplayName}' queueCount={_promptQueue.Count}.");
+            $"Queued plan {(isContinuation ? "resume" : "start")} plan={plan.PlanId} " +
+            $"title='{plan.DisplayName}' queueCount={_promptQueue.Count}.");
+        return true;
     }
 
     private static bool IsInitialPlanExecutionAction(string? action) =>
@@ -24670,8 +24678,8 @@ public partial class MainWindow : Window
         Plan plan,
         PlanRuntimeEffect effect)
     {
-        if (_currentWorkspace is null || _planRuntimeCoordinator is null || _CodeHealthGroupRunner is null)
-            throw new InvalidOperationException("The plan scheduler is unavailable.");
+        if (_currentWorkspace is null || _planRuntimeCoordinator is null)
+            throw new InvalidOperationException("The authoritative plan runtime is unavailable.");
 
         var verification = plan.RuntimeState?.Verification;
         if (verification is null ||
@@ -24699,12 +24707,9 @@ public partial class MainWindow : Window
         }
 
         var provisional = PlanStoreUpdater.ApplyStepAccepted(plan, nextExecutingTaskId: null, candidate);
-        var nextState = _CodeHealthGroupRunner.TrackFirstEligibleStep(
+        var schedule = PlanExecutionSchedulePolicy.SelectNext(
             provisional,
             UnionBlockedTaskIds(provisional));
-        var nextTaskId = nextState == DecomposeGroupExecutionState.Eligible
-            ? _CodeHealthGroupRunner.CurrentStepId
-            : null;
         return await _planRuntimeCoordinator.HandleAsync(new AcceptedReviewStepPreparedEvent(
             CommandId: $"accepted-review-step-prepared:{effect.OperationId}",
             OperationId: effect.OperationId,
@@ -24713,8 +24718,8 @@ public partial class MainWindow : Window
             OccurredAt: DateTimeOffset.UtcNow,
             TaskId: verification.TaskId,
             CandidateResultJson: JsonSerializer.Serialize(candidate),
-            NextState: nextState,
-            NextTaskId: nextTaskId));
+            NextState: schedule.State,
+            NextTaskId: schedule.NextTaskId));
     }
 
     private async Task<PlanRuntimeDecision> ContinueAfterAcceptedStepEffectAsync(
@@ -24759,19 +24764,51 @@ public partial class MainWindow : Window
             PublishPlanCompletionSummary(durable);
             ScheduleDecomposeSystemEntry(PlanLoopTranscriptPresentation.BuildPlanCompleteMessage(durable));
         }
-        else if (_CodeHealthGroupRunner is not null)
+        else
         {
-            var state = _CodeHealthGroupRunner.TrackFirstEligibleStep(
+            var schedule = PlanExecutionSchedulePolicy.SelectNext(
                 durable,
                 UnionBlockedTaskIds(durable));
-            if (state is DecomposeGroupExecutionState.Eligible or DecomposeGroupExecutionState.AwaitingApproval ||
+            if (_CodeHealthGroupRunner is not null)
+            {
+                var projectedState = _CodeHealthGroupRunner.TrackFirstEligibleStep(
+                    durable,
+                    UnionBlockedTaskIds(durable));
+                if (projectedState != schedule.State ||
+                    !string.Equals(
+                        _CodeHealthGroupRunner.CurrentStepId,
+                        schedule.NextTaskId,
+                        StringComparison.Ordinal))
+                {
+                    SquadDashTrace.Write(
+                        "PlanRuntime",
+                        $"Live scheduler projection differed from durable schedule plan={durable.PlanId} " +
+                        $"durableState={schedule.State} projectedState={projectedState} " +
+                        $"durableTask={schedule.NextTaskId ?? "none"} " +
+                        $"projectedTask={_CodeHealthGroupRunner.CurrentStepId ?? "none"}.");
+                }
+            }
+            if (schedule.State is DecomposeGroupExecutionState.Eligible or DecomposeGroupExecutionState.AwaitingApproval ||
                 HasReadyPendingApprovalGate(durable))
                 await ProcessPlanApprovalsAfterStepAsync(
-                    plan.PlanId,
-                    plan.Revision,
+                    durable.PlanId,
+                    durable.Revision,
                     plan.RuntimeState?.CurrentOperation?.TaskId ?? string.Empty,
-                    state,
+                    schedule.State,
                     durable);
+
+            durable = _planStore.Load(plan.PlanId) ?? durable;
+            if (_CodeHealthGroupRunner is null &&
+                durable.LifecycleStatus == PlanLifecycleStatus.Executing &&
+                PlanExecutionSchedulePolicy.SelectNext(
+                    durable,
+                    UnionBlockedTaskIds(durable)).State == DecomposeGroupExecutionState.Eligible)
+            {
+                EnsureDurablePlanStartQueued(durable);
+                _ = Dispatcher.BeginInvoke(
+                    new Action(() => _ = DrainQueueIfNeededAsync()),
+                    System.Windows.Threading.DispatcherPriority.ContextIdle);
+            }
         }
 
         return new PlanRuntimeDecision(durable, [], Applied: true);

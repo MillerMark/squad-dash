@@ -5,16 +5,6 @@ using System.Linq;
 
 namespace SquadDash;
 
-internal enum DecomposeGroupExecutionState
-{
-    Eligible,
-    AwaitingApproval,
-    Complete,
-    Blocked,
-    Missing,
-    Unreadable,
-}
-
 /// <summary>
 /// Orchestrates a decompose group lifecycle: validates the dependency DAG via Kahn's algorithm,
 /// writes the group to tasks.md, tracks the in-flight step, and marks failed steps on stop.
@@ -154,7 +144,6 @@ internal sealed class CodeHealthGroupRunner
         Plan plan,
         IReadOnlySet<string>? approvalBlockedTaskIds = null)
     {
-        _currentStepId = null;
         _currentRevision = plan.Revision;
 
         _taskById.Clear();
@@ -162,27 +151,9 @@ internal sealed class CodeHealthGroupRunner
         foreach (var task in canonicalGroup.Tasks)
             _taskById[task.Id] = task;
 
-        var completedIds = plan.Tasks
-            .Where(task => task.Status is PlanTaskStatus.Complete or PlanTaskStatus.Superseded)
-            .Select(task => task.TaskId)
-            .ToHashSet(StringComparer.Ordinal);
-        var eligible = plan.Tasks
-            .Where(task => task.Status is PlanTaskStatus.Pending or PlanTaskStatus.Executing or PlanTaskStatus.Reworking)
-            .Where(task => task.DependsOn.All(dependencyId =>
-                ApprovalGateReadinessEvaluator.IsDependencySatisfiedForExecution(
-                    plan, task, dependencyId, completedIds)))
-            .ToArray();
-
-        _currentStepId = eligible
-            .FirstOrDefault(task => approvalBlockedTaskIds?.Contains(task.TaskId) != true)
-            ?.TaskId;
-        if (_currentStepId is not null)
-            return DecomposeGroupExecutionState.Eligible;
-        if (plan.Tasks.All(task => task.Status is PlanTaskStatus.Complete or PlanTaskStatus.Superseded))
-            return DecomposeGroupExecutionState.Complete;
-        if (eligible.Any(task => approvalBlockedTaskIds?.Contains(task.TaskId) == true))
-            return DecomposeGroupExecutionState.AwaitingApproval;
-        return DecomposeGroupExecutionState.Blocked;
+        var schedule = PlanExecutionSchedulePolicy.SelectNext(plan, approvalBlockedTaskIds);
+        _currentStepId = schedule.NextTaskId;
+        return schedule.State;
     }
 
     /// <summary>

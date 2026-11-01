@@ -291,6 +291,65 @@ internal sealed class PlanStateMachineTests
     }
 
     [Test]
+    public void CompleteAcceptedReview_FailedPriorAttempt_SupersedesOnlyItsTerminalDiagnostic()
+    {
+        var plan = MakeAcceptedReviewPlan();
+        const string failedOperationId = "failed-completion-operation";
+        var terminalDiagnostic = new PlanRuntimeEffect(
+            PlanRuntimeEffectKind.PublishTerminalDiagnostics,
+            failedOperationId,
+            EffectId: "terminal-diagnostic-1");
+        plan = plan with
+        {
+            RuntimeState = PlanRuntimeState.FromLegacy(plan) with
+            {
+                Phase = PlanRuntimePhase.Interrupted,
+                CurrentOperation = new PlanRuntimeOperation(
+                    failedOperationId,
+                    PlanRuntimeOperationKind.CompleteAcceptedReview,
+                    PlanRuntimeOperationStatus.Failed,
+                    Now.AddMinutes(-1),
+                    "PLAN-001-001",
+                    Now.AddSeconds(-1)),
+                CurrentFailure = new PlanRuntimeFailure(
+                    failedOperationId,
+                    string.Empty,
+                    PlanRuntimeFailureDisposition.Terminal,
+                    "The prior completion port was unavailable.",
+                    Now.AddSeconds(-1)),
+                Verification = new PlanRuntimeVerificationState(
+                    failedOperationId,
+                    "PLAN-001-001",
+                    plan.Revision,
+                    PlanRuntimeVerificationStatus.Failed,
+                    "abcdef1234567890",
+                    1),
+                PendingEffects = [terminalDiagnostic],
+            },
+        };
+        var command = new CompleteAcceptedReviewCommand(
+            "complete-review-2", "completion-operation-2", plan.PlanId, plan.Revision, Now,
+            "PLAN-001-001");
+
+        var canSupersede = PlanStateMachine.CanSupersedePendingEffects(plan, command);
+        var decision = _machine.Decide(plan, command);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(canSupersede, Is.True);
+            Assert.That(decision.Applied, Is.True, decision.RejectionReason);
+            Assert.That(decision.Plan.RuntimeState!.PendingEffects,
+                Has.None.Matches<PlanRuntimeEffect>(effect =>
+                    effect.Kind == PlanRuntimeEffectKind.PublishTerminalDiagnostics));
+            Assert.That(decision.Plan.RuntimeState.LastSupersededFailure!.Disposition,
+                Is.EqualTo(PlanRuntimeFailureDisposition.Superseded));
+            Assert.That(decision.Plan.RuntimeState.CurrentFailure, Is.Null);
+            Assert.That(decision.Effects.Single().Kind,
+                Is.EqualTo(PlanRuntimeEffectKind.PrepareAcceptedReviewCandidate));
+        });
+    }
+
+    [Test]
     public void CompleteAcceptedReview_CorrelatedCandidate_CommitsStepIdempotently()
     {
         var plan = _machine.Decide(

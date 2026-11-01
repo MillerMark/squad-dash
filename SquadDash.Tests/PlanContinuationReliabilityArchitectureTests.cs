@@ -538,6 +538,14 @@ internal sealed class PlanContinuationReliabilityArchitectureTests
             main,
             "private DecomposeStepResult RecoverVerificationCandidate(",
             "private async Task<PlanRuntimeDecision> BeginAutomatedReviewEffectAsync(");
+        var commitEffect = Method(
+            main,
+            "private async Task<PlanRuntimeDecision> CommitAcceptedReviewEffectAsync(",
+            "private async Task<PlanRuntimeDecision> ContinueAfterAcceptedStepEffectAsync(");
+        var continuationEffect = Method(
+            main,
+            "private async Task<PlanRuntimeDecision> ContinueAfterAcceptedStepEffectAsync(",
+            "private DecomposeStepResult RecoverVerificationCandidate(");
 
         Assert.Multiple(() =>
         {
@@ -549,6 +557,10 @@ internal sealed class PlanContinuationReliabilityArchitectureTests
                 .And.Contain("PlanRuntimeEffectKind.ContinueAfterAcceptedStep"));
             Assert.That(candidateRecovery,
                 Does.Contain("PlanRuntimeVerificationPolicy.TryRecoverAcceptedAutomatedTestProof("));
+            Assert.That(commitEffect, Does.Contain("PlanExecutionSchedulePolicy.SelectNext(")
+                .And.Not.Contain("_CodeHealthGroupRunner"));
+            Assert.That(continuationEffect, Does.Contain("PlanExecutionSchedulePolicy.SelectNext(")
+                .And.Contain("EnsureDurablePlanStartQueued(durable)"));
         });
     }
 

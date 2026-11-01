@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text.Json;
 
 namespace SquadDash.Tests;
 
@@ -184,6 +185,83 @@ internal sealed class PlanRuntimeCoordinatorTests
     }
 
     [Test]
+    public async Task HandleAndExecuteAsync_AcceptedReviewRecovery_SupersedesStaleTerminalDiagnostic()
+    {
+        var plan = MakeAcceptedReviewFailurePlan();
+        _store.Save(plan);
+        var coordinator = new PlanRuntimeCoordinator(_store);
+        var terminalDiagnosticExecutions = 0;
+        const string operationId = "completion-operation-2";
+        var candidate = new DecomposeStepResult(
+            plan.PlanId,
+            "PLAN-001-001",
+            plan.Revision,
+            "complete",
+            "abcdef1234567890",
+            "Candidate",
+            [],
+            new DecomposeStepVerification("passed", "dotnet test", "Passed."),
+            CompletionKind: DecomposeStepCompletionKind.Changed);
+
+        var recovered = await coordinator.HandleAndExecuteAsync(
+            new CompleteAcceptedReviewCommand(
+                "complete-review-2",
+                operationId,
+                plan.PlanId,
+                plan.Revision,
+                DateTimeOffset.UtcNow,
+                "PLAN-001-001"),
+            [
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.PublishTerminalDiagnostics,
+                    (current, _) =>
+                    {
+                        terminalDiagnosticExecutions++;
+                        return Task.FromResult(new PlanRuntimeDecision(current, [], Applied: true));
+                    }),
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.PrepareAcceptedReviewCandidate,
+                    (current, _) => coordinator.HandleAsync(new AcceptedReviewCandidatePreparedEvent(
+                        "candidate-ready-2",
+                        operationId,
+                        current.PlanId,
+                        current.Revision,
+                        DateTimeOffset.UtcNow,
+                        "PLAN-001-001",
+                        "abcdef1234567890",
+                        "1234567abcdef0",
+                        JsonSerializer.Serialize(candidate),
+                        ["Feature.cs"],
+                        DateTimeOffset.UtcNow.AddMinutes(-1)))),
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.CommitAcceptedReview,
+                    (current, _) => coordinator.HandleAsync(new AcceptedReviewStepPreparedEvent(
+                        "step-ready-2",
+                        operationId,
+                        current.PlanId,
+                        current.Revision,
+                        DateTimeOffset.UtcNow,
+                        "PLAN-001-001",
+                        JsonSerializer.Serialize(candidate),
+                        DecomposeGroupExecutionState.Complete,
+                        null))),
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.ContinueAfterAcceptedStep,
+                    (current, _) => Task.FromResult(
+                        new PlanRuntimeDecision(current, [], Applied: true))),
+            ]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(terminalDiagnosticExecutions, Is.Zero);
+            Assert.That(recovered.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Completed));
+            Assert.That(recovered.Plan.RuntimeState!.PendingEffects, Is.Empty);
+            Assert.That(recovered.Plan.RuntimeState.LastSupersededFailure!.Disposition,
+                Is.EqualTo(PlanRuntimeFailureDisposition.Superseded));
+        });
+    }
+
+    [Test]
     public void EffectExecutor_HandlerFailureBecomesDurableTerminalRuntimeFailure()
     {
         var plan = MakePlan();
@@ -243,4 +321,85 @@ internal sealed class PlanRuntimeCoordinatorTests
         new PlanProgress(0, 1),
         new PlanTimestamps(DateTimeOffset.UtcNow),
         new PlanInterruptionData("Stopped", PlanRecoveryState.PendingRecovery, 1));
+
+    private static Plan MakeAcceptedReviewFailurePlan()
+    {
+        var now = DateTimeOffset.UtcNow;
+        const string failedOperationId = "completion-operation-1";
+        var task = new PlanTask(
+            "PLAN-001-001",
+            "Step",
+            "Work",
+            [],
+            "high",
+            PlanTaskStatus.Executing,
+            Handoff: new PlanTaskHandoff(
+                "abcdef1234567890",
+                "Candidate",
+                ["Feature.cs"],
+                new DecomposeStepVerification("passed", "dotnet test", "Passed."),
+                now.AddMinutes(-2)),
+            VerificationHistory:
+            [
+                new PlanTaskVerificationReport(
+                    PlanTaskVerificationVerdict.Accepted,
+                    "Accepted.",
+                    [],
+                    [],
+                    "Focused tests passed.",
+                    [],
+                    "abcdef1234567890",
+                    now.AddMinutes(-1)),
+            ]);
+        var plan = new Plan(
+            "PLAN-001",
+            "revision-1",
+            PlanSource.DecomposeDecision,
+            PlanLifecycleStatus.Interrupted,
+            "Plan",
+            "feature/plan",
+            "Summary",
+            [task],
+            [],
+            new PlanProgress(0, 1),
+            new PlanTimestamps(now),
+            new PlanInterruptionData(
+                "The plan scheduler is unavailable.",
+                PlanRecoveryState.PendingRecovery,
+                1,
+                InterruptedTaskId: task.TaskId));
+        return plan with
+        {
+            RuntimeState = PlanRuntimeState.FromLegacy(plan) with
+            {
+                CurrentOperation = new PlanRuntimeOperation(
+                    failedOperationId,
+                    PlanRuntimeOperationKind.CompleteAcceptedReview,
+                    PlanRuntimeOperationStatus.Failed,
+                    now.AddMinutes(-1),
+                    task.TaskId,
+                    now),
+                CurrentFailure = new PlanRuntimeFailure(
+                    failedOperationId,
+                    string.Empty,
+                    PlanRuntimeFailureDisposition.Terminal,
+                    "The plan scheduler is unavailable.",
+                    now),
+                Verification = new PlanRuntimeVerificationState(
+                    failedOperationId,
+                    task.TaskId,
+                    plan.Revision,
+                    PlanRuntimeVerificationStatus.Failed,
+                    "abcdef1234567890",
+                    1),
+                PendingEffects =
+                [
+                    new PlanRuntimeEffect(
+                        PlanRuntimeEffectKind.PublishTerminalDiagnostics,
+                        failedOperationId,
+                        EffectId: "terminal-diagnostic-1"),
+                ],
+            },
+        };
+    }
 }

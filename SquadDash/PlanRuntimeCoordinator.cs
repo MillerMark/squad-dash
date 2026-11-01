@@ -62,7 +62,7 @@ internal sealed class PlanRuntimeCoordinator
         var existing = _store.Load(input.PlanId)
             ?? throw new InvalidOperationException($"Plan '{input.PlanId}' could not be loaded.");
         var pending = existing.RuntimeState?.PendingEffects ?? [];
-        if (pending.Count > 0)
+        if (pending.Count > 0 && !PlanStateMachine.CanSupersedePendingEffects(existing, input))
         {
             var unhandled = pending.FirstOrDefault(effect =>
                 !handlers.Any(handler => handler.CanHandle(effect)));
