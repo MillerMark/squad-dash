@@ -534,6 +534,10 @@ internal sealed class PlanContinuationReliabilityArchitectureTests
             main,
             "private async Task<PlanRuntimeDecision> CompleteAcceptedReviewAsync(",
             "private async Task<PlanRuntimeDecision> PrepareAcceptedReviewCandidateEffectAsync(");
+        var candidateRecovery = Method(
+            main,
+            "private DecomposeStepResult RecoverVerificationCandidate(",
+            "private async Task<PlanRuntimeDecision> BeginAutomatedReviewEffectAsync(");
 
         Assert.Multiple(() =>
         {
@@ -543,6 +547,8 @@ internal sealed class PlanContinuationReliabilityArchitectureTests
                 .And.Contain("PlanRuntimeEffectKind.PrepareAcceptedReviewCandidate")
                 .And.Contain("PlanRuntimeEffectKind.CommitAcceptedReview")
                 .And.Contain("PlanRuntimeEffectKind.ContinueAfterAcceptedStep"));
+            Assert.That(candidateRecovery,
+                Does.Contain("PlanRuntimeVerificationPolicy.TryRecoverAcceptedAutomatedTestProof("));
         });
     }
 

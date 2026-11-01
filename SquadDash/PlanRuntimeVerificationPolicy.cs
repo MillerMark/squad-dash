@@ -127,6 +127,68 @@ internal static class PlanRuntimeVerificationPolicy
         return true;
     }
 
+    /// <summary>
+    /// Reconstructs requirement-scoped automated-test proof only when an independent accepted
+    /// review and the worker's passed verification are both durably correlated to the candidate.
+    /// This is deliberately narrower than general proof repair: human, host, build, and
+    /// AI-assessed evidence must still come from their authoritative producers.
+    /// </summary>
+    internal static bool TryRecoverAcceptedAutomatedTestProof(
+        Plan plan,
+        string taskId,
+        string candidateCommit,
+        out IReadOnlyList<DecomposeStepProofEvidence> evidence,
+        out string? error)
+    {
+        evidence = [];
+        if (!TryGetAcceptedCandidate(plan, taskId, out var task, out var acceptedCommit, out error) ||
+            task is null ||
+            !RecoveryCommitValidator.CommitIdentifiersMatch(candidateCommit, acceptedCommit))
+        {
+            error ??= $"Task {taskId} does not have an accepted review for candidate {candidateCommit}.";
+            return false;
+        }
+
+        var requirements = (task.ProofRequirements ?? [])
+            .Where(requirement =>
+                PlanProofCapabilityPolicy.Classify(requirement.ProofType) != PlanProofExecutorKind.Host)
+            .ToArray();
+        if (requirements.Length == 0)
+            return true;
+        if (requirements.Any(requirement =>
+                !string.Equals(requirement.ProofType, "automated-test", StringComparison.Ordinal)))
+        {
+            error = $"Task {taskId} has non-test proof that cannot be reconstructed from an automated review.";
+            return false;
+        }
+
+        var report = task.VerificationHistory!.Last();
+        var verification = task.Handoff!.Verification!;
+        if (string.IsNullOrWhiteSpace(report.TestAssessment) ||
+            (string.IsNullOrWhiteSpace(verification.Command) &&
+             string.IsNullOrWhiteSpace(verification.Summary)))
+        {
+            error = $"Task {taskId} does not have durable test details for proof recovery.";
+            return false;
+        }
+
+        var verificationDetail = !string.IsNullOrWhiteSpace(verification.Summary)
+            ? verification.Summary.Trim()
+            : verification.Command!.Trim();
+        var summary =
+            $"Independent automated review accepted candidate {acceptedCommit}. " +
+            $"Candidate verification: {verificationDetail} " +
+            $"Independent assessment: {report.TestAssessment.Trim()}";
+        evidence = requirements
+            .Select(requirement => new DecomposeStepProofEvidence(
+                requirement.RequirementId,
+                requirement.ProofType,
+                summary))
+            .ToArray();
+        error = null;
+        return true;
+    }
+
     private static bool ContainsKnownFailure(string? text) =>
         text?.Contains(MissingStructuredResultText, StringComparison.OrdinalIgnoreCase) == true ||
         text?.Contains(UntrustworthyStructuredVerdictText, StringComparison.OrdinalIgnoreCase) == true;

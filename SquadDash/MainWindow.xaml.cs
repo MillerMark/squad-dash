@@ -24814,6 +24814,29 @@ public partial class MainWindow : Window
             }
         }
 
+        if (candidate is not null)
+        {
+            if (PlanRuntimeVerificationPolicy.TryRecoverAcceptedAutomatedTestProof(
+                    plan,
+                    taskId,
+                    candidateCommit,
+                    out var recoveredProof,
+                    out var recoveryError))
+            {
+                var recoveredCandidate = candidate with { ProofEvidence = recoveredProof };
+                var proofTask = PendingDecomposePlanAdapter.FromPlan(plan).Group.Tasks.First(item =>
+                    string.Equals(item.Id, taskId, StringComparison.Ordinal));
+                var proofError = PlanStepProofPolicy.Validate(proofTask, recoveredCandidate);
+                if (proofError is null)
+                    return recoveredCandidate;
+                candidateError = proofError;
+            }
+            else if (!string.IsNullOrWhiteSpace(recoveryError))
+            {
+                candidateError = recoveryError;
+            }
+        }
+
         throw new InvalidOperationException(candidateError ??
             "SquadDash could not reconstruct the exact saved candidate with its structured proof evidence.");
     }

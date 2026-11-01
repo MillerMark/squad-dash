@@ -190,6 +190,58 @@ internal sealed class PlanStateMachineTests
     }
 
     [Test]
+    public void AcceptedReview_MissingAutomatedTestProof_RecoversRequirementScopedEvidence()
+    {
+        var plan = MakeAcceptedReviewPlan();
+
+        var recovered = PlanRuntimeVerificationPolicy.TryRecoverAcceptedAutomatedTestProof(
+            plan,
+            "PLAN-001-001",
+            "abcdef1234567890",
+            out var evidence,
+            out var error);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(recovered, Is.True, error);
+            Assert.That(evidence, Has.Count.EqualTo(1));
+            Assert.That(evidence[0].RequirementId, Is.EqualTo("focused-tests"));
+            Assert.That(evidence[0].ProofType, Is.EqualTo("automated-test"));
+            Assert.That(evidence[0].Summary, Does.Contain("Independent automated review accepted candidate"));
+            Assert.That(evidence[0].Summary, Does.Contain("Focused tests passed."));
+        });
+    }
+
+    [Test]
+    public void AcceptedReview_MissingNonTestProof_DoesNotInventEvidence()
+    {
+        var plan = MakeAcceptedReviewPlan();
+        var task = plan.Tasks.Single() with
+        {
+            ProofRequirements =
+            [
+                new PlanTaskProofRequirement(
+                    "manual-assessment", "ai-assessed", "Assess the implementation."),
+            ],
+        };
+        plan = plan with { Tasks = [task] };
+
+        var recovered = PlanRuntimeVerificationPolicy.TryRecoverAcceptedAutomatedTestProof(
+            plan,
+            task.TaskId,
+            "abcdef1234567890",
+            out var evidence,
+            out var error);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(recovered, Is.False);
+            Assert.That(evidence, Is.Empty);
+            Assert.That(error, Does.Contain("non-test proof"));
+        });
+    }
+
+    [Test]
     public void RetryAutomatedReview_OrdinaryHumanReview_IsRejectedWithoutMutation()
     {
         var plan = MakePlan(PlanLifecycleStatus.Interrupted) with
