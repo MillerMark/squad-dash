@@ -23,6 +23,13 @@ internal sealed partial class PromptQueueCoordinator {
     public string? LastRunWorkstreamId { get; private set; }
     public string? ExecutionWorkstreamId => RunningWorkstreamId ?? LastRunWorkstreamId;
     public bool IsConfigured => _workstreamStore is not null;
+    public System.Collections.Generic.IReadOnlyList<WorkstreamDescriptor> GetWorkstreams() {
+        RequireConfigured();
+        return _workstreamStore!.LoadWorkstreams(_workspaceFolder!).Workstreams;
+    }
+
+    public void NotifyWorkstreamNamesChanged() => QueuedIndicatorsChanged?.Invoke();
+
     public bool IsContinuousExecution { get; set; }
     public event Action<PromptQueueItem>? QueuedTargetChanged;
     public event Action? RunningWorkstreamChanged;

@@ -9,6 +9,9 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\SquadDash\WorkstreamCatalogController.cs" Link="Source\WorkstreamCatalogController.cs" />
+    <Compile Include="..\SquadDash\WorkstreamTargetPresentation.cs" Link="Source\WorkstreamTargetPresentation.cs" />
+    <Compile Include="..\SquadDash\WorkstreamTargetMenu.cs" Link="Source\WorkstreamTargetMenu.cs" />
     <Compile Include="..\SquadDash\ContextPressurePolicy.cs" Link="Source\ContextPressurePolicy.cs" />
     <Compile Include="..\SquadDash\WorkspaceExecutionLease.cs" Link="Source\WorkspaceExecutionLease.cs" />
     <Compile Include="..\SquadDash\WorkstreamActivityTracker.cs" Link="Source\WorkstreamActivityTracker.cs" />

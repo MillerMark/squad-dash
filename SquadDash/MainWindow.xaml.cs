@@ -1936,7 +1936,9 @@ public partial class MainWindow : Window
         _pec.IsWorkspaceFullyIdle = () => _bridge.IsExecutionIdle;
         _pec.WaitForWorkspaceFullyIdleAsync = _bridge.WaitForExecutionIdleAsync;
         _promptQueueCoordinator.CoordinatorActivationRequested += _ => AutoActivateCoordinatorTranscriptOnPromptSubmit();
-        _promptQueueCoordinator.QueuedIndicatorsChanged += SyncQueuePanel;
+        _promptQueueCoordinator.QueuedIndicatorsChanged += RefreshQueuedWorkstreamIndicators;
+        _promptQueueCoordinator.RunningWorkstreamChanged += RefreshQueuedWorkstreamIndicators;
+        _promptQueueCoordinator.LastRunWorkstreamChanged += RefreshQueuedWorkstreamIndicators;
         _pec.TryHandlePlanRuntimeFailure = HandlePlanRuntimeProviderFailureAsync;
 
         InitializeHostCommands();
@@ -4951,6 +4953,8 @@ public partial class MainWindow : Window
 
         if (items.Count > 0)
         {
+            var workstreams = _promptQueueCoordinator.IsConfigured
+                ? _promptQueueCoordinator.GetWorkstreams() : null;
             QueueTabStrip.Children.Add(CreateQueueTab(null, "Active Draft",
                 tooltip: "This prompt has not been queued yet."));
             // Render newest item first (left) → oldest item last (far right).
@@ -4991,7 +4995,7 @@ public partial class MainWindow : Window
                         ? $"Start “{queuedPlanStart.DisplayName}” after active and earlier queued work finishes. Delete this item to cancel the start."
                     : isNext ? "This prompt is next in the Squad queue."
                              : "This item is in the Squad queue.";
-                QueueTabStrip.Children.Add(CreateQueueTab(item.Id, label, tooltip));
+                QueueTabStrip.Children.Add(CreateQueueTab(item.Id, label, tooltip, workstreams));
                 if (item.Id == _priorityFeedbackId)
                     QueueTabStrip.Children.Add(CreatePriorityFeedbackLabel());
             }
@@ -5447,7 +5451,7 @@ public partial class MainWindow : Window
         }
         else if (tab.Child is StackPanel panel)
         {
-            if (panel.Children.Count > 0 && panel.Children[0] is TextBlock tbFirst)
+            if (panel.Children.OfType<TextBlock>().FirstOrDefault() is { } tbFirst)
                 StyleText(tbFirst);
 
             // Update paperclip icon color (it tracks active state).
@@ -5660,7 +5664,43 @@ public partial class MainWindow : Window
         return path;
     }
 
-    private UIElement CreateQueueTab(string? id, string label, string? tooltip = null)
+    private void RefreshQueuedWorkstreamIndicators()
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(RefreshQueuedWorkstreamIndicators));
+            return;
+        }
+        if (!_promptQueueCoordinator.IsConfigured)
+            return;
+        var tabs = QueueTabStrip.Children.OfType<Border>().Where(tab => tab.Tag is string).ToArray();
+        if (!tabs.Select(tab => (string)tab.Tag).SequenceEqual(_promptQueue.Items.Reverse().Select(item => item.Id)) ||
+            tabs.Any(tab => tab.Child is not StackPanel panel ||
+                !panel.Children.OfType<FrameworkElement>().Any(child => child.Tag is WorkstreamTargetPresentation)))
+        {
+            // Dispatch completion can remove an item. Preserve structural queue refreshes,
+            // but do not replace a live native menu just because its target changed.
+            SyncQueuePanel();
+            return;
+        }
+        var workstreams = _promptQueueCoordinator.GetWorkstreams();
+        var items = _promptQueue.Items.ToDictionary(item => item.Id);
+        foreach (var tab in tabs)
+        {
+            if (tab.Tag is not string id || !items.TryGetValue(id, out var item) ||
+                tab.Child is not StackPanel panel)
+                continue;
+            var glyph = panel.Children.OfType<FrameworkElement>()
+                .FirstOrDefault(child => child.Tag is WorkstreamTargetPresentation);
+            if (glyph is null)
+                continue;
+            var presentation = WorkstreamTargetPresentation.For(item, _promptQueueCoordinator.ExecutionWorkstreamId, workstreams);
+            presentation.ApplyTo(glyph);
+        }
+    }
+
+    private UIElement CreateQueueTab(string? id, string label, string? tooltip = null,
+        IReadOnlyList<WorkstreamDescriptor>? workstreams = null)
     {
         bool isActive = _activeTabId == id;
         var queueItem = id is null ? null : _promptQueue.Items.FirstOrDefault(item => item.Id == id);
@@ -5683,13 +5723,19 @@ public partial class MainWindow : Window
         bool showPause = id is not null && isActive && !isLocked;
 
         UIElement tabChild;
-        if (hasAttachment || showPause)
+        if (hasAttachment || showPause || (queueItem is not null && workstreams is not null))
         {
             var sp = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
                 VerticalAlignment = VerticalAlignment.Center,
             };
+            if (queueItem is not null && workstreams is not null)
+            {
+                var target = WorkstreamTargetPresentation.For(
+                    queueItem, _promptQueueCoordinator.ExecutionWorkstreamId, workstreams);
+                sp.Children.Add(target.CreateGlyph(() => (FrameworkElement)FindResource("TargetIcon"), textBlock));
+            }
             sp.Children.Add(textBlock);
             if (hasAttachment)
                 sp.Children.Add(CreateQueueTabPaperclipButton(isActive, attachList!.ToList()));

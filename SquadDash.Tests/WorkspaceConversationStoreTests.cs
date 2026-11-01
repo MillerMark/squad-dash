@@ -780,6 +780,8 @@ internal sealed class WorkspaceConversationStoreTests {
 
     [Test]
     public void SaveAndLoad_RoundTripsWorkstreamMetadataAndPaneSnapshots() {
+        var workstreamId = _store.Load(_workspacePath).WorkstreamStableId!;
+        _store.RenameWorkstream(_workspacePath, workstreamId, "Default Stream");
         var saved = _store.Save(
             _workspacePath,
             WorkspaceConversationState.Empty with {

@@ -36,7 +36,10 @@ internal sealed class WorkspaceConversationStore {
 
         var index = EnsureWorkstreamIndex(normalizedWorkspace);
         var loaded = LoadStateWithRecovery(normalizedWorkspace, index.DefaultWorkstreamId, repairPrimary: true)
-            with { LastViewedAt = DateTimeOffset.UtcNow };
+            with {
+                WorkstreamDisplayName = index.Workstreams.Single(stream => stream.StableId == index.DefaultWorkstreamId).DisplayName,
+                LastViewedAt = DateTimeOffset.UtcNow
+            };
         TouchWorkstreamIndex(
             normalizedWorkspace,
             index,
@@ -76,11 +79,13 @@ internal sealed class WorkspaceConversationStore {
         var normalized = NormalizeState(state) with {
             SchemaVersion = CurrentWorkstreamSchemaVersion,
             WorkstreamStableId = workstreamId,
-            WorkstreamDisplayName = string.IsNullOrWhiteSpace(state.WorkstreamDisplayName)
-                ? descriptor?.DisplayName ?? DefaultWorkstreamName
-                : state.WorkstreamDisplayName.Trim()
+            // Names are catalog metadata: a delayed conversation save must not undo a rename.
+            WorkstreamDisplayName = descriptor?.DisplayName ??
+                (string.IsNullOrWhiteSpace(state.WorkstreamDisplayName)
+                    ? DefaultWorkstreamName : state.WorkstreamDisplayName.Trim())
         };
-        var existing = descriptor is null ? WorkspaceConversationState.Empty : LoadCore(normalizedWorkspace, workstreamId);
+        var existing = descriptor is null ? WorkspaceConversationState.Empty
+            : LoadCore(normalizedWorkspace, workstreamId) with { WorkstreamDisplayName = descriptor.DisplayName };
         var normalizedSessionIdentity = NormalizeSingleLine(normalized.SessionId);
         normalized = normalized with {
             SessionId = normalizedSessionIdentity,
@@ -162,7 +167,9 @@ internal sealed class WorkspaceConversationStore {
         using var mutex = AcquireMutex(normalizedWorkspace);
         var index = EnsureWorkstreamIndex(normalizedWorkspace);
         EnsureWorkstreamExists(index, stableWorkstreamId);
-        var loaded = LoadStateWithRecovery(normalizedWorkspace, stableWorkstreamId, repairPrimary: true);
+        var loaded = LoadStateWithRecovery(normalizedWorkspace, stableWorkstreamId, repairPrimary: true) with {
+            WorkstreamDisplayName = index.Workstreams.Single(stream => stream.StableId == stableWorkstreamId).DisplayName
+        };
         if (!markViewed)
             return ApplyQueue(loaded, index.Queue);
         loaded = loaded with { LastViewedAt = DateTimeOffset.UtcNow };
@@ -565,6 +572,42 @@ internal sealed class WorkspaceConversationStore {
         var normalized = NormalizeWorkspaceFolder(workspaceFolder);
         using var mutex = AcquireMutex(normalized);
         return EnsureWorkstreamIndex(normalized);
+    }
+
+    public WorkstreamDescriptor CreateWorkstream(string workspaceFolder, string name) {
+        var normalized = NormalizeWorkspaceFolder(workspaceFolder);
+        using var mutex = AcquireMutex(normalized);
+        var index = EnsureWorkstreamIndex(normalized);
+        name = ValidateWorkstreamName(index, name);
+        var id = Guid.NewGuid().ToString("D");
+        var state = SaveWorkstreamCore(normalized, index, id,
+            ApplyQueue(WorkspaceConversationState.Empty with { WorkstreamStableId = id, WorkstreamDisplayName = name }, index.Queue),
+            CancellationToken.None);
+        return EnsureWorkstreamIndex(normalized).Workstreams.Single(stream => stream.StableId == state.WorkstreamStableId);
+    }
+
+    public void RenameWorkstream(string workspaceFolder, string stableWorkstreamId, string name) {
+        var normalized = NormalizeWorkspaceFolder(workspaceFolder);
+        using var mutex = AcquireMutex(normalized);
+        var index = EnsureWorkstreamIndex(normalized);
+        EnsureWorkstreamExists(index, stableWorkstreamId);
+        name = ValidateWorkstreamName(index, name, stableWorkstreamId);
+        // Publish in one catalog write; readers project this authoritative name over older snapshots.
+        SaveWorkstreamIndex(normalized, index with {
+            Workstreams = index.Workstreams.Select(stream => stream.StableId == stableWorkstreamId
+                ? stream with { DisplayName = name, UpdatedAt = DateTimeOffset.UtcNow } : stream).ToArray()
+        });
+    }
+
+    private static string ValidateWorkstreamName(WorkstreamIndexState index, string name, string? exceptId = null) {
+        ArgumentNullException.ThrowIfNull(name);
+        name = name.Trim();
+        if (name.Length == 0)
+            throw new ArgumentException("Enter a workstream name.", nameof(name));
+        if (index.Workstreams.Any(stream => stream.StableId != exceptId &&
+            string.Equals(stream.DisplayName, name, StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException($"A workstream named \"{name}\" already exists.", nameof(name));
+        return name;
     }
 
     public void SetViewedWorkstream(string workspaceFolder, string stableWorkstreamId) {
