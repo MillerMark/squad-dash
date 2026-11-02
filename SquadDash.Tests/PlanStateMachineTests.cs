@@ -1080,6 +1080,57 @@ internal sealed class PlanStateMachineTests
     }
 
     [Test]
+    public void RecoverAutomatedReviewResult_ActionableReworkWithUnclearApprovalEvidenceStartsRework()
+    {
+        var source = MakeAutomatedReviewFailurePlan() with
+        {
+            Tasks = MakeAutomatedReviewFailurePlan().Tasks.Select(task =>
+                task.TaskId == "PLAN-001-001"
+                    ? task with { Status = PlanTaskStatus.Verifying }
+                    : task).ToArray(),
+        };
+        var result = new PlanTaskVerificationResult(
+            source.PlanId,
+            "PLAN-001-001",
+            source.Revision,
+            "abcdef1234567890",
+            PlanTaskVerificationVerdict.ReworkRequired,
+            "Production navigation is disconnected; rendered appearance still requires observation.",
+            [
+                new PlanTaskVerificationFinding(
+                    "Normal navigation activates the coordinator.",
+                    "missing",
+                    "Selection bypasses coordinator activation."),
+                new PlanTaskVerificationFinding(
+                    "Rendered appearance is correct.",
+                    "unclear",
+                    "A human observation is still required."),
+            ],
+            ["Normal navigation bypasses coordinator activation."],
+            "Tests do not exercise the production entry point.",
+            ["Connect normal navigation to coordinator activation."]);
+
+        var recovered = _machine.Decide(source, new RecoverAutomatedReviewResultCommand(
+            "recover-review-mixed-evidence",
+            "recover-operation-mixed-evidence",
+            source.PlanId,
+            source.Revision,
+            Now,
+            "PLAN-001-001",
+            JsonSerializer.Serialize(result)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(recovered.Applied, Is.True, recovered.RejectionReason);
+            Assert.That(recovered.Plan.Tasks.Single().Status, Is.EqualTo(PlanTaskStatus.Reworking));
+            Assert.That(recovered.Plan.Tasks.Single().VerificationHistory!.Last().ClaimFindings
+                .Select(finding => finding.Disposition), Is.EqualTo(new[] { "missing", "unclear" }));
+            Assert.That(recovered.Effects.Single().Kind,
+                Is.EqualTo(PlanRuntimeEffectKind.BeginRecoveredVerificationRework));
+        });
+    }
+
+    [Test]
     public void VerificationResultReceived_AtomicallyPersistsVerdictAndCompletesCorrelatedOperation()
     {
         var source = BeginSend(MakeAutomatedReviewFailurePlan());
@@ -1114,6 +1165,58 @@ internal sealed class PlanStateMachineTests
                 Is.EqualTo(PlanRuntimeOperationStatus.Completed));
             Assert.That(received.Plan.RuntimeState.Recovery!.VerificationResultRecoveryRequests,
                 Is.Zero);
+        });
+    }
+
+    [Test]
+    public void VerificationResultReceived_ActionableReworkWithUnclearEvidenceDoesNotEnterRepairOrStop()
+    {
+        var activeReview = MakeAutomatedReviewFailurePlan() with
+        {
+            LifecycleStatus = PlanLifecycleStatus.Executing,
+            InterruptionData = null,
+        };
+        var source = BeginSend(activeReview);
+        var result = new PlanTaskVerificationResult(
+            source.PlanId,
+            "PLAN-001-001",
+            source.Revision,
+            "abcdef1234567890",
+            PlanTaskVerificationVerdict.ReworkRequired,
+            "Production navigation is disconnected; rendered appearance still requires observation.",
+            [
+                new PlanTaskVerificationFinding(
+                    "Normal navigation activates the coordinator.",
+                    "missing",
+                    "Selection bypasses coordinator activation."),
+                new PlanTaskVerificationFinding(
+                    "Rendered appearance is correct.",
+                    "unclear",
+                    "A human observation is still required."),
+            ],
+            ["Normal navigation bypasses coordinator activation."],
+            "Tests do not exercise the production entry point.",
+            ["Connect normal navigation to coordinator activation."]);
+
+        var received = _machine.Decide(source, new VerificationResultReceivedEvent(
+            "verification-received-mixed-evidence",
+            "operation-1",
+            source.PlanId,
+            source.Revision,
+            Now.AddSeconds(2),
+            "send-1",
+            "PLAN-001-001",
+            JsonSerializer.Serialize(result)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(received.Applied, Is.True, received.RejectionReason);
+            Assert.That(received.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Executing));
+            Assert.That(received.Plan.Tasks.Single().Status, Is.EqualTo(PlanTaskStatus.Reworking));
+            Assert.That(received.Plan.RuntimeState!.Phase, Is.EqualTo(PlanRuntimePhase.Executing));
+            Assert.That(received.Plan.RuntimeState.CurrentFailure, Is.Null);
+            Assert.That(received.Plan.RuntimeState.Recovery!.VerificationEnvelopeRepairRequests, Is.Zero);
+            Assert.That(received.Plan.InterruptionData, Is.Null);
         });
     }
 

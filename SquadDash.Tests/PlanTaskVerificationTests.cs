@@ -627,6 +627,34 @@ internal sealed class PlanTaskVerificationTests
     }
 
     [Test]
+    public void Parser_ReworkWithDefiniteCorrectionsAndSeparateUnclearEvidenceRemainsRework()
+    {
+        var json = """
+            PLAN_TASK_VERIFICATION_JSON:
+            {"planId":"P","taskId":"P-2","revision":"rev","evaluatedCommit":"abcdef1",
+             "verdict":"rework-required","summary":"navigation is disconnected and rendering awaits observation",
+             "claimFindings":[
+               {"claim":"normal navigation","disposition":"missing","evidence":"selection bypasses activation"},
+               {"claim":"rendered appearance","disposition":"unclear","evidence":"human observation is still required"}],
+             "missingOrOverstatedWork":["normal navigation bypasses activation"],
+             "testAssessment":"tests do not exercise the production entry point",
+             "reworkInstructions":["connect normal navigation to activation"],
+             "humanReview":null}
+            """;
+
+        var parsed = PlanTaskVerificationResultParser.TryParse(json, out var result, out var error);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(parsed, Is.True, error);
+            Assert.That(result?.Verdict, Is.EqualTo(PlanTaskVerificationVerdict.ReworkRequired));
+            Assert.That(result?.HumanReview, Is.Null);
+            Assert.That(result?.ClaimFindings.Select(finding => finding.Disposition),
+                Is.EqualTo(new[] { "missing", "unclear" }));
+        });
+    }
+
+    [Test]
     public void Parser_UnrecognizedFindingIsAnInconclusiveWarningNotAutomaticRework()
     {
         var json = """

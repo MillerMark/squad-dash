@@ -226,6 +226,7 @@ internal static class PlanTaskVerificationPromptBuilder
         builder.AppendLine("- `accepted`: every claim finding is `supported`, `missingOrOverstatedWork` is `[]`, and `reworkInstructions` is `[]`.");
         builder.AppendLine("- `rework-required`: a definite, task-owned, bounded defect is supported by repository evidence and `reworkInstructions` contains the concrete correction.");
         builder.AppendLine("- `human-review-required`: a discrepancy is suspected, evidence is incomplete, ownership is uncertain, or product intent is ambiguous. Preserve it as a warning for human judgment; do not reject the result or invent rework instructions.");
+        builder.AppendLine("When definite bounded defects and concrete corrections exist, return `rework-required` even if separate findings remain `unclear`. Preserve those unclear findings for the next verification or human approval boundary; do not let them discard actionable rework.");
         builder.AppendLine("For `human-review-required`, `humanReview` is mandatory. Explain the situation, practical impact, and one recommended next action without reviewer jargon. " +
                            "Choose `recommendedAction` from `accept-step`, `continue-working`, `revise-plan`, or `retry-verification`. " +
                            "The recommendation must say why that action is appropriate; `alternativeGuidance` may explain when another action is preferable. " +

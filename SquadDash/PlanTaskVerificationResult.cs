@@ -308,12 +308,14 @@ internal static class PlanTaskVerificationResultParser
         }
 
         // A contradictory verdict is still a complete, useful verification result. Preserve all
-        // findings and normalize toward the safer decision instead of spending another model call
-        // asking for representation-only repair. Bounded instructions permit one automatic
-        // rework; otherwise the human decides from the evidence already collected.
+        // findings and normalize toward the safest actionable decision instead of spending another
+        // model call asking for representation-only repair. A separate unclear observation does not
+        // invalidate definite, bounded corrections: perform those corrections first and preserve the
+        // unclear finding for the later verification/approval boundary.
+        var hasClassifiedFinding = parsed.ClaimFindings.Count > 0;
         var hasDefiniteFinding = parsed.ClaimFindings.Any(finding =>
             finding.Disposition is "missing" or "overstated") ||
-            parsed.MissingOrOverstatedWork.Count > 0;
+            (!hasClassifiedFinding && parsed.MissingOrOverstatedWork.Count > 0);
         var hasUnclearFinding = parsed.ClaimFindings.Any(finding =>
             finding.Disposition == "unclear");
         if (parsed.Verdict == PlanTaskVerificationVerdict.Accepted &&
@@ -321,14 +323,14 @@ internal static class PlanTaskVerificationResultParser
         {
             parsed = parsed with
             {
-                Verdict = hasDefiniteFinding && !hasUnclearFinding && parsed.ReworkInstructions.Count > 0
+                Verdict = hasDefiniteFinding && parsed.ReworkInstructions.Count > 0
                     ? PlanTaskVerificationVerdict.ReworkRequired
                     : PlanTaskVerificationVerdict.HumanReviewRequired,
             };
         }
 
         if (parsed.Verdict == PlanTaskVerificationVerdict.ReworkRequired &&
-            (parsed.ReworkInstructions.Count == 0 || hasUnclearFinding || !hasDefiniteFinding))
+            (parsed.ReworkInstructions.Count == 0 || !hasDefiniteFinding))
         {
             parsed = parsed with { Verdict = PlanTaskVerificationVerdict.HumanReviewRequired };
         }
