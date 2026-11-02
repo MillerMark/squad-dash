@@ -392,8 +392,8 @@ internal static class PlanRecoveryActionSetBuilder
         {
             actions.Add(new PlanRecoverySurfaceActionPresentation(
                 PlanRecoverySurfaceActionKind.ResumeVerification,
-                "Retry Automated Review",
-                $"Run automated review again for the preserved {stepLabel} work.",
+                "Continue Automated Review",
+                $"Recover a saved verdict when available; otherwise run automated review again for the preserved {stepLabel} work.",
                 "resume-verification",
                 PrimaryKind: PlanRecoveryPrimaryActionKind.ResumeVerification));
             if (primary.Kind is
@@ -412,8 +412,8 @@ internal static class PlanRecoveryActionSetBuilder
 
             return new PlanRecoveryActionSetPresentation(
                 actions.Count > 1
-                    ? "Choose whether to retry automated review or continue without it."
-                    : $"Resume automated review for the preserved {stepLabel} candidate.",
+                    ? "Choose whether to continue automated review or continue without it."
+                    : $"Continue automated review for the preserved {stepLabel} candidate.",
                 actions);
         }
 
@@ -1217,8 +1217,8 @@ internal static class PlanRecoveryPresentationBuilder
                     "Automated Review Incomplete",
                     "SquadDash preserved the step's work after automated review could not provide the decision needed to continue.",
                     evidence,
-                    "Retry automated review.",
-                    "Retry Automated Review",
+                    "Recover the saved verdict when available; otherwise retry automated review.",
+                    "Continue Automated Review",
                     RetryIsWarning: false);
             }
 

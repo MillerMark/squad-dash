@@ -124,6 +124,54 @@ internal sealed class PlanTurnResultResolverTests
         });
     }
 
+    [Test]
+    public void PersistedVerificationAgentReport_IsRecoveredWithoutRepeatingReview()
+    {
+        var found = PlanTurnResultResolver.TryRecoverVerificationFromAgentReports(
+            [new PlanDelegatedVerificationReportCandidate(
+                "thread-verifier",
+                "PLAN-001",
+                PlanWorkItemKinds.Verification,
+                "PLAN-001-003",
+                VerificationJson())],
+            "PLAN-001",
+            "PLAN-001-003",
+            "revision-1",
+            "abcdef1",
+            out var recovered);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(found, Is.True);
+            Assert.That(recovered!.Result.Verdict, Is.EqualTo(PlanTaskVerificationVerdict.Accepted));
+            Assert.That(recovered.ToolCallId, Is.EqualTo("thread-verifier"));
+        });
+    }
+
+    [TestCase("PLAN-OTHER", PlanWorkItemKinds.Verification, "PLAN-001-003")]
+    [TestCase("PLAN-001", PlanWorkItemKinds.Implementation, "PLAN-001-003")]
+    [TestCase("PLAN-001", PlanWorkItemKinds.Verification, "PLAN-001-004")]
+    public void PersistedAgentReport_RequiresExactDurableVerificationScope(
+        string planId,
+        string workItemKind,
+        string workItemId)
+    {
+        var found = PlanTurnResultResolver.TryRecoverVerificationFromAgentReports(
+            [new PlanDelegatedVerificationReportCandidate(
+                "thread-verifier",
+                planId,
+                workItemKind,
+                workItemId,
+                VerificationJson())],
+            "PLAN-001",
+            "PLAN-001-003",
+            "revision-1",
+            "abcdef1",
+            out _);
+
+        Assert.That(found, Is.False);
+    }
+
     private static string VerificationJson(string summary = "Accepted")
     {
         var result = new PlanTaskVerificationResult(

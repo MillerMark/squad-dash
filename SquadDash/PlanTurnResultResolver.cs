@@ -14,6 +14,13 @@ internal sealed record PlanTurnResultCandidate(
     bool IsCompleted,
     bool Success);
 
+internal sealed record PlanDelegatedVerificationReportCandidate(
+    string ThreadId,
+    string? PlanId,
+    string? WorkItemKind,
+    string? WorkItemId,
+    string? ReportText);
+
 internal sealed record PlanTurnResultResolution(
     string? Text,
     string Source,
@@ -103,6 +110,57 @@ internal static class PlanTurnResultResolver
         }
 
         return false;
+    }
+
+    internal static bool TryRecoverVerificationFromAgentReports(
+        IEnumerable<PlanDelegatedVerificationReportCandidate> candidates,
+        string planId,
+        string taskId,
+        string revision,
+        string evaluatedCommit,
+        out RecoveredPlanVerificationResult? recovered)
+    {
+        recovered = null;
+        foreach (var candidate in candidates.Reverse())
+        {
+            if (!string.Equals(candidate.PlanId, planId, StringComparison.Ordinal) ||
+                !string.Equals(candidate.WorkItemKind, PlanWorkItemKinds.Verification, StringComparison.Ordinal) ||
+                !string.Equals(candidate.WorkItemId, taskId, StringComparison.Ordinal) ||
+                !TryMatchVerification(
+                    candidate.ReportText,
+                    planId,
+                    taskId,
+                    revision,
+                    evaluatedCommit,
+                    out var result))
+                continue;
+
+            recovered = new RecoveredPlanVerificationResult(
+                result!,
+                candidate.ReportText!,
+                candidate.ThreadId);
+            return true;
+        }
+
+        return false;
+    }
+
+    internal static bool TryMatchVerification(
+        string? text,
+        string planId,
+        string taskId,
+        string revision,
+        string evaluatedCommit,
+        out PlanTaskVerificationResult? result)
+    {
+        result = null;
+        return !string.IsNullOrWhiteSpace(text) &&
+               PlanTaskVerificationResultParser.TryParse(text, out result, out _) &&
+               result is not null &&
+               string.Equals(result.PlanId, planId, StringComparison.Ordinal) &&
+               string.Equals(result.TaskId, taskId, StringComparison.Ordinal) &&
+               string.Equals(result.Revision, revision, StringComparison.Ordinal) &&
+               CommitIdentifiersMatch(result.EvaluatedCommit, evaluatedCommit);
     }
 
     private static bool ContainsPlanProtocolResult(string? text) =>

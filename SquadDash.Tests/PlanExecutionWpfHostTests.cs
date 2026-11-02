@@ -13,6 +13,7 @@ internal sealed class PlanExecutionWpfHostTests
             "previous",
             PreviousPlanExecutionAttempts: []);
         string? transcript = null;
+        (string PlanId, string TaskId, string Revision, string Commit)? removedRelay = null;
         (string PlanId, int Iteration, string Revision)? started = null;
         var plan = MakeReworkPlan();
         var host = new PlanExecutionWpfHost(new PlanExecutionWpfHostPorts(
@@ -20,6 +21,8 @@ internal sealed class PlanExecutionWpfHostTests
             () => active,
             execution => active = execution,
             text => transcript = text,
+            (planId, taskId, revision, commit) =>
+                removedRelay = (planId, taskId, revision, commit),
             (planId, iteration, revision) =>
             {
                 started = (planId, iteration, revision);
@@ -42,7 +45,37 @@ internal sealed class PlanExecutionWpfHostTests
             Assert.That(active.VerificationReworkInstructions, Does.Contain("Deliver the approval procedure."));
             Assert.That(started, Is.EqualTo((plan.PlanId, 4, plan.Revision)));
             Assert.That(transcript, Does.Contain("continuing only that rework"));
+            Assert.That(removedRelay, Is.Null);
         });
+    }
+
+    [Test]
+    public async Task RecoveredVerdict_RetractsItsObsoleteSystemRelay()
+    {
+        (string PlanId, string TaskId, string Revision, string Commit)? removedRelay = null;
+        var plan = MakeReworkPlan();
+        var host = new PlanExecutionWpfHost(new PlanExecutionWpfHostPorts(
+            () => "D:\\repo\\.squad",
+            () => null,
+            _ => { },
+            _ => { },
+            (planId, taskId, revision, commit) =>
+                removedRelay = (planId, taskId, revision, commit),
+            (_, _, _) => Task.FromResult(true),
+            _ => plan));
+
+        await host.RetractRecoveredVerificationRelayAsync(
+            plan,
+            new PlanRuntimeEffect(
+                PlanRuntimeEffectKind.RetractRecoveredVerificationRelay,
+                "operation-1",
+                Context: new PlanRuntimeEffectContext(TaskId: "PLAN-001-001")));
+
+        Assert.That(removedRelay, Is.EqualTo((
+            plan.PlanId,
+            "PLAN-001-001",
+            plan.Revision,
+            "abcdef1234567890")));
     }
 
     [Test]
@@ -56,6 +89,7 @@ internal sealed class PlanExecutionWpfHostTests
             () => active,
             execution => active = execution,
             _ => { },
+            (_, _, _, _) => { },
             (_, _, _) => Task.FromResult(false),
             _ => plan));
 

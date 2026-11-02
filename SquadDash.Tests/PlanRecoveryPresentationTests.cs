@@ -1561,10 +1561,10 @@ internal sealed class PlanRecoveryPresentationTests
         Assert.Multiple(() =>
         {
             Assert.That(presentation.DecisionPrompt,
-                Is.EqualTo("Resume automated review for the preserved Step 3 candidate."));
+                Is.EqualTo("Continue automated review for the preserved Step 3 candidate."));
             Assert.That(presentation.Actions.Select(action => (action.Kind, action.Label)), Is.EqualTo(new[]
             {
-                (PlanRecoverySurfaceActionKind.ResumeVerification, "Retry Automated Review"),
+                (PlanRecoverySurfaceActionKind.ResumeVerification, "Continue Automated Review"),
             }));
             Assert.That(presentation.Actions,
                 Has.None.Matches<PlanRecoverySurfaceActionPresentation>(action =>

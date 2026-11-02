@@ -46,6 +46,7 @@ public partial class MainWindow
             () => _conversationManager.ConversationState.ActiveLoopExecution,
             execution => _conversationManager.UpdateActiveLoopExecutionState(execution),
             message => ScheduleDecomposeSystemEntry(message),
+            RemoveRecoveredVerificationRelayPrompts,
             (planId, iteration, revision) => StartDecomposeLoopAsync(
                 planId,
                 resumeFromIteration: iteration,
@@ -67,9 +68,29 @@ public partial class MainWindow
             PrepareAcceptedReviewCandidateHostAsync,
             CommitAcceptedReviewHostAsync,
             RequestVerificationResultRepairHostAsync,
+            wpfHost.RetractRecoveredVerificationRelayAsync,
             wpfHost.BeginRecoveredVerificationReworkAsync,
             ContinueAfterHumanAcceptedStepHostAsync,
             ContinueAfterAutomatedReviewAcceptedStepHostAsync,
             () => _conversationManager.ConversationState.ActiveLoopExecution));
+    }
+
+    private void RemoveRecoveredVerificationRelayPrompts(
+        string planId,
+        string taskId,
+        string revision,
+        string evaluatedCommit)
+    {
+        var obsoleteIds = PlanVerificationRelayQueuePolicy.FindObsoleteRelayIds(
+            _promptQueue.Items.Select(item => new PlanVerificationRelayQueueItem(
+                item.Id,
+                item.IsSystemInjected,
+                item.Text)),
+            planId,
+            taskId,
+            revision,
+            evaluatedCommit);
+        foreach (var id in obsoleteIds)
+            _promptQueue.Remove(id);
     }
 }

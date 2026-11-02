@@ -52,4 +52,89 @@ internal sealed class PlanTaskVerificationResponseCaptureTests
             Assert.That(captured.Error, Does.Contain(PlanTaskVerificationResultParser.Marker));
         });
     }
+
+    [Test]
+    public void DelegatedVerificationCompletion_CapturesBareScopedVerdictDirectly()
+    {
+        var result = new PlanTaskVerificationResult(
+            "PLAN-001",
+            "PLAN-001-001",
+            "revision-1",
+            "abcdef1234567890",
+            PlanTaskVerificationVerdict.Accepted,
+            "Accepted.",
+            [],
+            [],
+            "Tests passed.",
+            []);
+        var candidate = new DecomposeStepResult(
+            "PLAN-001",
+            "PLAN-001-001",
+            "revision-1",
+            "complete",
+            "abcdef1234567890",
+            "Implemented.",
+            [],
+            new DecomposeStepVerification("passed", "dotnet test", "green"),
+            CompletionKind: DecomposeStepCompletionKind.Changed);
+        var pending = new PendingTaskVerification(
+            "PLAN-001",
+            "PLAN-001-001",
+            "revision-1",
+            JsonSerializer.Serialize(candidate),
+            "baseline",
+            [],
+            DateTimeOffset.UtcNow);
+        var active = new ActiveLoopExecutionState(
+            "loop.md",
+            string.Empty,
+            DecomposeGroupId: "PLAN-001",
+            DecomposeRevision: "revision-1",
+            PendingTaskVerification: pending,
+            ActiveVerificationTaskId: "PLAN-001-001");
+        var raw = JsonSerializer.Serialize(result);
+
+        var handled = PlanTaskVerificationResponseCapture.TryCaptureDelegatedResult(
+            raw,
+            "PLAN-001",
+            PlanWorkItemKinds.Verification,
+            "PLAN-001-001",
+            active,
+            new PlanTaskVerificationResponseCaptureState(null, null, null),
+            out var captured);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(handled, Is.True);
+            Assert.That(captured.RawResponse, Is.EqualTo(raw));
+            Assert.That(captured.Result, Is.EqualTo(result));
+            Assert.That(captured.Error, Is.Null);
+        });
+    }
+
+    [Test]
+    public void DelegatedCompletion_WithUnrelatedScope_IsNotCaptured()
+    {
+        var active = new ActiveLoopExecutionState(
+            "loop.md",
+            string.Empty,
+            DecomposeGroupId: "PLAN-001",
+            DecomposeRevision: "revision-1");
+        var initial = new PlanTaskVerificationResponseCaptureState(null, null, null);
+
+        var handled = PlanTaskVerificationResponseCapture.TryCaptureDelegatedResult(
+            "{}",
+            "PLAN-OTHER",
+            PlanWorkItemKinds.Verification,
+            "PLAN-OTHER-001",
+            active,
+            initial,
+            out var captured);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(handled, Is.False);
+            Assert.That(captured, Is.SameAs(initial));
+        });
+    }
 }

@@ -40,12 +40,14 @@ internal static class PlanProposalTranscriptPolicy
 
     internal static InternalPlanAgentCompletionDecision DecideAgentCompletion(
         bool coordinatorTurnSuppressesTranscript,
-        string? sourceTag)
+        string? sourceTag,
+        bool protocolResultCapturedDirectly = false)
     {
         var handlesProtocolDirectly =
             string.Equals(sourceTag, "plan-human-proof-coverage", StringComparison.Ordinal) ||
             string.Equals(sourceTag, "decompose-repair", StringComparison.Ordinal);
-        return coordinatorTurnSuppressesTranscript && handlesProtocolDirectly
+        return protocolResultCapturedDirectly ||
+               (coordinatorTurnSuppressesTranscript && handlesProtocolDirectly)
             ? new InternalPlanAgentCompletionDecision(
                 SuppressCoordinatorPromotion: true,
                 RegisterSilentCompletionFollowUp: false)

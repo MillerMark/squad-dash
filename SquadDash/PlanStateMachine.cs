@@ -173,6 +173,7 @@ internal static class PlanRuntimeEffectKind
     internal const string RetractQueuedPlanTurns = "retract-queued-plan-turns";
     internal const string RetryProviderSend = "retry-provider-send";
     internal const string RequestResultRepair = "request-result-repair";
+    internal const string RetractRecoveredVerificationRelay = "retract-recovered-verification-relay";
     internal const string BeginRecoveredVerificationRework = "begin-recovered-verification-rework";
     internal const string StopExecution = "stop-execution";
     internal const string PublishTerminalDiagnostics = "publish-terminal-diagnostics";
@@ -582,16 +583,21 @@ internal sealed class PlanStateMachine
                 VerificationResultRecoveryRequests = 0,
             },
         };
+        var retractRelay = new PlanRuntimeEffect(
+            PlanRuntimeEffectKind.RetractRecoveredVerificationRelay,
+            input.OperationId,
+            Context: new PlanRuntimeEffectContext(TaskId: input.TaskId));
         return nextAction == PlanTaskVerificationNextAction.AutomaticRework
             ? Apply(
                 reviewed,
                 updatedState,
                 input,
+                retractRelay,
                 new PlanRuntimeEffect(
                     PlanRuntimeEffectKind.BeginRecoveredVerificationRework,
                     input.OperationId,
                     Context: new PlanRuntimeEffectContext(TaskId: input.TaskId)))
-            : Apply(reviewed, updatedState, input);
+            : Apply(reviewed, updatedState, input, retractRelay);
     }
 
     private static PlanRuntimeDecision ApplyAcceptStepAndContinue(

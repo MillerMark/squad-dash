@@ -1031,7 +1031,8 @@ internal sealed class PlanStateMachineTests
                 Is.EqualTo(PlanRuntimeOperationKind.RecoverAutomatedReviewResult));
             Assert.That(recovered.Plan.RuntimeState.Recovery!.AutomatedReviewAttempts,
                 Is.EqualTo(2));
-            Assert.That(recovered.Effects, Is.Empty);
+            Assert.That(recovered.Effects.Single().Kind,
+                Is.EqualTo(PlanRuntimeEffectKind.RetractRecoveredVerificationRelay));
         });
     }
 
@@ -1074,8 +1075,11 @@ internal sealed class PlanStateMachineTests
             Assert.That(recovered.Plan.Tasks.Single().VerificationHistory!.Last().Verdict,
                 Is.EqualTo(PlanTaskVerificationVerdict.ReworkRequired));
             Assert.That(recovered.Plan.InterruptionData, Is.Null);
-            Assert.That(recovered.Effects.Single().Kind,
-                Is.EqualTo(PlanRuntimeEffectKind.BeginRecoveredVerificationRework));
+            Assert.That(recovered.Effects.Select(effect => effect.Kind), Is.EqualTo(new[]
+            {
+                PlanRuntimeEffectKind.RetractRecoveredVerificationRelay,
+                PlanRuntimeEffectKind.BeginRecoveredVerificationRework,
+            }));
         });
     }
 
@@ -1125,8 +1129,11 @@ internal sealed class PlanStateMachineTests
             Assert.That(recovered.Plan.Tasks.Single().Status, Is.EqualTo(PlanTaskStatus.Reworking));
             Assert.That(recovered.Plan.Tasks.Single().VerificationHistory!.Last().ClaimFindings
                 .Select(finding => finding.Disposition), Is.EqualTo(new[] { "missing", "unclear" }));
-            Assert.That(recovered.Effects.Single().Kind,
-                Is.EqualTo(PlanRuntimeEffectKind.BeginRecoveredVerificationRework));
+            Assert.That(recovered.Effects.Select(effect => effect.Kind), Is.EqualTo(new[]
+            {
+                PlanRuntimeEffectKind.RetractRecoveredVerificationRelay,
+                PlanRuntimeEffectKind.BeginRecoveredVerificationRework,
+            }));
         });
     }
 

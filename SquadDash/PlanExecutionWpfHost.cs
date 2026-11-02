@@ -73,6 +73,27 @@ internal sealed class PlanExecutionWpfHost
             [],
             Applied: true);
     }
+
+    internal Task<PlanRuntimeDecision> RetractRecoveredVerificationRelayAsync(
+        Plan plan,
+        PlanRuntimeEffect effect)
+    {
+        var taskId = effect.Context?.TaskId
+            ?? throw new InvalidOperationException(
+                "The recovered verification relay cleanup lost its task identity.");
+        var task = plan.Tasks.Single(candidate =>
+            string.Equals(candidate.TaskId, taskId, StringComparison.Ordinal));
+        var report = task.VerificationHistory?.LastOrDefault()
+            ?? throw new InvalidOperationException(
+                "The recovered verification relay cleanup lost its saved verdict.");
+
+        _ports.RemoveRecoveredVerificationRelays(
+            plan.PlanId,
+            taskId,
+            plan.Revision,
+            report.EvaluatedCommit);
+        return Task.FromResult(new PlanRuntimeDecision(plan, [], Applied: true));
+    }
 }
 
 internal sealed record PlanExecutionWpfHostPorts(
@@ -80,5 +101,6 @@ internal sealed record PlanExecutionWpfHostPorts(
     Func<ActiveLoopExecutionState?> GetActiveExecution,
     Action<ActiveLoopExecutionState?> SetActiveExecution,
     Action<string> PublishSystemEntry,
+    Action<string, string, string, string> RemoveRecoveredVerificationRelays,
     Func<string, int, string, Task<bool>> StartLoopAsync,
     Func<string, Plan?> LoadPlan);

@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace SquadDash;
 
 internal sealed record PlanTaskVerificationResponseCaptureState(
@@ -25,5 +27,47 @@ internal static class PlanTaskVerificationResponseCapture
         return current.Result is not null
             ? current
             : new PlanTaskVerificationResponseCaptureState(rawResponse, null, error);
+    }
+
+    internal static bool TryCaptureDelegatedResult(
+        string? rawResponse,
+        string? threadPlanId,
+        string? threadWorkItemKind,
+        string? threadWorkItemId,
+        ActiveLoopExecutionState? activeExecution,
+        PlanTaskVerificationResponseCaptureState current,
+        out PlanTaskVerificationResponseCaptureState captured)
+    {
+        captured = current;
+        var pending = activeExecution?.PendingTaskVerification;
+        if (pending is null ||
+            !string.Equals(threadPlanId, pending.PlanId, StringComparison.Ordinal) ||
+            !string.Equals(threadWorkItemKind, PlanWorkItemKinds.Verification, StringComparison.Ordinal) ||
+            !string.Equals(threadWorkItemId, pending.TaskId, StringComparison.Ordinal))
+            return false;
+
+        DecomposeStepResult? candidate;
+        try
+        {
+            candidate = JsonSerializer.Deserialize<DecomposeStepResult>(pending.CandidateResultJson);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+
+        if (candidate is null ||
+            string.IsNullOrWhiteSpace(candidate.VerificationTargetCommit) ||
+            !PlanTurnResultResolver.TryMatchVerification(
+                rawResponse,
+                pending.PlanId,
+                pending.TaskId,
+                pending.Revision,
+                candidate.VerificationTargetCommit,
+                out _))
+            return false;
+
+        captured = Capture(rawResponse, current);
+        return captured.Result is not null;
     }
 }

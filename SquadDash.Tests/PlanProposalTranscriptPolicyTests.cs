@@ -64,6 +64,36 @@ internal sealed class PlanProposalTranscriptPolicyTests
     }
 
     [Test]
+    public void DirectlyCapturedVerificationResult_SuppressesGenericRelayPrompt()
+    {
+        var decision = PlanProposalTranscriptPolicy.DecideAgentCompletion(
+            coordinatorTurnSuppressesTranscript: true,
+            sourceTag: "plan-loop",
+            protocolResultCapturedDirectly: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.SuppressCoordinatorPromotion, Is.True);
+            Assert.That(decision.RegisterSilentCompletionFollowUp, Is.False);
+        });
+    }
+
+    [Test]
+    public void DirectlyCapturedVerificationResult_DoesNotDependOnTranscriptPresentationFlag()
+    {
+        var decision = PlanProposalTranscriptPolicy.DecideAgentCompletion(
+            coordinatorTurnSuppressesTranscript: false,
+            sourceTag: null,
+            protocolResultCapturedDirectly: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.SuppressCoordinatorPromotion, Is.True);
+            Assert.That(decision.RegisterSilentCompletionFollowUp, Is.False);
+        });
+    }
+
+    [Test]
     public void ProgressMessages_ExplainAgentPurposeAndReassureNoImplementationStarted()
     {
         var review = PlanProposalTranscriptPolicy.BuildContractReviewStatus(correctionReceived: false);

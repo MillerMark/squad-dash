@@ -7970,10 +7970,14 @@ public partial class MainWindow : Window
         var thread = _agentThreadRegistry.GetOrCreateAgentThread(evt);
         var sourceTag = thread.InternalPlanProtocolSourceTag ??
                         _pec.CurrentDispatchedItem?.SourceTag;
+        var directInternalPlanProtocolHandled = TryCollectInternalPlanProtocolFromSubagent(
+            thread,
+            evt.LatestResponse);
         var completionDecision = PlanProposalTranscriptPolicy.DecideAgentCompletion(
             thread.InternalPlanProtocolSourceTag is not null ||
             CoordinatorThread.CurrentTurn?.SuppressTranscript == true,
-            sourceTag);
+            sourceTag,
+            directInternalPlanProtocolHandled);
         if (completionDecision.SuppressCoordinatorPromotion)
             thread.SuppressCoordinatorPromotion = true;
         if (IsArgusWeldThread(thread))
@@ -7981,11 +7985,10 @@ public partial class MainWindow : Window
         if (!completionDecision.SuppressCoordinatorPromotion &&
             !string.IsNullOrWhiteSpace(evt.LatestResponse))
             ReconcileFinalSubagentResponseText(thread, evt.LatestResponse!);
-        var directInternalPlanProtocolHandled = TryCollectInternalPlanProtocolFromSubagent(evt.LatestResponse);
         var directTaskPlanHandled = directInternalPlanProtocolHandled ||
                                     TryCollectInboxLaunchedTaskPlan(thread, evt.LatestResponse);
         var completionDetail = directInternalPlanProtocolHandled
-            ? BuildInternalPlanAgentCompletionDetail(sourceTag)
+            ? BuildInternalPlanAgentCompletionDetail(sourceTag, thread.PlanWorkItemKind)
             : completionDecision.SuppressCoordinatorPromotion
                 ? "Plan-validation result could not be applied; SquadDash is stopping or retrying within the bounded plan workflow."
                 : AgentThreadRegistry.BuildThreadCompletionDetail(thread, evt);
@@ -8084,14 +8087,40 @@ public partial class MainWindow : Window
         return true;
     }
 
-    private bool TryCollectInternalPlanProtocolFromSubagent(string? rawResponse)
+    private bool TryCollectInternalPlanProtocolFromSubagent(
+        TranscriptThreadState thread,
+        string? rawResponse)
     {
         if (_internalPlanProtocolHandledForCurrentTurn ||
-            CoordinatorThread.CurrentTurn?.SuppressTranscript != true ||
             string.IsNullOrWhiteSpace(rawResponse))
         {
             return false;
         }
+
+        if (PlanTaskVerificationResponseCapture.TryCaptureDelegatedResult(
+                rawResponse,
+                thread.PlanId,
+                thread.PlanWorkItemKind,
+                thread.PlanWorkItemId,
+                _conversationManager.ConversationState.ActiveLoopExecution,
+                new PlanTaskVerificationResponseCaptureState(
+                    _capturedTaskVerificationRawResponse,
+                    _capturedTaskVerificationResult,
+                    _capturedTaskVerificationResultError),
+                out var capturedVerification))
+        {
+            _capturedTaskVerificationRawResponse = capturedVerification.RawResponse;
+            _capturedTaskVerificationResult = capturedVerification.Result;
+            _capturedTaskVerificationResultError = capturedVerification.Error;
+            _internalPlanProtocolHandledForCurrentTurn = true;
+            SquadDashTrace.Write(
+                "PlanVerification",
+                $"Collected the scoped verification verdict directly from agent thread={thread.ThreadId}; no coordinator relay was needed.");
+            return true;
+        }
+
+        if (CoordinatorThread.CurrentTurn?.SuppressTranscript != true)
+            return false;
 
         var sourceTag = _pec.CurrentDispatchedItem?.SourceTag;
         if (string.Equals(sourceTag, PlanHumanProofCoverageQueueTag, StringComparison.Ordinal))
@@ -8124,10 +8153,14 @@ public partial class MainWindow : Window
         return true;
     }
 
-    private static string BuildInternalPlanAgentCompletionDetail(string? sourceTag) =>
-        string.Equals(sourceTag, PlanHumanProofCoverageQueueTag, StringComparison.Ordinal)
-            ? "Plan validation completed; SquadDash is applying the result."
-            : "Plan revision completed; SquadDash is validating the revised draft.";
+    private static string BuildInternalPlanAgentCompletionDetail(
+        string? sourceTag,
+        string? planWorkItemKind) =>
+        string.Equals(planWorkItemKind, PlanWorkItemKinds.Verification, StringComparison.Ordinal)
+            ? "Automated review completed; SquadDash is applying the verdict."
+            : string.Equals(sourceTag, PlanHumanProofCoverageQueueTag, StringComparison.Ordinal)
+                ? "Plan validation completed; SquadDash is applying the result."
+                : "Plan revision completed; SquadDash is validating the revised draft.";
 
     private void HandleSubagentFailed(SquadSdkEvent evt)
     {
@@ -24390,8 +24423,42 @@ public partial class MainWindow : Window
                 tool.OutputText,
                 tool.IsCompleted,
                 tool.Success));
-        return PlanTurnResultResolver.TryRecoverVerification(
-            candidates,
+        if (PlanTurnResultResolver.TryRecoverVerification(
+                candidates,
+                plan.PlanId,
+                taskId,
+                plan.Revision,
+                candidateCommit,
+                out recovered))
+            return true;
+
+        var delegatedReports = _agentThreadRegistry.ThreadOrder.SelectMany(thread =>
+            thread.SavedTurns
+                .Select(turn => turn.ResponseText)
+                .Append(thread.LatestResponse)
+                .Append(thread.LastCoordinatorAnnouncedResponse)
+                .Where(report => !string.IsNullOrWhiteSpace(report))
+                .Distinct(StringComparer.Ordinal)
+                .Select(report => new PlanDelegatedVerificationReportCandidate(
+                    thread.ThreadId,
+                    thread.PlanId,
+                    thread.PlanWorkItemKind,
+                    thread.PlanWorkItemId,
+                    report)));
+        if (PlanTurnResultResolver.TryRecoverVerificationFromAgentReports(
+                delegatedReports,
+                plan.PlanId,
+                taskId,
+                plan.Revision,
+                candidateCommit,
+                out recovered))
+            return true;
+
+        return PlanVerificationRelayQueuePolicy.TryRecoverVerification(
+            _promptQueue.Items.Select(item => new PlanVerificationRelayQueueItem(
+                item.Id,
+                item.IsSystemInjected,
+                item.Text)),
             plan.PlanId,
             taskId,
             plan.Revision,
