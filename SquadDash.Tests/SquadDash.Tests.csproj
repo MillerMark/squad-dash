@@ -84,6 +84,7 @@
     <Compile Include="..\SquadDash\PlanAggregateInvariantValidator.cs" Link="Source\PlanAggregateInvariantValidator.cs" />
     <Compile Include="..\SquadDash\PlanExecutionEngine.cs" Link="Source\PlanExecutionEngine.cs" />
     <Compile Include="..\SquadDash\PlanExecutionEngine.ProjectionTransitions.cs" Link="Source\PlanExecutionEngine.ProjectionTransitions.cs" />
+    <Compile Include="..\SquadDash\PlanExecutionHostAdapter.cs" Link="Source\PlanExecutionHostAdapter.cs" />
     <Compile Include="..\SquadDash\PlanExecutionTransitionService.cs" Link="Source\PlanExecutionTransitionService.cs" />
     <Compile Include="..\SquadDash\PromptDispatchOutcome.cs" Link="Source\PromptDispatchOutcome.cs" />
     <Compile Include="..\SquadDash\PlanPauseMenuPolicy.cs" Link="Source\PlanPauseMenuPolicy.cs" />

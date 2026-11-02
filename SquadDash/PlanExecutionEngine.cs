@@ -20,6 +20,14 @@ internal sealed partial class PlanExecutionEngine
         _coordinator = new PlanRuntimeCoordinator(store, _stateMachine, recoveryHandlers);
     }
 
+    internal PlanExecutionEngine(
+        PlanStore store,
+        PlanExecutionHostAdapter host,
+        PlanStateMachine? stateMachine = null)
+        : this(store, host.Handlers, stateMachine)
+    {
+    }
+
     internal Task<PlanRuntimeDecision> HandleAsync(
         PlanRuntimeInput input,
         CancellationToken cancellationToken = default) =>

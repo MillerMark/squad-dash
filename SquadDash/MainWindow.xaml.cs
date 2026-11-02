@@ -8338,7 +8338,7 @@ public partial class MainWindow : Window
         return PlanRuntimeFailureHandling.Terminal;
     }
 
-    private Task<PlanRuntimeDecision> RetryPlanProviderSendEffectAsync(
+    private Task<PlanRuntimeDecision> RetryPlanProviderSendHostAsync(
         Plan plan,
         PlanRuntimeEffect effect)
     {
@@ -8353,7 +8353,7 @@ public partial class MainWindow : Window
         return Task.FromResult(new PlanRuntimeDecision(plan, [], Applied: true));
     }
 
-    private Task<PlanRuntimeDecision> StopPlanRuntimeExecutionEffectAsync(
+    private Task<PlanRuntimeDecision> StopPlanRuntimeExecutionHostAsync(
         Plan plan,
         PlanRuntimeEffect effect)
     {
@@ -8362,24 +8362,7 @@ public partial class MainWindow : Window
         return Task.FromResult(new PlanRuntimeDecision(plan, [], Applied: true));
     }
 
-    private Task<PlanRuntimeDecision> PublishPlanRuntimeTerminalDiagnosticsEffectAsync(
-        Plan plan,
-        PlanRuntimeEffect effect)
-    {
-        var repairKind = ResolvePlanRuntimeRepairKind(plan, effect);
-        if (string.Equals(repairKind, PlanRuntimeRepairKind.StepResultEnvelope, StringComparison.Ordinal))
-        {
-            // The caller owns the task-specific preserved-work recovery surface.
-            return Task.FromResult(new PlanRuntimeDecision(plan, [], Applied: true));
-        }
-        if (string.Equals(repairKind, PlanRuntimeRepairKind.VerificationEnvelope, StringComparison.Ordinal) ||
-            string.Equals(repairKind, PlanRuntimeRepairKind.VerificationNoResult, StringComparison.Ordinal))
-            return PublishVerificationTerminalEffectAsync(plan, effect);
-
-        return PublishGenericPlanRuntimeTerminalDiagnosticsEffectAsync(plan);
-    }
-
-    private Task<PlanRuntimeDecision> PublishGenericPlanRuntimeTerminalDiagnosticsEffectAsync(Plan plan)
+    private Task<PlanRuntimeDecision> PublishGenericPlanRuntimeTerminalDiagnosticsHostAsync(Plan plan)
     {
         var error = plan.RuntimeState?.CurrentFailure?.Message ??
                     plan.InterruptionData?.Reason ??
@@ -18069,7 +18052,7 @@ public partial class MainWindow : Window
                 Message: message));
     }
 
-    private Task<PlanRuntimeDecision> RequestVerificationResultRepairEffectAsync(
+    private Task<PlanRuntimeDecision> RequestVerificationResultRepairHostAsync(
         Plan plan,
         PlanRuntimeEffect effect,
         ActiveLoopExecutionState activeExecution,
@@ -18090,7 +18073,7 @@ public partial class MainWindow : Window
         return Task.FromResult(new PlanRuntimeDecision(plan, [], Applied: true));
     }
 
-    private Task<PlanRuntimeDecision> PublishVerificationTerminalEffectAsync(
+    private Task<PlanRuntimeDecision> PublishVerificationTerminalHostAsync(
         Plan plan,
         PlanRuntimeEffect effect)
     {
@@ -18109,7 +18092,7 @@ public partial class MainWindow : Window
             SquadDashTrace.Write(
                 "PlanRuntime",
                 $"Verification terminal effect could not restore its execution envelope plan={plan.PlanId} operation={effect.OperationId}.");
-            return PublishGenericPlanRuntimeTerminalDiagnosticsEffectAsync(plan);
+            return PublishGenericPlanRuntimeTerminalDiagnosticsHostAsync(plan);
         }
 
         var retryKind = string.Equals(
@@ -18118,7 +18101,7 @@ public partial class MainWindow : Window
             StringComparison.Ordinal)
             ? PlanTaskVerificationRetryKind.EnvelopeRepair
             : PlanTaskVerificationRetryKind.MissingResultRecovery;
-        return PublishVerificationTerminalEffectAsync(
+        return PublishVerificationTerminalHostAsync(
             plan,
             effect,
             activeExecution,
@@ -18128,7 +18111,7 @@ public partial class MainWindow : Window
             effect.Context?.Message ?? plan.RuntimeState?.CurrentFailure?.Message);
     }
 
-    private Task<PlanRuntimeDecision> PublishVerificationTerminalEffectAsync(
+    private Task<PlanRuntimeDecision> PublishVerificationTerminalHostAsync(
         Plan plan,
         PlanRuntimeEffect effect,
         ActiveLoopExecutionState activeExecution,
@@ -24508,7 +24491,7 @@ public partial class MainWindow : Window
             out recovered);
     }
 
-    private async Task<PlanRuntimeDecision> PrepareAutomatedReviewCandidateEffectAsync(
+    private async Task<PlanRuntimeDecision> PrepareAutomatedReviewCandidateHostAsync(
         Plan plan,
         PlanRuntimeEffect effect)
     {
@@ -24592,7 +24575,7 @@ public partial class MainWindow : Window
         return decision;
     }
 
-    private async Task<PlanRuntimeDecision> PrepareAcceptedReviewCandidateEffectAsync(
+    private async Task<PlanRuntimeDecision> PrepareAcceptedReviewCandidateHostAsync(
         Plan plan,
         PlanRuntimeEffect effect)
     {
@@ -24646,7 +24629,7 @@ public partial class MainWindow : Window
             SubmittedAt: handoff.SubmittedAt));
     }
 
-    private async Task<PlanRuntimeDecision> CommitAcceptedReviewEffectAsync(
+    private async Task<PlanRuntimeDecision> CommitAcceptedReviewHostAsync(
         Plan plan,
         PlanRuntimeEffect effect)
     {
@@ -24694,7 +24677,7 @@ public partial class MainWindow : Window
             NextTaskId: schedule.NextTaskId));
     }
 
-    private async Task<PlanRuntimeDecision> ContinueAfterAutomatedReviewAcceptedStepEffectAsync(
+    private async Task<PlanRuntimeDecision> ContinueAfterAutomatedReviewAcceptedStepHostAsync(
         Plan plan,
         PlanRuntimeEffect effect,
         ActiveLoopExecutionState? activeExecution)
@@ -24850,7 +24833,7 @@ public partial class MainWindow : Window
             "SquadDash could not reconstruct the exact saved candidate with its structured proof evidence.");
     }
 
-    private async Task<PlanRuntimeDecision> BeginAutomatedReviewEffectAsync(
+    private async Task<PlanRuntimeDecision> BeginAutomatedReviewHostAsync(
         Plan plan,
         PlanRuntimeEffect effect)
     {
@@ -26494,7 +26477,7 @@ public partial class MainWindow : Window
             task.Status == PlanTaskStatus.Complete);
     }
 
-    private async Task<PlanRuntimeDecision> ContinueAfterHumanAcceptedStepEffectAsync(
+    private async Task<PlanRuntimeDecision> ContinueAfterHumanAcceptedStepHostAsync(
         Plan acceptedPlan,
         PlanRuntimeEffect effect,
         string taskId,
@@ -43654,9 +43637,8 @@ public partial class MainWindow : Window
         _notesPanel?.Refresh(_noteItems);
 
         _planStore = new PlanStore(_currentWorkspace.SquadFolderPath);
-        _planRuntimeCoordinator = new PlanExecutionEngine(
-            _planStore,
-            recoveryHandlers: CreateCorePlanRuntimeRecoveryHandlers());
+        var planExecutionHost = CreatePlanExecutionHostAdapter();
+        _planRuntimeCoordinator = new PlanExecutionEngine(_planStore, planExecutionHost);
         _inboxStore = new InboxStore(_currentWorkspace.SquadFolderPath);
         _planRecoveryProvenance = new PlanRecoveryProvenanceService(_planStore);
         _planRecoveryDecision = new PlanRecoveryDecisionHandler(
@@ -63331,7 +63313,7 @@ public partial class MainWindow : Window
                 decision.RejectionReason ?? "The plan runtime rejected the start or resume command.");
     }
 
-    private async Task<PlanRuntimeDecision> RunWorkspacePreflightEffectAsync(
+    private async Task<PlanRuntimeDecision> RunWorkspacePreflightHostAsync(
         Plan plan,
         PlanRuntimeEffect effect)
     {
@@ -63375,7 +63357,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task<PlanRuntimeDecision> BeginPlanExecutionEffectAsync(
+    private async Task<PlanRuntimeDecision> BeginPlanExecutionHostAsync(
         Plan plan,
         PlanRuntimeEffect effect)
     {
@@ -63388,7 +63370,7 @@ public partial class MainWindow : Window
         return new PlanRuntimeDecision(_planStore?.Load(plan.PlanId) ?? plan, [], Applied: true);
     }
 
-    private Task<PlanRuntimeDecision> RestorePlanApprovalSurfaceEffectAsync(
+    private Task<PlanRuntimeDecision> RestorePlanApprovalSurfaceHostAsync(
         Plan plan,
         PlanRuntimeEffect effect)
     {
@@ -63400,7 +63382,7 @@ public partial class MainWindow : Window
         return Task.FromResult(new PlanRuntimeDecision(plan, [], Applied: true));
     }
 
-    private Task<PlanRuntimeDecision> PresentWorkspaceBlockEffectAsync(
+    private Task<PlanRuntimeDecision> PresentWorkspaceBlockHostAsync(
         Plan plan,
         PlanRuntimeEffect effect)
     {
@@ -63780,7 +63762,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private Task<PlanRuntimeDecision> RetractQueuedPlanTurnsEffectAsync(
+    private Task<PlanRuntimeDecision> RetractQueuedPlanTurnsHostAsync(
         Plan plan,
         PlanRuntimeEffect effect)
     {
