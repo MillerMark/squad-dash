@@ -1,6 +1,6 @@
 namespace SquadDash;
 
-/// <summary>Compatibility outcome for callers migrating to <see cref="PlanRuntimeCoordinator"/>.</summary>
+/// <summary>Compatibility outcome for callers migrating to <see cref="PlanExecutionEngine"/>.</summary>
 internal enum ExecutionTransitionOutcome
 {
     Started,
@@ -10,16 +10,16 @@ internal enum ExecutionTransitionOutcome
 }
 /// <summary>
 /// Temporary compatibility facade for lifecycle integration callers. It contains no transition
-/// or persistence authority: both start and resume execute through <see cref="PlanRuntimeCoordinator"/>
+/// or persistence authority: both start and resume execute through <see cref="PlanExecutionEngine"/>
 /// and <see cref="PlanStateMachine"/>.
 /// </summary>
 internal sealed class PlanExecutionTransitionService
 {
-    private readonly PlanRuntimeCoordinator _coordinator;
+    private readonly PlanExecutionEngine _engine;
 
     internal PlanExecutionTransitionService(PlanStore store)
     {
-        _coordinator = new PlanRuntimeCoordinator(store);
+        _engine = new PlanExecutionEngine(store);
     }
 
     internal sealed record TransitionResult(
@@ -71,11 +71,11 @@ internal sealed class PlanExecutionTransitionService
                 Guid.NewGuid().ToString("N"), operationId, plan.PlanId, plan.Revision, timestamp)
             : new StartPlanCommand(
                 Guid.NewGuid().ToString("N"), operationId, plan.PlanId, plan.Revision, timestamp);
-        var preflight = _coordinator.HandleAsync(begin).GetAwaiter().GetResult();
+        var preflight = _engine.HandleAsync(begin).GetAwaiter().GetResult();
         if (!preflight.Applied)
             return new TransitionResult(preflight.Plan, ExecutionTransitionOutcome.InvalidStatus, preflight.RejectionReason);
 
-        var started = _coordinator.HandleAsync(new WorkspacePreflightPassedEvent(
+        var started = _engine.HandleAsync(new WorkspacePreflightPassedEvent(
             Guid.NewGuid().ToString("N"),
             operationId,
             plan.PlanId,

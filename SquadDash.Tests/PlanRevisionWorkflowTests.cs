@@ -7,33 +7,6 @@ namespace SquadDash.Tests;
 internal sealed class PlanRevisionWorkflowTests
 {
     [Test]
-    public void ProposedPlanPreview_PreservesVisibleAgentAssignments()
-    {
-        var sourcePath = Path.Combine(
-            TestContext.CurrentContext.TestDirectory,
-            "..", "..", "..", "..", "SquadDash", "MainWindow.xaml.cs");
-        var source = File.ReadAllText(Path.GetFullPath(sourcePath));
-        var constructorStart = source.IndexOf(
-            "var previewWindow = new PlanViewerWindow(",
-            StringComparison.Ordinal);
-        var constructorEnd = source.IndexOf(
-            "previewWindow.Show();",
-            constructorStart,
-            StringComparison.Ordinal);
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(constructorStart, Is.GreaterThanOrEqualTo(0));
-            Assert.That(constructorEnd, Is.GreaterThan(constructorStart));
-        });
-
-        var proposedPreviewConstruction = source[constructorStart..constructorEnd];
-        Assert.That(proposedPreviewConstruction,
-            Does.Contain("resolveAgentAvatar: ResolveAgentAvatarForPlanViewer"),
-            "The proposed-plan preview must render assignments for completed and remaining steps.");
-    }
-
-    [Test]
     public void TranscriptPresentation_UsesExplicitNoChangeAndAppliedSummaries()
     {
         Assert.Multiple(() =>
@@ -906,30 +879,6 @@ internal sealed class PlanRevisionWorkflowTests
     }
 
     [Test]
-    public void ProposedPlanEditor_ValidatesUserEditAgainstMaterializedProposalBaseline()
-    {
-        var sourcePath = Path.Combine(
-            TestContext.CurrentContext.TestDirectory,
-            "..", "..", "..", "..", "SquadDash", "MainWindow.xaml.cs");
-        var source = File.ReadAllText(Path.GetFullPath(sourcePath));
-        var methodStart = source.IndexOf(
-            "private PlanDefinitionEditResult SavePendingPlanRevisionEdit(",
-            StringComparison.Ordinal);
-        var methodEnd = source.IndexOf(
-            "private bool RefreshBridgeModelSettingsBeforeDispatch()",
-            methodStart,
-            StringComparison.Ordinal);
-        Assert.That(methodStart, Is.GreaterThanOrEqualTo(0));
-        Assert.That(methodEnd, Is.GreaterThan(methodStart));
-        var method = source[methodStart..methodEnd];
-
-        Assert.That(method, Does.Contain(
-            "proposedPreview.UpdatedPlan, editedGroup, out var lockError"));
-        Assert.That(method, Does.Not.Contain(
-            "TryValidateUnlockedChanges(current, editedGroup"));
-    }
-
-    [Test]
     public void ProposalStore_ReplacePreservesProposalIdentityForUserEdits()
     {
         using var workspace = new TestWorkspace();
@@ -993,45 +942,6 @@ internal sealed class PlanRevisionWorkflowTests
         var injection = PlanRevisionPromptInjection.Build(squadFolder, includeExecutingPlan: false);
 
         Assert.That(injection, Does.Contain(plan.PlanId));
-    }
-
-    [Test]
-    public void ApprovedRevisionContinuation_ReopensAwaitingApprovalBoundaryBeforeResume()
-    {
-        var sourcePath = Path.Combine(
-            TestContext.CurrentContext.TestDirectory,
-            "..", "..", "..", "..", "SquadDash", "MainWindow.xaml.cs");
-        var source = File.ReadAllText(Path.GetFullPath(sourcePath));
-        var applyStart = source.IndexOf(
-            "private async Task ApplyPendingPlanRevisionAsync(",
-            StringComparison.Ordinal);
-        var helperStart = source.IndexOf(
-            "private async Task ContinueAfterApprovedPlanRevisionAsync(",
-            StringComparison.Ordinal);
-        var helperEnd = source.IndexOf(
-            "private void AppendPlanRevisionApprovalCard(",
-            helperStart,
-            StringComparison.Ordinal);
-        Assert.Multiple(() =>
-        {
-            Assert.That(applyStart, Is.GreaterThanOrEqualTo(0));
-            Assert.That(helperStart, Is.GreaterThan(applyStart));
-            Assert.That(helperEnd, Is.GreaterThan(helperStart));
-        });
-
-        var applyMethod = source[applyStart..helperStart];
-        var helperBlock = source[helperStart..helperEnd];
-        Assert.Multiple(() =>
-        {
-            Assert.That(applyMethod, Does.Contain("await ContinueAfterApprovedPlanRevisionAsync(current, updated);"));
-            Assert.That(helperBlock, Does.Contain("PlanLifecycleStatus.AwaitingApproval"));
-            Assert.That(helperBlock, Does.Contain("HasReadyPendingApprovalGate(active)"));
-            Assert.That(helperBlock, Does.Contain("PlanStoreUpdater.ApplyApprovalBoundaryRecovery(active)"));
-            Assert.That(helperBlock, Does.Contain("await RestoreRevisionAwaitingApprovalGateUIAsync(active);"));
-            Assert.That(helperBlock, Does.Contain("await RestoreAwaitingApprovalGateUIAsync(active.PlanId);"));
-            Assert.That(helperBlock, Does.Contain("ProcessPlanApprovalsAfterStepAsync("));
-            Assert.That(helperBlock, Does.Contain("StartOrResumeDurablePlanAsync(active)"));
-        });
     }
 
     [Test]

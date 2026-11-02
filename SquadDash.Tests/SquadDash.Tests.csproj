@@ -80,6 +80,8 @@
     <Compile Include="..\SquadDash\PlanStateMachine.cs" Link="Source\PlanStateMachine.cs" />
     <Compile Include="..\SquadDash\PlanRuntimeCoordinator.cs" Link="Source\PlanRuntimeCoordinator.cs" />
     <Compile Include="..\SquadDash\PlanRuntimeEffectExecutor.cs" Link="Source\PlanRuntimeEffectExecutor.cs" />
+    <Compile Include="..\SquadDash\PlanAggregateInvariantValidator.cs" Link="Source\PlanAggregateInvariantValidator.cs" />
+    <Compile Include="..\SquadDash\PlanExecutionEngine.cs" Link="Source\PlanExecutionEngine.cs" />
     <Compile Include="..\SquadDash\PlanExecutionTransitionService.cs" Link="Source\PlanExecutionTransitionService.cs" />
     <Compile Include="..\SquadDash\PromptDispatchOutcome.cs" Link="Source\PromptDispatchOutcome.cs" />
     <Compile Include="..\SquadDash\PlanPauseMenuPolicy.cs" Link="Source\PlanPauseMenuPolicy.cs" />

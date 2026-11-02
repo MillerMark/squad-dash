@@ -242,8 +242,7 @@ internal static class DecomposePlanInbox
                 durablePlan,
                 taskId,
                 currentHead,
-                isAncestor,
-                includeEndPlan: false);
+                isAncestor);
 
         var actions = new List<InboxAction>();
         if (!isReadyToResume &&
@@ -251,11 +250,7 @@ internal static class DecomposePlanInbox
              primary.Kind == PlanRecoveryPrimaryActionKind.AcceptUnattributedStep))
             actions.Add(BuildEvidenceLink());
         foreach (var action in canonicalActions.Actions)
-        {
-            if (action.Kind == PlanRecoverySurfaceActionKind.EndPlan)
-                continue;
             actions.Add(BuildAction(action.Label, action.ProtocolAction, action.Hint));
-        }
 
         var reviewAnalysis = !isReadyToResume && reviewCard is { AnalysisBullets.Count: > 0 }
             ? "\n\n**Automated review**\n" +

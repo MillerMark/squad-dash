@@ -100,6 +100,11 @@ internal sealed record PlanRuntimeEffectFailedEvent(
     string EffectKind, string Message, string? EffectId = null)
     : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
 
+internal sealed record PlanRuntimeEffectStartedEvent(
+    string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
+    string EffectId)
+    : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
+
 internal sealed record PlanRuntimeEffectCompletedEvent(
     string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
     string EffectId)
@@ -177,7 +182,8 @@ internal sealed record PlanRuntimeEffect(
     string Kind,
     string OperationId,
     string? SendId = null,
-    string? EffectId = null);
+    string? EffectId = null,
+    string Status = PlanRuntimeEffectStatus.Pending);
 
 internal sealed record PlanRuntimeDecision(
     Plan Plan,
@@ -244,6 +250,7 @@ internal sealed class PlanStateMachine
             AcceptedReviewCandidatePreparedEvent evt => ApplyAcceptedReviewCandidatePrepared(plan, state, evt),
             AcceptedReviewStepPreparedEvent evt => ApplyAcceptedReviewStepPrepared(plan, state, evt),
             StepAcceptancePreparedEvent evt => ApplyStepAcceptancePrepared(plan, state, evt),
+            PlanRuntimeEffectStartedEvent evt => ApplyEffectStarted(plan, state, evt),
             PlanRuntimeEffectFailedEvent evt => ApplyEffectFailed(plan, state, evt),
             PlanRuntimeEffectCompletedEvent evt => ApplyEffectCompleted(plan, state, evt),
             PausePlanCommand command => ApplyPause(plan, state, command),
@@ -286,6 +293,7 @@ internal sealed class PlanStateMachine
             Recovery = new PlanRuntimeRecoveryState(),
             Verification = null,
             WorkspaceBlock = null,
+            PendingEffects = [],
         };
         return Apply(plan, updatedState, input,
             new PlanRuntimeEffect(PlanRuntimeEffectKind.RunWorkspacePreflight, input.OperationId));
@@ -879,6 +887,29 @@ internal sealed class PlanStateMachine
         return Apply(plan, RemovePendingEffect(state, input.EffectId), input);
     }
 
+    private static PlanRuntimeDecision ApplyEffectStarted(
+        Plan plan,
+        PlanRuntimeState state,
+        PlanRuntimeEffectStartedEvent input)
+    {
+        var pending = state.PendingEffects ?? [];
+        if (!pending.Any(effect => string.Equals(
+                effect.EffectId,
+                input.EffectId,
+                StringComparison.Ordinal)))
+            return Apply(plan, state, input);
+
+        return Apply(plan, state with
+        {
+            PendingEffects = pending.Select(effect => string.Equals(
+                    effect.EffectId,
+                    input.EffectId,
+                    StringComparison.Ordinal)
+                ? effect with { Status = PlanRuntimeEffectStatus.Running }
+                : effect).ToArray(),
+        }, input);
+    }
+
     private static PlanRuntimeDecision ApplyPreflightPassed(
         Plan plan,
         PlanRuntimeState state,
@@ -1089,7 +1120,8 @@ internal sealed class PlanStateMachine
             input.SendId,
             disposition,
             input.Message,
-            input.OccurredAt);
+            input.OccurredAt,
+            PlanRuntimeFailureKind.Provider);
         var updatedState = state with
         {
             Phase = retrying ? PlanRuntimePhase.Recovering : PlanRuntimePhase.Interrupted,
@@ -1341,7 +1373,8 @@ internal sealed class PlanStateMachine
             input.SendId,
             retrying ? PlanRuntimeFailureDisposition.Retrying : PlanRuntimeFailureDisposition.Terminal,
             input.Message,
-            input.OccurredAt);
+            input.OccurredAt,
+            PlanRuntimeFailureKind.ResultContract);
         var updatedRecovery = verificationNoResult
             ? recovery with { VerificationResultRecoveryRequests = repairRequests }
             : verificationRepair

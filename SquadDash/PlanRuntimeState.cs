@@ -64,6 +64,19 @@ internal static class PlanRuntimeFailureDisposition
     internal const string Terminal = "terminal";
 }
 
+internal static class PlanRuntimeFailureKind
+{
+    internal const string Host = "host";
+    internal const string Provider = "provider";
+    internal const string ResultContract = "result-contract";
+}
+
+internal static class PlanRuntimeEffectStatus
+{
+    internal const string Pending = "pending";
+    internal const string Running = "running";
+}
+
 internal static class PlanRuntimePauseStatus
 {
     internal const string Requested = "requested";
@@ -106,7 +119,8 @@ internal sealed record PlanRuntimeFailure(
     [property: JsonPropertyName("sendId")] string SendId,
     [property: JsonPropertyName("disposition")] string Disposition,
     [property: JsonPropertyName("message")] string Message,
-    [property: JsonPropertyName("recordedAt")] DateTimeOffset RecordedAt);
+    [property: JsonPropertyName("recordedAt")] DateTimeOffset RecordedAt,
+    [property: JsonPropertyName("kind")] string Kind = PlanRuntimeFailureKind.Host);
 
 internal sealed record PlanRuntimeRecoveryState(
     [property: JsonPropertyName("providerSendFailures")] int ProviderSendFailures = 0,

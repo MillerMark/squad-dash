@@ -349,7 +349,7 @@ public partial class MainWindow : Window
     private NotesPanelController? _notesPanel;
     private List<NoteItem> _noteItems = [];
     private PlanStore? _planStore;
-    private PlanRuntimeCoordinator? _planRuntimeCoordinator;
+    private PlanExecutionEngine? _planRuntimeCoordinator;
     private readonly HashSet<string> _reportedMissingPlanReferences = new(StringComparer.Ordinal);
     private PlanRecoveryProvenanceService? _planRecoveryProvenance;
     private PlanRecoveryDecisionHandler? _planRecoveryDecision;
@@ -15943,7 +15943,6 @@ public partial class MainWindow : Window
                     currentTaskId!,
                     ReadCachedRecoveryHeadCommit(),
                     (ancestor, descendant) => IsCachedRecoveryAncestor(ancestor, descendant),
-                    includeEndPlan: PlanRecoveryControlPolicy.HasActionableInterruption(current),
                     correctionActivity: PlanTaskCorrectionActivityPolicy.Resolve(
                         _pendingPlanTaskCorrectionContext,
                         current.PlanId,
@@ -15994,10 +15993,6 @@ public partial class MainWindow : Window
                 : null;
         var interruptedPrimaryActionLabel = interruptedRecoveryAction?.Label;
         var interruptedPrimaryActionHint = interruptedRecoveryAction?.Hint;
-        Action<Plan>? onEndPlan = allowDurableMutations && durablePlan is not null &&
-                                  PlanRecoveryControlPolicy.HasActionableInterruption(durablePlan)
-            ? EndInterruptedPlan
-            : null;
         Action<Plan>? onContinueInterruptedTask = !allowDurableMutations
             ? null
             :
@@ -16021,17 +16016,6 @@ public partial class MainWindow : Window
                 var currentTaskId = current.InterruptionData?.InterruptedTaskId;
                 if (!string.IsNullOrWhiteSpace(currentTaskId))
                     _ = RetryDecomposeTaskAsync(PendingDecomposePlanAdapter.FromPlan(current), currentTaskId);
-            }
-            : null;
-        Action<Plan>? onReplanRemainingWork = allowDurableMutations &&
-                                              durablePlan?.LifecycleStatus == PlanLifecycleStatus.Interrupted &&
-                                              !string.IsNullOrWhiteSpace(interruptedTaskId)
-            ? current =>
-            {
-                PrepareForHostRecoveryAction();
-                var currentTaskId = current.InterruptionData?.InterruptedTaskId;
-                if (!string.IsNullOrWhiteSpace(currentTaskId))
-                    QueueDecomposeReplan(PendingDecomposePlanAdapter.FromPlan(current), currentTaskId);
             }
             : null;
         // Keep gate action callbacks stable for the lifetime of an open viewer. Its durable
@@ -16172,7 +16156,7 @@ public partial class MainWindow : Window
             // inheriting the independently zoomable coordinator transcript size.
             displayedPlan, activeBranch, _inboxFontSize, applyAction, durablePlan,
             onGatesChanged, onStartPlan, onResumePlan, onPausePlan, onAdoptVerifiedCommitRange,
-            interruptedPrimaryActionLabel, interruptedPrimaryActionHint, onEndPlan, onApproveGate,
+            interruptedPrimaryActionLabel, interruptedPrimaryActionHint, onApproveGate,
             onUnapproveGate,
             viewPreflightChanges: ShowPlanPreflightChangesAsync,
             isPreflightWorkspaceClean: () => IsPlanPreflightWorkspaceCleanAsync(groupId),
@@ -16229,7 +16213,6 @@ public partial class MainWindow : Window
                 : PlanTaskFileDiffResolver.ResolveAsync(_currentWorkspace.FolderPath, task),
             onOpenTaskFileDiff: (task, path) => _ = OpenTaskFileDiffAsync(task, path),
             onContinueInterruptedTask: onContinueInterruptedTask,
-            onReplanRemainingWork: onReplanRemainingWork,
             onReviewSelection: (item, isChecked) =>
                 RecordHumanReviewChecklistSelection(groupId, item, isChecked),
             onAddressUncheckedItems: (current, taskId, items) =>
@@ -23021,7 +23004,6 @@ public partial class MainWindow : Window
     private void AppendDecomposeRecoveryActions(
         PendingDecomposePlan plan,
         string taskId,
-        bool showEndPlan = false,
         bool developerPreview = false)
     {
         if (!developerPreview && ShouldSuppressApprovalCardForPausedPlan(plan.Group.GroupId))
@@ -23046,8 +23028,6 @@ public partial class MainWindow : Window
                 $"Recovery controls suppressed because plan={plan.Group.GroupId} is not at an actionable interruption.");
             return;
         }
-        var planRunnerActive = durablePlan is not null && HasActivePlanWork(durablePlan.PlanId);
-
         var recoveryTag = new DecomposeRecoveryTag(plan.Group.GroupId, plan.Revision, taskId);
         var recoverySurface = new Section { Tag = recoveryTag };
         CoordinatorThread.Document.Blocks.Add(recoverySurface);
@@ -23511,7 +23491,6 @@ public partial class MainWindow : Window
                 taskId,
                 recoveryHead,
                 (ancestor, descendant) => IsCachedRecoveryAncestor(ancestor, descendant),
-                includeEndPlan: !planRunnerActive,
                 correctionActivity);
         var decisionPrompt = attentionCard.Category switch
         {
@@ -23656,21 +23635,6 @@ public partial class MainWindow : Window
                         action.Hint,
                         () => QueueDecomposeReplan(plan, taskId),
                         removeAfterAction: false,
-                        tone: action.Tone);
-                    break;
-                case PlanRecoverySurfaceActionKind.ReviseRemainingPlan:
-                    AddAction(
-                        action.Label,
-                        action.Hint,
-                        () => QueueDecomposeReplan(plan, taskId),
-                        removeAfterAction: false,
-                        tone: action.Tone);
-                    break;
-                case PlanRecoverySurfaceActionKind.EndPlan when durablePlan is not null:
-                    AddAction(
-                        action.Label,
-                        action.Hint,
-                        () => EndInterruptedPlan(_planStore?.Load(durablePlan.PlanId) ?? durablePlan),
                         tone: action.Tone);
                     break;
             }
@@ -23855,8 +23819,6 @@ public partial class MainWindow : Window
                 $"Continue Working on {assessmentStepLabel}",
                 $"Keep {assessmentStepLabel} incomplete and continue from the existing repository state.",
                 async () => await RetryDecomposeTaskAsync(plan, taskId));
-            AddAction("✎ Revise Remaining Plan…", "Create an editable replanning prompt with protected plan context attached.",
-                () => QueueDecomposeReplan(plan, taskId));
             blocks.Add(TranscriptQuickReplyFactory.CreateContainer(panel, recoveryTag));
             ScrollToEndIfAtBottom(CoordinatorThread);
             return;
@@ -23950,11 +23912,6 @@ public partial class MainWindow : Window
                         IsChecked = humanChecklistState[item.ItemId]
                     }).ToArray()),
                 removeAfterAction: true);
-            AddAction(
-                "✎ Revise Remaining Plan…",
-                "Create an editable queued prompt with protected plan and replanning context attached. Nothing is sent until you review and submit it.",
-                () => QueueDecomposeReplan(plan, taskId),
-                removeAfterAction: false);
             refreshHumanReviewActions = () =>
             {
                 var allChecked = humanChecklistState.Count > 0 &&
@@ -24021,11 +23978,6 @@ public partial class MainWindow : Window
                     $"Run the non-mutating checks for {stepLabel} again instead of accepting the prior reported result.",
                     async () => await RetryDecomposeTaskAsync(plan, taskId));
             }
-            AddAction(
-                "✎ Revise Remaining Plan…",
-                "Create an editable queued prompt with protected plan and replanning context attached. Nothing is sent until you review and submit it.",
-                () => QueueDecomposeReplan(plan, taskId),
-                removeAfterAction: false);
             blocks.Add(TranscriptQuickReplyFactory.CreateContainer(panel, recoveryTag));
             ScrollToEndIfAtBottom(CoordinatorThread);
             return;
@@ -24044,21 +23996,6 @@ public partial class MainWindow : Window
                 else
                     await RetryDecomposeTaskAsync(plan, taskId);
             });
-        AddAction("✎ Revise Remaining Plan…", "Create an editable replanning prompt with protected plan context attached.",
-            () => QueueDecomposeReplan(plan, taskId));
-
-        if (showEndPlan && !planRunnerActive)
-        {
-            AddAction("End This Incomplete Plan",
-                "Mark this plan as stopped without retrying or replanning. The plan history is preserved.",
-                () =>
-                {
-                    var durablePlan = _planStore?.Load(plan.Group.GroupId);
-                    if (durablePlan is not null) EndInterruptedPlan(durablePlan);
-                },
-                tone: QuickReplyTone.Destructive);
-        }
-
         blocks.Add(TranscriptQuickReplyFactory.CreateContainer(
             panel,
             recoveryTag));
@@ -25710,7 +25647,7 @@ public partial class MainWindow : Window
                 RecoveryAssessment = decisionEvidence,
             },
         };
-        _planStore.Save(assessedPlan);
+        _planRuntimeCoordinator?.PersistProjection(assessedPlan);
         _broker.Publish(new PlanProgressEvent(assessedPlan.PlanId, assessedPlan));
         LoadTasksPanel();
 
@@ -38739,7 +38676,6 @@ public partial class MainWindow : Window
                 AppendDecomposeRecoveryActions(
                     pendingPlan,
                     pendingPlan.Group.Tasks.First().Id,
-                    showEndPlan: true,
                     developerPreview: true);
                 break;
 
@@ -43780,7 +43716,7 @@ public partial class MainWindow : Window
         _notesPanel?.Refresh(_noteItems);
 
         _planStore = new PlanStore(_currentWorkspace.SquadFolderPath);
-        _planRuntimeCoordinator = new PlanRuntimeCoordinator(
+        _planRuntimeCoordinator = new PlanExecutionEngine(
             _planStore,
             recoveryHandlers: CreateCorePlanRuntimeRecoveryHandlers());
         _inboxStore = new InboxStore(_currentWorkspace.SquadFolderPath);
@@ -63779,7 +63715,15 @@ public partial class MainWindow : Window
 
         var restored = PlanStoreUpdater.ApplyRestoredForRevision(current);
         // Restoring visibility is not a completion transition and must not queue follow-up work.
-        if (!TryPublishPlanProgressCore(restored, persisted => _planStore.Save(persisted), out var error))
+        if (!TryPublishPlanProgressCore(
+                restored,
+                persisted =>
+                {
+                    if (_planRuntimeCoordinator is null)
+                        throw new InvalidOperationException("The plan execution engine is unavailable.");
+                    _planRuntimeCoordinator.PersistProjection(persisted);
+                },
+                out var error))
         {
             AppendLine($"Plan could not be reactivated: {error}");
             return;
@@ -64204,7 +64148,7 @@ public partial class MainWindow : Window
                     reason:        repairReason,
                     loopIteration: 0,
                     interruptedTaskId: interruptedTaskId);
-                _planStore.Save(repaired);
+                _planRuntimeCoordinator?.PersistProjection(repaired);
                 _broker.Publish(new PlanProgressEvent(repaired.PlanId, repaired));
                 ScheduleDecomposeSystemEntry(
                     $"Plan {repaired.PlanId} could not resume automatically because its saved execution ownership was unavailable. The plan was preserved for recovery.",
@@ -64219,7 +64163,7 @@ public partial class MainWindow : Window
                 if (!ReferenceEquals(repaired, plan))
                 {
                     SquadDashTrace.Write("PlanRepair", $"Repaired inconsistent plan {plan.PlanId}: {plan.LifecycleStatus} → {repaired.LifecycleStatus}");
-                    _planStore.Save(repaired);
+                    _planRuntimeCoordinator?.PersistProjection(repaired);
                     if (_currentWorkspace is not null)
                     {
                         var tasksPath = Path.Combine(_currentWorkspace.SquadFolderPath, "tasks.md");
@@ -64330,7 +64274,12 @@ public partial class MainWindow : Window
         var previousPlan = TryLoadPlanForCompletionTransition(plan.PlanId);
         var published = TryPublishPlanProgressCore(
             plan,
-            persisted => _planStore.Save(persisted),
+            persisted =>
+            {
+                if (_planRuntimeCoordinator is null)
+                    throw new InvalidOperationException("The plan execution engine is unavailable.");
+                _planRuntimeCoordinator.PersistProjection(persisted);
+            },
             out error);
         if (published)
             QueueApprovedReviewNotesFollowUpOnCompletionTransition(previousPlan, plan);
@@ -64353,7 +64302,8 @@ public partial class MainWindow : Window
 
         try
         {
-            persistedPlan = _planStore.SaveRecoveryTransition(expected, plan);
+            persistedPlan = _planRuntimeCoordinator?.PersistRecoveryTransition(expected, plan)
+                ?? throw new InvalidOperationException("The plan execution engine is unavailable.");
         }
         catch (Exception ex)
         {
@@ -64548,7 +64498,7 @@ public partial class MainWindow : Window
 
         try
         {
-            _planStore?.Save(repaired);
+            _planRuntimeCoordinator?.PersistProjection(repaired);
             SquadDashTrace.Write(
                 "PlanRepair",
                 $"Repaired execution schema compatibility for plan {plan.PlanId} before start/resume.");
@@ -64597,7 +64547,7 @@ public partial class MainWindow : Window
                 execution.LastCompletedIteration,
                 interruptedTaskId,
                 lastCommit: execution.TaskBaselineCommit);
-            _planStore.Save(interrupted);
+            _planRuntimeCoordinator?.PersistProjection(interrupted);
             _broker.Publish(new PlanProgressEvent(interrupted.PlanId, interrupted));
 
             // Only clear ownership after the plan has durably transitioned to a state

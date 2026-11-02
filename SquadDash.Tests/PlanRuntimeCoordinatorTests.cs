@@ -144,6 +144,93 @@ internal sealed class PlanRuntimeCoordinatorTests
     }
 
     [Test]
+    public void EffectExecutor_CancellationLeavesDurableRunningClaimForRestartReplay()
+    {
+        var plan = MakePlan();
+        _store.Save(plan);
+        const string operationId = "operation-crash";
+        var first = new PlanRuntimeCoordinator(_store);
+        var begun = first.HandleAsync(new ResumePlanCommand(
+            "resume-crash", operationId, plan.PlanId, plan.Revision, DateTimeOffset.UtcNow)).Result;
+        string? observedStatus = null;
+        using var cancellation = new CancellationTokenSource();
+        var executor = new PlanRuntimeEffectExecutor(
+            first,
+            [
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.RunWorkspacePreflight,
+                    (_, effect) =>
+                    {
+                        observedStatus = _store.Load(plan.PlanId)!.RuntimeState!.PendingEffects!
+                            .Single(item => item.EffectId == effect.EffectId).Status;
+                        cancellation.Cancel();
+                        throw new OperationCanceledException(cancellation.Token);
+                    }),
+            ]);
+
+        Assert.ThrowsAsync<OperationCanceledException>(async () =>
+            await executor.ExecuteAsync(begun, cancellation.Token));
+        var afterCrash = _store.Load(plan.PlanId)!;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(observedStatus, Is.EqualTo(PlanRuntimeEffectStatus.Running));
+            Assert.That(afterCrash.RuntimeState!.PendingEffects!.Single().Status,
+                Is.EqualTo(PlanRuntimeEffectStatus.Running));
+            Assert.That(afterCrash.RuntimeState.CurrentOperation!.Status,
+                Is.EqualTo(PlanRuntimeOperationStatus.Pending));
+        });
+    }
+
+    [Test]
+    public async Task ResumePendingEffectsAsync_RunningClaim_ReplaysWithStableEffectIdentity()
+    {
+        var plan = MakePlan();
+        _store.Save(plan);
+        const string operationId = "operation-running";
+        var first = new PlanRuntimeCoordinator(_store);
+        var begun = await first.HandleAsync(new ResumePlanCommand(
+            "resume-running", operationId, plan.PlanId, plan.Revision, DateTimeOffset.UtcNow));
+        var effect = begun.Plan.RuntimeState!.PendingEffects!.Single();
+        await first.HandleAsync(new PlanRuntimeEffectStartedEvent(
+            $"started:{effect.EffectId}",
+            operationId,
+            plan.PlanId,
+            plan.Revision,
+            DateTimeOffset.UtcNow,
+            effect.EffectId!));
+
+        var restarted = new PlanRuntimeCoordinator(new PlanStore(_workspace.GetPath(".squad")));
+        string? replayedEffectId = null;
+        var resumed = await restarted.ResumePendingEffectsAsync(
+            plan.PlanId,
+            [
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.RunWorkspacePreflight,
+                    (current, replayed) =>
+                    {
+                        replayedEffectId = replayed.EffectId;
+                        return restarted.HandleAsync(new WorkspacePreflightPassedEvent(
+                            "preflight-after-crash",
+                            operationId,
+                            current.PlanId,
+                            current.Revision,
+                            DateTimeOffset.UtcNow));
+                    }),
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.BeginExecution,
+                    (current, _) => Task.FromResult(new PlanRuntimeDecision(current, [], Applied: true))),
+            ]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(replayedEffectId, Is.EqualTo(effect.EffectId));
+            Assert.That(resumed.Plan.RuntimeState!.PendingEffects, Is.Empty);
+            Assert.That(resumed.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Executing));
+        });
+    }
+
+    [Test]
     public async Task HandleAndExecuteAsync_ReplaysPendingEffectBeforeDuplicateCommand()
     {
         var plan = MakePlan();
@@ -330,6 +417,12 @@ internal sealed class PlanRuntimeCoordinatorTests
         {
             Assert.That(exception!.FailedDecision.Plan.RuntimeState!.CurrentFailure!.Disposition,
                 Is.EqualTo(PlanRuntimeFailureDisposition.Terminal));
+            Assert.That(exception.FailedDecision.Plan.RuntimeState.CurrentFailure.Kind,
+                Is.EqualTo(PlanRuntimeFailureKind.Host));
+            Assert.That(exception.FailedDecision.Plan.RuntimeState.Recovery!.ResultEnvelopeRepairRequests,
+                Is.Zero);
+            Assert.That(exception.FailedDecision.Plan.RuntimeState.Recovery.VerificationEnvelopeRepairRequests,
+                Is.Zero);
             Assert.That(reloaded.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Interrupted));
             Assert.That(reloaded.RuntimeState!.CurrentOperation!.Status,
                 Is.EqualTo(PlanRuntimeOperationStatus.Failed));

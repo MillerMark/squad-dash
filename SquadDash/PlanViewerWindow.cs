@@ -42,7 +42,6 @@ internal sealed class PlanViewerWindow : ChromedWindow
     private readonly string? _interruptedPrimaryActionLabel;
     private readonly string? _interruptedPrimaryActionHint;
     private readonly Func<Plan, PlanRecoveryActionSetPresentation?>? _resolveInterruptedActionSet;
-    private readonly Action<Plan>? _onEndPlan;
     private readonly Action<Plan, string>? _onApproveGate;
     private readonly Action<Plan, string>? _onUnapproveGate;
     private readonly Func<PlanPreflightBlockedException, Task>? _viewPreflightChanges;
@@ -55,7 +54,6 @@ internal sealed class PlanViewerWindow : ChromedWindow
     private readonly Func<PlanTask, Task<IReadOnlyList<PlanTaskFileChange>>>? _resolveTaskFileChanges;
     private readonly Action<PlanTask, string>? _onOpenTaskFileDiff;
     private readonly Action<Plan>? _onContinueInterruptedTask;
-    private readonly Action<Plan>? _onReplanRemainingWork;
     private readonly Action<PlanHumanReviewChecklistItem, bool>? _onReviewSelection;
     private readonly Action<Plan, string, IReadOnlyList<PlanHumanReviewChecklistItem>>? _onAddressUncheckedItems;
     private readonly Func<string, (ImageSource? Image, string Initial, Brush Accent)?>? _resolveAgentAvatar;
@@ -247,7 +245,6 @@ internal sealed class PlanViewerWindow : ChromedWindow
         Func<Plan, Task<bool>>? onAdoptVerifiedCommitRange = null,
         string? interruptedPrimaryActionLabel = null,
         string? interruptedPrimaryActionHint = null,
-        Action<Plan>? onEndPlan      = null,
         Action<Plan, string>? onApproveGate = null,
         Action<Plan, string>? onUnapproveGate = null,
         Func<PlanPreflightBlockedException, Task>? viewPreflightChanges = null,
@@ -266,7 +263,6 @@ internal sealed class PlanViewerWindow : ChromedWindow
         Func<PlanTask, Task<IReadOnlyList<PlanTaskFileChange>>>? resolveTaskFileChanges = null,
         Action<PlanTask, string>? onOpenTaskFileDiff = null,
         Action<Plan>? onContinueInterruptedTask = null,
-        Action<Plan>? onReplanRemainingWork = null,
         Action<PlanHumanReviewChecklistItem, bool>? onReviewSelection = null,
         Action<Plan, string, IReadOnlyList<PlanHumanReviewChecklistItem>>? onAddressUncheckedItems = null,
         Func<DecomposedTaskGroup, PlanDefinitionEditResult>? saveDefinitionEdit = null,
@@ -310,7 +306,6 @@ internal sealed class PlanViewerWindow : ChromedWindow
         _interruptedPrimaryActionLabel = interruptedPrimaryActionLabel;
         _interruptedPrimaryActionHint = interruptedPrimaryActionHint;
         _resolveInterruptedActionSet = resolveInterruptedActionSet;
-        _onEndPlan          = onEndPlan;
         _onApproveGate      = onApproveGate;
         _onUnapproveGate    = onUnapproveGate;
         _viewPreflightChanges = viewPreflightChanges;
@@ -323,7 +318,6 @@ internal sealed class PlanViewerWindow : ChromedWindow
         _resolveTaskFileChanges = resolveTaskFileChanges;
         _onOpenTaskFileDiff = onOpenTaskFileDiff;
         _onContinueInterruptedTask = onContinueInterruptedTask;
-        _onReplanRemainingWork = onReplanRemainingWork;
         _onReviewSelection = onReviewSelection;
         _onAddressUncheckedItems = onAddressUncheckedItems;
         _resolveAgentAvatar = resolveAgentAvatar;
@@ -867,20 +861,13 @@ internal sealed class PlanViewerWindow : ChromedWindow
             action.Kind == PlanRecoverySurfaceActionKind.ResumePlan);
         var currentContinueAction = currentInterruptedActionSet?.Actions.FirstOrDefault(action =>
             action.Kind == PlanRecoverySurfaceActionKind.ContinueWorking);
-        var currentReviseAction = currentInterruptedActionSet?.Actions.FirstOrDefault(action =>
-            action.Kind is PlanRecoverySurfaceActionKind.RepairReviewInstructions or
-                PlanRecoverySurfaceActionKind.ReviseRemainingPlan);
-        var currentEndAction = currentInterruptedActionSet?.Actions.FirstOrDefault(action =>
-            action.Kind == PlanRecoverySurfaceActionKind.EndPlan);
         var showOrdinaryLifecycleControls = PlanRecoveryLifecycleControlPolicy.ShouldShowOrdinaryControls(
             durablePlan,
             currentInterruptedActionSet);
         var primaryOwnsContinuation = onAdoptVerifiedCommitRange is not null &&
                                       currentInterruptedSurfaceAction?.Kind ==
                                           PlanRecoverySurfaceActionKind.ContinueWorking;
-        var onEndPlan          = _onEndPlan;
         var onContinueInterruptedTask = _onContinueInterruptedTask;
-        var onReplanRemainingWork = _onReplanRemainingWork;
         var onApproveGate      = _onApproveGate;
         var onUnapproveGate    = _onUnapproveGate;
         var onFixValidation    = _onFixValidation;
@@ -1440,33 +1427,6 @@ internal sealed class PlanViewerWindow : ChromedWindow
                 continueButton.Click += (_, _) => { onContinueInterruptedTask(durablePlan); Close(); };
                 assessmentPanel.Children.Add(continueButton);
             }
-            if (onReplanRemainingWork is not null && currentReviseAction is not null)
-            {
-                var replanButton = TranscriptQuickReplyFactory.CreateButton(
-                    currentReviseAction.Label, quickReplyFontSize,
-                    toolTip: ToolTipHelper.MakeThemedToolTip(
-                        currentReviseAction.Hint),
-                    tone: currentReviseAction.Tone);
-                replanButton.Focusable = false;
-                replanButton.Click += (_, _) => { onReplanRemainingWork(durablePlan); Close(); };
-                assessmentPanel.Children.Add(replanButton);
-            }
-            if (onEndPlan is not null && currentEndAction is not null &&
-                PlanRecoveryControlPolicy.HasActionableInterruption(durablePlan))
-            {
-                var endButton = TranscriptQuickReplyFactory.CreateButton(
-                    currentEndAction.Label,
-                    quickReplyFontSize,
-                    toolTip: ToolTipHelper.MakeThemedToolTip(currentEndAction.Hint),
-                    tone: currentEndAction.Tone);
-                endButton.Focusable = false;
-                endButton.Click += (_, _) =>
-                {
-                    onEndPlan(durablePlan);
-                    Close();
-                };
-                assessmentPanel.Children.Add(endButton);
-            }
             header.Children.Add(assessmentPanel);
         }
 
@@ -1475,7 +1435,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
             durablePlan.LifecycleStatus is PlanLifecycleStatus.Interrupted or
                 PlanLifecycleStatus.WaitingForCleanWorktree &&
             (onResumePlan is not null || onAdoptVerifiedCommitRange is not null ||
-             onContinueInterruptedTask is not null || onEndPlan is not null) &&
+             onContinueInterruptedTask is not null) &&
             !hasClaimedInterruptedCorrection && reviewAttention is null)
         {
             var interruptedPanel = new WrapPanel
@@ -1624,22 +1584,6 @@ internal sealed class PlanViewerWindow : ChromedWindow
                 };
                 interruptedPanel.Children.Add(continueButton);
             }
-            if (onReplanRemainingWork is not null && !safeResume && currentReviseAction is not null)
-            {
-                var capturedPlan = durablePlan;
-                var reviseButton = TranscriptQuickReplyFactory.CreateButton(
-                    currentReviseAction.Label,
-                    quickReplyFontSize,
-                    toolTip: ToolTipHelper.MakeThemedToolTip(currentReviseAction.Hint),
-                    tone: currentReviseAction.Tone);
-                reviseButton.Focusable = false;
-                reviseButton.Click += (_, _) =>
-                {
-                    onReplanRemainingWork(capturedPlan);
-                    Close();
-                };
-                interruptedPanel.Children.Add(reviseButton);
-            }
             if (onResumePlan is not null && safeResume && currentResumePlanAction is not null)
             {
                 var capturedPlan   = durablePlan;
@@ -1657,24 +1601,6 @@ internal sealed class PlanViewerWindow : ChromedWindow
                     Close();
                 };
                 interruptedPanel.Children.Add(resumeButton);
-            }
-            if (onEndPlan is not null && currentEndAction is not null &&
-                PlanRecoveryControlPolicy.HasActionableInterruption(durablePlan))
-            {
-                var capturedPlan   = durablePlan;
-                var capturedAction = onEndPlan;
-                var endButton      = TranscriptQuickReplyFactory.CreateButton(
-                    currentEndAction.Label,
-                    quickReplyFontSize,
-                    toolTip: ToolTipHelper.MakeThemedToolTip(currentEndAction.Hint),
-                    tone: currentEndAction.Tone);
-                endButton.Focusable = false;
-                endButton.Click += (_, _) =>
-                {
-                    capturedAction(capturedPlan);
-                    Close();
-                };
-                interruptedPanel.Children.Add(endButton);
             }
             interruptedPanel.IsEnabled = !assessmentActive;
             header.Children.Add(interruptedPanel);

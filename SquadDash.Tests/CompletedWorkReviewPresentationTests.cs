@@ -241,7 +241,6 @@ internal sealed class CompletedWorkReviewPresentationTests
             {
                 "View committed changes (baselin → abc1234)",
                 "Continue Working on Step 1",
-                "✎ Revise Remaining Plan…",
             }));
     }
 
@@ -299,13 +298,12 @@ internal sealed class CompletedWorkReviewPresentationTests
         var message = DecomposePlanInbox.BuildRecoveryMessage(
             pending, TaskId, "Worker stopped.", DateTimeOffset.UtcNow);
 
-        Assert.That(message.Actions, Has.Count.EqualTo(3));
+        Assert.That(message.Actions, Has.Count.EqualTo(2));
         Assert.That(message.Actions.Select(a => a.Label),
             Is.EqualTo(new[]
             {
                 "View workspace changes for Step 1",
                 "Continue Working on Step 1",
-                "✎ Revise Remaining Plan…",
             }));
     }
 
@@ -317,7 +315,7 @@ internal sealed class CompletedWorkReviewPresentationTests
         var message = DecomposePlanInbox.BuildRecoveryMessage(
             pending, TaskId, "Worker stopped.", DateTimeOffset.UtcNow, evidence);
 
-        Assert.That(message.Actions, Has.Count.EqualTo(3));
+        Assert.That(message.Actions, Has.Count.EqualTo(2));
         Assert.That(message.Actions.Select(action => action.Label),
             Has.No.Member("Assess & Continue"));
     }
@@ -434,14 +432,13 @@ internal sealed class CompletedWorkReviewPresentationTests
         {
             Assert.That(result.IsActionable, Is.True);
             Assert.That(result.ShouldArchive, Is.False);
-            Assert.That(result.Message.Actions, Has.Count.EqualTo(4));
+            Assert.That(result.Message.Actions, Has.Count.EqualTo(3));
             Assert.That(result.Message.Actions.Select(a => a.Label),
                 Is.EqualTo(new[]
                 {
                     "View committed changes (baselin → abc1234)",
                     "Step 1 Is Complete & Continue",
                     "Continue Working on Step 1",
-                    "✎ Revise Remaining Plan…",
                 }));
         });
     }

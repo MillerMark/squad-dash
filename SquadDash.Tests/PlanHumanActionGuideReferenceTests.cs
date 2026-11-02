@@ -67,7 +67,6 @@ internal sealed class PlanHumanActionGuideReferenceTests
             Assert.That(message.Actions.Select(action => action.Label), Is.EqualTo(new[]
             {
                 "Continue After Human Input",
-                "✎ Revise Remaining Plan…",
             }));
             Assert.That(message.Body, Does.Contain("Open the required instructions attachment"));
             Assert.That(message.Body, Does.Not.Contain("does not have exact task-owned commit attribution"));

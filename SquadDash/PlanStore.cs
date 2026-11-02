@@ -44,6 +44,8 @@ internal sealed class PlanStore
     /// </summary>
     internal Plan Save(Plan plan)
     {
+        plan = PlanAggregateInvariantValidator.ReconcileLoadedPlan(plan, DateTimeOffset.UtcNow);
+        PlanAggregateInvariantValidator.EnsureValid(plan);
         lock (_sync)
         {
             EnsureDirectory();
@@ -64,6 +66,7 @@ internal sealed class PlanStore
         ArgumentNullException.ThrowIfNull(plan);
         if (!string.Equals(expected.PlanId, plan.PlanId, StringComparison.Ordinal))
             throw new InvalidOperationException("The expected and updated plans do not have the same identity.");
+        PlanAggregateInvariantValidator.EnsureValid(plan);
 
         lock (_sync)
         {
@@ -93,6 +96,7 @@ internal sealed class PlanStore
         ArgumentNullException.ThrowIfNull(plan);
         if (!string.Equals(expected.PlanId, plan.PlanId, StringComparison.Ordinal))
             throw new InvalidOperationException("The expected and updated plans do not have the same identity.");
+        PlanAggregateInvariantValidator.EnsureValid(plan);
 
         var expectedVersion = expected.RuntimeState?.Version ?? 0;
         var updatedVersion = plan.RuntimeState?.Version
@@ -262,7 +266,17 @@ internal sealed class PlanStore
                     $"Plan '{planId}' contains unknown lifecycle status '{plan.LifecycleStatus}'.");
                 return null;
             }
-            return plan;
+            var reconciled = PlanAggregateInvariantValidator.ReconcileLoadedPlan(
+                plan,
+                DateTimeOffset.UtcNow);
+            if (!ReferenceEquals(reconciled, plan) && reconciled != plan)
+            {
+                JsonFileStorage.AtomicWrite(path, reconciled, WriteOptions);
+                SquadDashTrace.Write(
+                    "PlanRuntime",
+                    $"Reconciled contradictory durable runtime state for plan '{planId}' while loading.");
+            }
+            return reconciled;
         }
         catch (JsonException ex)
         {

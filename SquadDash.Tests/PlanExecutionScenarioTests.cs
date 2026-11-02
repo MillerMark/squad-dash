@@ -409,7 +409,6 @@ internal sealed class PlanExecutionScenarioTests
         {
             "View workspace changes for PLAN-20260728-003",
             "Continue Working on PLAN-20260728-003",
-            "✎ Revise Remaining Plan…",
         }));
     }
 

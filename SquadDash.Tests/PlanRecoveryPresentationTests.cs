@@ -386,8 +386,6 @@ internal sealed class PlanRecoveryPresentationTests
                 Does.Contain(PlanRecoverySurfaceActionKind.RepairReviewInstructions));
             Assert.That(actions.Actions.Select(action => action.Kind),
                 Does.Not.Contain(PlanRecoverySurfaceActionKind.AcceptStep));
-            Assert.That(actions.Actions.Select(action => action.Kind),
-                Does.Not.Contain(PlanRecoverySurfaceActionKind.EndPlan));
         });
     }
 
@@ -1344,11 +1342,11 @@ internal sealed class PlanRecoveryPresentationTests
                 Is.EqualTo("Step 14a Is Complete & Continue"));
             Assert.That(presentation.Actions.Select(action => action.Label),
                 Does.Not.Contain("Resume Verification for Step 14a"));
-            Assert.That(presentation.Actions.Single(action =>
-                    action.Kind == PlanRecoverySurfaceActionKind.EndPlan).Tone,
-                Is.EqualTo(QuickReplyTone.Destructive));
-            Assert.That(presentation.Actions.Last().Kind,
-                Is.EqualTo(PlanRecoverySurfaceActionKind.EndPlan));
+            Assert.That(presentation.Actions.Select(action => action.Kind), Is.EqualTo(new[]
+            {
+                PlanRecoverySurfaceActionKind.AcceptStep,
+                PlanRecoverySurfaceActionKind.ContinueWorking,
+            }));
         });
     }
 
@@ -1394,7 +1392,6 @@ internal sealed class PlanRecoveryPresentationTests
             Assert.That(actions.Actions.Select(action => action.Kind), Is.EqualTo(new[]
             {
                 PlanRecoverySurfaceActionKind.ResumePlan,
-                PlanRecoverySurfaceActionKind.EndPlan,
             }));
             Assert.That(actions.Actions[0].Label, Is.EqualTo("Resume Plan"));
         });
@@ -1518,9 +1515,7 @@ internal sealed class PlanRecoveryPresentationTests
             }));
             Assert.That(presentation.Actions,
                 Has.None.Matches<PlanRecoverySurfaceActionPresentation>(action =>
-                    action.Kind is PlanRecoverySurfaceActionKind.ContinueWorking or
-                        PlanRecoverySurfaceActionKind.ReviseRemainingPlan or
-                        PlanRecoverySurfaceActionKind.EndPlan));
+                    action.Kind == PlanRecoverySurfaceActionKind.ContinueWorking));
         });
     }
 
@@ -1577,7 +1572,6 @@ internal sealed class PlanRecoveryPresentationTests
         Assert.That(presentation.Actions.Select(action => (action.Kind, action.Label)), Is.EqualTo(new[]
         {
             (PlanRecoverySurfaceActionKind.ContinueWorking, "Continue Working on Step 14a"),
-            (PlanRecoverySurfaceActionKind.ReviseRemainingPlan, "✎ Revise Remaining Plan…"),
         }));
     }
 
@@ -1603,10 +1597,11 @@ internal sealed class PlanRecoveryPresentationTests
         {
             Assert.That(presentation.Actions.Any(action =>
                 action.Kind == PlanRecoverySurfaceActionKind.ContinueWorking), Is.True);
-            Assert.That(presentation.Actions.Any(action =>
-                action.Kind == PlanRecoverySurfaceActionKind.ReviseRemainingPlan), Is.False);
-            Assert.That(presentation.Actions.Any(action =>
-                action.Kind == PlanRecoverySurfaceActionKind.EndPlan), Is.False);
+            Assert.That(presentation.Actions.Select(action => action.Kind), Is.EqualTo(new[]
+            {
+                PlanRecoverySurfaceActionKind.AcceptStep,
+                PlanRecoverySurfaceActionKind.ContinueWorking,
+            }));
         });
     }
 

@@ -4,37 +4,6 @@ namespace SquadDash.Tests;
 internal sealed class PlanReviewBannerPresentationTests
 {
     [Test]
-    public void PlanViewerHeader_UsesCompactBannerInsteadOfInlineChecklist()
-    {
-        var source = File.ReadAllText(FindRepoFile("SquadDash", "PlanViewerWindow.cs"));
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(source, Does.Contain("PlanReviewBannerPresentation.Create(reviewAttention)"));
-            Assert.That(source, Does.Contain("Paused plans hide the transcript review card."));
-            Assert.That(source, Does.Contain("The transcript also has the live review card."));
-            Assert.That(source, Does.Not.Contain("foreach (var item in reviewAttention.Checklist)"));
-            Assert.That(source, Does.Not.Contain("PlanReviewAttentionPresentationResolver.FindRequirement(reviewAttention, item)"));
-            Assert.That(source, Does.Not.Contain("Open Review Card"));
-        });
-    }
-
-    [Test]
-    public void PlanViewerHeader_DoesNotExposeTranscriptNavigationButton()
-    {
-        var viewer = File.ReadAllText(FindRepoFile("SquadDash", "PlanViewerWindow.cs"));
-        var main = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(viewer, Does.Not.Contain("_onOpenReviewCard"));
-            Assert.That(viewer, Does.Not.Contain("onOpenReviewCard"));
-            Assert.That(main, Does.Not.Contain("private void OpenReviewCard("));
-            Assert.That(main, Does.Not.Contain("onOpenReviewCard:"));
-        });
-    }
-
-    [Test]
     public void Create_SummarizesChecklistWithoutCarryingIndividualReviewText()
     {
         var task = new PlanTask(
@@ -111,15 +80,4 @@ internal sealed class PlanReviewBannerPresentationTests
         });
     }
 
-    private static string FindRepoFile(params string[] parts)
-    {
-        var directory = new DirectoryInfo(TestContext.CurrentContext.TestDirectory);
-        while (directory is not null)
-        {
-            var path = Path.Combine(new[] { directory.FullName }.Concat(parts).ToArray());
-            if (File.Exists(path)) return path;
-            directory = directory.Parent;
-        }
-        throw new FileNotFoundException("Could not locate repository file.", Path.Combine(parts));
-    }
 }

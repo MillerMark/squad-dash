@@ -58,6 +58,16 @@ internal sealed class PlanRuntimeEffectExecutor(
                 if (handler is null)
                     throw new InvalidOperationException($"No runtime port handles effect '{effect.Kind}'.");
 
+                decision = await coordinator.HandleAsync(new PlanRuntimeEffectStartedEvent(
+                    CommandId: $"plan-runtime-effect-started:{effect.EffectId}",
+                    OperationId: effect.OperationId,
+                    PlanId: decision.Plan.PlanId,
+                    ExpectedRevision: decision.Plan.Revision,
+                    OccurredAt: DateTimeOffset.UtcNow,
+                    EffectId: effect.EffectId
+                        ?? throw new InvalidOperationException(
+                            "A persisted runtime effect must have an effect ID.")), cancellationToken);
+
                 decision = await handler.HandleAsync(decision, effect, cancellationToken);
                 foreach (var nextEffect in decision.Effects)
                     pending.Enqueue(nextEffect);

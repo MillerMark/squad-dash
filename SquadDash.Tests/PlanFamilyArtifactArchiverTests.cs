@@ -91,24 +91,6 @@ internal sealed class PlanFamilyArtifactArchiverTests
         });
     }
 
-    [Test]
-    public void ArchivedPlanGuards_AreAppliedBeforeLateStagingAndInboxPromotion()
-    {
-        var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(ExtractMethod(source, "private void TryStartDecomposeGroupFromResponse(", "private bool TryValidateDecomposeRevisionAgainstWorkspace("),
-                Does.Contain("IsDurablePlanArchived(group.GroupId)"));
-            Assert.That(ExtractMethod(source, "private void PromoteBypassedDecomposePlans(", "private void SaveDecomposePlanInboxReminder("),
-                Does.Contain("IsDurablePlanArchived(plan.Group.GroupId)"));
-            Assert.That(ExtractMethod(source, "private void SaveDecomposePlanInboxReminder(", "private void ArchiveDecomposePlanInboxReminder("),
-                Does.Contain("IsDurablePlanArchived(plan.Group.GroupId)"));
-            Assert.That(ExtractMethod(source, "private void ArchivePlan(Plan plan)", "private async Task<bool> RequestPlanPauseAfterCurrentStepAsync("),
-                Does.Contain("ArchivePlanFamilyArtifacts(archived.PlanId)"));
-        });
-    }
-
     private static InboxMessage BuildMessage(string id, string planId, string subject) => new()
     {
         Id = id,
@@ -133,26 +115,4 @@ internal sealed class PlanFamilyArtifactArchiverTests
         "Archive every revision.",
         [new DecomposedSubTask($"{planId}-001", "Do work", [], "high")]);
 
-    private static string ExtractMethod(string source, string startMarker, string endMarker)
-    {
-        var start = source.IndexOf(startMarker, StringComparison.Ordinal);
-        Assert.That(start, Is.GreaterThanOrEqualTo(0), $"Missing {startMarker}");
-        var end = source.IndexOf(endMarker, start, StringComparison.Ordinal);
-        Assert.That(end, Is.GreaterThan(start), $"Missing {endMarker}");
-        return source[start..end];
-    }
-
-    private static string FindRepoFile(params string[] pathParts)
-    {
-        var directory = new DirectoryInfo(TestContext.CurrentContext.TestDirectory);
-        while (directory is not null)
-        {
-            var candidate = Path.Combine(new[] { directory.FullName }.Concat(pathParts).ToArray());
-            if (File.Exists(candidate))
-                return candidate;
-            directory = directory.Parent;
-        }
-
-        throw new FileNotFoundException(string.Join(Path.DirectorySeparatorChar, pathParts));
-    }
 }

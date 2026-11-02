@@ -277,8 +277,6 @@ internal enum PlanRecoverySurfaceActionKind
     ResumeVerification,
     ContinueWorking,
     RepairReviewInstructions,
-    ReviseRemainingPlan,
-    EndPlan,
 }
 
 internal sealed record PlanRecoverySurfaceActionPresentation(
@@ -313,7 +311,7 @@ internal static class PlanRecoveryActionSetBuilder
         // cannot safely offer completion, verification, or termination. It still obtains its
         // controls from this same canonical builder rather than inventing surface-local labels.
         return new PlanRecoveryActionSetPresentation(
-            "Continue from the preserved work or revise the remaining plan.",
+            "Continue from the preserved work.",
             [
                 new PlanRecoverySurfaceActionPresentation(
                     PlanRecoverySurfaceActionKind.ContinueWorking,
@@ -321,11 +319,6 @@ internal static class PlanRecoveryActionSetBuilder
                     $"Continue {stepLabel} from the preserved work without redoing completed work.",
                     "continue-working",
                     PrimaryKind: PlanRecoveryPrimaryActionKind.ContinueWorking),
-                new PlanRecoverySurfaceActionPresentation(
-                    PlanRecoverySurfaceActionKind.ReviseRemainingPlan,
-                    "✎ Revise Remaining Plan…",
-                    "Replace the blocked task with smaller approved steps.",
-                    "replan-failed-task"),
             ]);
     }
 
@@ -334,7 +327,6 @@ internal static class PlanRecoveryActionSetBuilder
         string taskId,
         string? currentHead = null,
         Func<string, string, bool>? isAncestor = null,
-        bool includeEndPlan = true,
         PlanTaskCorrectionActivityState correctionActivity = PlanTaskCorrectionActivityState.None)
     {
         var task = plan.Tasks.FirstOrDefault(candidate =>
@@ -369,17 +361,6 @@ internal static class PlanRecoveryActionSetBuilder
                 "Resume Plan",
                 $"Resume with {stepLabel}. Previously accepted work will not be repeated.",
                 "continue-working"));
-            if (category != PlanAttentionCategory.UnexpectedState &&
-                includeEndPlan &&
-                PlanRecoveryControlPolicy.HasActionableInterruption(plan))
-            {
-                actions.Add(new PlanRecoverySurfaceActionPresentation(
-                    PlanRecoverySurfaceActionKind.EndPlan,
-                    "End Plan",
-                    "Stop this incomplete plan without discarding its history or repository work.",
-                    "end-plan",
-                    QuickReplyTone.Destructive));
-            }
             return new PlanRecoveryActionSetPresentation(
                 $"The previous step is complete. Resume to start {stepLabel}.",
                 actions);
@@ -440,21 +421,6 @@ internal static class PlanRecoveryActionSetBuilder
                 $"After providing the requested decision or completing the requested action, check {stepLabel} again.",
                 "continue-working",
                 PrimaryKind: PlanRecoveryPrimaryActionKind.RetryVerification));
-            actions.Add(new PlanRecoverySurfaceActionPresentation(
-                PlanRecoverySurfaceActionKind.ReviseRemainingPlan,
-                "✎ Revise Remaining Plan…",
-                "Change the remaining plan if the required human action should not be performed.",
-                "replan-failed-task"));
-            if (includeEndPlan && PlanRecoveryControlPolicy.HasActionableInterruption(plan))
-            {
-                actions.Add(new PlanRecoverySurfaceActionPresentation(
-                    PlanRecoverySurfaceActionKind.EndPlan,
-                    "End Plan",
-                    "Stop this incomplete plan without discarding its history or repository work.",
-                    "end-plan",
-                    QuickReplyTone.Destructive));
-            }
-
             return new PlanRecoveryActionSetPresentation(
                 "Provide the requested human input, then check this step again.",
                 actions);
@@ -510,27 +476,6 @@ internal static class PlanRecoveryActionSetBuilder
                 $"Start one bounded continuation from the preserved repository state for {stepLabel}.",
                 "continue-working",
                 PrimaryKind: PlanRecoveryPrimaryActionKind.ContinueWorking));
-        }
-
-        // An internal transition interruption is not evidence that the plan itself is wrong or
-        // should be abandoned. Keep the recovery choice focused on this step; plan editing stays
-        // available in the Plan Viewer and ending a plan remains an explicit lifecycle action.
-        if (category != PlanAttentionCategory.UnexpectedState)
-        {
-            actions.Add(new PlanRecoverySurfaceActionPresentation(
-                PlanRecoverySurfaceActionKind.ReviseRemainingPlan,
-                "✎ Revise Remaining Plan…",
-                "Replace the blocked task with smaller, dependency-aware steps.",
-                "replan-failed-task"));
-            if (includeEndPlan && PlanRecoveryControlPolicy.HasActionableInterruption(plan))
-            {
-                actions.Add(new PlanRecoverySurfaceActionPresentation(
-                    PlanRecoverySurfaceActionKind.EndPlan,
-                    "End Plan",
-                    "Stop this incomplete plan without discarding its history or repository work.",
-                    "end-plan",
-                    QuickReplyTone.Destructive));
-            }
         }
 
         var prompt = hasDurableCorrection

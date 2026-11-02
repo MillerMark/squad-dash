@@ -83,13 +83,11 @@ internal sealed class RecoveryUiTests
     }
 
     [Test]
-    public void BuildRecoveryMessage_HasReplanAction()
+    public void BuildRecoveryMessage_LeavesPlanEditingToPlanViewer()
     {
         var message = BuildMessage();
-        Assert.That(
-            message.Actions.Select(a => a.Label),
-            Has.Member("✎ Revise Remaining Plan…"),
-            "Recovery message must expose the replan action.");
+        Assert.That(message.Actions.Select(a => a.Label),
+            Does.Not.Contain("✎ Revise Remaining Plan…"));
     }
 
     // ── Metadata ─────────────────────────────────────────────────────────────
