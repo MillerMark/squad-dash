@@ -59,6 +59,22 @@ internal sealed class QueueRecoveryHoldTests
     }
 
     [Test]
+    public void WorkspaceStore_RoundTripsStopPauseOwnershipSeparatelyFromManualPauseSettings()
+    {
+        using var workspace = new TestWorkspace();
+        var workspacePath = workspace.GetPath("repo");
+        Directory.CreateDirectory(workspacePath);
+        var store = new WorkspaceConversationStore(workspace.GetPath("state"));
+
+        store.Save(workspacePath, WorkspaceConversationState.Empty with
+        {
+            QueueStopPauseAwaitingResponse = true,
+        });
+
+        Assert.That(store.Load(workspacePath).QueueStopPauseAwaitingResponse, Is.True);
+    }
+
+    [Test]
     public void MainWindow_UsesRecoveryHoldInsteadOfManualPauseForProviderFailures()
     {
         var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));

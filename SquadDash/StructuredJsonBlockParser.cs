@@ -190,6 +190,63 @@ internal static class StructuredJsonBlockParser
         }
     }
 
+    /// <summary>
+    /// Accepts one ordinary <c>json</c> fence embedded in otherwise visible prose. This is kept
+    /// separate from protocol parsing so callers must still verify that the object has their
+    /// distinctive shape before treating it as host-owned data.
+    /// </summary>
+    internal static bool TryExtractUnlabeledJsonFenceObject<T>(
+        string? text,
+        out StructuredJsonBlockExtraction<T>? extraction)
+    {
+        extraction = null;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+
+        var normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
+        const string openingFence = "```json";
+        var fenceIndex = normalized.LastIndexOf(openingFence, StringComparison.OrdinalIgnoreCase);
+        if (fenceIndex < 0) return false;
+
+        var openingLineEnd = normalized.IndexOf('\n', fenceIndex + openingFence.Length);
+        if (openingLineEnd < 0 ||
+            !string.IsNullOrWhiteSpace(normalized[(fenceIndex + openingFence.Length)..openingLineEnd]))
+            return false;
+
+        var braceStart = normalized.IndexOf('{', openingLineEnd + 1);
+        if (braceStart < 0 || !TryFindJsonObjectEnd(normalized, braceStart, out var braceEnd))
+            return false;
+
+        var closingFenceStart = braceEnd + 1;
+        while (closingFenceStart < normalized.Length && char.IsWhiteSpace(normalized[closingFenceStart]))
+            closingFenceStart++;
+        if (!normalized.AsSpan(closingFenceStart).StartsWith("```", StringComparison.Ordinal))
+            return false;
+
+        try
+        {
+            var jsonText = normalized[braceStart..(braceEnd + 1)];
+            var payload = JsonSerializer.Deserialize<T>(jsonText, ParseOptions);
+            if (payload is null) return false;
+
+            var before = normalized[..fenceIndex].TrimEnd();
+            var after = normalized[(closingFenceStart + 3)..].Trim();
+            extraction = new StructuredJsonBlockExtraction<T>(
+                payload,
+                jsonText,
+                CombineVisibleText(before, after),
+                before,
+                after,
+                fenceIndex,
+                braceStart,
+                braceEnd);
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
     private static bool TryFindJsonObjectEnd(string text, int braceStart, out int braceEnd)
     {
         braceEnd = -1;

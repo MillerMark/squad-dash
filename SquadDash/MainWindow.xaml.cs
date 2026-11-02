@@ -5081,11 +5081,15 @@ public partial class MainWindow : Window
         QueueTabStrip.Children.Add(hint);
     }
 
-    private void SetQueuePaused(bool paused)
+    private void SetQueuePaused(bool paused, bool persistManualChoice = true)
     {
         _queueManuallyPaused = paused;
+        var clearedStopPauseOwnership = false;
         if (!paused && _queueRecoveryHold is null && _interruptedPromptRecoveryHold is null)
+        {
+            clearedStopPauseOwnership = _queueStopPauseState.IsAwaitingResponse;
             _queueStopPauseState.RecordQueueResumed();
+        }
         var dispatchHeld = IsQueueDispatchHeld;
         EditPauseQueueDrainMenuItem.Visibility  = dispatchHeld ? Visibility.Collapsed : Visibility.Visible;
         EditResumeQueueDrainMenuItem.Visibility = dispatchHeld ? Visibility.Visible   : Visibility.Collapsed;
@@ -5129,9 +5133,14 @@ public partial class MainWindow : Window
             // High-contrast styling: black/yellow when paused, default when running.
             if (paused)
             {
-                QueueStatusLabel.Text = $"Queue is paused{qrbSuffix}";
+                QueueStatusLabel.Text = _queueStopPauseState.IsAwaitingResponse
+                    ? "Queue paused after Stop — resumes after your response"
+                    : $"Queue is paused{qrbSuffix}";
                 QueueStatusLabel.SetResourceReference(TextBlock.BackgroundProperty, "ToastSurface");
                 QueueStatusLabel.SetResourceReference(TextBlock.ForegroundProperty, "ToastText");
+                if (_queueStopPauseState.IsAwaitingResponse)
+                    QueuePlayPauseButton.ToolTip = MakeThemedToolTip(
+                        "SquadDash paused queued prompts when running work was stopped. Click to resume now.");
             }
             else if (_interruptedPromptRecoveryHold is not null)
             {
@@ -5173,11 +5182,13 @@ public partial class MainWindow : Window
         }
         // Save true when paused, false (not null) when resuming. Using null would cause the
         // merge logic in SaveDocsPanelState to preserve any stale "true" from a prior session.
-        if (!_queueStateHydrationInProgress)
+        if (persistManualChoice && !_queueStateHydrationInProgress)
         {
             _docsPanelState = (_docsPanelState ?? new WorkspaceDocsPanelState()) with { QueuePaused = paused ? (bool?)true : false };
             _settingsManager.Replace(_settingsStore.SaveDocsPanelState(_currentWorkspace?.FolderPath, _docsPanelState));
         }
+        if (clearedStopPauseOwnership && !_queueStateHydrationInProgress)
+            PersistQueueStopPauseOwnership();
     }
 
     private void ResumeQueueAfterStoppedWorkResponseIfNeeded()
@@ -5186,7 +5197,18 @@ public partial class MainWindow : Window
             return;
 
         SquadDashTrace.Write("Queue", "Corrective response received after Stop — resuming automatic prompt queue processing.");
+        PersistQueueStopPauseOwnership();
         SetQueuePaused(false);
+    }
+
+    private void PersistQueueStopPauseOwnership()
+    {
+        _conversationManager.PersistConversationState(
+            _conversationManager.ConversationState with
+            {
+                QueueStopPauseAwaitingResponse = _queueStopPauseState.IsAwaitingResponse ? true : null,
+            },
+            "queue-stop-pause-ownership");
     }
 
     private void SyncPromptTextBoxSimBorder()
@@ -5251,6 +5273,8 @@ public partial class MainWindow : Window
             // Case 5: Resume from fully-paused state.
             _queuePauseCallout?.Close();
             _queuePauseCallout = null;
+            _queueStopPauseState.RecordQueueResumed();
+            PersistQueueStopPauseOwnership();
             SetQueuePaused(false);
 
             // If the rightmost tab is holding the queue, resume by submitting it directly.
@@ -6440,8 +6464,12 @@ public partial class MainWindow : Window
 
         if (_promptQueue.Count > 0)
         {
-            _queueStopPauseState.RecordStopPause(_queueManuallyPaused || _queuePausePending);
-            SetQueuePaused(true);
+            var queueWasAlreadyManuallyPaused =
+                (_queueManuallyPaused || _queuePausePending) &&
+                !_queueStopPauseState.IsAwaitingResponse;
+            _queueStopPauseState.RecordStopPause(queueWasAlreadyManuallyPaused);
+            PersistQueueStopPauseOwnership();
+            SetQueuePaused(true, persistManualChoice: queueWasAlreadyManuallyPaused);
         }
 
         if (IsLoopRunning)
@@ -43895,6 +43923,9 @@ public partial class MainWindow : Window
         var savedEntries = _conversationManager.ConversationState.QueuedPromptEntries;
         var savedLegacy = _conversationManager.ConversationState.QueuedPrompts;
         var savedQueuePaused = _settingsStore.GetDocsPanelState(_currentWorkspace?.FolderPath).QueuePaused == true;
+        _queueStopPauseState.Restore(
+            _conversationManager.ConversationState.QueueStopPauseAwaitingResponse == true);
+        var savedStopPause = _queueStopPauseState.IsAwaitingResponse;
         var savedRecoveryHold = QueueRecoveryHoldState.Normalize(
             _conversationManager.ConversationState.QueueRecoveryHold);
         if (savedRecoveryHold is not null)
@@ -43917,7 +43948,7 @@ public partial class MainWindow : Window
         // correct value to the settings store.  Using a conditional "set-only-when-true" would
         // leave a stale 'true' from the previous workspace when switching to an unpaused one,
         // corrupting the new workspace's QueuePaused setting and blocking future drain.
-        _queueManuallyPaused = savedQueuePaused;
+        _queueManuallyPaused = savedQueuePaused || savedStopPause;
         if (savedEntries is { Count: > 0 })
         {
             _promptQueueCoordinator.ResetSequenceNumber();
@@ -43997,20 +44028,20 @@ public partial class MainWindow : Window
                 // OnQueueTabClicked → SyncQueuePanel renders "Queue is draining (active tab pausing
                 // dispatch)". If the queue was ALSO manually paused at shutdown, re-apply the pause
                 // styling at a lower priority so it wins over the tab-derived label.
-                if (savedQueuePaused || _queueRecoveryHold is not null || _interruptedPromptRecoveryHold is not null)
-                    _ = Dispatcher.InvokeAsync(() => SetQueuePaused(savedQueuePaused),
+                if (savedQueuePaused || savedStopPause || _queueRecoveryHold is not null || _interruptedPromptRecoveryHold is not null)
+                    _ = Dispatcher.InvokeAsync(() => SetQueuePaused(savedQueuePaused || savedStopPause, persistManualChoice: false),
                         System.Windows.Threading.DispatcherPriority.ContextIdle);
             }
             else
             {
-                if (savedQueuePaused || _queueRecoveryHold is not null || _interruptedPromptRecoveryHold is not null)
+                if (savedQueuePaused || savedStopPause || _queueRecoveryHold is not null || _interruptedPromptRecoveryHold is not null)
                 {
                     SquadDashTrace.Write(
                         "Queue",
-                        $"Restore: skipping drain — manualPause={savedQueuePaused} recoveryHold={_queueRecoveryHold?.PlanId ?? "none"}");
+                        $"Restore: skipping drain — manualPause={savedQueuePaused} stopPause={savedStopPause} recoveryHold={_queueRecoveryHold?.PlanId ?? "none"}");
                     // Re-apply the paused styling at ContextIdle so it wins over any Background-priority
                     // tab-selection work (e.g. OnQueueTabClicked) that fires between now and idle.
-                    _ = Dispatcher.InvokeAsync(() => SetQueuePaused(savedQueuePaused),
+                    _ = Dispatcher.InvokeAsync(() => SetQueuePaused(savedQueuePaused || savedStopPause, persistManualChoice: false),
                         System.Windows.Threading.DispatcherPriority.ContextIdle);
                 }
                 else
@@ -44067,19 +44098,19 @@ public partial class MainWindow : Window
                 // item's tab so the user must explicitly Send or switch away before it dispatches.
                 OnQueueTabClicked(_promptQueue.Items[0].Id);
                 // Re-apply manual pause label after tab-derived "Queue is draining" label fires.
-                if (savedQueuePaused || _queueRecoveryHold is not null || _interruptedPromptRecoveryHold is not null)
-                    _ = Dispatcher.InvokeAsync(() => SetQueuePaused(savedQueuePaused),
+                if (savedQueuePaused || savedStopPause || _queueRecoveryHold is not null || _interruptedPromptRecoveryHold is not null)
+                    _ = Dispatcher.InvokeAsync(() => SetQueuePaused(savedQueuePaused || savedStopPause, persistManualChoice: false),
                         System.Windows.Threading.DispatcherPriority.ContextIdle);
             }
             else
             {
                 // Auto-dispatch restored queue items once the UI is fully initialised.
-                if (savedQueuePaused || _queueRecoveryHold is not null || _interruptedPromptRecoveryHold is not null)
+                if (savedQueuePaused || savedStopPause || _queueRecoveryHold is not null || _interruptedPromptRecoveryHold is not null)
                 {
                     SquadDashTrace.Write(
                         "Queue",
-                        $"Restore: skipping drain — manualPause={savedQueuePaused} recoveryHold={_queueRecoveryHold?.PlanId ?? "none"}");
-                    _ = Dispatcher.InvokeAsync(() => SetQueuePaused(savedQueuePaused),
+                        $"Restore: skipping drain — manualPause={savedQueuePaused} stopPause={savedStopPause} recoveryHold={_queueRecoveryHold?.PlanId ?? "none"}");
+                    _ = Dispatcher.InvokeAsync(() => SetQueuePaused(savedQueuePaused || savedStopPause, persistManualChoice: false),
                         System.Windows.Threading.DispatcherPriority.ContextIdle);
                 }
                 else
@@ -47937,7 +47968,8 @@ public partial class MainWindow : Window
             turn.StartedAt,
             thinkingExpanded: !turn.ThinkingCollapsed,
             isSystemInjected: turn.IsSystemInjected);
-        if (!RenderStructuredPersistedNarrative(view, turn, isLastTurn))
+        var renderedStructuredNarrative = RenderStructuredPersistedNarrative(view, turn, isLastTurn);
+        if (!renderedStructuredNarrative)
             RenderLegacyPersistedNarrative(view, turn, isLastTurn);
 
         view.ResponseTextBuilder.Clear();
@@ -47995,7 +48027,8 @@ public partial class MainWindow : Window
 
         if (turn.AgentReports is { Count: > 0 } && thread.Kind == TranscriptThreadKind.Coordinator)
         {
-                foreach (var report in turn.AgentReports)
+                foreach (var report in turn.AgentReports.Where(report =>
+                             !renderedStructuredNarrative || !report.Sequence.HasValue))
                     AppendAgentReportButton(report.AgentLabel, report.ReportPath, view);
         }
 
@@ -48103,6 +48136,10 @@ public partial class MainWindow : Window
             notice.Sequence!.Value,
             2,
             (Action)(() => RenderPersistedHostNotice(view, notice)))));
+        items.AddRange((turn.AgentReports ?? []).Where(report => report.Sequence.HasValue).Select(report => (
+            report.Sequence!.Value,
+            3,
+            (Action)(() => AppendAgentReportButton(report.AgentLabel, report.ReportPath, view)))));
 
         foreach (var item in items.OrderBy(entry => entry.Sequence).ThenBy(entry => entry.SortOrder))
             item.Render();
@@ -49052,11 +49089,12 @@ public partial class MainWindow : Window
         }
 
         string reportPath;
+        var occurredAt = DateTimeOffset.UtcNow;
         try
         {
             var stateDir    = _conversationManager.ConversationStore.GetWorkspaceStateDirectory(_currentWorkspace.FolderPath);
             var reportsDir  = AgentReportStore.GetReportsDir(stateDir);
-            reportPath      = AgentReportStore.Store(reportsDir, agentLabel, header, body, DateTimeOffset.UtcNow);
+            reportPath      = AgentReportStore.Store(reportsDir, agentLabel, header, body, occurredAt);
         }
         catch (Exception ex)
         {
@@ -49064,7 +49102,13 @@ public partial class MainWindow : Window
             return false;
         }
 
-        var attached = _conversationManager.AppendAgentReportToCurrentOrLastTurn(agentLabel, reportPath);
+        var currentTurn = CoordinatorThread.CurrentTurn;
+        var sequence = currentTurn is not null ? AllocateNarrativeSequence(currentTurn) : (int?)null;
+        var attached = _conversationManager.AppendAgentReportToCurrentOrLastTurn(
+            agentLabel,
+            reportPath,
+            sequence,
+            occurredAt);
         SquadDashTrace.Write(
             "Agents",
             $"AppendAgentReport stored agent={agentLabel} path={reportPath} attached={attached}");

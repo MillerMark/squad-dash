@@ -1476,11 +1476,15 @@ internal sealed class TranscriptConversationManager {
     internal void AppendAgentReportToLastTurn(string agentLabel, string reportPath) =>
         AppendAgentReportToCurrentOrLastTurn(agentLabel, reportPath);
 
-    internal bool AppendAgentReportToCurrentOrLastTurn(string agentLabel, string reportPath) {
+    internal bool AppendAgentReportToCurrentOrLastTurn(
+        string agentLabel,
+        string reportPath,
+        int? sequence = null,
+        DateTimeOffset? occurredAt = null) {
         if (_getWorkspace() is null)
             return false;
 
-        var newReport = new AgentReportInfo(agentLabel, reportPath);
+        var newReport = new AgentReportInfo(agentLabel, reportPath, sequence, occurredAt?.ToUniversalTime());
         var currentTurn = _getCurrentTurn();
         if (currentTurn is not null) {
             AddAgentReportToTurnView(currentTurn, newReport);

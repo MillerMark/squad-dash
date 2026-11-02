@@ -45,7 +45,7 @@ internal static class TranscriptTextUtilities
     private static readonly Regex SpaceAfterOpenRegex = new(
         @"([\(\[\{])\s+", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     internal static string SanitizeResponseText(string? text) =>
-        RepairFusedProseBoundaries(StripHostOwnedJsonBlocks(StripTaskPlanResponse(StripInboxMessageBlock(StripInboxMessageFileBlock(StripHostCommandBlock(StripApprovalGroupBlock(StripAwaitInputSentinel(ToolTranscriptFormatter.StripSystemNotifications(text))))))))).TrimEnd();
+        RepairFusedProseBoundaries(StripLikelyUnmarkedStepResult(StripHostOwnedJsonBlocks(StripTaskPlanResponse(StripInboxMessageBlock(StripInboxMessageFileBlock(StripHostCommandBlock(StripApprovalGroupBlock(StripAwaitInputSentinel(ToolTranscriptFormatter.StripSystemNotifications(text)))))))))).TrimEnd();
 
     internal static string? SanitizeResponseTextOrNull(string? text)
     {
@@ -437,6 +437,24 @@ internal static class TranscriptTextUtilities
             text = StripJsonBlockAt(text, marker, markerIndex);
         }
         return text;
+    }
+
+    private static string StripLikelyUnmarkedStepResult(string text)
+    {
+        if (!StructuredJsonBlockParser.TryExtractUnlabeledJsonFenceObject<JsonElement>(text, out var extraction) ||
+            extraction is null ||
+            extraction.Payload.ValueKind != JsonValueKind.Object)
+            return text;
+
+        var payload = extraction.Payload;
+        var distinctiveFields = new[]
+        {
+            "status", "completionKind", "groupId", "taskId", "revision", "commit", "deferredWork",
+        };
+        if (distinctiveFields.Any(field => !payload.TryGetProperty(field, out _)))
+            return text;
+
+        return extraction.VisibleText;
     }
 
     private static string StripInspectableJsonBlock(string text, string sentinel)

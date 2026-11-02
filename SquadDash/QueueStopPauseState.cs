@@ -9,6 +9,9 @@ internal sealed class QueueStopPauseState
 {
     internal bool IsAwaitingResponse { get; private set; }
 
+    internal void Restore(bool isAwaitingResponse) =>
+        IsAwaitingResponse = isAwaitingResponse;
+
     internal void RecordStopPause(bool queueWasAlreadyPaused)
     {
         if (!queueWasAlreadyPaused)

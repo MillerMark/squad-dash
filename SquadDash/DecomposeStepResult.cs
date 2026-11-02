@@ -202,6 +202,7 @@ internal static class DecomposeStepResultParser
         {
             extractedMarkedObject =
                 StructuredJsonBlockParser.TryExtractLabeledFenceObject<DecomposeStepResult>(text, Marker, out extraction) ||
+                StructuredJsonBlockParser.TryExtractUnlabeledJsonFenceObject<DecomposeStepResult>(text, out extraction) ||
                 StructuredJsonBlockParser.TryExtractSingleObject<DecomposeStepResult>(text, out extraction);
         }
         if (!extractedMarkedObject || extraction is null)

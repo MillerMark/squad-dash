@@ -694,6 +694,7 @@ internal sealed class WorkspaceConversationStore {
         new((state.QueuedPromptEntries ?? state.QueuedPrompts?.Select(text => new QueuedPromptEntry(text, false)).ToArray() ?? [])
             .Select(entry => entry with { TargetWorkstreamStableId = entry.TargetWorkstreamStableId ?? (migrateLegacy ? defaultId : null) }).ToArray(),
             state.QueueRightmostHeld, state.QueueRecoveryHold, state.QueueLastChangedAt, state.QueueActiveTabIndex,
+            state.QueueStopPauseAwaitingResponse,
             state.QueueDayCounter, state.QueueCounterDate);
 
     private static WorkspaceConversationState ApplyQueue(WorkspaceConversationState state, WorkspaceQueueState queue) =>
@@ -702,6 +703,7 @@ internal sealed class WorkspaceConversationStore {
             QueuedPromptEntries = queue.Entries.Count == 0 ? null : queue.Entries,
             QueueRightmostHeld = queue.RightmostHeld,
             QueueRecoveryHold = queue.RecoveryHold,
+            QueueStopPauseAwaitingResponse = queue.StopPauseAwaitingResponse,
             QueueLastChangedAt = queue.LastChangedAt,
             QueueActiveTabIndex = queue.ActiveTabIndex,
             QueueDayCounter = queue.DayCounter,
@@ -1169,6 +1171,7 @@ internal sealed class WorkspaceConversationStore {
             QueuedPromptEntries      = state.QueuedPromptEntries,
             QueueRightmostHeld       = state.QueueRightmostHeld == true ? true : null,
             QueueRecoveryHold        = QueueRecoveryHoldState.Normalize(state.QueueRecoveryHold),
+            QueueStopPauseAwaitingResponse = state.QueueStopPauseAwaitingResponse == true ? true : null,
             QueueLastChangedAt       = state.QueueLastChangedAt?.ToUniversalTime(),
             QueueActiveTabIndex      = state.QueueActiveTabIndex,
             QueueDayCounter          = state.QueueDayCounter,
@@ -1315,7 +1318,15 @@ internal sealed class WorkspaceConversationStore {
             ResponseSegments = responseSegments,
             HostNotices = hostNotices,
             ToolsSuppressedCount = turn.ToolsSuppressedCount is > 0 ? turn.ToolsSuppressedCount : null,
-            AgentReports        = turn.AgentReports is { Count: > 0 } ? turn.AgentReports : null,
+            AgentReports        = turn.AgentReports is { Count: > 0 }
+                ? turn.AgentReports.Select(report => report with
+                {
+                    AgentLabel = report.AgentLabel.Trim(),
+                    ReportPath = report.ReportPath.Trim(),
+                    Sequence = NormalizeSequence(report.Sequence),
+                    OccurredAt = report.OccurredAt?.ToUniversalTime(),
+                }).ToArray()
+                : null,
             IsSystemInjected    = turn.IsSystemInjected,
             PlanId              = NormalizeSingleLine(turn.PlanId),
             PlanWorkItemKind    = NormalizeSingleLine(turn.PlanWorkItemKind),
@@ -1599,6 +1610,7 @@ internal sealed record WorkspaceQueueState(
     QueueRecoveryHoldState? RecoveryHold = null,
     DateTimeOffset? LastChangedAt = null,
     int? ActiveTabIndex = null,
+    bool? StopPauseAwaitingResponse = null,
     int? DayCounter = null,
     string? CounterDate = null) {
     public static WorkspaceQueueState Empty { get; } = new([]);
@@ -1655,6 +1667,11 @@ internal sealed record WorkspaceConversationState(
     /// scoped to a plan/task and is released only by a matching successful recovery action.
     /// </summary>
     public QueueRecoveryHoldState? QueueRecoveryHold { get; init; }
+    /// <summary>
+    /// Host-owned queue pause introduced by Stop. Kept separate from the user's manual
+    /// pause preference so it can survive a restart and end after the corrective response.
+    /// </summary>
+    public bool? QueueStopPauseAwaitingResponse { get; init; }
     /// <summary>UTC timestamp for the last persisted queue-state change, including enqueue, dequeue, hold, and restored-tab state changes.</summary>
     public DateTimeOffset? QueueLastChangedAt { get; init; }
     /// <summary>Zero-based index of the active queued-tab at last shutdown. Null when the main draft tab was active.</summary>
@@ -2025,7 +2042,11 @@ internal enum TranscriptThoughtPlacement {
 
 /// <summary>References a saved agent report file that should be rendered as a button
 /// immediately after the coordinator turn it is attached to.</summary>
-internal sealed record AgentReportInfo(string AgentLabel, string ReportPath);
+internal sealed record AgentReportInfo(
+    string AgentLabel,
+    string ReportPath,
+    int? Sequence = null,
+    DateTimeOffset? OccurredAt = null);
 
 internal sealed record TranscriptTurnRecord(
     DateTimeOffset StartedAt,

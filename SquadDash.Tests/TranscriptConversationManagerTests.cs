@@ -868,15 +868,20 @@ internal sealed class TranscriptConversationManagerTests {
 
         var attached = manager.AppendAgentReportToCurrentOrLastTurn(
             "Vesper Knox",
-            @"C:\reports\vesper.md");
+            @"C:\reports\vesper.md",
+            sequence: 7,
+            occurredAt: startedAt.AddMinutes(1));
 
         var savedTurn = manager.ConversationState.Turns.Single();
         Assert.Multiple(() => {
             Assert.That(attached, Is.True);
             Assert.That(activeTurn.AgentReports, Has.Count.EqualTo(1));
             Assert.That(activeTurn.AgentReports[0].AgentLabel, Is.EqualTo("Vesper Knox"));
+            Assert.That(activeTurn.AgentReports[0].Sequence, Is.EqualTo(7));
             Assert.That(savedTurn.AgentReports, Is.Not.Null);
             Assert.That(savedTurn.AgentReports!.Single().ReportPath, Is.EqualTo(@"C:\reports\vesper.md"));
+            Assert.That(savedTurn.AgentReports!.Single().OccurredAt,
+                Is.EqualTo(startedAt.AddMinutes(1).ToUniversalTime()));
         });
     }
 

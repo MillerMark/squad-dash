@@ -177,6 +177,32 @@ internal sealed class TranscriptTextUtilitiesTests {
     }
 
     [Test]
+    public void SanitizeResponseText_UnmarkedStepResultFence_StripsHostPayload()
+    {
+        const string text = """
+            Step 4 is ready for acceptance.
+
+            ```json
+            {
+              "status": "complete",
+              "completionKind": "changed",
+              "groupId": "WORKSTREAMS-20261027",
+              "taskId": "WORKSTREAMS-20261027-004",
+              "revision": "c8c27e6864d8d337",
+              "commit": "f7c287c54a74d47eb0f3087a2f559fbbdb2f34d3",
+              "deferredWork": []
+            }
+            ```
+
+            Human-readable follow-up remains visible.
+            """;
+
+        Assert.That(
+            TranscriptTextUtilities.SanitizeResponseText(text).ReplaceLineEndings("\n"),
+            Is.EqualTo("Step 4 is ready for acceptance.\n\nHuman-readable follow-up remains visible."));
+    }
+
+    [Test]
     public void NamedProtocolFences_AreExtractedButNeverRenderedInTranscript()
     {
         const string text = """

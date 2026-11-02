@@ -45,4 +45,14 @@ internal sealed class QueueStopPauseStateTests
 
         Assert.That(state.ConsumeResponseResume(queueIsPausedOrPending: true), Is.True);
     }
+
+    [Test]
+    public void RestoredStopPause_ResumesAfterCorrectiveResponse()
+    {
+        var state = new QueueStopPauseState();
+        state.Restore(isAwaitingResponse: true);
+
+        Assert.That(state.ConsumeResponseResume(queueIsPausedOrPending: true), Is.True);
+        Assert.That(state.IsAwaitingResponse, Is.False);
+    }
 }

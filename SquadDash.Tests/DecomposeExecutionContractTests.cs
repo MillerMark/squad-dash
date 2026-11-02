@@ -6,6 +6,38 @@ namespace SquadDash.Tests;
 internal sealed class DecomposeStepResultParserTests
 {
     [Test]
+    public void ParseDetailed_RecognizesUnmarkedJsonFenceEmbeddedInProse()
+    {
+        const string text = """
+            Step complete.
+
+            ```json
+            {
+              "status": "complete",
+              "completionKind": "changed",
+              "groupId": "PLAN-1",
+              "taskId": "PLAN-1-004",
+              "revision": "revision-1",
+              "commit": "abcdef1234567",
+              "deferredWork": []
+            }
+            ```
+            """;
+
+        var outcome = DecomposeStepResultParser.ParseDetailed(text);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.Candidate, Is.Not.Null,
+                "The host should recognize the attempted result even when it still needs schema repair.");
+            Assert.That(outcome.Candidate!.TaskId, Is.EqualTo("PLAN-1-004"));
+            Assert.That(outcome.Violations, Is.Not.Empty);
+            Assert.That(outcome.Violations.Select(violation => violation.Code),
+                Does.Not.Contain(DecomposeStepResultViolationCode.MissingOrInvalidEnvelope));
+        });
+    }
+
+    [Test]
     public void StructuredTestCounts_AreAcceptedWhenArithmeticIsExact()
     {
         var text = DecomposeStepResultParser.Marker + "\n" + """
