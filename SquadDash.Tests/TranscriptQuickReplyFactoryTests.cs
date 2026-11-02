@@ -10,6 +10,53 @@ namespace SquadDash.Tests;
 [Apartment(ApartmentState.STA)]
 internal sealed class TranscriptQuickReplyFactoryTests
 {
+    [Test, Apartment(ApartmentState.STA)]
+    public void CorrectedPlan_RemovesLiveFailureNoticesWithoutTouchingOtherTranscriptContent()
+    {
+        var document = new FlowDocument();
+        var nested = new Section();
+        var failure = new Paragraph(new Run("Plan was not staged."))
+        {
+            Tag = new PlanStagingFailureTag("PLAN-A"),
+        };
+        nested.Blocks.Add(failure);
+        nested.Blocks.Add(new Paragraph(new Run("Ordinary transcript content.")));
+        document.Blocks.Add(nested);
+
+        var removed = TranscriptQuickReplyFactory.RemovePlanStagingFailureNotices(
+            document.Blocks,
+            "PLAN-A");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(removed, Is.EqualTo(1));
+            Assert.That(nested.Blocks.Contains(failure), Is.False);
+            Assert.That(nested.Blocks, Has.Count.EqualTo(1));
+        });
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void MultiplePendingPlans_DoNotRemoveUncorrelatedLegacyFailure()
+    {
+        var document = new FlowDocument();
+        var failure = new Paragraph(new Run("Plan was not staged."))
+        {
+            Tag = new PlanStagingFailureTag(null),
+        };
+        document.Blocks.Add(failure);
+
+        var removed = TranscriptQuickReplyFactory.RemovePlanStagingFailureNotices(
+            document.Blocks,
+            "PLAN-A",
+            includeLegacy: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(removed, Is.Zero);
+            Assert.That(document.Blocks.Contains(failure), Is.True);
+        });
+    }
+
     [Test]
     public void CreateButton_UsesTranscriptFontAndSharedGeometry()
     {

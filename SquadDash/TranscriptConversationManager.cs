@@ -1396,6 +1396,23 @@ internal sealed class TranscriptConversationManager {
             "AppendDurableCoordinatorHostNotice");
     }
 
+    internal bool SupersedeLatestPlanStagingFailure(
+        string groupId,
+        bool includeLegacy = true)
+    {
+        var reconciliation = PlanProposalTranscriptPolicy.SupersedeLatestStagingFailure(
+            _conversationState.Turns,
+            groupId,
+            includeLegacy);
+        if (!reconciliation.RemovedFailure)
+            return false;
+
+        PersistConversationState(
+            _conversationState with { Turns = reconciliation.Turns },
+            "SupersedeLatestPlanStagingFailure");
+        return true;
+    }
+
     /// <summary>
     /// Attaches an agent report stub to the last saved coordinator turn so it is
     /// re-rendered as a button when the conversation is loaded on next startup.

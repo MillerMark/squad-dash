@@ -95,8 +95,8 @@ internal static class DecomposePlanInbox
     {
         var group = plan.Group;
         var reason = explicitlyRequested
-            ? "This decomposition plan was sent to your Inbox as requested."
-            : "This decomposition plan was staged in the transcript but was not acted on before the conversation moved on.";
+            ? "This validated plan proposal was sent to your Inbox as requested."
+            : "This validated plan proposal is still awaiting your decision. SquadDash added this Inbox reminder so it remains easy to find.";
         var actions = BuildActionDefinitions(plan, activeBranch)
             .Select(action => BuildInboxAction(plan, action))
             .ToList();
@@ -104,7 +104,7 @@ internal static class DecomposePlanInbox
         return new InboxMessage
         {
             Id = BuildMessageId(plan),
-            Subject = $"Pending plan: {group.GroupTitle}",
+            Subject = $"Plan proposal awaiting decision: {group.GroupTitle}",
             From = "SquadDash",
             Timestamp = timestamp,
             Read = false,
@@ -115,7 +115,7 @@ internal static class DecomposePlanInbox
                    $"Proposed branch: `{group.Branch}`  \n" +
                    $"Tasks: {group.Tasks.Count}  \n" +
                    $"Plan revision: `{plan.Revision}`\n\n" +
-                   "Open the attached dependency graph to inspect the plan, then choose an action above.",
+                   "This proposal has not yet been saved to Plans. Open the attached dependency graph to inspect it, then choose an action above.",
             Attachments =
             [
                 new InboxAttachment
@@ -353,7 +353,7 @@ internal static class DecomposePlanInbox
                 "Add to Plans",
                 "collect",
                 null,
-                "Save this plan to the Plans panel without starting work. You can launch it later."),
+                "Save this validated proposal to the Plans panel without starting work. You can launch it later."),
         };
         if (!string.Equals(activeBranch, group.Branch, StringComparison.Ordinal))
         {

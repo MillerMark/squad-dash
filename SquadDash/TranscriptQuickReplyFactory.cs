@@ -16,6 +16,7 @@ internal enum QuickReplyTone
 internal sealed record PendingDecomposeApprovalTag(string GroupId, string Revision);
 internal sealed record PendingDecomposePlanLinkTag(string GroupId, string Revision);
 internal sealed record PendingDecomposeInboxBannerTag(string GroupId, string Revision);
+internal sealed record PlanStagingFailureTag(string? GroupId);
 internal sealed record DecomposeRecoveryTag(string GroupId, string Revision, string TaskId);
 internal sealed class DecomposeRecoveryCardTag : ICopyable
 {
@@ -154,6 +155,39 @@ internal sealed class VisualTranscriptCardCopyData(UIElement card) : ICopyable
 /// <summary>Creates consistently styled, transcript-scaled quick-reply controls.</summary>
 internal static class TranscriptQuickReplyFactory
 {
+    internal static int RemovePlanStagingFailureNotices(
+        BlockCollection blocks,
+        string groupId,
+        bool includeLegacy = true)
+    {
+        var removed = 0;
+        foreach (var block in blocks.ToArray())
+        {
+            var isMatchingLiveFailure = block.Tag is PlanStagingFailureTag failureTag &&
+                                        (string.Equals(failureTag.GroupId, groupId, StringComparison.Ordinal) ||
+                                         includeLegacy && string.IsNullOrWhiteSpace(failureTag.GroupId));
+            var isMatchingRestoredFailure = block.Tag is TranscriptHostNoticeEntry notice &&
+                                            PlanProposalTranscriptPolicy.IsStagingFailureNotice(
+                                                notice.Text,
+                                                groupId,
+                                                includeLegacy);
+            if (isMatchingLiveFailure || isMatchingRestoredFailure)
+            {
+                blocks.Remove(block);
+                removed++;
+                continue;
+            }
+
+            if (block is Section section)
+                removed += RemovePlanStagingFailureNotices(
+                    section.Blocks,
+                    groupId,
+                    includeLegacy);
+        }
+
+        return removed;
+    }
+
     private sealed class ContainerMarker
     {
         internal static readonly ContainerMarker Instance = new();

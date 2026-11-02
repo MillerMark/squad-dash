@@ -12957,8 +12957,12 @@ public partial class MainWindow : Window
         }
 
         SquadDashTrace.Write(TraceCategory.General,
-            $"Plan {group.GroupId} staged and verified revision={plan.Revision} " +
+            $"Plan proposal {group.GroupId} validated and ready for review revision={plan.Revision} " +
             $"delivery={(DecomposePlanInbox.RequestsInboxDelivery(group) ? "inbox" : "transcript")}.");
+        _conversationManager.SupersedeLatestPlanStagingFailure(group.GroupId);
+        TranscriptQuickReplyFactory.RemovePlanStagingFailureNotices(
+            CoordinatorThread.Document.Blocks,
+            group.GroupId);
         return true;
     }
 
@@ -12970,9 +12974,13 @@ public partial class MainWindow : Window
         RemovePlanValidationStatus();
         var visibleOwner = ownerView is { SuppressTranscript: false } ? ownerView : null;
         var blocks = visibleOwner?.NarrativeSection.Blocks ?? CoordinatorThread.Document.Blocks;
-        var durableNotice = "Plan was not staged. " + reason;
+        var failedGroupId = TryResolvePlanGroupId(retryResponse);
+        var durableNotice = PlanProposalTranscriptPolicy.BuildStagingFailureNotice(
+            failedGroupId,
+            reason);
         var message = CreateTranscriptParagraph(bottomMargin: 6);
-        var warning = new Run("⚠ Plan was not staged. ") { FontWeight = FontWeights.SemiBold };
+        message.Tag = new PlanStagingFailureTag(failedGroupId);
+        var warning = new Run("⚠ Plan proposal was not validated. ") { FontWeight = FontWeights.SemiBold };
         warning.SetResourceReference(TextElement.ForegroundProperty, "PlanPreflightWarningText");
         message.Inlines.Add(warning);
         message.Inlines.Add(new Run(reason));
@@ -13018,6 +13026,11 @@ public partial class MainWindow : Window
         };
         ScrollToEndIfAtBottom(CoordinatorThread);
     }
+
+    private static string? TryResolvePlanGroupId(string? response) =>
+        TasksJsonParser.TryParse(response ?? string.Empty, out var group) && group is not null
+            ? group.GroupId
+            : null;
 
     private sealed record ArchivedPlanRevisionRecoveryTag(string GroupId, string Revision);
 
@@ -13351,7 +13364,9 @@ public partial class MainWindow : Window
             return;
 
         var store = new PendingDecomposePlanStore(_currentWorkspace.SquadFolderPath);
-        foreach (var plan in store.LoadAll().OrderBy(candidate => candidate.CreatedAt))
+        var pendingPlans = store.LoadAll().OrderBy(candidate => candidate.CreatedAt).ToArray();
+        var mayReconcileLegacyFailure = pendingPlans.Length == 1;
+        foreach (var plan in pendingPlans)
         {
             if (IsDurablePlanArchived(plan.Group.GroupId))
             {
@@ -13359,41 +13374,39 @@ public partial class MainWindow : Window
                 continue;
             }
 
-            // Explicit Inbox delivery already has the user-requested durable surface.
-            if (DecomposePlanInbox.RequestsInboxDelivery(plan.Group))
-            {
-                continue;
-            }
-
-
-            // An automatic "conversation moved on" reminder replaces the large action card,
-            // but restart hydration must leave a compact, linked receipt in the transcript.
             var reminderId = DecomposePlanInbox.BuildMessageId(plan);
             var reminder = _inboxStore?.GetById(reminderId);
-            if (reminder is not null &&
-                DecomposePlanInbox.TryGetPlanAttachment(reminder, plan, out _))
-            {
-                AppendPlanMovedToInboxBanner(plan, reminder);
-                if (DecomposePlanInbox.IsUnreadAutomaticReminder(plan, reminder))
-                    SchedulePendingPlanInboxCallout(reminder.Id);
-                continue;
-            }
-            if (_inboxStore?.Exists(reminderId, includeArchive: true) == true)
-                continue;
+            var hasActiveMatchingReminder = reminder is not null &&
+                                            DecomposePlanInbox.TryGetPlanAttachment(reminder, plan, out _);
+            var reminderExistsIncludingArchive =
+                _inboxStore?.Exists(reminderId, includeArchive: true) == true;
+            var decision = PlanProposalTranscriptPolicy.ReconcilePendingPresentation(
+                DecomposePlanInbox.RequestsInboxDelivery(plan.Group),
+                hasActiveMatchingReminder,
+                reminderExistsIncludingArchive,
+                hasActiveMatchingReminder &&
+                DecomposePlanInbox.IsUnreadAutomaticReminder(plan, reminder),
+                promoteUnaddressedToInbox && _inboxStore is not null);
 
-            if (promoteUnaddressedToInbox && _inboxStore is not null &&
-                DecomposePlanInbox.ShouldCreateAutomaticReminderOnWorkspaceHydration(
-                    plan,
-                    reminderExistsIncludingArchive: false))
-            {
+            if (_conversationManager.SupersedeLatestPlanStagingFailure(
+                    plan.Group.GroupId,
+                    includeLegacy: mayReconcileLegacyFailure))
+                TranscriptQuickReplyFactory.RemovePlanStagingFailureNotices(
+                    CoordinatorThread.Document.Blocks,
+                    plan.Group.GroupId,
+                    includeLegacy: mayReconcileLegacyFailure);
+
+            if (decision.CreateInboxReminder)
                 SaveDecomposePlanInboxReminder(plan, explicitlyRequested: false);
-                continue;
-            }
+            if (decision.RestoreTranscriptApproval)
+                AppendPendingDecomposeApproval(plan);
+            if (decision.ScheduleInboxCallout && reminder is not null)
+                SchedulePendingPlanInboxCallout(reminder.Id);
 
-            AppendPendingDecomposeApproval(plan);
-            SquadDashTrace.Write(
-                TraceCategory.UI,
-                $"Restored pending plan approval surface group={plan.Group.GroupId} revision={plan.Revision} after transcript hydration.");
+            if (decision.RestoreTranscriptApproval)
+                SquadDashTrace.Write(
+                    TraceCategory.UI,
+                    $"Restored pending plan approval surface group={plan.Group.GroupId} revision={plan.Revision} after transcript hydration.");
         }
     }
 
@@ -13443,7 +13456,7 @@ public partial class MainWindow : Window
             // original receipt beside the turn that produced the plan.
             SquadDashTrace.Write(
                 TraceCategory.UI,
-                $"Pending-plan Inbox banner skipped because no historical transcript anchor survived group={plan.Group.GroupId} revision={plan.Revision}.");
+                $"Pending-plan Inbox banner had no historical transcript anchor; durable approval reconciliation will restore the decision surface group={plan.Group.GroupId} revision={plan.Revision}.");
         }
         ScrollToEndIfAtBottom(CoordinatorThread);
     }

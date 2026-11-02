@@ -722,6 +722,10 @@ internal sealed class DecomposePlanInboxTests
 
         Assert.Multiple(() =>
         {
+            Assert.That(message.Subject, Is.EqualTo("Plan proposal awaiting decision: Plan"));
+            Assert.That(message.Body, Does.Contain("validated plan proposal"));
+            Assert.That(message.Body, Does.Contain("has not yet been saved to Plans"));
+            Assert.That(message.Body, Does.Not.Contain("staged in the transcript"));
             Assert.That(message.Priority, Is.EqualTo("high"));
             Assert.That(message.Attachments, Has.Count.EqualTo(1));
             Assert.That(message.Attachments[0].Type, Is.EqualTo(DecomposePlanInbox.AttachmentType));
