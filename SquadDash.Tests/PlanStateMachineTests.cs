@@ -890,6 +890,37 @@ internal sealed class PlanStateMachineTests
     }
 
     [Test]
+    public void ResultRecovery_CannotResetRetryBudgetByStartingANewOperation()
+    {
+        var plan = BeginSend(MakePlan(PlanLifecycleStatus.Executing));
+        var recovering = _machine.Decide(plan, new StepResultRejectedEvent(
+            "empty-review-1", "operation-1", plan.PlanId, plan.Revision,
+            Now.AddSeconds(2), "send-1", "PLAN-001-001",
+            PlanRuntimeRepairKind.VerificationNoResult,
+            "Automated review returned no response.")).Plan;
+
+        var rejected = _machine.Decide(recovering, new ProviderSendStartedEvent(
+            "provider-send-started:new-send",
+            "operation-2",
+            plan.PlanId,
+            plan.Revision,
+            Now.AddSeconds(3),
+            "new-send",
+            "PLAN-001-001",
+            1));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(rejected.Applied, Is.False);
+            Assert.That(rejected.RejectionReason, Does.Contain("bounded retry budget"));
+            Assert.That(rejected.Plan.RuntimeState!.CurrentOperation!.OperationId,
+                Is.EqualTo("operation-1"));
+            Assert.That(rejected.Plan.RuntimeState.Recovery!.VerificationResultRecoveryRequests,
+                Is.EqualTo(1));
+        });
+    }
+
+    [Test]
     public void RetryAutomatedReview_RejectsAttemptBeyondDurableMaximum()
     {
         var source = MakeAutomatedReviewFailurePlan() with

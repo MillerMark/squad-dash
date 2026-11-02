@@ -1184,6 +1184,27 @@ internal sealed class PlanStateMachine
                 plan,
                 "The workspace readiness check must finish before plan work can contact the provider.");
 
+        var retryingOperationId = state.CurrentFailure?.Disposition ==
+                                  PlanRuntimeFailureDisposition.Retrying
+            ? state.CurrentFailure.OperationId
+            : null;
+        if (!string.IsNullOrWhiteSpace(retryingOperationId) &&
+            state.CurrentOperation?.Status is
+                PlanRuntimeOperationStatus.Pending or PlanRuntimeOperationStatus.Active &&
+            string.Equals(
+                retryingOperationId,
+                state.CurrentOperation.OperationId,
+                StringComparison.Ordinal) &&
+            !string.Equals(
+                input.OperationId,
+                state.CurrentOperation.OperationId,
+                StringComparison.Ordinal))
+        {
+            return Reject(
+                plan,
+                "A result-recovery send must continue the current runtime operation so its bounded retry budget is preserved.");
+        }
+
         var sameOperation = OperationMatches(state, input.OperationId);
         var operation = sameOperation
             ? state.CurrentOperation! with { Status = PlanRuntimeOperationStatus.Active }

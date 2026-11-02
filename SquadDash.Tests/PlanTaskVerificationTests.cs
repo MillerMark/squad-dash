@@ -309,6 +309,7 @@ internal sealed class PlanTaskVerificationTests
         Assert.Multiple(() =>
         {
             Assert.That(prompt, Does.Contain(PlanTaskVerificationResultParser.Marker));
+            Assert.That(prompt, Does.Contain(PlanTaskVerificationResultParser.Marker + "\r\n```json").Or.Contain(PlanTaskVerificationResultParser.Marker + "\n```json"));
             Assert.That(prompt, Does.Contain("Do not inspect files again"));
             Assert.That(prompt, Does.Contain("Do not add prose before or after it"));
             Assert.That(prompt, Does.Contain("must be JSON arrays of strings"));
@@ -319,6 +320,30 @@ internal sealed class PlanTaskVerificationTests
             Assert.That(prompt, Does.Contain("production approval actions are still enabled"));
             Assert.That(prompt, Does.Contain("Exact validation error: An accepted result cannot contain missing work."));
             Assert.That(prompt, Does.Contain("Never return `accepted` with a `missing`, `overstated`, or `unclear` finding"));
+        });
+    }
+
+    [Test]
+    public void MissingResultRecovery_UsesAuthorizedVerificationPhaseAndExplicitWireFormat()
+    {
+        var plan = MakePlan();
+        var task = plan.Tasks[1];
+        var candidate = new DecomposeStepResult(
+            "P", "P-2", "rev", "complete", "abcdef1", "Wired consumer", null,
+            new DecomposeStepVerification("passed", "dotnet test", "green"));
+
+        var prompt = PlanTaskVerificationPromptBuilder.BuildMissingResultRecovery(
+            plan,
+            task,
+            candidate,
+            "No verification result was returned.");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(prompt, Does.Contain("\"phase\":\"verification\""));
+            Assert.That(prompt, Does.Not.Contain("verification-result-recovery"));
+            Assert.That(prompt, Does.Contain(PlanTaskVerificationResultParser.Marker + "\r\n```json").Or.Contain(PlanTaskVerificationResultParser.Marker + "\n```json"));
+            Assert.That(prompt, Does.Contain("Do not omit or rename that marker"));
         });
     }
 

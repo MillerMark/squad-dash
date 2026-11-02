@@ -97,7 +97,9 @@ internal static class PlanTaskVerificationPromptBuilder
                            "that future consumer is already wired when repository evidence shows it is not.");
         AppendDownstreamContracts(builder, plan, task);
         builder.AppendLine();
-        builder.AppendLine("Return exactly one result. `missingOrOverstatedWork` is mandatory even when empty. " +
+        builder.AppendLine("Return exactly one result using the complete wire example below. The literal " +
+                           $"`{PlanTaskVerificationResultParser.Marker}` line is required; do not omit it, rename it, or use it only as explanatory prose. " +
+                           "`missingOrOverstatedWork` is mandatory even when empty. " +
                            "Use `accepted` only when every material claim is supported. Use `rework-required` for a clear, bounded correction. " +
                            "Use `human-review-required` when evidence or product intent is ambiguous. For that verdict, author the required " +
                            "`humanReview` operator brief in plain language. Do not make the host infer a recommendation from keywords or findings.");
@@ -168,7 +170,7 @@ internal static class PlanTaskVerificationPromptBuilder
                 : priorFindings[^6000..].Trim());
         }
         builder.AppendLine();
-        builder.AppendLine("Return only the corrected PLAN_TASK_VERIFICATION_JSON object below. Do not add prose before or after it.");
+        builder.AppendLine($"Return only the complete marked payload shown below, beginning with the literal `{PlanTaskVerificationResultParser.Marker}` line. Do not omit or rename that marker. Do not add prose before or after it.");
         AppendVerdictRules(builder);
         AppendSchema(builder, plan, task, candidate);
         return builder.ToString();
@@ -186,16 +188,16 @@ internal static class PlanTaskVerificationPromptBuilder
             builder.AppendLine($"Exact delivery error: {validationError.Trim()}");
         builder.AppendLine("This is result recovery, not another repository review. Do not inspect files, run tests, modify the repository, or repeat verification work.");
         builder.AppendLine("Call `delegate_roster_agent` exactly once with `agent_handle` set to `fact-checker`. Ask the existing fact-checker workstream to return the conclusion already reached as the required PLAN_TASK_VERIFICATION_JSON. The delegated prompt must forbid new inspection and include the schema below.");
-        builder.AppendLine("After the fact-checker returns, relay its result exactly as the only top-level result. Do not substitute a coordinator assessment.");
+        builder.AppendLine($"After the fact-checker returns, relay its complete result exactly as the only top-level result, including the literal `{PlanTaskVerificationResultParser.Marker}` line. Do not substitute a coordinator assessment.");
         builder.AppendLine(PlanDelegationRequestContext.Build(
             plan.PlanId,
             plan.Revision,
             task.TaskId,
-            "verification-result-recovery",
+            "verification",
             candidate.ExecutionAttemptId,
             plan.Branch));
         builder.AppendLine();
-        builder.AppendLine("Return only the recovered PLAN_TASK_VERIFICATION_JSON object. Do not add prose before or after it.");
+        builder.AppendLine($"Return only the complete recovered payload shown below, beginning with the literal `{PlanTaskVerificationResultParser.Marker}` line. Do not omit or rename that marker. Do not add prose before or after it.");
         AppendVerdictRules(builder);
         AppendSchema(builder, plan, task, candidate);
         return builder.ToString();
@@ -239,6 +241,7 @@ internal static class PlanTaskVerificationPromptBuilder
     {
         builder.AppendLine("`missingOrOverstatedWork` and `reworkInstructions` must be JSON arrays of strings. Put all priority, evidence, location, and correction details inside each string; do not return objects in either array.");
         builder.AppendLine(PlanTaskVerificationResultParser.Marker);
+        builder.AppendLine("```json");
         builder.AppendLine("{");
         builder.AppendLine($"  \"planId\": \"{plan.PlanId}\",");
         builder.AppendLine($"  \"taskId\": \"{task.TaskId}\",");
@@ -259,5 +262,6 @@ internal static class PlanTaskVerificationPromptBuilder
         builder.AppendLine("    \"alternativeGuidance\": \"<optional guidance for another action>\"");
         builder.AppendLine("  }");
         builder.AppendLine("}");
+        builder.AppendLine("```");
     }
 }

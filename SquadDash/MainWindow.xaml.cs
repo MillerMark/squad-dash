@@ -8622,16 +8622,12 @@ public partial class MainWindow : Window
         var plan = _planStore.Load(_activeDecomposeGroupId)
             ?? throw new InvalidOperationException($"Plan '{_activeDecomposeGroupId}' could not be loaded.");
         var state = plan.RuntimeState ?? PlanRuntimeState.FromLegacy(plan);
-        var continueOperation = state.CurrentOperation is not null &&
-            state.CurrentOperation.Status is PlanRuntimeOperationStatus.Pending or PlanRuntimeOperationStatus.Active &&
-            state.CurrentSend?.Status != PlanRuntimeSendStatus.Succeeded;
-        var operationId = continueOperation
-            ? state.CurrentOperation!.OperationId
-            : Guid.NewGuid().ToString("N");
+        var dispatch = PlanRuntimeDispatchPolicy.Resolve(
+            state,
+            Guid.NewGuid().ToString("N"));
+        var operationId = dispatch.OperationId;
         var sendId = Guid.NewGuid().ToString("N");
-        var attempt = continueOperation
-            ? Math.Max(1, (state.Recovery?.ProviderSendFailures ?? 0) + 1)
-            : 1;
+        var attempt = dispatch.Attempt;
         var context = new PlanRuntimeDispatchContext(
             plan.PlanId,
             plan.Revision,
@@ -16343,8 +16339,6 @@ public partial class MainWindow : Window
             !string.Equals(activeExecution.DecomposeGroupId, _activeDecomposeGroupId, StringComparison.Ordinal))
             return;
 
-        _capturedTaskVerificationRawResponse = rawResponse;
-
         var inboxDelivery = ValidateDeliveredPlanInboxOpenPaths(rawResponse);
         var inboxDecision = PlanInboxLinkRepairPolicy.Evaluate(
             activeExecution?.PendingInboxLinkRepairError,
@@ -16375,11 +16369,16 @@ public partial class MainWindow : Window
 
         if (PlanTaskVerificationResultParser.TryParse(rawResponse, out var verificationResult, out var verificationError))
         {
+            _capturedTaskVerificationRawResponse = rawResponse;
             _capturedTaskVerificationResult = verificationResult;
             _capturedTaskVerificationResultError = null;
         }
-        else
+        else if (_capturedTaskVerificationResult is null)
         {
+            // A provider can emit more than one completion notification while delegated output is
+            // being folded into the coordinator turn. Once this iteration has a valid verdict,
+            // later prose or an empty completion must not erase it and start another review.
+            _capturedTaskVerificationRawResponse = rawResponse;
             _capturedTaskVerificationResult = null;
             _capturedTaskVerificationResultError = verificationError;
         }
