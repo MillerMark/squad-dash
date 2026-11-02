@@ -24405,7 +24405,7 @@ public partial class MainWindow : Window
                 out var recoveredVerdict) &&
             recoveredVerdict is not null)
         {
-            var recovered = await _planRuntimeCoordinator.HandleAsync(
+            var recovered = await _planRuntimeCoordinator.HandleAndExecuteAsync(
                 new RecoverAutomatedReviewResultCommand(
                     CommandId: $"recover-automated-review-result:{operationId}",
                     OperationId: operationId,
@@ -24426,7 +24426,19 @@ public partial class MainWindow : Window
             ShowSystemTranscriptEntry(
                 "Recovered the existing independent verification verdict from its completed " +
                 "fact-checker handoff. SquadDash did not repeat repository inspection.");
-            await CompleteAcceptedReviewAsync(current.PlanId, taskId);
+            var recoveredTask = recovered.Plan.Tasks.Single(task => string.Equals(
+                task.TaskId,
+                taskId,
+                StringComparison.Ordinal));
+            if (recoveredTask.Status == PlanTaskStatus.Executing)
+            {
+                await CompleteAcceptedReviewAsync(current.PlanId, taskId);
+                return;
+            }
+            if (recoveredTask.Status == PlanTaskStatus.Reworking)
+                return;
+
+            OpenPlanFromStore(recovered.Plan);
             return;
         }
 
@@ -24453,7 +24465,7 @@ public partial class MainWindow : Window
         out RecoveredPlanVerificationResult? recovered)
     {
         recovered = null;
-        if (!PlanRuntimeVerificationPolicy.TryGetRetryCandidate(
+        if (!PlanRuntimeVerificationPolicy.TryGetRecoverableResultCandidate(
                 plan,
                 taskId,
                 out _,
@@ -24478,6 +24490,59 @@ public partial class MainWindow : Window
             plan.Revision,
             candidateCommit,
             out recovered);
+    }
+
+    private async Task<PlanRuntimeDecision> BeginRecoveredVerificationReworkHostAsync(
+        Plan plan,
+        PlanRuntimeEffect effect)
+    {
+        if (_currentWorkspace is null)
+            throw new InvalidOperationException("No workspace is active.");
+
+        var taskId = effect.Context?.TaskId
+            ?? throw new InvalidOperationException("The recovered verification rework lost its task identity.");
+        var task = plan.Tasks.Single(candidate =>
+            string.Equals(candidate.TaskId, taskId, StringComparison.Ordinal));
+        var report = task.VerificationHistory?.LastOrDefault()
+            ?? throw new InvalidOperationException("The recovered verification rework lost its saved verdict.");
+        if (task.Status != PlanTaskStatus.Reworking ||
+            !string.Equals(report.Verdict, PlanTaskVerificationVerdict.ReworkRequired, StringComparison.Ordinal))
+            throw new InvalidOperationException("The recovered verification effect no longer owns a rework task.");
+        var instructions = report.ReworkInstructions.Count > 0
+            ? string.Join("\n", report.ReworkInstructions.Select(item => "- " + item))
+            : string.Join("\n", report.MissingOrOverstatedWork.Select(item => "- " + item));
+        var previousExecution = _conversationManager.ConversationState.ActiveLoopExecution;
+        var loopPath = Path.Combine(_currentWorkspace.SquadFolderPath, "loop-executing-plan.md");
+        var execution = new ActiveLoopExecutionState(
+            loopPath,
+            plan.PlanId,
+            plan.PlanId,
+            plan.Revision,
+            PreviousPlanExecutionAttempts: previousExecution?.PreviousPlanExecutionAttempts,
+            LastCompletedIteration: plan.InterruptionData?.LoopIteration ?? 0,
+            TaskBaselineCommit: task.Handoff?.BaselineCommit,
+            VerificationReworkCount:
+                PlanTaskVerificationRecoveryPolicy.CountCompletedAutomaticReworks(task),
+            VerificationReworkInstructions: instructions);
+        _conversationManager.UpdateActiveLoopExecutionState(execution);
+        ScheduleDecomposeSystemEntry(
+            $"Verification found one bounded correction in \"{task.Title ?? taskId}\". " +
+            "SquadDash recovered the existing verdict and is continuing only that rework.\n\n" +
+            instructions);
+        if (!await StartDecomposeLoopAsync(
+                plan.PlanId,
+                resumeFromIteration: execution.LastCompletedIteration,
+                expectedRevision: plan.Revision))
+        {
+            _conversationManager.UpdateActiveLoopExecutionState(previousExecution);
+            throw new InvalidOperationException(
+                $"SquadDash could not start the recovered rework for {taskId}.");
+        }
+
+        return new PlanRuntimeDecision(
+            _planStore?.Load(plan.PlanId) ?? plan,
+            [],
+            Applied: true);
     }
 
     private async Task<PlanRuntimeDecision> PrepareAutomatedReviewCandidateHostAsync(

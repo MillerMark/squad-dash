@@ -69,6 +69,57 @@ internal static class PlanRuntimeVerificationPolicy
         return true;
     }
 
+    /// <summary>
+    /// Admits an exact saved verifier result after interruption. Unlike retry admission, this
+    /// does not require a synthesized human-review failure: an interrupted running verification
+    /// may already have completed in the delegated workstream before the host stopped.
+    /// </summary>
+    internal static bool TryGetRecoverableResultCandidate(
+        Plan plan,
+        string taskId,
+        out PlanTask? task,
+        out string? candidateCommit,
+        out string? error)
+    {
+        task = plan.Tasks.FirstOrDefault(candidate =>
+            string.Equals(candidate.TaskId, taskId, StringComparison.Ordinal));
+        candidateCommit = null;
+        error = null;
+        if (plan.LifecycleStatus is not (
+                PlanLifecycleStatus.Interrupted or
+                PlanLifecycleStatus.Blocked or
+                PlanLifecycleStatus.WaitingForCleanWorktree))
+        {
+            error = "A saved automated-review result can be recovered only from a stopped recovery state.";
+            return false;
+        }
+
+        if (task is null || task.Status is not (
+                PlanTaskStatus.VerificationPending or
+                PlanTaskStatus.Verifying or
+                PlanTaskStatus.HumanReviewRequired))
+        {
+            error = $"Task {taskId} is not at a recoverable automated-review boundary.";
+            return false;
+        }
+
+        var handoff = task.Handoff;
+        candidateCommit = string.Equals(
+            handoff?.CompletionKind,
+            DecomposeStepCompletionKind.VerifiedNoOp,
+            StringComparison.Ordinal)
+            ? handoff?.EvaluatedCommit
+            : handoff?.Commit;
+        if (!IsSafeGitCommitIdentifier(candidateCommit) ||
+            !string.Equals(handoff?.Verification?.Status, "passed", StringComparison.OrdinalIgnoreCase))
+        {
+            error = "The saved task does not have a passed candidate handoff correlated to the review result.";
+            return false;
+        }
+
+        return true;
+    }
+
     internal static bool IsActiveCandidate(Plan plan, string taskId)
     {
         var state = plan.RuntimeState;

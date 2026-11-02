@@ -26,6 +26,7 @@ internal sealed class PlanExecutionHostAdapterTests
             PlanRuntimeEffectKind.BeginAutomatedReview,
             PlanRuntimeEffectKind.PrepareAcceptedReviewCandidate,
             PlanRuntimeEffectKind.CommitAcceptedReview,
+            PlanRuntimeEffectKind.BeginRecoveredVerificationRework,
         };
 
         foreach (var kind in directKinds)
@@ -40,7 +41,7 @@ internal sealed class PlanExecutionHostAdapterTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(adapter.Handlers, Has.Count.EqualTo(14));
+            Assert.That(adapter.Handlers, Has.Count.EqualTo(15));
             Assert.That(observed, Is.EqualTo(directKinds));
         });
     }
@@ -150,6 +151,7 @@ internal sealed class PlanExecutionHostAdapterTests
             directPort,
             directPort,
             (plan, _, _, _) => Applied(plan),
+            directPort,
             humanContinuation,
             (plan, _, _) => Applied(plan),
             () => null);

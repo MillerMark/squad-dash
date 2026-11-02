@@ -22,6 +22,7 @@ public partial class MainWindow
             PrepareAcceptedReviewCandidateHostAsync,
             CommitAcceptedReviewHostAsync,
             RequestVerificationResultRepairHostAsync,
+            BeginRecoveredVerificationReworkHostAsync,
             ContinueAfterHumanAcceptedStepHostAsync,
             ContinueAfterAutomatedReviewAcceptedStepHostAsync,
             () => _conversationManager.ConversationState.ActiveLoopExecution));

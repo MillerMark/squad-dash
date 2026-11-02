@@ -27,6 +27,7 @@ internal sealed class PlanExecutionHostAdapter
             Handler(PlanRuntimeEffectKind.PrepareAcceptedReviewCandidate, ports.PrepareAcceptedReviewCandidateAsync),
             Handler(PlanRuntimeEffectKind.CommitAcceptedReview, ports.CommitAcceptedReviewAsync),
             Handler(PlanRuntimeEffectKind.RequestResultRepair, RequestResultRepairAsync),
+            Handler(PlanRuntimeEffectKind.BeginRecoveredVerificationRework, ports.BeginRecoveredVerificationReworkAsync),
             Handler(PlanRuntimeEffectKind.ContinueAfterAcceptedStep, ContinueAfterAcceptedStepAsync),
         ];
     }
@@ -177,6 +178,7 @@ internal sealed record PlanExecutionHostPorts(
     Func<Plan, PlanRuntimeEffect, Task<PlanRuntimeDecision>> CommitAcceptedReviewAsync,
     Func<Plan, PlanRuntimeEffect, ActiveLoopExecutionState, PlanTaskVerificationRetryKind,
         Task<PlanRuntimeDecision>> RequestVerificationResultRepairAsync,
+    Func<Plan, PlanRuntimeEffect, Task<PlanRuntimeDecision>> BeginRecoveredVerificationReworkAsync,
     Func<Plan, PlanRuntimeEffect, string, string, string, bool, bool,
         Task<PlanRuntimeDecision>> ContinueAfterHumanAcceptedStepAsync,
     Func<Plan, PlanRuntimeEffect, ActiveLoopExecutionState?, Task<PlanRuntimeDecision>>

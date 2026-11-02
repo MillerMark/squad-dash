@@ -998,6 +998,50 @@ internal sealed class PlanStateMachineTests
     }
 
     [Test]
+    public void RecoverAutomatedReviewResult_ExactReworkVerdictStartsOneBoundedRework()
+    {
+        var source = MakeAutomatedReviewFailurePlan() with
+        {
+            Tasks = MakeAutomatedReviewFailurePlan().Tasks.Select(task =>
+                task.TaskId == "PLAN-001-001"
+                    ? task with { Status = PlanTaskStatus.Verifying }
+                    : task).ToArray(),
+        };
+        var result = new PlanTaskVerificationResult(
+            source.PlanId,
+            "PLAN-001-001",
+            source.Revision,
+            "abcdef1234567890",
+            PlanTaskVerificationVerdict.ReworkRequired,
+            "One bounded artifact is missing.",
+            [],
+            ["Approval procedure was not delivered."],
+            "Tests passed.",
+            ["Deliver the approval procedure."]);
+
+        var recovered = _machine.Decide(source, new RecoverAutomatedReviewResultCommand(
+            "recover-review-rework",
+            "recover-operation-rework",
+            source.PlanId,
+            source.Revision,
+            Now,
+            "PLAN-001-001",
+            JsonSerializer.Serialize(result)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(recovered.Applied, Is.True, recovered.RejectionReason);
+            Assert.That(recovered.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Executing));
+            Assert.That(recovered.Plan.Tasks.Single().Status, Is.EqualTo(PlanTaskStatus.Reworking));
+            Assert.That(recovered.Plan.Tasks.Single().VerificationHistory!.Last().Verdict,
+                Is.EqualTo(PlanTaskVerificationVerdict.ReworkRequired));
+            Assert.That(recovered.Plan.InterruptionData, Is.Null);
+            Assert.That(recovered.Effects.Single().Kind,
+                Is.EqualTo(PlanRuntimeEffectKind.BeginRecoveredVerificationRework));
+        });
+    }
+
+    [Test]
     public void VerificationResultReceived_AtomicallyPersistsVerdictAndCompletesCorrelatedOperation()
     {
         var source = BeginSend(MakeAutomatedReviewFailurePlan());

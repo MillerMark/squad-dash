@@ -173,6 +173,7 @@ internal static class PlanRuntimeEffectKind
     internal const string RetractQueuedPlanTurns = "retract-queued-plan-turns";
     internal const string RetryProviderSend = "retry-provider-send";
     internal const string RequestResultRepair = "request-result-repair";
+    internal const string BeginRecoveredVerificationRework = "begin-recovered-verification-rework";
     internal const string StopExecution = "stop-execution";
     internal const string PublishTerminalDiagnostics = "publish-terminal-diagnostics";
 }
@@ -521,10 +522,10 @@ internal sealed class PlanStateMachine
         PlanRuntimeState state,
         RecoverAutomatedReviewResultCommand input)
     {
-        if (!PlanRuntimeVerificationPolicy.TryGetRetryCandidate(
+        if (!PlanRuntimeVerificationPolicy.TryGetRecoverableResultCandidate(
                 plan,
                 input.TaskId,
-                out _,
+                out var task,
                 out var candidateCommit,
                 out var candidateError))
             return Reject(plan, candidateError ?? "The saved verification result cannot be recovered.");
@@ -539,20 +540,22 @@ internal sealed class PlanStateMachine
             !string.Equals(result.Revision, plan.Revision, StringComparison.Ordinal) ||
             !RecoveryCommitValidator.CommitIdentifiersMatch(
                 result.EvaluatedCommit,
-                candidateCommit) ||
-            !string.Equals(
-                result.Verdict,
-                PlanTaskVerificationVerdict.Accepted,
-                StringComparison.Ordinal))
+                candidateCommit))
             return Reject(
                 plan,
-                "The saved verification result does not exactly accept the active plan, task, revision, and candidate commit.");
+                "The saved verification result does not exactly match the active plan, task, revision, and candidate commit.");
 
+        var nextAction = PlanTaskVerificationRecoveryPolicy.Resolve(
+            result.Verdict,
+            PlanTaskVerificationRecoveryPolicy.CountCompletedAutomaticReworks(task!));
         var reviewed = PlanStoreUpdater.ApplyTaskVerificationResult(
             plan,
             input.TaskId,
             result,
-            automaticReworkAvailable: false);
+            automaticReworkAvailable: nextAction == PlanTaskVerificationNextAction.AutomaticRework) with
+        {
+            InterruptionData = null,
+        };
         var operation = new PlanRuntimeOperation(
             input.OperationId,
             PlanRuntimeOperationKind.RecoverAutomatedReviewResult,
@@ -562,7 +565,9 @@ internal sealed class PlanStateMachine
             input.OccurredAt);
         var updatedState = state with
         {
-            Phase = PlanRuntimePhase.Executing,
+            Phase = reviewed.LifecycleStatus == PlanLifecycleStatus.AwaitingApproval
+                ? PlanRuntimePhase.AwaitingApproval
+                : PlanRuntimePhase.Executing,
             CurrentOperation = operation,
             CurrentFailure = state.CurrentFailure is null
                 ? null
@@ -577,7 +582,16 @@ internal sealed class PlanStateMachine
                 VerificationResultRecoveryRequests = 0,
             },
         };
-        return Apply(reviewed, updatedState, input);
+        return nextAction == PlanTaskVerificationNextAction.AutomaticRework
+            ? Apply(
+                reviewed,
+                updatedState,
+                input,
+                new PlanRuntimeEffect(
+                    PlanRuntimeEffectKind.BeginRecoveredVerificationRework,
+                    input.OperationId,
+                    Context: new PlanRuntimeEffectContext(TaskId: input.TaskId)))
+            : Apply(reviewed, updatedState, input);
     }
 
     private static PlanRuntimeDecision ApplyAcceptStepAndContinue(
