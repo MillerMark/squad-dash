@@ -629,28 +629,25 @@ internal sealed class PlanStateMachineTests
                 "Stopped before acceptance", PlanRecoveryState.PendingRecovery, 2,
                 InterruptedTaskId: "PLAN-001-001"),
         };
-        var begun = _machine.Decide(source, new AcceptStepAndContinueCommand(
-            "accept-1", "accept-operation-1", source.PlanId, source.Revision, Now,
-            "PLAN-001-001"));
         var candidate = new DecomposeStepResult(
             source.PlanId, "PLAN-001-001", source.Revision, "complete", "abcdef1",
             "Human accepted reviewed work.", [],
             new DecomposeStepVerification("passed", "human review", "Accepted."));
-        var preparedEvent = new StepAcceptancePreparedEvent(
-            "prepared-1", "accept-operation-1", source.PlanId, source.Revision,
-            Now.AddSeconds(1), "PLAN-001-001", JsonSerializer.Serialize(candidate),
+        var command = new AcceptStepAndContinueCommand(
+            "accept-1", "accept-operation-1", source.PlanId, source.Revision,
+            Now, "PLAN-001-001", JsonSerializer.Serialize(candidate),
             [], ["Feature.cs"], "abcdef1",
             new PlanRuntimeHumanAcceptanceContext("Step 1", true, true));
 
-        var accepted = _machine.Decide(begun.Plan, preparedEvent);
-        var duplicate = _machine.Decide(accepted.Plan, preparedEvent);
+        var accepted = _machine.Decide(source, command);
+        var duplicate = _machine.Decide(accepted.Plan, command);
         var repeatedAction = _machine.Decide(accepted.Plan, new AcceptStepAndContinueCommand(
             "accept-2", "accept-operation-2", source.PlanId, source.Revision,
-            Now.AddSeconds(2), "PLAN-001-001"));
+            Now.AddSeconds(2), "PLAN-001-001", JsonSerializer.Serialize(candidate),
+            [], ["Feature.cs"], "abcdef1"));
 
         Assert.Multiple(() =>
         {
-            Assert.That(begun.Plan.Tasks.Single().Status, Is.EqualTo(PlanTaskStatus.Pending));
             Assert.That(accepted.Plan.Tasks.Single().Status, Is.EqualTo(PlanTaskStatus.Complete));
             Assert.That(accepted.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Completed));
             Assert.That(accepted.Plan.RuntimeState!.CurrentOperation!.Status,
@@ -672,32 +669,48 @@ internal sealed class PlanStateMachineTests
     }
 
     [Test]
-    public void AcceptStepAndContinue_LatePreparedEvidence_CannotOverwriteNewerOperation()
+    public void AcceptStepAndContinue_ReplacesPriorSendWithAtomicAcceptedState()
     {
-        var source = MakePlan(PlanLifecycleStatus.Interrupted);
-        var begun = _machine.Decide(source, new AcceptStepAndContinueCommand(
-            "accept-1", "accept-operation-1", source.PlanId, source.Revision, Now,
-            "PLAN-001-001"));
-        var superseded = _machine.Decide(begun.Plan, new ResumePlanCommand(
-            "resume-1", "resume-operation-1", source.PlanId, source.Revision,
-            Now.AddSeconds(1)));
+        var executing = BeginSend(MakePlan(PlanLifecycleStatus.Executing));
+        var source = executing with
+        {
+            LifecycleStatus = PlanLifecycleStatus.Interrupted,
+            InterruptionData = new PlanInterruptionData(
+                "Stopped", PlanRecoveryState.PendingRecovery, 1,
+                InterruptedTaskId: "PLAN-001-001"),
+            RuntimeState = executing.RuntimeState! with
+            {
+                Phase = PlanRuntimePhase.Interrupted,
+                CurrentOperation = executing.RuntimeState!.CurrentOperation! with
+                {
+                    Status = PlanRuntimeOperationStatus.Failed,
+                    CompletedAt = Now.AddSeconds(2),
+                },
+                CurrentSend = executing.RuntimeState.CurrentSend! with
+                {
+                    Status = PlanRuntimeSendStatus.Succeeded,
+                    CompletedAt = Now.AddSeconds(2),
+                },
+            },
+        };
         var candidate = new DecomposeStepResult(
             source.PlanId, "PLAN-001-001", source.Revision, "complete", "abcdef1",
-            "Late result", [], new DecomposeStepVerification("passed", "review", "Accepted."));
+            "Accepted result", [], new DecomposeStepVerification("passed", "review", "Accepted."));
 
-        var late = _machine.Decide(superseded.Plan, new StepAcceptancePreparedEvent(
-            "prepared-1", "accept-operation-1", source.PlanId, source.Revision,
-            Now.AddSeconds(2), "PLAN-001-001", JsonSerializer.Serialize(candidate),
+        var accepted = _machine.Decide(source, new AcceptStepAndContinueCommand(
+            "accept-1", "accept-operation-1", source.PlanId, source.Revision,
+            Now.AddSeconds(3), "PLAN-001-001", JsonSerializer.Serialize(candidate),
             [], ["Feature.cs"], "abcdef1"));
 
         Assert.Multiple(() =>
         {
-            Assert.That(late.Plan.Tasks.Single().Status, Is.EqualTo(PlanTaskStatus.Pending));
-            Assert.That(late.Plan.RuntimeState!.CurrentOperation!.OperationId,
-                Is.EqualTo("resume-operation-1"));
-            Assert.That(late.Plan.RuntimeState.LastSupersededFailure!.Disposition,
-                Is.EqualTo(PlanRuntimeFailureDisposition.Superseded));
-            Assert.That(late.Effects, Is.Empty);
+            Assert.That(accepted.Plan.Tasks.Single().Status, Is.EqualTo(PlanTaskStatus.Complete));
+            Assert.That(accepted.Plan.RuntimeState!.CurrentOperation!.OperationId,
+                Is.EqualTo("accept-operation-1"));
+            Assert.That(accepted.Plan.RuntimeState.CurrentOperation.Status,
+                Is.EqualTo(PlanRuntimeOperationStatus.Completed));
+            Assert.That(accepted.Plan.RuntimeState.CurrentSend, Is.Null);
+            Assert.That(PlanAggregateInvariantValidator.Validate(accepted.Plan), Is.Empty);
         });
     }
 

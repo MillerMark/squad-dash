@@ -64,6 +64,80 @@ internal sealed class PlanRuntimeCoordinatorTests
     }
 
     [Test]
+    public async Task HandleAsync_AcceptStepAtomicallyReplacesPriorSendAndPassesDurableInvariants()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var legacy = MakePlan() with
+        {
+            InterruptionData = new PlanInterruptionData(
+                "Automatic work exhausted.",
+                PlanRecoveryState.PendingRecovery,
+                1,
+                InterruptedTaskId: "PLAN-001-001"),
+        };
+        var oldOperation = new PlanRuntimeOperation(
+            "old-operation",
+            PlanRuntimeOperationKind.Resume,
+            PlanRuntimeOperationStatus.Failed,
+            now.AddMinutes(-2),
+            "PLAN-001-001",
+            now.AddMinutes(-1));
+        var source = legacy with
+        {
+            RuntimeState = PlanRuntimeState.FromLegacy(legacy) with
+            {
+                Phase = PlanRuntimePhase.Interrupted,
+                CurrentOperation = oldOperation,
+                CurrentSend = new PlanRuntimeSend(
+                    "old-send",
+                    oldOperation.OperationId,
+                    1,
+                    PlanRuntimeSendStatus.Succeeded,
+                    now.AddMinutes(-2),
+                    now.AddMinutes(-1)),
+            },
+        };
+        _store.Save(source);
+        var candidate = new DecomposeStepResult(
+            source.PlanId,
+            "PLAN-001-001",
+            source.Revision,
+            "complete",
+            "abcdef1234567890",
+            "Human accepted reviewed work.",
+            [],
+            new DecomposeStepVerification("passed", "human review", "Accepted."));
+        var coordinator = new PlanRuntimeCoordinator(_store);
+
+        var decision = await coordinator.HandleAsync(new AcceptStepAndContinueCommand(
+            "accept-1",
+            "accept-operation",
+            source.PlanId,
+            source.Revision,
+            now,
+            "PLAN-001-001",
+            JsonSerializer.Serialize(candidate),
+            [],
+            ["Feature.cs"],
+            "abcdef1"));
+        var reloaded = _store.Load(source.PlanId)!;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Applied, Is.True, decision.RejectionReason);
+            Assert.That(reloaded.Tasks.Single().Status, Is.EqualTo(PlanTaskStatus.Complete));
+            Assert.That(reloaded.RuntimeState!.CurrentOperation!.OperationId,
+                Is.EqualTo("accept-operation"));
+            Assert.That(reloaded.RuntimeState.CurrentOperation.Status,
+                Is.EqualTo(PlanRuntimeOperationStatus.Completed));
+            Assert.That(reloaded.RuntimeState.CurrentSend, Is.Null);
+            Assert.That(reloaded.RuntimeState.PendingEffects!.Single().Kind,
+                Is.EqualTo(PlanRuntimeEffectKind.ContinueAfterAcceptedStep));
+            Assert.That(PlanAggregateInvariantValidator.Validate(reloaded), Is.Empty);
+        });
+    }
+
+    [Test]
     public async Task EffectExecutor_FeedsHandlerEventBackThroughCoordinator()
     {
         var plan = MakePlan();

@@ -26445,20 +26445,9 @@ public partial class MainWindow : Window
                 : $"Confirmed {stepLabel} complete while reviewing its commit evidence and human-observation checkpoint.",
             resolvedBy)).ToArray();
         var operationId = Guid.NewGuid().ToString("N");
-        var begun = await _planRuntimeCoordinator.HandleAsync(new AcceptStepAndContinueCommand(
-            CommandId: $"accept-step-and-continue:{operationId}",
-            OperationId: operationId,
-            PlanId: storedPlan.PlanId,
-            ExpectedRevision: storedPlan.Revision,
-            OccurredAt: DateTimeOffset.UtcNow,
-            TaskId: taskId));
-        if (!begun.Applied)
-            throw new InvalidOperationException(
-                begun.RejectionReason ?? "The plan runtime rejected the accepted step.");
-
         var accepted = await _planRuntimeCoordinator.HandleAndExecuteAsync(
-            new StepAcceptancePreparedEvent(
-                CommandId: $"step-acceptance-prepared:{operationId}",
+            new AcceptStepAndContinueCommand(
+                CommandId: $"accept-step-and-continue:{operationId}",
                 OperationId: operationId,
                 PlanId: storedPlan.PlanId,
                 ExpectedRevision: storedPlan.Revision,

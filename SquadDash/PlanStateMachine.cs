@@ -32,7 +32,8 @@ internal sealed record AcceptStepAndContinueCommand(
     string? CandidateResultJson = null,
     IReadOnlyList<PlanRuntimeGateApproval>? GateApprovals = null,
     IReadOnlyList<string>? ChangedPaths = null,
-    string? RangeLabel = null)
+    string? RangeLabel = null,
+    PlanRuntimeHumanAcceptanceContext? ContinuationContext = null)
     : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
 
 internal sealed record PlanRuntimeGateApproval(
@@ -85,15 +86,6 @@ internal sealed record AcceptedReviewCandidatePreparedEvent(
 internal sealed record AcceptedReviewStepPreparedEvent(
     string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
     string TaskId, string CandidateResultJson, DecomposeGroupExecutionState NextState, string? NextTaskId)
-    : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
-
-internal sealed record StepAcceptancePreparedEvent(
-    string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
-    string TaskId, string CandidateResultJson,
-    IReadOnlyList<PlanRuntimeGateApproval> GateApprovals,
-    IReadOnlyList<string> ChangedPaths,
-    string RangeLabel,
-    PlanRuntimeHumanAcceptanceContext? ContinuationContext = null)
     : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
 
 internal sealed record PlanRuntimeHumanAcceptanceContext(
@@ -273,7 +265,6 @@ internal sealed class PlanStateMachine
             AutomatedReviewCandidatePreparedEvent evt => ApplyAutomatedReviewCandidatePrepared(plan, state, evt),
             AcceptedReviewCandidatePreparedEvent evt => ApplyAcceptedReviewCandidatePrepared(plan, state, evt),
             AcceptedReviewStepPreparedEvent evt => ApplyAcceptedReviewStepPrepared(plan, state, evt),
-            StepAcceptancePreparedEvent evt => ApplyStepAcceptancePrepared(plan, state, evt),
             PlanRuntimeEffectStartedEvent evt => ApplyEffectStarted(plan, state, evt),
             PlanRuntimeEffectFailedEvent evt => ApplyEffectFailed(plan, state, evt),
             PlanRuntimeEffectCompletedEvent evt => ApplyEffectCompleted(plan, state, evt),
@@ -602,37 +593,16 @@ internal sealed class PlanStateMachine
             return Reject(plan, $"Task '{input.TaskId}' has already been accepted.");
         if (PlanLifecycleStatus.IsTerminal(plan.LifecycleStatus))
             return Reject(plan, "A terminal plan cannot accept another step.");
-
-        var operation = new PlanRuntimeOperation(
-            input.OperationId,
-            PlanRuntimeOperationKind.AcceptStepAndContinue,
-            PlanRuntimeOperationStatus.Pending,
-            input.OccurredAt,
-            input.TaskId);
-        var updatedState = state with
-        {
-            Phase = PlanRuntimePhase.Recovering,
-            CurrentOperation = operation,
-            CurrentFailure = null,
-        };
-        return Apply(plan, updatedState, input);
-    }
-
-    private static PlanRuntimeDecision ApplyStepAcceptancePrepared(
-        Plan plan,
-        PlanRuntimeState state,
-        StepAcceptancePreparedEvent input)
-    {
-        if (!OperationMatches(state, input.OperationId) ||
-            state.CurrentOperation?.Kind != PlanRuntimeOperationKind.AcceptStepAndContinue ||
-            !string.Equals(state.CurrentOperation.TaskId, input.TaskId, StringComparison.Ordinal))
-            return RecordSuperseded(plan, state, input, "A stale accepted-step result was ignored.");
+        if (string.IsNullOrWhiteSpace(input.CandidateResultJson))
+            return Reject(plan, "The accepted-step result is required.");
         if (!TryReadStepAcceptanceCandidate(
                 plan, input.TaskId, input.CandidateResultJson, out var candidate, out var candidateError))
             return Reject(plan, candidateError ?? "The accepted-step result is invalid.");
+        var changedPaths = input.ChangedPaths ?? [];
+        var rangeLabel = input.RangeLabel ?? candidate!.Commit!;
 
         var updated = PlanStoreUpdater.ApplyStepAccepted(plan, nextExecutingTaskId: null, candidate!);
-        foreach (var approval in input.GateApprovals)
+        foreach (var approval in input.GateApprovals ?? [])
         {
             var gate = updated.ApprovalGates.FirstOrDefault(item =>
                 string.Equals(item.GateId, approval.GateId, StringComparison.Ordinal));
@@ -660,23 +630,28 @@ internal sealed class PlanStateMachine
                     input.TaskId,
                     nextTaskId,
                     candidate!.Commit!,
-                    input.ChangedPaths,
-                    input.RangeLabel),
+                    changedPaths,
+                    rangeLabel),
                 Progress = updated.Progress with { ExecutingTaskId = null },
             };
         }
 
         var completed = updated.LifecycleStatus == PlanLifecycleStatus.Completed;
+        var operation = new PlanRuntimeOperation(
+            input.OperationId,
+            PlanRuntimeOperationKind.AcceptStepAndContinue,
+            PlanRuntimeOperationStatus.Completed,
+            input.OccurredAt,
+            input.TaskId,
+            input.OccurredAt);
         var updatedState = state with
         {
             Phase = completed
                 ? PlanRuntimePhase.Completed
                 : updated.IsPaused ? PlanRuntimePhase.Paused : PlanRuntimePhase.Interrupted,
-            CurrentOperation = state.CurrentOperation! with
-            {
-                Status = PlanRuntimeOperationStatus.Completed,
-                CompletedAt = input.OccurredAt,
-            },
+            CurrentOperation = operation,
+            CurrentSend = null,
+            CurrentFailure = null,
         };
         var continuation = input.ContinuationContext;
         return Apply(updated, updatedState, input,
@@ -687,7 +662,7 @@ internal sealed class PlanStateMachine
                     TaskId: input.TaskId,
                     ContinuationKind: PlanRuntimeContinuationKind.HumanAcceptance,
                     StepLabel: continuation?.StepLabel,
-                    RangeLabel: input.RangeLabel,
+                    RangeLabel: rangeLabel,
                     ApprovedAmendment: continuation?.ApprovedAmendment == true,
                     ApprovedHumanReview: continuation?.ApprovedHumanReview == true)));
     }
