@@ -111,6 +111,8 @@ internal sealed class PromptQueue {
 
     /// <summary>Removes and returns the first dispatchable item, or null if none exists.</summary>
     public PromptQueueItem? DequeueFirstReady() {
+        if (WorkstreamReviewSession.IsActive)
+            return null;
         var item = _items.FirstOrDefault(i => !i.IsEditing && !i.IsHeld && i.SourceTag != "guided-tour-dummy" && i.SourceTag != "guided-tour-type");
         if (item is { IsClaimed: true } || item?.DispatchError is not null)
             return null;
@@ -239,7 +241,7 @@ internal sealed class PromptQueue {
             ItemRemoved?.Invoke(item);
     }
 
-    public bool HasReadyItems => _items.Any(i => !i.IsEditing && !i.IsHeld);
+    public bool HasReadyItems => !WorkstreamReviewSession.IsActive && _items.Any(i => !i.IsEditing && !i.IsHeld);
 
     /// <summary>
     /// Selects the next item that may dispatch automatically. Selecting an editable
@@ -251,7 +253,7 @@ internal sealed class PromptQueue {
         bool manuallyPaused,
         params string[] excludedSourceTags)
     {
-        if (manuallyPaused)
+        if (WorkstreamReviewSession.IsActive || manuallyPaused)
             return null;
 
         if (_items.Count > 0 &&

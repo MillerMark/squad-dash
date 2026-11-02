@@ -159,6 +159,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         string? sessionId = null,
         string? configDirectory = null,
         SquadSdkPlanDelegationGuard? planDelegationGuard = null) {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         if (string.IsNullOrWhiteSpace(prompt))
             throw new ArgumentException("Prompt cannot be empty.", nameof(prompt));
         if (string.IsNullOrWhiteSpace(workingDirectory))
@@ -188,6 +189,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         string workingDirectory,
         string? sessionId = null,
         string? configDirectory = null) {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         if (string.IsNullOrWhiteSpace(workingDirectory))
             throw new ArgumentException("Working directory cannot be empty.", nameof(workingDirectory));
 
@@ -227,6 +229,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         string? sessionId,
         string? configDirectory = null,
         string? approvalGroupContext = null) {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         if (string.IsNullOrWhiteSpace(selectedOption))
             throw new ArgumentException("Selected option cannot be empty.", nameof(selectedOption));
         if (string.IsNullOrWhiteSpace(targetAgentHandle))
@@ -275,6 +278,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         string? coordinatorSessionId,
         string? configDirectory = null,
         string? approvalGroupContext = null) {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         if (string.IsNullOrWhiteSpace(targetAgentHandle))
             throw new ArgumentException("Target agent handle cannot be empty.", nameof(targetAgentHandle));
         if (string.IsNullOrWhiteSpace(selectedOption))
@@ -341,6 +345,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         string sessionId,
         string steeringTurnId,
         string prompt) {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         if (string.IsNullOrWhiteSpace(sessionId))
             throw new ArgumentException("A live provider session is required.", nameof(sessionId));
         if (string.IsNullOrWhiteSpace(steeringTurnId))
@@ -550,6 +555,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         string requestId,
         string? sessionId,
         bool allowRecoverableSessionReset) {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         ClearRecentErrors();
 
         var completion = new TaskCompletionSource<BridgeRequestOutcome>(
@@ -609,6 +615,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
     }
 
     private async Task SendBridgeRequestWithRestartAsync<TRequest>(TRequest request, PendingBridgeRequest? pendingRequest = null) {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         Task? outputReaderTask = null;
         try {
             EnsureProcessStarted();
@@ -703,6 +710,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
     }
 
     private void EnsureProcessStarted() {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         Process? staleProcess = null;
 
         lock (_stateLock) {
@@ -854,6 +862,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
     }
 
     private ProcessStartInfo BuildDefaultStartInfo() {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         var sdkDirectory = _workspacePaths?.SquadSdkDirectory
             ?? throw new InvalidOperationException("WorkspacePaths not configured");
         var bridgeScriptPath = ResolveBridgeScriptPath(sdkDirectory);
@@ -1081,6 +1090,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
     }
 
     private async Task SendBridgeRequestAsync<TRequest>(TRequest request) {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         var payload = JsonSerializer.Serialize(request);
 
         await _stdinWriteLock.WaitAsync().ConfigureAwait(false);
@@ -1750,6 +1760,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         string cwd,
         string? sessionId = null,
         string? displayLoopMdPath = null) {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         if (string.IsNullOrWhiteSpace(loopMdPath))
             throw new ArgumentException("Loop markdown path cannot be empty.", nameof(loopMdPath));
         if (string.IsNullOrWhiteSpace(cwd))
@@ -1955,6 +1966,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         string? tunnelMode = null,
         string? tunnelToken = null,
         string? rcToken = null) {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         if (string.IsNullOrWhiteSpace(repo))
             throw new ArgumentException("Repo name cannot be empty.", nameof(repo));
         if (string.IsNullOrWhiteSpace(cwd))
@@ -2026,6 +2038,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
     }
 
     public async Task ListSubSquadsAsync(string cwd) {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         SquadDashTrace.Write("Bridge", $"ListSubSquadsAsync cwd={cwd}");
         var requestId = Guid.NewGuid().ToString("N");
         try {
@@ -2038,6 +2051,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
     }
 
     public async Task ActivateSubSquadAsync(string cwd, string subSquadName) {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         SquadDashTrace.Write("Bridge", $"ActivateSubSquadAsync cwd={cwd} subSquadName={subSquadName}");
         var requestId = Guid.NewGuid().ToString("N");
         try {
@@ -2050,6 +2064,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
     }
 
     public async Task ListPersonalAgentsAsync() {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         SquadDashTrace.Write("Bridge", "ListPersonalAgentsAsync");
         var requestId = Guid.NewGuid().ToString("N");
         try {
@@ -2062,6 +2077,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
     }
 
     public async Task InitPersonalSquadAsync() {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         SquadDashTrace.Write("Bridge", "InitPersonalSquadAsync");
         var requestId = Guid.NewGuid().ToString("N");
         try {
@@ -2079,6 +2095,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         string fullDocumentText,
         string workingDirectory,
         CancellationToken cancellationToken = default) {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         var prompt =
             $"""
              You are a precise document editor. The user wants a specific passage in a markdown document revised.

@@ -50,6 +50,8 @@ internal sealed class PromptExecutionController {
     }
 
     private void StartLocalCommandOperation(Func<Task> operation, bool startsProvider = false) {
+        if (startsProvider)
+            WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         var dispatch = _localCommandDispatch;
         var completion = operation();
         if (dispatch is not null) {
@@ -59,6 +61,7 @@ internal sealed class PromptExecutionController {
     }
 
     internal async Task BeginContinuousExecutionAsync(string? targetId = null) {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         var item = CurrentDispatchedItem;
         await BeginWorkstreamExecutionAsync(
             item is null ? targetId ?? WorkstreamCoordinator?.DraftTargetWorkstreamId
@@ -1959,6 +1962,7 @@ internal sealed class PromptExecutionController {
     }
 
     private async Task RunFreshSessionMutationAsync(bool propagateFailure = false) {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         if (!await _sessionMutationGate.WaitAsync(0).ConfigureAwait(true)) {
             RenderSessionMutationMessage("Another session operation is already running.");
             return;
@@ -2015,6 +2019,7 @@ internal sealed class PromptExecutionController {
     }
 
     private async Task RunClearSessionMutationAsync(bool propagateFailure = false) {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         if (!await _sessionMutationGate.WaitAsync(0).ConfigureAwait(true)) {
             RenderSessionMutationMessage("Another session operation is already running.");
             return;
@@ -2353,6 +2358,7 @@ internal sealed class PromptExecutionController {
     internal async Task ExecuteCodeHealthTurnAsync(
         string targetAgentHandle,
         string prompt) {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         var workspace = _workspaceContext.GetCurrentWorkspace();
         if (workspace is null) return;
 
@@ -2408,6 +2414,8 @@ internal sealed class PromptExecutionController {
         InterruptedPromptDispatch recoveryDispatch,
         Func<SessionWorkspace, string?, bool, Task> runBridgeTurnAsync,
         PromptDispatchCapture? dispatchCapture = null) {
+        if (CurrentDispatchedItem?.IsSimEntry != true && _activeDraftSimEntry is null)
+            WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         dispatchCapture ??= new PromptDispatchCapture(null);
         if (_workspaceContext.GetCurrentWorkspace() is null)
             return;
@@ -2528,7 +2536,7 @@ internal sealed class PromptExecutionController {
                 "UI",
                 $"ExecutePromptAsync start prompt={visiblePrompt} cwd={workspace.FolderPath}");
 
-            var forceFreshSession = _prepareBridgeForTurn();
+            var forceFreshSession = WorkstreamReviewSession.IsActive ? false : _prepareBridgeForTurn();
             _setIsPromptRunning(true);
             if (!recoveryDispatch.PreserveExistingRecovery)
                 ClearInterruptedPromptRecovery(workspace, "superseded-by-new-prompt");
@@ -2587,6 +2595,7 @@ internal sealed class PromptExecutionController {
                 _clearRuntimeIssue();
             }
             else {
+                WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
                 await runBridgeTurnAsync(workspace, configDirectory, forceFreshSession);
                 _clearRuntimeIssue();
                 _refreshAgentCards();

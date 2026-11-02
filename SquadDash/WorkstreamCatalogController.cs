@@ -73,7 +73,7 @@ internal sealed class WorkstreamCatalogController : IDisposable {
     public string? GetDeletionBlockReason(string id) => _queue.GetDeletionBlockReason(id, _getActiveDraft());
 
     public static string DeletionConfirmation(string name) =>
-        $"Permanently delete the \"{name}\" workstream and its saved transcripts? This cannot be undone.";
+        $"Workstream '{name}' will be permanently deleted. There is no undo.";
 
     public bool Delete(string id, Func<string, bool> confirm) {
         var blocked = GetDeletionBlockReason(id);

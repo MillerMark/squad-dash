@@ -7,7 +7,19 @@ namespace SquadDash;
 
 internal static class SquadDashPaths
 {
-    public static string AppData =>
+    private static string? _reviewAppData;
+    public static string AppData => _reviewAppData ?? DefaultAppData;
+
+    internal static void ConfigureReviewAppData(string path) {
+        path = Path.GetFullPath(path);
+        if (_reviewAppData is not null && !string.Equals(_reviewAppData, path, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Process review AppData cannot be switched.");
+        _reviewAppData = path;
+    }
+
+    internal static void ResetReviewAppDataForTests() => _reviewAppData = null;
+
+    internal static string DefaultAppData =>
         Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "SquadDash");

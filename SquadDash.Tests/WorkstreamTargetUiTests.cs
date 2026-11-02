@@ -221,7 +221,7 @@ internal sealed class WorkstreamTargetUiTests {
         string? confirmation = null;
         Assert.That(_catalog.Delete(c.StableId, message => { confirmation = message; return false; }), Is.False);
         Assert.That(_store.LoadWorkstreams(_workspace).Workstreams, Is.EqualTo(before.Workstreams));
-        Assert.That(confirmation, Is.EqualTo("Permanently delete the \"C\" workstream and its saved transcripts? This cannot be undone."));
+        Assert.That(confirmation, Is.EqualTo("Workstream 'C' will be permanently deleted. There is no undo."));
         Assert.That(_catalog.Delete(c.StableId, _ => true), Is.True);
         Assert.Multiple(() => {
             Assert.That(_catalog.ViewedId, Is.EqualTo(b.StableId));

@@ -16,8 +16,8 @@ internal sealed class WorkspaceExecutionLease : IDisposable {
     public static WorkspaceExecutionLease? TryAcquire(string workspaceFolder) {
         var canonical = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspaceFolder)).ToUpperInvariant();
         var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
-        var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "SquadDash", "execution-locks");
+        WorkstreamReviewSession.ThrowIfWorkspaceForbidden(workspaceFolder);
+        var directory = Path.Combine(SquadDashPaths.AppData, "execution-locks");
         Directory.CreateDirectory(directory);
         try {
             return new(new FileStream(Path.Combine(directory, key + ".lock"),

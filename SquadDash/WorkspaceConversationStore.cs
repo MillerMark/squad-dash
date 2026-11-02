@@ -623,6 +623,20 @@ internal sealed class WorkspaceConversationStore {
         });
     }
 
+    internal void ClearViewedRecencyForReview(string workspaceFolder) {
+        if (!WorkstreamReviewSession.IsActive)
+            throw new InvalidOperationException("Clearing viewed recency requires an isolated review profile.");
+        WorkstreamReviewSession.ThrowIfWorkspaceForbidden(workspaceFolder);
+        var normalized = NormalizeWorkspaceFolder(workspaceFolder);
+        using var mutex = AcquireMutex(normalized);
+        var index = EnsureWorkstreamIndex(normalized);
+        if (index.RunningWorkstreamIdentity is not null)
+            throw new InvalidOperationException("Complete review activity before clearing recency.");
+        SaveWorkstreamIndex(normalized, index with {
+            Workstreams = index.Workstreams.Select(stream => stream with { LastViewedAt = DateTimeOffset.MinValue }).ToArray()
+        });
+    }
+
     public void SaveWorkspaceQueue(string workspaceFolder, WorkspaceQueueState queue) {
         var normalized = NormalizeWorkspaceFolder(workspaceFolder);
         using var mutex = AcquireMutex(normalized);
@@ -1540,6 +1554,7 @@ internal sealed class WorkspaceConversationStore {
     }
 
     private static string NormalizeWorkspaceFolder(string workspaceFolder) {
+        WorkstreamReviewSession.ThrowIfWorkspaceForbidden(workspaceFolder);
         var result = WorkspacePaths.NormalizeFolder(workspaceFolder);
         if (result == string.Empty)
             throw new ArgumentException("Workspace folder cannot be empty.", nameof(workspaceFolder));

@@ -15,8 +15,10 @@ using SquadDash.Screenshots;
 namespace SquadDash {
     public partial class App : Application {
         private bool _startupFailureReported;
+        private bool _reviewStartupRequested;
 
         protected override void OnStartup(StartupEventArgs e) {
+            _reviewStartupRequested = StartupFolderParser.IsReviewRequested(e.Args);
             DispatcherUnhandledException += App_DispatcherUnhandledException;
             AppDomain.CurrentDomain.UnhandledException += CurrentDomain_UnhandledException;
             TaskScheduler.UnobservedTaskException += TaskScheduler_UnobservedTaskException;
@@ -28,14 +30,26 @@ namespace SquadDash {
                 StartCore(e);
             }
             catch (Exception ex) {
-                SquadDashTrace.Write("Startup", $"Unhandled startup failure before main window creation: {ex}");
+                if (!_reviewStartupRequested || WorkstreamReviewSession.IsActive)
+                    SquadDashTrace.Write("Startup", $"Unhandled startup failure before main window creation: {ex}");
                 ShowStartupFailureDialog(ex);
-                Shutdown();
+                Shutdown(1);
             }
         }
 
         private void StartCore(StartupEventArgs e) {
-            var startupArguments = StartupFolderParser.ParseArguments(e.Args);
+            var startupArguments = WorkstreamReviewSession.ResolveStartupArguments(StartupFolderParser.ParseArguments(e.Args));
+            if (_reviewStartupRequested && startupArguments.ReviewProfileRoot is null)
+                throw new ArgumentException("Invalid workstream review arguments; refusing a non-isolated launch.");
+            if (startupArguments.ReviewProfileRoot is { } reviewRoot) {
+                if (startupArguments.ReviewCleanup) {
+                    WorkstreamReviewSession.Cleanup(reviewRoot, startupArguments.ReviewScenario!, startupArguments.ApplicationRoot!);
+                    Shutdown();
+                    return;
+                }
+                WorkstreamReviewSession.Open(reviewRoot, startupArguments.ReviewScenario!,
+                    startupArguments.ApplicationRoot!, startupArguments.ReviewReset);
+            }
             var workspacePaths = string.IsNullOrWhiteSpace(startupArguments.ApplicationRoot)
                 ? WorkspacePathsProvider.Discover()
                 : new WorkspacePathsProvider(startupArguments.ApplicationRoot);
@@ -147,6 +161,7 @@ namespace SquadDash {
 
         public static void RefreshJumpList(IReadOnlyList<string> recentFolders)
         {
+            if (WorkstreamReviewSession.IsActive) return;
             try
             {
                 var exe = System.Diagnostics.Process.GetCurrentProcess().MainModule?.FileName;

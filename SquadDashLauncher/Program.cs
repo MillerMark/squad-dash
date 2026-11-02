@@ -15,6 +15,9 @@ internal static class Program {
     [STAThread]
     private static int Main(string[] args) {
         try {
+            if (StartupFolderParser.IsReviewRequested(args))
+                throw new InvalidOperationException(
+                    "Workstream review cannot use the shared deployment/restart launcher. Close the review window and use tools\\Open-WorkstreamReview.ps1.");
             _workspacePaths = WorkspacePathsProvider.Discover();
 
             if (TryGetDeployBuildOutput(args, out var buildOutputDirectory))

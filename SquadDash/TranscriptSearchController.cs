@@ -36,6 +36,7 @@ internal sealed class TranscriptSearchController
     // ── MainWindow callbacks ──────────────────────────────────────────────────
     private readonly Func<TranscriptThreadState?> _getSelectedThread;
     private readonly Func<TranscriptThreadState> _getCoordinatorThread;
+    private readonly Func<WorkstreamTranscriptPresentation?> _getViewedPresentation;
     private readonly Action<TranscriptThreadState> _selectTranscriptThread;
     private readonly Func<RichTextBox> _getActiveTranscriptBox;
     private readonly Func<TranscriptScrollController> _getActiveScrollController;
@@ -103,7 +104,8 @@ internal sealed class TranscriptSearchController
         Func<ScrollViewer?> getTranscriptScrollViewer,
         Action<TranscriptThreadState> flashGlowHighlightForThread,
         Action syncPromptNavButtons,
-        Action<string, Exception> handleException)
+        Action<string, Exception> handleException,
+        Func<WorkstreamTranscriptPresentation?>? getViewedPresentation = null)
     {
         _dispatcher = dispatcher;
         _searchBox = searchBox;
@@ -117,6 +119,7 @@ internal sealed class TranscriptSearchController
         _agentThreadRegistry = agentThreadRegistry;
         _getSelectedThread = getSelectedThread;
         _getCoordinatorThread = getCoordinatorThread;
+        _getViewedPresentation = getViewedPresentation ?? (() => null);
         _selectTranscriptThread = selectTranscriptThread;
         _getActiveTranscriptBox = getActiveTranscriptBox;
         _getActiveScrollController = getActiveScrollController;
@@ -422,7 +425,10 @@ internal sealed class TranscriptSearchController
 
         try
         {
-            var coordinatorMatches = await _conversationManager.SearchTurnsAsync(query, cts.Token);
+            var viewed = _getViewedPresentation();
+            var coordinatorMatches = viewed is null
+                ? await _conversationManager.SearchTurnsAsync(query, cts.Token)
+                : SearchAgentThread(viewed.Coordinator, query, viewed.Coordinator);
             if (cts.IsCancellationRequested) return;
 
             _searchMatches = coordinatorMatches;
@@ -430,7 +436,7 @@ internal sealed class TranscriptSearchController
             UpdateSearchUi();
 
             var allMatches = new List<TurnSearchMatch>(coordinatorMatches);
-            foreach (var agentThread in _agentThreadRegistry.ThreadOrder)
+            foreach (var agentThread in viewed?.Agents ?? _agentThreadRegistry.ThreadOrder)
             {
                 if (cts.IsCancellationRequested) return;
                 var agentMatches = SearchAgentThread(agentThread, query, agentThread);
@@ -577,7 +583,7 @@ internal sealed class TranscriptSearchController
         }
 
         if (_cachedSearchPointers is not null
-            && (activeThread.Kind != TranscriptThreadKind.Coordinator
+            && (matchThread is not null
                 || _conversationManager.IsTurnRendered(match.TurnIndex)))
         {
             var cursorInList = index < _cachedMatchToCursor.Length ? _cachedMatchToCursor[index] : -1;
@@ -1008,11 +1014,19 @@ internal sealed class TranscriptSearchController
     /// </summary>
     private TextPointer? GetSearchFromPointerSync(TurnSearchMatch match, TranscriptThreadState thread)
     {
-        if (thread.Kind == TranscriptThreadKind.Coordinator)
+        if (thread.Kind == TranscriptThreadKind.Coordinator && match.Thread is null)
         {
             var startedAt = _conversationManager.GetCoordinatorTurnStartedAt(match.TurnIndex);
             if (!startedAt.HasValue) return null;
             var entry = _getCoordinatorThread().PromptParagraphs.FirstOrDefault(e => e.Timestamp == startedAt.Value);
+            if (entry is null) return null;
+            return match.TurnRole == "assistant" ? entry.Paragraph.ContentEnd : entry.Paragraph.ContentStart;
+        }
+        else if (thread.Kind == TranscriptThreadKind.Coordinator)
+        {
+            if (match.TurnIndex < 0 || match.TurnIndex >= thread.SavedTurns.Count) return null;
+            var startedAt = thread.SavedTurns[match.TurnIndex].StartedAt;
+            var entry = thread.PromptParagraphs.FirstOrDefault(e => e.Timestamp == startedAt);
             if (entry is null) return null;
             return match.TurnRole == "assistant" ? entry.Paragraph.ContentEnd : entry.Paragraph.ContentStart;
         }

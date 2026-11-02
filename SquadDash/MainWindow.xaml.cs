@@ -715,7 +715,7 @@ public partial class MainWindow : Window
     private readonly Dictionary<TranscriptThreadState, PromptNavigationGeometryCache> _promptNavGeometryCaches = [];
     private DispatcherOperation? _promptNavGeometryRefreshOperation;
     private DispatcherTimer? _coordinatorIntentDebounceTimer;
-    private readonly Dictionary<string, DispatcherTimer> _agentIntentDebounceTimers = new();
+    private readonly Dictionary<TranscriptThreadState, DispatcherTimer> _agentIntentDebounceTimers = new(ReferenceEqualityComparer.Instance);
 
     private int _loopCurrentIteration;
     private DateTimeOffset _loopNextIterationAt;
@@ -1325,7 +1325,8 @@ public partial class MainWindow : Window
         // top of the coordinator transcript, TranscriptScrollController calls this to
         // load the next batch of older turns from the virtual window.
         _coordinatorScrollController.RequestPrependOlderTurns =
-            () => _ = _conversationManager.PrependOlderTurnsAsync();
+            () => { if (ReferenceEquals(_selectedTranscriptThread, CoordinatorThread))
+                _ = _conversationManager.PrependOlderTurnsAsync(); };
         _instanceActivationChannel = new InstanceActivationChannel(
             _workspacePaths.ApplicationRoot,
             Environment.ProcessId,
@@ -2017,7 +2018,7 @@ public partial class MainWindow : Window
             conversationManager: _conversationManager,
             agentThreadRegistry: _agentThreadRegistry,
             getSelectedThread: () => _selectedTranscriptThread,
-            getCoordinatorThread: () => CoordinatorThread,
+            getCoordinatorThread: () => ViewedCoordinator,
             selectTranscriptThread: t => SelectTranscriptThread(t),
             getActiveTranscriptBox: () => ActiveTranscriptBox,
             getActiveScrollController: () => ActiveScrollController,
@@ -2036,7 +2037,8 @@ public partial class MainWindow : Window
                 }
             },
             syncPromptNavButtons: () => SyncPromptNavButtons(),
-            handleException: (op, ex) => HandleUiCallbackException(op, ex));
+            handleException: (op, ex) => HandleUiCallbackException(op, ex),
+            getViewedPresentation: () => _workstreamView.Viewed is { IsExecutionOwned: false } view ? view : null);
         _search.WireEventHandlers();
     }
 
@@ -2278,7 +2280,7 @@ public partial class MainWindow : Window
         {
             ConfigureDocSourceEditor();
 
-            DeveloperMenuItem.Visibility = Visibility.Collapsed;
+            DeveloperMenuItem.Visibility = WorkstreamReviewSession.IsActive ? Visibility.Visible : Visibility.Collapsed;
 
             // Wire the search highlight adorner unconditionally (idempotent).
             _search.EnsureAdornersInitialized();
@@ -5278,6 +5280,7 @@ public partial class MainWindow : Window
     private void QueuePlayPauseButton_Click(object sender, RoutedEventArgs e) => ToggleQueueDrain();
 
     private bool IsQueueDispatchHeld =>
+        WorkstreamReviewSession.IsActive ||
         _queueManuallyPaused ||
         _queueRecoveryHold is not null ||
         _interruptedPromptRecoveryHold is not null;
@@ -5776,8 +5779,10 @@ public partial class MainWindow : Window
                 tab.Cursor = Cursors.Arrow;
             var cm = MakeMenu();
 
-            // Activate the tab on right-click so user can see what they're deleting.
-            cm.Opened += (_, _) => OnQueueTabClicked(capturedId);
+            // Opening a target menu must not switch buffers or change the active draft.
+            if (_workstreamCatalog is not null)
+                cm.Items.Add(WorkstreamTargetMenu.Create(_workstreamCatalog, capturedId,
+                    BeginWorkstreamInlineRename, ReportWorkstreamError));
 
             // Only show Prioritize when this item is not already next-to-dispatch (index 0).
             bool isAlreadyFirst = _promptQueue.Items.Count > 0 && _promptQueue.Items[0].Id == capturedId;
@@ -5817,6 +5822,13 @@ public partial class MainWindow : Window
         {
             // Active Draft tab: simple click only — never draggable.
             tab.MouseLeftButtonUp += (_, _) => OnQueueTabClicked(null);
+            if (_workstreamCatalog is not null)
+            {
+                var draftMenu = MakeMenu();
+                draftMenu.Items.Add(WorkstreamTargetMenu.Create(_workstreamCatalog, null,
+                    BeginWorkstreamInlineRename, ReportWorkstreamError));
+                tab.ContextMenu = draftMenu;
+            }
         }
 
         return tab;
@@ -9959,6 +9971,7 @@ public partial class MainWindow : Window
     {
         try
         {
+            ApplicationRelaunchService.ThrowIfReviewRelaunchForbidden(WorkstreamReviewSession.IsActive);
             if (_guidedTourController?.FlushEditorChanges() == false)
             {
                 MessageBox.Show(
@@ -27888,7 +27901,7 @@ public partial class MainWindow : Window
         foreach (var thread in _agentThreadRegistry.ThreadOrder)
             thread.IsSecondaryPanelOpen = false;
 
-        foreach (var thread in _agentThreadRegistry.ThreadOrder.OrderBy(candidate => candidate.StartedAt))
+        foreach (var thread in CardPresentationThreads.OrderBy(candidate => candidate.StartedAt))
         {
             var card = FindAgentCardForThread(thread);
             if (card is null)
@@ -27912,6 +27925,8 @@ public partial class MainWindow : Window
         UpdateTranscriptThreadBadge();
         ScheduleAgentPanelLayoutRefresh();
         SchedulePrimaryAgentHostWarmup();
+        if (!_changingWorkstreamPresentation && _workstreamView.Viewed is { IsExecutionOwned: false })
+            RetainRunningWorkstreamPanels();
     }
 
     private void EnsureDynamicAgentCards()
@@ -27919,19 +27934,24 @@ public partial class MainWindow : Window
         var existingDynamicCards = _agents
             .Where(card => card.IsDynamicAgent)
             .ToArray();
-        foreach (var dynamicCard in existingDynamicCards)
+        foreach (var dynamicCard in existingDynamicCards.Where(card =>
+                     !_agentThreadRegistry.ThreadOrder.Any(thread => IsRunningWorkstreamThread(thread) && CardMatchesThread(card, thread))))
             _agents.Remove(dynamicCard);
 
         var now = DateTimeOffset.Now;
         var inactiveAllowance = DynamicAgentHistoryCardLimit;
-        foreach (var thread in _agentThreadRegistry.ThreadOrder
-                     .Where(candidate => BackgroundTaskPresenter.ShouldSurfaceDynamicAgentCard(candidate, now, DynamicAgentHistoryRetention))
+        foreach (var thread in CardPresentationThreads
+                     .Where(candidate => _workstreamView.IsDetached(candidate) || _restoredWorkstreamPaneThreads.Contains(candidate) ||
+                         BackgroundTaskPresenter.ShouldSurfaceDynamicAgentCard(candidate, now, DynamicAgentHistoryRetention))
                      .GroupBy(candidate => candidate.Title, StringComparer.OrdinalIgnoreCase)
-                     .Select(group => group.OrderByDescending(AgentThreadRegistry.GetThreadLastActivityAt).First())
+                     .Select(group => group.OrderByDescending(_backgroundTaskPresenter.IsThreadActiveForDisplay)
+                         .ThenByDescending(_restoredWorkstreamPaneThreads.Contains)
+                         .ThenByDescending(AgentThreadRegistry.GetThreadLastActivityAt).First())
                      .OrderByDescending(_backgroundTaskPresenter.IsThreadActiveForDisplay)
                      .ThenByDescending(AgentThreadRegistry.GetThreadLastActivityAt))
         {
-            if (!_backgroundTaskPresenter.IsThreadActiveForDisplay(thread))
+            if (!_workstreamView.IsDetached(thread) && !_restoredWorkstreamPaneThreads.Contains(thread) &&
+                !_backgroundTaskPresenter.IsThreadActiveForDisplay(thread))
             {
                 if (now - AgentThreadRegistry.GetThreadLastActivityAt(thread) > DynamicAgentHistoryRetention)
                     continue;
@@ -27942,7 +27962,7 @@ public partial class MainWindow : Window
                 inactiveAllowance--;
             }
 
-            if (FindAgentCardForThread(thread, includeDynamicCards: false) is not null)
+            if (FindAgentCardForThread(thread) is not null)
                 continue;
 
             var card = new AgentStatusCard(
@@ -27968,6 +27988,8 @@ public partial class MainWindow : Window
         TranscriptThreadState thread,
         bool includeDynamicCards = true)
     {
+        if (thread.Kind == TranscriptThreadKind.Coordinator)
+            return _leadAgent;
         return _agents.FirstOrDefault(card =>
             !card.IsLeadAgent &&
             (includeDynamicCards || !card.IsDynamicAgent) &&
@@ -28090,7 +28112,7 @@ public partial class MainWindow : Window
         var chipIndex = 0;
         foreach (var orderedThread in orderedThreads)
         {
-            if (AgentThreadRegistry.HasMeaningfulThreadTranscript(orderedThread))
+            if (IsViewedWorkstreamThread(orderedThread) && AgentThreadRegistry.HasMeaningfulThreadTranscript(orderedThread))
             {
                 chipIndex++;
                 orderedThread.SequenceNumber = chipIndex;
@@ -28147,7 +28169,8 @@ public partial class MainWindow : Window
         card.DetailText = isCurrentRunThread
             ? primaryThread.DetailText
             : string.Empty;
-        var meaningfulThreadCount = orderedThreads.Count(AgentThreadRegistry.HasMeaningfulThreadTranscript);
+        var meaningfulThreadCount = orderedThreads.Count(thread =>
+            IsViewedWorkstreamThread(thread) && AgentThreadRegistry.HasMeaningfulThreadTranscript(thread));
         card.ThreadChipsVisibility = meaningfulThreadCount >= 1
             ? Visibility.Visible
             : Visibility.Collapsed;
@@ -28320,6 +28343,8 @@ public partial class MainWindow : Window
 
     private TranscriptThreadState ApplyImmediatePrimaryTranscriptSelectionVisuals(AgentStatusCard agent, TranscriptThreadState thread)
     {
+        if (ReferenceEquals(thread, CoordinatorThread))
+            thread = ViewedCoordinator;
         var sw = Stopwatch.StartNew();
         var previousActualThread = _selectedTranscriptThread ?? CoordinatorThread;
         var previousVisualThread = _pendingPrimaryTranscriptVisualThread ?? previousActualThread;
@@ -28339,7 +28364,7 @@ public partial class MainWindow : Window
 
         foreach (var entry in _secondaryTranscripts)
         {
-            entry.Thread.IsSecondaryPanelOpen = false;
+            entry.Thread.IsSecondaryPanelOpen = IsRunningWorkstreamThread(entry.Thread);
             if (!ReferenceEquals(entry.Thread, thread))
                 SyncThreadChip(entry.Thread);
         }
@@ -28351,7 +28376,8 @@ public partial class MainWindow : Window
         var clearedSelections = CollapseTranscriptSelectionsForFastSwitch("primary-visual");
 
         _selectionController.ReconcilePanels(
-            Array.Empty<(AgentStatusCard Agent, TranscriptThreadState Thread)>(),
+            _secondaryTranscripts.Where(entry => IsRunningWorkstreamThread(entry.Thread))
+                .Select(entry => (entry.Agent, entry.Thread)).ToArray(),
             mainVisible: true,
             mainOwnerIsLeadAgent: agent.IsLeadAgent);
 
@@ -28369,6 +28395,8 @@ public partial class MainWindow : Window
         TranscriptThreadState previousThread,
         bool scrollToStart = false)
     {
+        if (ReferenceEquals(thread, CoordinatorThread))
+            thread = ViewedCoordinator;
         var requestVersion = ++_deferredPrimaryTranscriptSelectionVersion;
         var queuedAt = Stopwatch.GetTimestamp();
         _ = Dispatcher.BeginInvoke(PostVisualUpdatePriority, () =>
@@ -28386,7 +28414,7 @@ public partial class MainWindow : Window
             {
                 _selectedTranscriptThread = thread;
 
-                foreach (var entry in _secondaryTranscripts.ToList())
+                foreach (var entry in _secondaryTranscripts.Where(entry => !IsRunningWorkstreamThread(entry.Thread)).ToList())
                     CloseSecondaryPanel(entry);
 
                 ShowMainTranscript();
@@ -28517,7 +28545,8 @@ public partial class MainWindow : Window
         DateTimeOffset shutdownTime,
         TimeSpan offlineDuration,
         DateTimeOffset? startupTime = null,
-        string? appVersion = null)
+        string? appVersion = null,
+        TranscriptThreadState? owner = null)
     {
         SquadDashTrace.Write(TraceCategory.UI, $"SessionGap: AppendSessionGapIndicator called shutdownTime={shutdownTime:O} offline={offlineDuration.TotalSeconds:F1}s");
         var resolvedStartupTime = startupTime?.ToLocalTime() ?? DateTimeOffset.Now;
@@ -28566,8 +28595,9 @@ public partial class MainWindow : Window
         ToolTipService.SetInitialShowDelay(border, 200);
 
         var container = new BlockUIContainer(border) { Margin = new Thickness(0) };
-        CoordinatorThread.Document.Blocks.Add(container);
-        ScrollToEndIfAtBottom(CoordinatorThread);
+        var thread = owner ?? CoordinatorThread;
+        thread.Document.Blocks.Add(container);
+        ScrollToEndIfAtBottom(thread);
     }
 
     /// <summary>Rebuilds the <see cref="DrawingBrush"/> for session-gap stripes using the current theme.</summary>
@@ -30158,6 +30188,9 @@ public partial class MainWindow : Window
         menu.Items.Add(cut);
         menu.Items.Add(copy);
         menu.Items.Add(paste);
+        if (_activeTabId is null && _workstreamCatalog is not null)
+            menu.Items.Add(WorkstreamTargetMenu.Create(_workstreamCatalog, null,
+                BeginWorkstreamInlineRename, ReportWorkstreamError));
 
         if (PromptTextBox.GetSelectionLength() > 0)
         {
@@ -33288,7 +33321,7 @@ public partial class MainWindow : Window
     private void HandleLeadAgentShiftClick(Stopwatch visualSw)
     {
         bool coordinatorIsInMain = _mainTranscriptVisible &&
-            (_selectedTranscriptThread == null || ReferenceEquals(_selectedTranscriptThread, CoordinatorThread));
+            (_selectedTranscriptThread == null || ReferenceEquals(_selectedTranscriptThread, ViewedCoordinator));
 
         if (coordinatorIsInMain)
         {
@@ -33299,7 +33332,7 @@ public partial class MainWindow : Window
         }
 
         if (_mainTranscriptVisible && _selectedTranscriptThread != null
-            && !ReferenceEquals(_selectedTranscriptThread, CoordinatorThread))
+            && !ReferenceEquals(_selectedTranscriptThread, ViewedCoordinator))
         {
             // Main is showing Agent A. Switch main to coordinator first (releases Agent A's
             // document from the primary transcript box), then open Agent A as secondary.
@@ -34443,6 +34476,7 @@ public partial class MainWindow : Window
     {
         try
         {
+            WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
             string workingDir = _currentWorkspace?.FolderPath ?? _workspacePaths.ApplicationRoot;
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
@@ -43452,6 +43486,13 @@ public partial class MainWindow : Window
         bool closeWindowIfActivatedExisting = false,
         bool showBlockedDialog = true)
     {
+        if (WorkstreamReviewSession.IsActive) {
+            try { WorkstreamReviewSession.ThrowIfWorkspaceForbidden(folderPath); }
+            catch (InvalidOperationException ex) {
+                ReportWorkstreamError(ex);
+                return;
+            }
+        }
         if (!Directory.Exists(folderPath))
         {
             UIErrorHelper.ShowWarning("Folder Not Found", $"The folder does not exist:\n{folderPath}");
@@ -43546,12 +43587,14 @@ public partial class MainWindow : Window
 
         SetPromptFullScreen(false);
         InvalidateButtonsWorkspace();
+        SaveViewedWorkstreamPanes();
+        ResetWorkstreamUi();
         _currentWorkspace = targetWorkspace;
         AgentArtifactStore.CleanupExpiredArchives(
             _currentWorkspace.FolderPath,
             DateTimeOffset.Now,
             AgentArtifactStore.ArchiveRetention);
-        DeveloperMenuItem.Visibility = File.Exists(Path.Combine(targetWorkspace.FolderPath, "squad-dash.slnx"))
+        DeveloperMenuItem.Visibility = WorkstreamReviewSession.IsActive || File.Exists(Path.Combine(targetWorkspace.FolderPath, "squad-dash.slnx"))
             ? Visibility.Visible : Visibility.Collapsed;
         BuildAgentSuggestions();
         _currentSolutionPath = _currentWorkspace.SolutionPath;
@@ -43829,8 +43872,12 @@ public partial class MainWindow : Window
 
         // Restore loop-queued-to-dequeue state from previous session.
         if (_currentWorkspace is not null)
+        {
             _promptQueueCoordinator.ConfigureWorkstreams(
-                _conversationManager.ConversationStore, _currentWorkspace.FolderPath, () => _bridge.IsExecutionIdle);
+                _conversationManager.ConversationStore, _currentWorkspace.FolderPath,
+                () => _bridge.IsExecutionIdle && IsWorkstreamReviewIdle);
+            ConfigureWorkstreamUi();
+        }
         _loopQueued = _conversationManager.ConversationState.LoopQueuedToDequeue == true;
 
         // Restore day counter if saved date matches today; otherwise start fresh.
@@ -44392,6 +44439,12 @@ public partial class MainWindow : Window
 
         foreach (var thread in _agentThreadRegistry.ThreadOrder)
             yield return thread;
+        if (_workstreamView.Viewed is { IsExecutionOwned: false } presentation)
+        {
+            yield return presentation.Coordinator;
+            foreach (var thread in presentation.Agents)
+                yield return thread;
+        }
     }
 
     private static FlowDocument CreateEmptyTranscriptDocument() =>
@@ -44459,9 +44512,6 @@ public partial class MainWindow : Window
 
     private RichTextBox? GetTranscriptBoxForBulkChange(TranscriptThreadState thread)
     {
-        if (ReferenceEquals(thread, CoordinatorThread))
-            return OutputTextBox;
-
         if (thread.Document.Parent is RichTextBox currentOwner)
             return currentOwner;
 
@@ -44694,7 +44744,7 @@ public partial class MainWindow : Window
         if (thread is null || !_mainTranscriptVisible)
             return null;
 
-        if (ReferenceEquals(thread, CoordinatorThread))
+        if (thread.Kind == TranscriptThreadKind.Coordinator && ReferenceEquals(OutputTextBox.Document, thread.Document))
             return OutputTextBox;
 
         return _primaryAgentTranscriptHosts.TryGetValue(thread, out var entry)
@@ -44707,7 +44757,7 @@ public partial class MainWindow : Window
         if (thread is null || !_mainTranscriptVisible)
             return null;
 
-        if (ReferenceEquals(thread, CoordinatorThread))
+        if (thread.Kind == TranscriptThreadKind.Coordinator && ReferenceEquals(OutputTextBox.Document, thread.Document))
             return _coordinatorScrollController;
 
         return _primaryAgentTranscriptHosts.TryGetValue(thread, out var entry)
@@ -44837,7 +44887,7 @@ public partial class MainWindow : Window
             return false;
 
         RichTextBox box;
-        if (ReferenceEquals(thread, CoordinatorThread))
+        if (thread.Kind == TranscriptThreadKind.Coordinator && ReferenceEquals(OutputTextBox.Document, thread.Document))
         {
             box = OutputTextBox;
         }
@@ -44990,6 +45040,8 @@ public partial class MainWindow : Window
     {
         if (thread.Kind == TranscriptThreadKind.Coordinator)
         {
+            if (!ReferenceEquals(OutputTextBox.Document, thread.Document))
+                OutputTextBox.Document = thread.Document;
             OutputTextBox.Opacity = 1;
             OutputTextBox.IsHitTestVisible = true;
             HidePrimaryAgentTranscriptHost();
@@ -45184,12 +45236,19 @@ public partial class MainWindow : Window
 
     private void SelectTranscriptThread(TranscriptThreadState thread, bool scrollToStart = false)
     {
+        if (ReferenceEquals(thread, CoordinatorThread))
+            thread = ViewedCoordinator;
         SelectTranscriptThreadCore(thread, scrollToStart, allowSnapshotFastPath: true, previousThreadOverride: null);
     }
 
     // Called by ITranscriptRenderSink.SelectTranscriptThread — contains the "don't displace an
     // agent in the main area" guard that was previously an inline lambda in the PEC constructor.
     private void PecSelectTranscriptThread(TranscriptThreadState thread) {
+        if (_workstreamCatalog is not null && !ReferenceEquals(ViewedCoordinator, CoordinatorThread))
+        {
+            RetainRunningWorkstreamPanels();
+            return;
+        }
         var currentSelected = _selectedTranscriptThread ?? CoordinatorThread;
         if (_mainTranscriptVisible && currentSelected.Kind != TranscriptThreadKind.Coordinator)
             return;
@@ -45375,6 +45434,7 @@ public partial class MainWindow : Window
         // is no race between the render and the user switching threads again.
         if (!useSnapshotFastPath && _conversationManager.HasPendingRender(thread))
             _ = _conversationManager.EnsureAgentThreadRenderedAsync(thread);
+        RenderDetachedWorkstreamThread(thread);
 
         if (useSnapshotFastPath)
         {
@@ -45625,6 +45685,14 @@ public partial class MainWindow : Window
 
     private void ScrollTranscriptToEndAfterRender(TranscriptThreadState thread)
     {
+        var secondary = _secondaryTranscripts.FirstOrDefault(entry => ReferenceEquals(entry.Thread, thread));
+        if (secondary is not null)
+        {
+            secondary.ScrollController.RequestScrollToEnd();
+            return;
+        }
+        if (!ReferenceEquals(_selectedTranscriptThread, thread))
+            return;
         if (ReferenceEquals(thread, CoordinatorThread))
         {
             // During initial history load IsLoadingTranscript is true — route to EndLoad()
@@ -45973,6 +46041,13 @@ public partial class MainWindow : Window
     /// </summary>
     private void AutoActivateCoordinatorTranscriptOnPromptSubmit()
     {
+        if (_promptQueueCoordinator.IsConfigured &&
+            !WorkstreamViewOwnership.CanActivatePrimaryCoordinator(
+                _promptQueueCoordinator.ViewedWorkstreamId, _conversationManager.ConversationState.WorkstreamStableId))
+        {
+            RetainRunningWorkstreamPanels();
+            return;
+        }
         // Check if the currently active transcript is not the coordinator's
         var isCoordinatorActive = (_selectedTranscriptThread?.Kind ?? TranscriptThreadKind.Coordinator) == TranscriptThreadKind.Coordinator;
         if (isCoordinatorActive)
@@ -46083,6 +46158,16 @@ public partial class MainWindow : Window
             && ReferenceEquals(TranscriptPanelsGrid.Children[0], MainTranscriptBorder))
             return;
 
+        var workstreamWidths = new Dictionary<UIElement, GridLength>();
+        if (_workstreamCatalog is not null)
+            foreach (UIElement panel in TranscriptPanelsGrid.Children)
+            {
+                var column = Grid.GetColumn(panel);
+                if (column < TranscriptPanelsGrid.ColumnDefinitions.Count &&
+                    TranscriptPanelsGrid.ColumnDefinitions[column].Width.IsStar)
+                    workstreamWidths[panel] = TranscriptPanelsGrid.ColumnDefinitions[column].Width;
+            }
+
         // Remove all children (DocsSplitter and DocsPanel are at the root grid level, not in TranscriptPanelsGrid)
         TranscriptPanelsGrid.Children.Clear();
         TranscriptPanelsGrid.ColumnDefinitions.Clear();
@@ -46113,7 +46198,7 @@ public partial class MainWindow : Window
         {
             TranscriptPanelsGrid.ColumnDefinitions.Add(new ColumnDefinition
             {
-                Width = new GridLength(1, GridUnitType.Star),
+                Width = workstreamWidths.GetValueOrDefault(panels[i], new GridLength(1, GridUnitType.Star)),
                 MinWidth = 0
             });
             if (i < panels.Count - 1)
@@ -46125,6 +46210,7 @@ public partial class MainWindow : Window
             Grid.SetColumn(panels[i], i * 2);
             TranscriptPanelsGrid.Children.Add(panels[i]);
         }
+        ApplyPendingWorkstreamPaneWidths();
 
         for (int i = 0; i < panels.Count - 1; i++)
         {
@@ -46146,10 +46232,10 @@ public partial class MainWindow : Window
 
     private void RefreshSecondaryTranscriptEntries()
     {
-        var seenThreadIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenThreads = new HashSet<TranscriptThreadState>(ReferenceEqualityComparer.Instance);
         foreach (var entry in _secondaryTranscripts.ToList())
         {
-            if (!seenThreadIds.Add(entry.Thread.ThreadId))
+            if (!seenThreads.Add(entry.Thread))
             {
                 SquadDashTrace.Write(TraceCategory.TranscriptPanels,
                     $"RefreshSecondaryTranscriptEntries closing duplicate panel thread={entry.Thread.ThreadId} title=\"{entry.TitleBlock.Text}\"");
@@ -46157,7 +46243,7 @@ public partial class MainWindow : Window
                 continue;
             }
 
-            var currentCard = FindAgentCardForThread(entry.Thread);
+            var currentCard = entry.Thread.Kind == TranscriptThreadKind.Coordinator ? _leadAgent : FindAgentCardForThread(entry.Thread);
             if (currentCard is null)
             {
                 SquadDashTrace.Write(TraceCategory.TranscriptPanels,
@@ -46169,7 +46255,8 @@ public partial class MainWindow : Window
             var hasAlternateMeaningfulThread = currentCard.Threads.Any(thread =>
                 !ReferenceEquals(thread, entry.Thread) &&
                 AgentThreadRegistry.HasMeaningfulThreadTranscript(thread));
-            if (!AgentThreadRegistry.HasMeaningfulThreadTranscript(entry.Thread) && hasAlternateMeaningfulThread)
+            if (!IsRunningWorkstreamThread(entry.Thread) &&
+                !AgentThreadRegistry.HasMeaningfulThreadTranscript(entry.Thread) && hasAlternateMeaningfulThread)
             {
                 SquadDashTrace.Write(TraceCategory.TranscriptPanels,
                     $"RefreshSecondaryTranscriptEntries closing empty placeholder panel thread={entry.Thread.ThreadId} agent={currentCard.Name} reason=alternate-meaningful-thread");
@@ -46212,7 +46299,7 @@ public partial class MainWindow : Window
             _secondaryTranscripts.Select(entry => (entry.Agent, entry.Thread)),
             _mainTranscriptVisible,
             mainOwnerIsLeadAgent: _selectedTranscriptThread == null
-                                  || ReferenceEquals(_selectedTranscriptThread, CoordinatorThread));
+                                  || _selectedTranscriptThread.Kind == TranscriptThreadKind.Coordinator);
 
         var visibleThread = _mainTranscriptVisible
             ? (_selectedTranscriptThread?.ThreadId ?? CoordinatorThread.ThreadId)
@@ -46240,6 +46327,7 @@ public partial class MainWindow : Window
     private SecondaryTranscriptEntry CreateSecondaryTranscriptPanel(AgentStatusCard agent, TranscriptThreadState thread)
     {
         var (initialBaseText, _) = BuildSecondaryTranscriptTitleParts(agent, thread);
+        RenderDetachedWorkstreamThread(thread);
         var baseDisplayName = AbbreviateAgentName(
             AgentThreadRegistry.ResolveSecondaryTranscriptDisplayName(thread, agent.Name));
         var titleBlock = new TextBlock
@@ -46252,7 +46340,7 @@ public partial class MainWindow : Window
         titleBlock.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeSubtitle");
         titleBlock.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
         thread.SpinnerActivity.AccentSource = agent;
-        var titleRow = TranscriptTitleSpinnerLayout.CreateSecondaryTitleRow(titleBlock, thread.SpinnerActivity, out var titleSpinner);
+        var titleRow = TranscriptTitleSpinnerLayout.CreateSecondaryTitleRow(titleBlock, WorkstreamActivitySource(thread), out var titleSpinner);
         titleSpinner.Cursor = Cursors.Hand;
         titleSpinner.PreviewMouseLeftButtonUp += (_, e) =>
         {
@@ -46837,6 +46925,8 @@ public partial class MainWindow : Window
 
     private (string BaseText, string RelativeTime) BuildSecondaryTranscriptTitleParts(AgentStatusCard agent, TranscriptThreadState thread)
     {
+        if (thread.Kind == TranscriptThreadKind.Coordinator)
+            return (WorkstreamTitle(thread), string.Empty);
         var displayName = AbbreviateAgentName(
             AgentThreadRegistry.ResolveSecondaryTranscriptDisplayName(thread, agent.Name));
         var intent = thread.LatestIntent?.Trim();
@@ -46857,6 +46947,14 @@ public partial class MainWindow : Window
 
     private void ApplySecondaryTranscriptTitleFit(SecondaryTranscriptEntry entry)
     {
+        if (entry.Thread.Kind == TranscriptThreadKind.Coordinator)
+        {
+            entry.CachedTitleBaseText = WorkstreamTitle(entry.Thread);
+            entry.CachedTitleFullText = entry.CachedTitleBaseText;
+            ApplyCachedSecondaryTranscriptTitleFit(entry);
+            entry.TitleBlock.ToolTip = MakeThemedToolTip(entry.CachedTitleBaseText);
+            return;
+        }
         var displayName = AbbreviateAgentName(
             AgentThreadRegistry.ResolveSecondaryTranscriptDisplayName(entry.Thread, entry.Agent.Name));
 
@@ -46923,6 +47021,13 @@ public partial class MainWindow : Window
         var selectedThread = _selectedTranscriptThread ?? CoordinatorThread;
         if (selectedThread.Kind != TranscriptThreadKind.Coordinator)
             return;
+        if (_workstreamCatalog is not null)
+        {
+            TranscriptTitleSpinner.DataContext = WorkstreamActivitySource(selectedThread);
+            TranscriptTitleTextBlock.Text = WorkstreamTitle(selectedThread);
+            TranscriptTitleTextBlock.ToolTip = MakeThemedToolTip(TranscriptTitleTextBlock.Text);
+            return;
+        }
 
         // Belt-and-suspenders: if the user just initiated a switch to an agent view
         // (ApplyImmediatePrimaryTranscriptSelectionVisuals has fired but the deferred
@@ -47001,12 +47106,12 @@ public partial class MainWindow : Window
             : null;
 
         return TranscriptTitleContextScanner.Scan(
-            entry.Thread, _agentThreadRegistry.ToolEntries.Values, scrollViewer);
+            entry.Thread, _workstreamView.IsDetached(entry.Thread) ? [] : _agentThreadRegistry.ToolEntries.Values, scrollViewer);
     }
 
     private void RestartAgentIntentDebounce(TranscriptThreadState thread)
     {
-        if (!_agentIntentDebounceTimers.TryGetValue(thread.ThreadId, out var timer))
+        if (!_agentIntentDebounceTimers.TryGetValue(thread, out var timer))
         {
             timer = new DispatcherTimer { Interval = UiTimingConstants.CoordinatorIntentDebounceInterval };
             timer.Tick += (_, _) =>
@@ -47021,7 +47126,7 @@ public partial class MainWindow : Window
                     HandleUiCallbackException("AgentIntentDebounce.Tick", ex);
                 }
             };
-            _agentIntentDebounceTimers[thread.ThreadId] = timer;
+            _agentIntentDebounceTimers[thread] = timer;
         }
         timer.Stop();
         timer.Start();
@@ -47041,8 +47146,10 @@ public partial class MainWindow : Window
 
     private TranscriptThreadState GetTranscriptThreadForAgent(AgentStatusCard agent) =>
         agent.IsLeadAgent
-            ? CoordinatorThread
-            : _agentThreadRegistry.GetOrCreateAgentDisplayThread(agent);
+            ? ViewedCoordinator
+            : _workstreamView.Viewed is { IsExecutionOwned: false }
+                ? agent.Threads.Where(IsViewedWorkstreamThread).OrderByDescending(thread => thread.StartedAt).FirstOrDefault() ?? ViewedCoordinator
+                : _agentThreadRegistry.GetOrCreateAgentDisplayThread(agent);
 
     private void SyncTranscriptTargetIndicators()
     {
@@ -47057,7 +47164,7 @@ public partial class MainWindow : Window
             if (card.IsLeadAgent)
             {
                 card.IsTranscriptTargetSelected = visibleMainThread is not null &&
-                                                  ReferenceEquals(visibleMainThread, CoordinatorThread);
+                                                  visibleMainThread.Kind == TranscriptThreadKind.Coordinator;
                 if (card.IsTranscriptTargetSelected)
                     mainPanelOwner = card;
                 continue;
@@ -47214,11 +47321,16 @@ public partial class MainWindow : Window
             return;
         }
 
-        var thread = _agentThreadRegistry.ThreadOrder.FirstOrDefault(candidate =>
+        var thread = ViewedAgentThreads.FirstOrDefault(candidate =>
             string.Equals(candidate.ThreadId, target, StringComparison.OrdinalIgnoreCase));
         if (thread is null)
             return;
 
+        OpenTranscriptThread(thread, scrollToStart);
+    }
+
+    private void OpenTranscriptThread(TranscriptThreadState thread, bool scrollToStart)
+    {
         var card = FindAgentCardForThread(thread);
         if (card is null)
             return;
@@ -47426,8 +47538,10 @@ public partial class MainWindow : Window
         const string voiceAnnotation = "\n(some or all of this prompt was dictated by voice)";
 
         // Consume pending attachments captured by ApplyFollowUpHeader for this turn.
-        var pendingAttachments = _pendingTranscriptAttachments;
-        _pendingTranscriptAttachments = null;
+        var detachedPresentation = _workstreamView.IsDetached(thread);
+        var pendingAttachments = detachedPresentation ? null : _pendingTranscriptAttachments;
+        if (!detachedPresentation)
+            _pendingTranscriptAttachments = null;
 
         // Determine the display prompt: strip attachment header prefix if present.
         // For Argus Weld (maintenance) turns, also strip the machine-instruction boilerplate
@@ -47458,10 +47572,13 @@ public partial class MainWindow : Window
 
         // Capture the system-injected flag now, before the promptBody guard clears the field,
         // so it is also available for the TranscriptTurnView record (persisted → reload path).
-        bool promptIsSystemInjected = isSystemInjected || _pendingPromptIsSystemInjected;
-        bool suppressTranscript = _pendingPromptSuppressTranscript;
-        _pendingPromptIsSystemInjected = false;
-        _pendingPromptSuppressTranscript = false;
+        bool promptIsSystemInjected = isSystemInjected || (!detachedPresentation && _pendingPromptIsSystemInjected);
+        bool suppressTranscript = !detachedPresentation && _pendingPromptSuppressTranscript;
+        if (!detachedPresentation)
+        {
+            _pendingPromptIsSystemInjected = false;
+            _pendingPromptSuppressTranscript = false;
+        }
 
         if (!string.IsNullOrEmpty(promptBody) || hasAttachments || hasDictation)
         {
@@ -47798,16 +47915,18 @@ public partial class MainWindow : Window
 
     private void RenderPersistedTurn(TranscriptThreadState thread, TranscriptTurnRecord turn, bool isLastTurn = false)
     {
+        if (_workstreamView.IsDetached(thread))
+            isLastTurn = false;
         var renderSw = Stopwatch.StartNew();
         // Session-boundary markers are rendered as a stripe separator, not as AI content.
         if (turn.IsSessionBoundary)
         {
-            if (ReferenceEquals(thread, CoordinatorThread))
+            if (thread.Kind == TranscriptThreadKind.Coordinator)
                 AppendSessionGapIndicator(
                     turn.SessionBoundaryShutdownTime ?? turn.StartedAt,
                     turn.SessionBoundaryOfflineDuration ?? TimeSpan.Zero,
                     turn.SessionBoundaryStartupTime,
-                    turn.SessionBoundaryAppVersion);
+                    turn.SessionBoundaryAppVersion, thread);
             TraceSlowPersistedTurnRender(thread, turn, renderSw, isSessionBoundary: true);
             return;
         }
@@ -47874,7 +47993,7 @@ public partial class MainWindow : Window
                 block.Expander.IsExpanded = false;
         }
 
-        if (turn.AgentReports is { Count: > 0 } && ReferenceEquals(thread, CoordinatorThread))
+        if (turn.AgentReports is { Count: > 0 } && thread.Kind == TranscriptThreadKind.Coordinator)
         {
                 foreach (var report in turn.AgentReports)
                     AppendAgentReportButton(report.AgentLabel, report.ReportPath, view);
@@ -49195,7 +49314,8 @@ public partial class MainWindow : Window
                 return;
             }
 
-            OpenTranscriptThread(entry.TranscriptThreadId, scrollToStart: true);
+            if (ResolveWorkstreamToolThread(entry) is { } thread)
+                OpenTranscriptThread(thread, scrollToStart: true);
         }
         catch (Exception ex)
         {
@@ -51932,7 +52052,9 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (string.IsNullOrWhiteSpace(entry.TranscriptThreadId) &&
+        if (_workstreamView.IsDetached(entry.Turn.OwnerThread))
+            entry.TranscriptThreadId = ResolveWorkstreamToolThread(entry)?.ThreadId;
+        else if (string.IsNullOrWhiteSpace(entry.TranscriptThreadId) &&
             _agentThreadRegistry.ThreadsByToolCallId.TryGetValue(entry.ToolCallId, out var thread))
         {
             entry.TranscriptThreadId = thread.ThreadId;
@@ -51971,6 +52093,12 @@ public partial class MainWindow : Window
         };
         System.Windows.Media.RenderOptions.SetBitmapScalingMode(emojiImage, System.Windows.Media.BitmapScalingMode.HighQuality);
         _toolIconImages.Add(emojiImage);
+        if (_workstreamView.IsDetached(block.Turn.OwnerThread))
+        {
+            if (!_detachedWorkstreamToolIcons.TryGetValue(block.Turn.OwnerThread, out var images))
+                _detachedWorkstreamToolIcons[block.Turn.OwnerThread] = images = [];
+            images.Add(emojiImage);
+        }
 
         var messageTextBlock = new TextBlock
         {
@@ -52046,10 +52174,7 @@ public partial class MainWindow : Window
             transcriptButton);
         iconTextBlock.PreviewMouseLeftButtonUp += (_, e) =>
         {
-            var targetThread = !string.IsNullOrWhiteSpace(entry.TranscriptThreadId)
-                ? _agentThreadRegistry.ThreadOrder.FirstOrDefault(thread =>
-                    string.Equals(thread.ThreadId, entry.TranscriptThreadId, StringComparison.Ordinal))
-                : null;
+            var targetThread = ResolveWorkstreamToolThread(entry);
             var targetStartedAt = targetThread is null
                 ? entry.Turn.StartedAt
                 : targetThread.CurrentTurn?.StartedAt ?? targetThread.SavedTurns.LastOrDefault()?.StartedAt;
@@ -52152,7 +52277,8 @@ public partial class MainWindow : Window
             tool.Descriptor,
             tool.ArgsJson,
             tool.StartedAt);
-        _agentThreadRegistry.SetToolEntry(toolCallId, entry);
+        if (!_workstreamView.IsDetached(block.Turn.OwnerThread))
+            _agentThreadRegistry.SetToolEntry(toolCallId, entry);
 
         entry.FinishedAt = tool.FinishedAt;
         entry.ProgressText = tool.ProgressText;
@@ -53140,6 +53266,9 @@ public partial class MainWindow : Window
     private void UpdateWorkspaceIssuePanel()
     {
         var issue = _runtimeIssue ?? _startupIssue;
+        // The owned review workspace deliberately has no runnable Squad installation.
+        if (WorkstreamReviewSession.IsActive && _runtimeIssue is null && issue?.ShowInstallButton == true)
+            issue = null;
         var issueKey = WorkspaceIssuePanelState.BuildDismissalKey(issue);
         var isDismissed = issue is not null &&
                           string.Equals(_dismissedWorkspaceIssueKey, issueKey, StringComparison.Ordinal);
@@ -53542,6 +53671,11 @@ public partial class MainWindow : Window
             : _currentWorkspace is { FolderPath.Length: > 0 }
                 ? Path.GetFileName(_currentWorkspace.FolderPath)
                 : "SquadDash";
+        if (WorkstreamReviewSession.Current is { } review)
+        {
+            Title = $"SquadDash - REVIEW PROFILE - {review.Scenario}";
+            WorkspaceTitleDisplay = $"REVIEW PROFILE - {review.Scenario}";
+        }
         SyncNoWorkspaceHintOverlay();
     }
 
@@ -54868,6 +55002,7 @@ public partial class MainWindow : Window
     {
         try
         {
+            SaveViewedWorkstreamPanes();
             _mainWindowClosingInProgress = true;
             var userCloseRequested = _userCloseRequested;
             _userCloseRequested = false;

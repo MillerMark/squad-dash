@@ -276,6 +276,7 @@ internal sealed class ModelProviderProbeService : IDisposable {
         string providerUrl,
         string? apiKey,
         CancellationToken cancellationToken = default) {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         var errors = new List<string>();
 
         foreach (var endpointRoot in BuildOpenAiEndpointCandidates(providerUrl)) {
@@ -327,6 +328,7 @@ internal sealed class ModelProviderProbeService : IDisposable {
         string? apiKey,
         ModelProviderProbeResult model,
         CancellationToken cancellationToken = default) {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         var endpointRoot = string.IsNullOrWhiteSpace(model.ProviderEndpointRoot)
             ? BuildOpenAiEndpointCandidates(providerUrl).First()
             : model.ProviderEndpointRoot.TrimEnd('/');
@@ -373,6 +375,7 @@ internal sealed class ModelProviderProbeService : IDisposable {
     public async Task<ModelProviderCommandResult> LoadFoundryModelAsync(
         string modelId,
         CancellationToken cancellationToken = default) {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         if (string.IsNullOrWhiteSpace(modelId))
             throw new ArgumentException("Model id cannot be empty.", nameof(modelId));
 
@@ -387,6 +390,7 @@ internal sealed class ModelProviderProbeService : IDisposable {
     public async Task<ModelProviderCommandResult> UnloadFoundryModelAsync(
         string modelId,
         CancellationToken cancellationToken = default) {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         if (string.IsNullOrWhiteSpace(modelId))
             throw new ArgumentException("Model id cannot be empty.", nameof(modelId));
 
@@ -400,6 +404,7 @@ internal sealed class ModelProviderProbeService : IDisposable {
 
     public async Task<IReadOnlyList<FoundryLoadedModel>> ListLoadedFoundryModelsAsync(
         CancellationToken cancellationToken = default) {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         using var timeout = CreateStatusTimeout(cancellationToken, FoundryStatusCommandTimeout);
         try {
             var foundry = await ResolveFoundryCliAsync(timeout.Token).ConfigureAwait(false);
