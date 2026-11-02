@@ -488,6 +488,7 @@ public partial class MainWindow : Window
     private bool _isClosing;
     private readonly List<InboxMessageWindow> _openInboxWindows = new();
     private readonly List<(string GroupId, PlanViewerWindow Window)> _openPlanViewerWindows = new();
+    private readonly KeyedAsyncInstanceRegistry<CommitViewerWindow> _interruptedCommitViewers = new();
     private readonly Dictionary<string, string> _planActionIssues = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TextDisplayWindow> _openTextWindows = new(StringComparer.OrdinalIgnoreCase);
     private bool _mainWindowClosingInProgress; // set at the very start of Closing, before ShowDialog
@@ -68620,53 +68621,42 @@ public partial class MainWindow : Window
 
         try
         {
-            var exactCommitEvidence = plan.InterruptionData?.TaskCommitEvidence is { } exactEvidence &&
-                                      string.Equals(exactEvidence.TaskId, taskId, StringComparison.Ordinal);
             var workspace = _currentWorkspace?.FolderPath;
-            if (!exactCommitEvidence && !string.IsNullOrWhiteSpace(workspace))
-            {
-                var status = await RunGitAsync(workspace, "status --short --untracked-files=all");
-                if (!string.IsNullOrWhiteSpace(status))
-                {
-                    var baseline = await ResolvePlanRecoveryBaselineAsync(workspace, plan, taskId);
-                    var diff = await RunGitAsync(
-                        workspace,
-                        $"diff --no-ext-diff --no-color \"{baseline}\" --");
-                    var changedPaths = status
-                        .Replace("\r\n", "\n", StringComparison.Ordinal)
-                        .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                        .Select(line => line.Length > 3 ? line[3..].Trim() : line)
-                        .ToArray();
-                    var shortBaseline = baseline[..Math.Min(7, baseline.Length)];
-                    var window = new PlanPreflightChangesWindow(
-                        new PlanPreflightBlockedException(
-                            "Interrupted workspace comparison",
-                            changedPaths,
-                            plan.Branch),
-                        status,
-                        diff,
-                        _transcriptFontSize,
-                        windowTitle: $"Workspace Changes Since {shortBaseline}",
-                        heading: $"Workspace changes compared with baseline {shortBaseline}",
-                        guidance: "This comparison includes committed, staged, and tracked working-tree changes since the recorded task baseline. Untracked files are listed in Git status.",
-                        diffLabel: $"GIT DIFF {shortBaseline} → WORKSPACE");
-                    window.Owner = CanShowOwnedWindow() ? this : null;
-                    window.Show();
-                    return;
-                }
-            }
-
-            var review = await ResolveInterruptedTaskReviewRangeAsync(plan, taskId);
             if (string.IsNullOrWhiteSpace(workspace))
                 throw new InvalidOperationException("The workspace is unavailable.");
-            var viewer = await CommitViewerWindow.CreateRangeAsync(
-                workspace,
-                review.BaselineCommit,
-                review.TerminalCommit,
-                initialFilePath ?? string.Empty);
-            viewer.ConfigureEnvironmentFontZoom(Window_PreviewMouseWheel);
-            viewer.Owner = CanShowOwnedWindow() ? this : null;
-            viewer.Show();
+            var normalizedInitialPath = initialFilePath?.Trim() ?? string.Empty;
+            var viewerKey = string.Join(
+                "\u001f",
+                plan.PlanId,
+                plan.Revision,
+                normalizedInitialPath);
+            var viewer = await _interruptedCommitViewers.GetOrCreateAsync(
+                viewerKey,
+                async () =>
+                {
+                    var review = await ResolveInterruptedTaskReviewRangeAsync(plan, taskId);
+                    var created = await CommitViewerWindow.CreateRangeAsync(
+                        workspace,
+                        review.BaselineCommit,
+                        review.TerminalCommit,
+                        normalizedInitialPath);
+                    created.ConfigureEnvironmentFontZoom(Window_PreviewMouseWheel);
+                    created.Owner = CanShowOwnedWindow() ? this : null;
+                    created.Closed += (_, _) =>
+                        _interruptedCommitViewers.Release(viewerKey, created);
+                    return created;
+                });
+            if (!viewer.IsVisible)
+            {
+                viewer.Show();
+            }
+            else
+            {
+                if (viewer.WindowState == WindowState.Minimized)
+                    viewer.WindowState = WindowState.Normal;
+                viewer.Activate();
+                viewer.Focus();
+            }
         }
         catch (Exception ex)
         {
