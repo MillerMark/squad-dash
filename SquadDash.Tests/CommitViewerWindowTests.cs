@@ -742,7 +742,56 @@ internal sealed class CommitViewerWindowTests
         }
         finally
         {
-            Directory.Delete(repositoryRoot, recursive: true);
+            try { Directory.Delete(repositoryRoot, recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                TestContext.Progress.WriteLine($"Deferred temporary Git cleanup: {ex.Message}");
+            }
+        }
+    }
+
+    [Test]
+    public async Task ResolveRangeAsync_ReturnsEachCommitInDisplayOrder()
+    {
+        var repositoryRoot = Path.Combine(
+            Path.GetTempPath(),
+            "SquadDashCommitViewerRange",
+            Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(repositoryRoot);
+
+        try
+        {
+            await CommitViewerGit.RunAsync(repositoryRoot, "init", "--quiet");
+            await CommitViewerGit.RunAsync(repositoryRoot, "config", "user.name", "SquadDash Tests");
+            await CommitViewerGit.RunAsync(repositoryRoot, "config", "user.email", "tests@squaddash.local");
+
+            var filePath = Path.Combine(repositoryRoot, "range.txt");
+            await File.WriteAllTextAsync(filePath, "baseline\n");
+            await CommitViewerGit.RunAsync(repositoryRoot, "add", "--", "range.txt");
+            await CommitViewerGit.RunAsync(repositoryRoot, "commit", "--quiet", "-m", "Baseline");
+            var baseline = (await CommitViewerGit.RunAsync(repositoryRoot, "rev-parse", "HEAD")).Trim();
+
+            await File.WriteAllTextAsync(filePath, "first\n");
+            await CommitViewerGit.RunAsync(repositoryRoot, "add", "--", "range.txt");
+            await CommitViewerGit.RunAsync(repositoryRoot, "commit", "--quiet", "-m", "First range commit");
+            var first = (await CommitViewerGit.RunAsync(repositoryRoot, "rev-parse", "HEAD")).Trim();
+
+            await File.WriteAllTextAsync(Path.Combine(repositoryRoot, "second.txt"), "second\n");
+            await CommitViewerGit.RunAsync(repositoryRoot, "add", "--", "second.txt");
+            await CommitViewerGit.RunAsync(repositoryRoot, "commit", "--quiet", "-m", "Second range commit");
+            var terminal = (await CommitViewerGit.RunAsync(repositoryRoot, "rev-parse", "HEAD")).Trim();
+
+            var commits = await CommitViewerRange.ResolveAsync(repositoryRoot, baseline, terminal);
+
+            Assert.That(commits.Select(commit => commit.Sha), Is.EqualTo(new[] { first, terminal }));
+        }
+        finally
+        {
+            try { Directory.Delete(repositoryRoot, recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                TestContext.Progress.WriteLine($"Deferred temporary Git cleanup: {ex.Message}");
+            }
         }
     }
 

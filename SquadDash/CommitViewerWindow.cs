@@ -37,6 +37,9 @@ internal sealed class CommitViewerWindow : ChromedWindow
     private readonly CommitViewerCodeFontStore _codeFontStore = new();
     private readonly double _codeHeaderFontRatio;
     private double _codeFontSize;
+    private bool _suppressCommitSelection;
+    private long _commitLoadVersion;
+    private long _diffLoadVersion;
 
     private CommitViewerWindow(
         string repositoryPath,
@@ -239,7 +242,15 @@ internal sealed class CommitViewerWindow : ChromedWindow
     {
         if (commits.Count == 0) throw new ArgumentException("At least one commit is required.", nameof(commits));
         var repositoryRoot = await CommitViewerGit.ResolveRepositoryRootAsync(repositoryPath);
-        var window = new CommitViewerWindow(repositoryRoot, commits);
+        return await CreateRepositoryWindowAsync(repositoryRoot, commits, initialFilePath: null);
+    }
+
+    private static async Task<CommitViewerWindow> CreateRepositoryWindowAsync(
+        string repositoryRoot,
+        IReadOnlyList<CommitViewerEntry> commits,
+        string? initialFilePath)
+    {
+        var window = new CommitViewerWindow(repositoryRoot, commits, initialFilePath: initialFilePath);
         var alignUncertainGlyphs = commits.Any(commit => commit.IsUncertain);
         foreach (var commit in commits)
         {
@@ -285,8 +296,17 @@ internal sealed class CommitViewerWindow : ChromedWindow
                     : null
             });
         }
-        if (commits.Count > 1) window._commitList.SelectedIndex = 0;
-        else await window.LoadCommitAsync();
+        if (commits.Count > 1)
+        {
+            window._suppressCommitSelection = true;
+            window._commitList.SelectedIndex = 0;
+            window._suppressCommitSelection = false;
+            await window.LoadCommitAsync(commits[0].Sha);
+        }
+        else
+        {
+            await window.LoadCommitAsync(commits[0].Sha);
+        }
         return window;
     }
 
@@ -297,13 +317,8 @@ internal sealed class CommitViewerWindow : ChromedWindow
         string initialFilePath)
     {
         var repositoryRoot = await CommitViewerGit.ResolveRepositoryRootAsync(repositoryPath);
-        var window = new CommitViewerWindow(
-            repositoryRoot,
-            [new CommitViewerEntry(terminalSha)],
-            baselineSha,
-            initialFilePath);
-        await window.LoadCommitAsync();
-        return window;
+        var commits = await CommitViewerRange.ResolveAsync(repositoryRoot, baselineSha, terminalSha);
+        return await CreateRepositoryWindowAsync(repositoryRoot, commits, initialFilePath);
     }
 
     private void OnFirstLoaded(object sender, RoutedEventArgs e)
@@ -361,26 +376,33 @@ internal sealed class CommitViewerWindow : ChromedWindow
 
     private async void CommitList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_suppressCommitSelection) return;
         if (_commitList.SelectedItem is not ListBoxItem { Tag: CommitViewerEntry commit }) return;
         _commitSha = commit.Sha;
-        await LoadCommitAsync();
+        await LoadCommitAsync(commit.Sha);
     }
 
-    private async Task LoadCommitAsync()
+    private async Task LoadCommitAsync(string? selectedCommitSha = null)
     {
+        var commitSha = selectedCommitSha ?? _commitSha;
+        var loadVersion = ++_commitLoadVersion;
+        ++_diffLoadVersion;
         _fileList.Items.Clear();
-        _heading.Text = $"Loading commit {ShortSha(_commitSha)}…";
-        var description = await RunGitAsync("show", "-s", "--format=%s%n%an · %ad", "--date=local", _commitSha);
+        _heading.Text = $"Loading commit {ShortSha(commitSha)}…";
+        var description = await RunGitAsync("show", "-s", "--format=%s%n%an · %ad", "--date=local", commitSha);
         var stats = _baselineSha is null
-            ? await RunGitAsync("diff-tree", "--root", "--no-commit-id", "-r", "--numstat", _commitSha)
-            : await RunGitAsync("diff", "--numstat", _baselineSha, _commitSha);
+            ? await RunGitAsync("diff-tree", "--root", "--no-commit-id", "-r", "--numstat", commitSha)
+            : await RunGitAsync("diff", "--numstat", _baselineSha, commitSha);
+        if (loadVersion != _commitLoadVersion) return;
+
+        _commitSha = commitSha;
         var files = ParseNumStat(stats);
 
         var descriptionLines = description.Trim().Split('\n', 2);
-        _heading.Text = descriptionLines.FirstOrDefault()?.TrimEnd('\r') ?? $"Commit {ShortSha(_commitSha)}";
+        _heading.Text = descriptionLines.FirstOrDefault()?.TrimEnd('\r') ?? $"Commit {ShortSha(commitSha)}";
         var revisionLabel = _baselineSha is null
-            ? ShortSha(_commitSha)
-            : $"{ShortSha(_baselineSha)}..{ShortSha(_commitSha)}";
+            ? ShortSha(commitSha)
+            : $"{ShortSha(_baselineSha)}..{ShortSha(commitSha)}";
         _status.Text = descriptionLines.Length > 1
             ? $"{revisionLabel} · {descriptionLines[1].Trim()} · {files.Count} changed file{(files.Count == 1 ? "" : "s")}"
             : $"{revisionLabel} · {files.Count} changed file{(files.Count == 1 ? "" : "s")}";
@@ -577,11 +599,14 @@ internal sealed class CommitViewerWindow : ChromedWindow
             return;
         }
         ShowMessage("Loading diff…");
+        var commitSha = _commitSha;
+        var loadVersion = ++_diffLoadVersion;
         try
         {
             var text = _baselineSha is null
-                ? await RunGitAsync("show", "--format=", "--no-ext-diff", "--no-color", "--unified=3", _commitSha, "--", file.Path)
-                : await RunGitAsync("diff", "--no-ext-diff", "--no-color", "--unified=3", _baselineSha, _commitSha, "--", file.Path);
+                ? await RunGitAsync("show", "--format=", "--no-ext-diff", "--no-color", "--unified=3", commitSha, "--", file.Path)
+                : await RunGitAsync("diff", "--no-ext-diff", "--no-color", "--unified=3", _baselineSha, commitSha, "--", file.Path);
+            if (loadVersion != _diffLoadVersion) return;
             RenderDiff(text);
         }
         catch (Exception ex)
@@ -716,3 +741,33 @@ internal sealed class CommitViewerWindow : ChromedWindow
 }
 
 internal sealed record CommitViewerEntry(string Sha, bool IsUncertain = false, string? Explanation = null);
+
+internal static class CommitViewerRange
+{
+    internal static async Task<IReadOnlyList<CommitViewerEntry>> ResolveAsync(
+        string repositoryRoot,
+        string baselineSha,
+        string terminalSha)
+    {
+        var output = await CommitViewerGit.RunAsync(
+            repositoryRoot,
+            "rev-list",
+            "--reverse",
+            "--topo-order",
+            $"{baselineSha}..{terminalSha}");
+        var commits = output
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(sha => new CommitViewerEntry(sha))
+            .ToList();
+
+        if (commits.Count == 0)
+            commits.Add(new CommitViewerEntry(terminalSha));
+        else if (!commits.Any(commit => string.Equals(
+                     commit.Sha, terminalSha, StringComparison.OrdinalIgnoreCase)))
+            commits.Add(new CommitViewerEntry(terminalSha));
+
+        return commits;
+    }
+}
