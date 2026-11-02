@@ -13398,6 +13398,20 @@ public partial class MainWindow : Window
 
             if (decision.CreateInboxReminder)
                 SaveDecomposePlanInboxReminder(plan, explicitlyRequested: false);
+            if (decision.RefreshInboxReminder && reminder is not null && _inboxStore is not null)
+            {
+                var activeBranch = ReadGitBranch(_currentWorkspace.FolderPath);
+                var refreshedReminder = DecomposePlanInbox.RefreshAutomaticReminder(
+                    plan,
+                    reminder,
+                    activeBranch);
+                if (!DecomposePlanInbox.HasSameHostOwnedContent(reminder, refreshedReminder))
+                {
+                    _inboxStore.Save(refreshedReminder);
+                    _inboxPanel?.Refresh(_inboxStore.LoadAll());
+                }
+                reminder = refreshedReminder;
+            }
             if (decision.RestoreTranscriptApproval)
                 AppendPendingDecomposeApproval(plan);
             if (decision.ScheduleInboxCallout && reminder is not null)

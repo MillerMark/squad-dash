@@ -10,6 +10,7 @@ internal sealed record ValidatedPlanTranscriptSummary(
 internal sealed record PendingPlanPresentationReconciliation(
     bool RestoreTranscriptApproval,
     bool CreateInboxReminder,
+    bool RefreshInboxReminder,
     bool ScheduleInboxCallout);
 
 internal sealed record PlanStagingFailureSupersession(
@@ -98,7 +99,7 @@ internal static class PlanProposalTranscriptPolicy
         bool createAutomaticReminder)
     {
         if (explicitlyRequestedInboxDelivery)
-            return new PendingPlanPresentationReconciliation(false, false, false);
+            return new PendingPlanPresentationReconciliation(false, false, false, false);
 
         return new PendingPlanPresentationReconciliation(
             RestoreTranscriptApproval: true,
@@ -106,6 +107,7 @@ internal static class PlanProposalTranscriptPolicy
                 createAutomaticReminder &&
                 !hasActiveMatchingReminder &&
                 !reminderExistsIncludingArchive,
+            RefreshInboxReminder: hasActiveMatchingReminder,
             ScheduleInboxCallout: hasActiveMatchingReminder && activeReminderIsUnread);
     }
 

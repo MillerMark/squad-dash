@@ -131,6 +131,7 @@ internal sealed class PlanProposalTranscriptPolicyTests
         {
             Assert.That(decision.RestoreTranscriptApproval, Is.True);
             Assert.That(decision.CreateInboxReminder, Is.False);
+            Assert.That(decision.RefreshInboxReminder, Is.True);
             Assert.That(decision.ScheduleInboxCallout, Is.True);
         });
     }
@@ -149,6 +150,7 @@ internal sealed class PlanProposalTranscriptPolicyTests
         {
             Assert.That(decision.RestoreTranscriptApproval, Is.True);
             Assert.That(decision.CreateInboxReminder, Is.True);
+            Assert.That(decision.RefreshInboxReminder, Is.False);
         });
     }
 

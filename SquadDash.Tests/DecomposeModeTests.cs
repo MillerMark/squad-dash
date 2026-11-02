@@ -760,6 +760,43 @@ internal sealed class DecomposePlanInboxTests
     }
 
     [Test]
+    public void Reload_RefreshesLegacyAutomaticReminderWithoutLosingUserState()
+    {
+        var group = new DecomposedTaskGroup("PLAN-20260725", "Plan", "feature/plan", "Summary",
+            [new DecomposedSubTask("PLAN-20260725-001", "First", [], "high")]);
+        var pending = new PendingDecomposePlan("abc123", group);
+        var timestamp = DateTimeOffset.Parse("2026-07-25T12:00:00Z");
+        var legacy = DecomposePlanInbox.BuildMessage(pending, timestamp, false) with
+        {
+            Subject = "Pending plan: Plan",
+            Body = "This decomposition plan was staged in the transcript.",
+            Read = true,
+            UsedActions = ["Add to Plans"],
+            GitSha = "abc123",
+            Priority = "critical",
+        };
+
+        var refreshed = DecomposePlanInbox.RefreshAutomaticReminder(
+            pending,
+            legacy,
+            activeBranch: "feature/plan");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(DecomposePlanInbox.HasSameHostOwnedContent(legacy, refreshed), Is.False);
+            Assert.That(DecomposePlanInbox.HasSameHostOwnedContent(refreshed, refreshed), Is.True);
+            Assert.That(refreshed.Subject, Is.EqualTo("Plan proposal awaiting decision: Plan"));
+            Assert.That(refreshed.Body, Does.Not.Contain("staged in the transcript"));
+            Assert.That(refreshed.Body, Does.Contain("has not yet been saved to Plans"));
+            Assert.That(refreshed.Timestamp, Is.EqualTo(timestamp));
+            Assert.That(refreshed.Read, Is.True);
+            Assert.That(refreshed.UsedActions, Is.EqualTo(new[] { "Add to Plans" }));
+            Assert.That(refreshed.GitSha, Is.EqualTo("abc123"));
+            Assert.That(refreshed.Priority, Is.EqualTo("critical"));
+        });
+    }
+
+    [Test]
     public void TasksJsonDeliveryInbox_IsParsedAndRecognized()
     {
         const string response = """

@@ -133,6 +133,39 @@ internal static class DecomposePlanInbox
         };
     }
 
+    /// <summary>
+    /// Rebuilds a host-owned automatic reminder from the durable proposal while retaining the
+    /// user's message state. This also migrates reminders written by older builds whose wording
+    /// incorrectly implied that a transcript decision surface was guaranteed to exist.
+    /// </summary>
+    internal static InboxMessage RefreshAutomaticReminder(
+        PendingDecomposePlan plan,
+        InboxMessage existing,
+        string? activeBranch = null)
+    {
+        var refreshed = BuildMessage(
+            plan,
+            existing.Timestamp,
+            explicitlyRequested: false,
+            activeBranch);
+        return refreshed with
+        {
+            Read = existing.Read,
+            UsedActions = existing.UsedActions,
+            GitSha = existing.GitSha,
+            Priority = existing.Priority ?? refreshed.Priority,
+        };
+    }
+
+    internal static bool HasSameHostOwnedContent(InboxMessage left, InboxMessage right) =>
+        string.Equals(left.Id, right.Id, StringComparison.Ordinal) &&
+        string.Equals(left.Subject, right.Subject, StringComparison.Ordinal) &&
+        string.Equals(left.From, right.From, StringComparison.Ordinal) &&
+        string.Equals(left.Body, right.Body, StringComparison.Ordinal) &&
+        string.Equals(left.Priority, right.Priority, StringComparison.Ordinal) &&
+        left.Attachments.SequenceEqual(right.Attachments) &&
+        left.Actions.SequenceEqual(right.Actions);
+
     internal static InboxMessage BuildRecoveryMessage(
         PendingDecomposePlan plan,
         string taskId,
