@@ -194,7 +194,7 @@ internal static class PlanAttentionCardPresentationBuilder
                 ShowDiagnosticsActions: false),
             PlanAttentionCategory.HumanVerificationRequired => new PlanAttentionCardPresentation(
                 PlanAttentionCategory.UnexpectedState,
-                "Unexpected State Encountered",
+                "Review Instructions Are Incomplete",
                 "SquadDash recorded a human-verification state without a concrete question or checklist, so it stopped instead of requesting an unsupported approval.",
                 friendlyReason,
                 ShowDiagnosticsActions: true),
@@ -206,12 +206,20 @@ internal static class PlanAttentionCardPresentationBuilder
                 ShowDiagnosticsActions: false),
             _ => new PlanAttentionCardPresentation(
                 PlanAttentionCategory.UnexpectedState,
-                "Unexpected State Encountered",
-                "SquadDash encountered an unexpected state and stopped the plan to preserve its current work.",
+                IsInterruptedWorkspacePreflight(recordedReason)
+                    ? "Plan Paused Before Continuing"
+                    : "Plan Needs Help Continuing",
+                IsInterruptedWorkspacePreflight(recordedReason)
+                    ? "The workspace readiness check was interrupted. Existing work and plan progress are preserved."
+                    : "SquadDash could not choose the next safe plan transition. Existing work and plan progress are preserved.",
                 friendlyReason,
                 ShowDiagnosticsActions: true),
         };
     }
+
+    private static bool IsInterruptedWorkspacePreflight(string? reason) =>
+        !string.IsNullOrWhiteSpace(reason) &&
+        reason.Contains("pending runtime effect 'run-workspace-preflight'", StringComparison.OrdinalIgnoreCase);
 
     private static string ShortSha(string? value) =>
         string.IsNullOrWhiteSpace(value)
@@ -337,6 +345,9 @@ internal static class PlanRecoveryActionSetBuilder
             task?.DisplayStepLabel ?? (index >= 0 ? (index + 1).ToString() : null),
             task?.Title ?? task?.Description ?? taskId);
         var actions = new List<PlanRecoverySurfaceActionPresentation>();
+        var category = PlanAutomatedReviewInterruptionPolicy.IsMatch(plan)
+            ? PlanAttentionCategory.AutomatedReviewIncomplete
+            : plan.InterruptionData?.AttentionCategory;
 
         var reviewWorkflow = PlanHumanReviewWorkflowResolver.Resolve(plan, taskId);
         if (reviewWorkflow is { HasActionableInstructions: false })
@@ -346,15 +357,6 @@ internal static class PlanRecoveryActionSetBuilder
                 "Repair Review Instructions…",
                 "Ask the planning AI to add the missing actionable procedure while preserving completed work and the current review boundary.",
                 "replan-failed-task"));
-            if (includeEndPlan && PlanRecoveryControlPolicy.HasActionableInterruption(plan))
-            {
-                actions.Add(new PlanRecoverySurfaceActionPresentation(
-                    PlanRecoverySurfaceActionKind.EndPlan,
-                    "End Plan",
-                    "Stop this incomplete plan without discarding its history or repository work.",
-                    "end-plan",
-                    QuickReplyTone.Destructive));
-            }
             return new PlanRecoveryActionSetPresentation(
                 "The review procedure must be repaired before this checkpoint can be approved.",
                 actions);
@@ -367,7 +369,9 @@ internal static class PlanRecoveryActionSetBuilder
                 "Resume Plan",
                 $"Resume with {stepLabel}. Previously accepted work will not be repeated.",
                 "continue-working"));
-            if (includeEndPlan && PlanRecoveryControlPolicy.HasActionableInterruption(plan))
+            if (category != PlanAttentionCategory.UnexpectedState &&
+                includeEndPlan &&
+                PlanRecoveryControlPolicy.HasActionableInterruption(plan))
             {
                 actions.Add(new PlanRecoverySurfaceActionPresentation(
                     PlanRecoverySurfaceActionKind.EndPlan,
@@ -401,10 +405,6 @@ internal static class PlanRecoveryActionSetBuilder
         var hasCurrentEvidence = plan.InterruptionData?.TaskCommitEvidence is { } evidence &&
                                  string.Equals(evidence.TaskId, taskId, StringComparison.Ordinal);
         var hasDurableCorrection = plan.InterruptionData?.RecoveryCorrection is not null;
-        var category = PlanAutomatedReviewInterruptionPolicy.IsMatch(plan)
-            ? PlanAttentionCategory.AutomatedReviewIncomplete
-            : plan.InterruptionData?.AttentionCategory;
-
         if (category == PlanAttentionCategory.AutomatedReviewIncomplete)
         {
             actions.Add(new PlanRecoverySurfaceActionPresentation(
@@ -512,19 +512,25 @@ internal static class PlanRecoveryActionSetBuilder
                 PrimaryKind: PlanRecoveryPrimaryActionKind.ContinueWorking));
         }
 
-        actions.Add(new PlanRecoverySurfaceActionPresentation(
-            PlanRecoverySurfaceActionKind.ReviseRemainingPlan,
-            "✎ Revise Remaining Plan…",
-            "Replace the blocked task with smaller, dependency-aware steps.",
-            "replan-failed-task"));
-        if (includeEndPlan && PlanRecoveryControlPolicy.HasActionableInterruption(plan))
+        // An internal transition interruption is not evidence that the plan itself is wrong or
+        // should be abandoned. Keep the recovery choice focused on this step; plan editing stays
+        // available in the Plan Viewer and ending a plan remains an explicit lifecycle action.
+        if (category != PlanAttentionCategory.UnexpectedState)
         {
             actions.Add(new PlanRecoverySurfaceActionPresentation(
-                PlanRecoverySurfaceActionKind.EndPlan,
-                "End Plan",
-                "Stop this incomplete plan without discarding its history or repository work.",
-                "end-plan",
-                QuickReplyTone.Destructive));
+                PlanRecoverySurfaceActionKind.ReviseRemainingPlan,
+                "✎ Revise Remaining Plan…",
+                "Replace the blocked task with smaller, dependency-aware steps.",
+                "replan-failed-task"));
+            if (includeEndPlan && PlanRecoveryControlPolicy.HasActionableInterruption(plan))
+            {
+                actions.Add(new PlanRecoverySurfaceActionPresentation(
+                    PlanRecoverySurfaceActionKind.EndPlan,
+                    "End Plan",
+                    "Stop this incomplete plan without discarding its history or repository work.",
+                    "end-plan",
+                    QuickReplyTone.Destructive));
+            }
         }
 
         var prompt = hasDurableCorrection
@@ -1133,6 +1139,13 @@ internal static class PlanRecoveryPresentationBuilder
             return text ?? string.Empty;
 
         var result = text;
+        if (result.Contains(
+                "pending runtime effect 'run-workspace-preflight'",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return "SquadDash was interrupted while checking that the plan branch and workspace were ready. " +
+                   "The check can be resumed without repeating completed step work.";
+        }
         foreach (var task in plan.Tasks.OrderByDescending(candidate => candidate.TaskId.Length))
         {
             var stepLabel = FormatStepLabel(task.DisplayStepLabel, task.Title ?? task.Description);

@@ -68,6 +68,39 @@ internal static class WorkToolClassifier
     }
 
     internal static bool IsWrite(string? toolName) => Classify(toolName) == WorkToolCategory.Write;
+
+    internal static bool IsImplementationWrite(
+        string? toolName,
+        IEnumerable<string?>? changedPaths)
+    {
+        if (!IsWrite(toolName))
+            return false;
+
+        var paths = changedPaths?
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .Select(path => path!.Trim())
+            .ToArray() ?? [];
+        if (paths.Length == 0)
+            return true;
+
+        return paths.Any(IsImplementationPath);
+    }
+
+    private static bool IsImplementationPath(string path)
+    {
+        var normalized = path.Replace('\\', '/').Trim(' ', '"', '\'');
+        var segments = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Any(segment => segment.Equals(".squad", StringComparison.OrdinalIgnoreCase) ||
+                                    segment.Equals(".git", StringComparison.OrdinalIgnoreCase) ||
+                                    segment.Equals(".agents", StringComparison.OrdinalIgnoreCase) ||
+                                    segment.Equals(".codex", StringComparison.OrdinalIgnoreCase)))
+            return false;
+
+        return !string.Equals(
+            segments.LastOrDefault(),
+            "plan.md",
+            StringComparison.OrdinalIgnoreCase);
+    }
 }
 
 internal sealed record WorkMetricsRunSnapshot(

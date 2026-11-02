@@ -110,7 +110,7 @@ internal static class PlanLoopTranscriptPresentation
         var subject = string.IsNullOrWhiteSpace(displayLabel)
             ? "work for the current step"
             : $"Step {displayLabel}";
-        return $"Reviewing the completed {subject}. No code changes will occur during this review.";
+        return $"Verifying {subject}…";
     }
 
     internal static string BuildTaskIdentity(Plan plan, string? taskId, string? taskTitle)

@@ -366,7 +366,7 @@ internal sealed class WorkstreamTargetUiTests {
 
     private static FrameworkElement LoadTargetGlyph() {
         for (var directory = new DirectoryInfo(TestContext.CurrentContext.TestDirectory); directory is not null; directory = directory.Parent) {
-            var path = Path.Combine(directory.FullName, "SquadDash", "MainWindow.xaml");
+            var path = Path.Combine(directory.FullName, "SquadDash", "Themes", "WorkstreamIcons.xaml");
             if (!File.Exists(path)) continue;
             XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
             var element = new XElement(XDocument.Load(path).Descendants().Single(node => (string?)node.Attribute(xaml + "Key") == "TargetIcon"));
@@ -374,6 +374,6 @@ internal sealed class WorkstreamTargetUiTests {
             element.Attribute(xaml + "Shared")!.Remove();
             return (FrameworkElement)XamlReader.Parse(element.ToString());
         }
-        throw new FileNotFoundException("Could not locate MainWindow.xaml.");
+        throw new FileNotFoundException("Could not locate Themes/WorkstreamIcons.xaml.");
     }
 }

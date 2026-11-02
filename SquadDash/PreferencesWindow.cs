@@ -106,6 +106,7 @@ internal sealed class PreferencesWindow : Window {
     private readonly Stack<(List<ModelProfile> Profiles, Dictionary<string, string> Assignments)> _undoStack = new();
     private bool _profilesDirty;
     private TextBlock _assignmentCalloutText = null!;
+    private TextBlock _temporaryAgentProfileAdvisoryText = null!;
     private Button _undoButton = null!;
     private DispatcherTimer? _calloutTimer;
     private readonly TextBox _cleanupPromptBox;
@@ -866,6 +867,18 @@ internal sealed class PreferencesWindow : Window {
         };
         _assignmentCalloutText.SetResourceReference(TextBlock.ForegroundProperty, "SystemInfoText");
         _assignmentCalloutText.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeBody");
+
+        _temporaryAgentProfileAdvisoryText = new TextBlock {
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 8, 0, 0),
+            Visibility = Visibility.Collapsed
+        };
+        _temporaryAgentProfileAdvisoryText.SetResourceReference(
+            TextBlock.ForegroundProperty,
+            "PriorityMid");
+        _temporaryAgentProfileAdvisoryText.SetResourceReference(
+            TextBlock.FontSizeProperty,
+            "FontSizeBody");
 
         _undoButton = new Button {
             Content = "Undo",
@@ -1853,6 +1866,7 @@ internal sealed class PreferencesWindow : Window {
         BuildCategoryCheckBoxes();
         UpdateCategoryCheckBoxes();
         form.Children.Add(_categoryAssignmentsPanel);
+        form.Children.Add(_temporaryAgentProfileAdvisoryText);
         form.Children.Add(_assignmentCalloutText);
 
         return WrapInScrollViewer(form);
@@ -3741,6 +3755,31 @@ internal sealed class PreferencesWindow : Window {
         finally {
             _suppressProfileSave = false;
         }
+        UpdateTemporaryAgentProfileAdvisory();
+    }
+
+    private void UpdateTemporaryAgentProfileAdvisory() {
+        if (!_categoryAssignments.TryGetValue(ModelProfileCategory.SpawnedNamedAgents, out var namedProfileId) ||
+            !_categoryAssignments.TryGetValue(ModelProfileCategory.TemporaryAgents, out var temporaryProfileId) ||
+            string.Equals(namedProfileId, temporaryProfileId, StringComparison.OrdinalIgnoreCase)) {
+            _temporaryAgentProfileAdvisoryText.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var namedProfile = _profiles.FirstOrDefault(profile =>
+            string.Equals(profile.Id, namedProfileId, StringComparison.OrdinalIgnoreCase));
+        var temporaryProfile = _profiles.FirstOrDefault(profile =>
+            string.Equals(profile.Id, temporaryProfileId, StringComparison.OrdinalIgnoreCase));
+        if (namedProfile is null || temporaryProfile is null) {
+            _temporaryAgentProfileAdvisoryText.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        _temporaryAgentProfileAdvisoryText.Text =
+            $"Temporary agents use “{temporaryProfile.Alias},” while spawned named agents use “{namedProfile.Alias}.” " +
+            "A temporary child may therefore use a different model and context limit than its parent. " +
+            "Assign both categories to the same profile—and check any per-agent override—when you want temporary children to match their parent's model behavior.";
+        _temporaryAgentProfileAdvisoryText.Visibility = Visibility.Visible;
     }
 
     private void CategoryCheckBox_Changed(object sender, RoutedEventArgs e) {
@@ -3772,6 +3811,7 @@ internal sealed class PreferencesWindow : Window {
         }
 
         _profilesDirty = true;
+        UpdateTemporaryAgentProfileAdvisory();
     }
 
     private void SaveCleanupPromptNow() {

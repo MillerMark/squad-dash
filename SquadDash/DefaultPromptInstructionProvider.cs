@@ -112,10 +112,12 @@ internal sealed class DefaultPromptInstructionProvider : IPromptInstructionProvi
             Coordinator delegation accountability:
             Before doing implementation, investigation, testing, review, documentation, or performance work yourself, decide whether a roster agent should own it according to `.squad/team.md` and `.squad/routing.md`.
 
-            If you keep the work in the Coordinator instead of launching an appropriate agent, include one short sentence at the start of your visible response:
-            "Doing this myself because <reason>."
-
-            Valid reasons are narrow: quick factual answer, the task is quick/trivial, user explicitly asked the Coordinator to handle it, no clear specialist exists, or launching an agent is somehow blocked. Otherwise, launch the appropriate agent instead of doing the work inline.
+            Keep delegation bookkeeping out of the visible response. If you retain the work in the
+            Coordinator, do not announce that routing decision or say "Doing this myself because…";
+            begin with the user-relevant outcome or progress instead. Retaining work is appropriate
+            only for a quick factual answer, a quick/trivial task, an explicit user request for the
+            Coordinator, no clear specialist, or a blocked launch. Otherwise, launch the appropriate
+            agent instead of doing the work inline.
 
             Launch roster members only with the host-provided `delegate_roster_agent` tool and their exact `agent_handle`. That tool validates roster identity and applies the configured named-agent model profile. Use the generic `task` tool only for genuinely temporary workers; do not give a temporary worker a roster member's name, handle, charter, or assignment envelope.
 

@@ -386,6 +386,8 @@ internal sealed class PlanRecoveryPresentationTests
                 Does.Contain(PlanRecoverySurfaceActionKind.RepairReviewInstructions));
             Assert.That(actions.Actions.Select(action => action.Kind),
                 Does.Not.Contain(PlanRecoverySurfaceActionKind.AcceptStep));
+            Assert.That(actions.Actions.Select(action => action.Kind),
+                Does.Not.Contain(PlanRecoverySurfaceActionKind.EndPlan));
         });
     }
 
@@ -1081,7 +1083,7 @@ internal sealed class PlanRecoveryPresentationTests
 
     [TestCase(PlanAttentionCategory.AutomaticWorkExhausted, "Automatic Work Is Exhausted", false)]
     [TestCase(PlanAttentionCategory.HumanInputRequired, "Human Input Is Required", false)]
-    [TestCase(PlanAttentionCategory.UnexpectedState, "Unexpected State Encountered", true)]
+    [TestCase(PlanAttentionCategory.UnexpectedState, "Plan Needs Help Continuing", true)]
     public void AttentionCard_UsesPersistedCategoryWithoutParsingReason(
         string category,
         string expectedTitle,
@@ -1239,7 +1241,7 @@ internal sealed class PlanRecoveryPresentationTests
         Assert.Multiple(() =>
         {
             Assert.That(rejected.Category, Is.EqualTo(PlanAttentionCategory.UnexpectedState));
-            Assert.That(rejected.Title, Is.EqualTo("Unexpected State Encountered"));
+            Assert.That(rejected.Title, Is.EqualTo("Review Instructions Are Incomplete"));
             Assert.That(questionOnly.Category, Is.EqualTo(PlanAttentionCategory.UnexpectedState));
             Assert.That(accepted.Category, Is.EqualTo(PlanAttentionCategory.HumanVerificationRequired));
             Assert.That(accepted.Title, Is.EqualTo("Human Verification Is Required"));
@@ -1577,6 +1579,92 @@ internal sealed class PlanRecoveryPresentationTests
             (PlanRecoverySurfaceActionKind.ContinueWorking, "Continue Working on Step 14a"),
             (PlanRecoverySurfaceActionKind.ReviseRemainingPlan, "✎ Revise Remaining Plan…"),
         }));
+    }
+
+    [Test]
+    public void RecoveryActionSet_UnexpectedState_OmitsPlanRevisionAndTerminationActions()
+    {
+        var task = new PlanTask(
+            "PLAN-001", "Integrate authoring", "Integrate authoring", [], "high",
+            PlanTaskStatus.Pending, DisplayStepLabel: "4");
+        var plan = TestPlan(null) with
+        {
+            Tasks = [task],
+            InterruptionData = TestPlan(null).InterruptionData! with
+            {
+                AttentionCategory = PlanAttentionCategory.UnexpectedState,
+                InterruptedTaskId = task.TaskId,
+            },
+        };
+
+        var presentation = PlanRecoveryActionSetBuilder.Build(plan, task.TaskId);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(presentation.Actions.Any(action =>
+                action.Kind == PlanRecoverySurfaceActionKind.ContinueWorking), Is.True);
+            Assert.That(presentation.Actions.Any(action =>
+                action.Kind == PlanRecoverySurfaceActionKind.ReviseRemainingPlan), Is.False);
+            Assert.That(presentation.Actions.Any(action =>
+                action.Kind == PlanRecoverySurfaceActionKind.EndPlan), Is.False);
+        });
+    }
+
+    [Test]
+    public void RecoveryActionSet_SafelyResumableUnexpectedState_StillOmitsTermination()
+    {
+        var completed = new PlanTask(
+            "PLAN-001", "Completed", "Completed", [], "high",
+            PlanTaskStatus.Complete, DisplayStepLabel: "3");
+        var next = new PlanTask(
+            "PLAN-002", "Continue", "Continue", [completed.TaskId], "high",
+            PlanTaskStatus.Pending, DisplayStepLabel: "4");
+        var plan = TestPlan(null) with
+        {
+            Tasks = [completed, next],
+            Progress = new PlanProgress(1, 2),
+            IsPaused = true,
+            InterruptionData = TestPlan(null).InterruptionData! with
+            {
+                Reason = PlanRecoveryResumePolicy.BuildAcceptedWorkContinuationReason(
+                    "The previous step was accepted."),
+                AttentionCategory = PlanAttentionCategory.UnexpectedState,
+                LastCompletedTaskId = completed.TaskId,
+                InterruptedTaskId = next.TaskId,
+            },
+        };
+
+        var presentation = PlanRecoveryActionSetBuilder.Build(plan, next.TaskId);
+
+        Assert.That(presentation.Actions.Select(action => action.Kind), Is.EqualTo(new[]
+        {
+            PlanRecoverySurfaceActionKind.ResumePlan,
+        }));
+    }
+
+    [Test]
+    public void AttentionCard_InterruptedPreflight_UsesPlainWorkspaceLanguage()
+    {
+        var reason = "Plan 'PLAN' has pending runtime effect 'run-workspace-preflight' that this command cannot safely resume.";
+        var plan = TestPlan(null) with
+        {
+            InterruptionData = TestPlan(null).InterruptionData! with
+            {
+                AttentionCategory = PlanAttentionCategory.UnexpectedState,
+                AttentionSummary = reason,
+                Reason = reason,
+            },
+        };
+
+        var presentation = PlanAttentionCardPresentationBuilder.Build(
+            plan, "PLAN-001", humanReview: null, hasHumanChecklist: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(presentation.Title, Is.EqualTo("Plan Paused Before Continuing"));
+            Assert.That(presentation.RecordedReason, Does.Contain("workspace were ready"));
+            Assert.That(presentation.RecordedReason, Does.Not.Contain("runtime effect"));
+        });
     }
 
     [Test]

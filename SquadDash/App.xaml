@@ -13,6 +13,7 @@
                  <ResourceDictionary Source="Themes/ValidationShields.xaml" />
                  <ResourceDictionary Source="Themes/TaskStatusIcons.xaml" />
                  <ResourceDictionary Source="Themes/ImageEditorIcons.xaml" />
+                 <ResourceDictionary Source="Themes/WorkstreamIcons.xaml" />
              </ResourceDictionary.MergedDictionaries>
 
             <FontFamily x:Key="MonoFont">Consolas</FontFamily>

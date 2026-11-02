@@ -10,8 +10,8 @@ internal enum SystemSteeringDecision
 /// <summary>Pure deterministic schedule for no-write system steering.</summary>
 internal static class SystemSteeringPolicy
 {
-    internal const int GentleNoticeMinute = 15;
-    internal const int FirstStrongNoticeMinute = 20;
+    internal const int GentleNoticeMinute = 18;
+    internal const int FirstStrongNoticeMinute = 25;
     internal const int StrongNoticeIntervalMinutes = 5;
     internal const int RecentToolActivityGraceMinutes = 2;
     internal const int MinimumNoticeCooldownMinutes = 5;
@@ -23,9 +23,12 @@ internal static class SystemSteeringPolicy
         int currentToolCount,
         int toolCountAtLastNotice,
         int minutesSinceLastNotice = int.MaxValue,
-        bool hasRecentToolActivity = false)
+        bool hasRecentToolActivity = false,
+        bool expectsWorkspaceWrites = false)
     {
-        if (hasRecentToolActivity)
+        // Active reads and searches are meaningful progress for research and verification.
+        // During implementation, however, they must not indefinitely hide a no-write stall.
+        if (hasRecentToolActivity && !expectsWorkspaceWrites)
             return SystemSteeringDecision.None;
 
         if (!firstNoticeSent)

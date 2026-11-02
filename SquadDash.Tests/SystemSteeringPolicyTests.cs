@@ -7,14 +7,14 @@ namespace SquadDash.Tests;
 [TestFixture]
 internal sealed class SystemSteeringPolicyTests
 {
-    [TestCase(14, SystemSteeringDecision.None)]
-    [TestCase(15, SystemSteeringDecision.Gentle)]
-    [TestCase(19, SystemSteeringDecision.Gentle)]
-    public void Decide_BeforeFirstNotice_UsesExactFifteenMinuteBoundary(
+    [TestCase(17, SystemSteeringDecision.None)]
+    [TestCase(18, SystemSteeringDecision.Gentle)]
+    [TestCase(24, SystemSteeringDecision.Gentle)]
+    public void Decide_BeforeFirstNotice_UsesExactEighteenMinuteBoundary(
         int minutes,
         SystemSteeringDecision expected)
     {
-        Assert.That(SystemSteeringPolicy.Decide(minutes, false, 20, 0, -1), Is.EqualTo(expected));
+        Assert.That(SystemSteeringPolicy.Decide(minutes, false, 25, 0, -1), Is.EqualTo(expected));
     }
 
     [Test]
@@ -22,11 +22,11 @@ internal sealed class SystemSteeringPolicyTests
     {
         Assert.Multiple(() =>
         {
-            Assert.That(SystemSteeringPolicy.Decide(20, true, 20, 9, 9),
+            Assert.That(SystemSteeringPolicy.Decide(25, true, 25, 9, 9),
                 Is.EqualTo(SystemSteeringDecision.None));
-            Assert.That(SystemSteeringPolicy.Decide(19, true, 20, 10, 9),
+            Assert.That(SystemSteeringPolicy.Decide(24, true, 25, 10, 9),
                 Is.EqualTo(SystemSteeringDecision.None));
-            Assert.That(SystemSteeringPolicy.Decide(20, true, 20, 10, 9),
+            Assert.That(SystemSteeringPolicy.Decide(25, true, 25, 10, 9),
                 Is.EqualTo(SystemSteeringDecision.Strong));
         });
     }
@@ -36,13 +36,37 @@ internal sealed class SystemSteeringPolicyTests
     {
         Assert.Multiple(() =>
         {
-            Assert.That(SystemSteeringPolicy.Decide(15, false, 20, 4, -1,
+            Assert.That(SystemSteeringPolicy.Decide(18, false, 25, 4, -1,
                     hasRecentToolActivity: true),
                 Is.EqualTo(SystemSteeringDecision.None));
-            Assert.That(SystemSteeringPolicy.Decide(25, true, 20, 10, 9,
+            Assert.That(SystemSteeringPolicy.Decide(30, true, 25, 10, 9,
                     minutesSinceLastNotice: 10,
                     hasRecentToolActivity: true),
                 Is.EqualTo(SystemSteeringDecision.None));
+        });
+    }
+
+    [Test]
+    public void Decide_ImplementationReadsDoNotHideNoWriteStall()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(SystemSteeringPolicy.Decide(
+                    17, false, 25, 40, -1,
+                    hasRecentToolActivity: true,
+                    expectsWorkspaceWrites: true),
+                Is.EqualTo(SystemSteeringDecision.None));
+            Assert.That(SystemSteeringPolicy.Decide(
+                    18, false, 25, 41, -1,
+                    hasRecentToolActivity: true,
+                    expectsWorkspaceWrites: true),
+                Is.EqualTo(SystemSteeringDecision.Gentle));
+            Assert.That(SystemSteeringPolicy.Decide(
+                    25, true, 25, 80, 41,
+                    minutesSinceLastNotice: 7,
+                    hasRecentToolActivity: true,
+                    expectsWorkspaceWrites: true),
+                Is.EqualTo(SystemSteeringDecision.Strong));
         });
     }
 
@@ -83,13 +107,13 @@ internal sealed class SystemSteeringPolicyTests
             Is.EqualTo(epoch.AddMinutes(45)));
     }
 
-    [TestCase(20, 25)]
     [TestCase(25, 30)]
-    [TestCase(27, 30)]
+    [TestCase(30, 35)]
+    [TestCase(32, 35)]
     [TestCase(36, 40)]
     public void NextStrongMinute_AdvancesToNextFiveMinuteBoundary(int elapsed, int expected)
     {
-        Assert.That(SystemSteeringPolicy.NextStrongMinute(20, elapsed), Is.EqualTo(expected));
+        Assert.That(SystemSteeringPolicy.NextStrongMinute(25, elapsed), Is.EqualTo(expected));
     }
 
     [TestCase("view", WorkToolCategory.Read)]
@@ -105,6 +129,29 @@ internal sealed class SystemSteeringPolicyTests
     public void Classifier_UsesOnlyExactRegisteredToolNames(string tool, WorkToolCategory expected)
     {
         Assert.That(WorkToolClassifier.Classify(tool), Is.EqualTo(expected));
+    }
+
+    [TestCase(".squad/plans/PLAN-001/plan.md", false)]
+    [TestCase("D:\\repo\\.squad\\artifacts\\approval-kit.json", false)]
+    [TestCase(".git/index", false)]
+    [TestCase("PLAN.md", false)]
+    [TestCase("SquadDash/MainWindow.xaml.cs", true)]
+    [TestCase("docs/design.md", true)]
+    public void ImplementationWrite_DistinguishesPlanMetadataFromProductChanges(
+        string path,
+        bool expected)
+    {
+        Assert.That(
+            WorkToolClassifier.IsImplementationWrite("apply_patch", [path]),
+            Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void ImplementationWrite_UnknownPathRemainsConservative()
+    {
+        Assert.That(
+            WorkToolClassifier.IsImplementationWrite("apply_patch", []),
+            Is.True);
     }
 
     [Test, Apartment(ApartmentState.STA)]

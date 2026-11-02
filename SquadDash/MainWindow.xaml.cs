@@ -1936,9 +1936,7 @@ public partial class MainWindow : Window
         _pec.IsWorkspaceFullyIdle = () => _bridge.IsExecutionIdle;
         _pec.WaitForWorkspaceFullyIdleAsync = _bridge.WaitForExecutionIdleAsync;
         _promptQueueCoordinator.CoordinatorActivationRequested += _ => AutoActivateCoordinatorTranscriptOnPromptSubmit();
-        _promptQueueCoordinator.QueuedIndicatorsChanged += RefreshQueuedWorkstreamIndicators;
-        _promptQueueCoordinator.RunningWorkstreamChanged += RefreshQueuedWorkstreamIndicators;
-        _promptQueueCoordinator.LastRunWorkstreamChanged += RefreshQueuedWorkstreamIndicators;
+        InitializeWorkstreamUi();
         _pec.TryHandlePlanRuntimeFailure = HandlePlanRuntimeProviderFailureAsync;
 
         InitializeHostCommands();
@@ -3476,7 +3474,7 @@ public partial class MainWindow : Window
 
             var lastWrite = turn.ToolEntries
                 .Where(tool => tool.IsCompleted && tool.Success &&
-                               WorkToolClassifier.IsWrite(tool.Descriptor.ToolName))
+                               IsSteeringProgressWrite(tool, turn, thread))
                 .Select(tool => tool.FinishedAt ?? tool.StartedAt)
                 .DefaultIfEmpty()
                 .Max();
@@ -3511,6 +3509,10 @@ public partial class MainWindow : Window
             var hasRecentToolActivity = SystemSteeringPolicy.HasRecentToolActivity(
                 now,
                 lastToolActivityAt == default ? null : lastToolActivityAt);
+            var expectsWorkspaceWrites = string.Equals(
+                turn.PlanWorkItemKind ?? thread.PlanWorkItemKind,
+                PlanWorkItemKinds.Implementation,
+                StringComparison.Ordinal);
             var minutesSinceLastNotice = state.LastNoticeAt is { } lastNoticeAt
                 ? Math.Max(0, (int)Math.Floor((now - lastNoticeAt).TotalMinutes))
                 : int.MaxValue;
@@ -3521,7 +3523,8 @@ public partial class MainWindow : Window
                 turn.ToolEntries.Count,
                 state.ToolCountAtLastNotice,
                 minutesSinceLastNotice,
-                hasRecentToolActivity);
+                hasRecentToolActivity,
+                expectsWorkspaceWrites);
             if (decision == SystemSteeringDecision.Gentle)
             {
                 _ = SendSystemSteeringNoticeAsync(thread, turn, state, minutesSinceWrite, decision);
@@ -3535,6 +3538,26 @@ public partial class MainWindow : Window
         }
     }
 
+    private static bool IsSteeringProgressWrite(
+        ToolTranscriptEntry tool,
+        TranscriptTurnView turn,
+        TranscriptThreadState thread)
+    {
+        var expectsWorkspaceWrites = string.Equals(
+            turn.PlanWorkItemKind ?? thread.PlanWorkItemKind,
+            PlanWorkItemKinds.Implementation,
+            StringComparison.Ordinal);
+        if (!expectsWorkspaceWrites)
+            return WorkToolClassifier.IsWrite(tool.Descriptor.ToolName);
+
+        var changedPaths = tool.CapturedEdits is { Count: > 0 }
+            ? tool.CapturedEdits.Select(edit => (string?)edit.Path)
+            : new[] { tool.Descriptor.Path, tool.Descriptor.DisplayText };
+        return WorkToolClassifier.IsImplementationWrite(
+            tool.Descriptor.ToolName,
+            changedPaths);
+    }
+
     private async Task SendSystemSteeringNoticeAsync(
         TranscriptThreadState thread,
         TranscriptTurnView turn,
@@ -3544,14 +3567,21 @@ public partial class MainWindow : Window
     {
         state.DeliveryPending = true;
         var strong = decision == SystemSteeringDecision.Strong;
+        var expectsWorkspaceWrites = string.Equals(
+            turn.PlanWorkItemKind ?? thread.PlanWorkItemKind,
+            PlanWorkItemKinds.Implementation,
+            StringComparison.Ordinal);
+        var progressDescription = expectsWorkspaceWrites
+            ? "source or implementation-bearing file change"
+            : "workspace file-writing tool call";
         var message = strong
-            ? $"Squad Dash still has not observed a successful workspace file-writing tool call in the last {minutesSinceWrite} minutes. " +
+            ? $"Squad Dash still has not observed a successful {progressDescription} in the last {minutesSinceWrite} minutes. " +
               "Please stop any repetitive exploration, identify the smallest concrete next action, and continue. " +
               "If the task legitimately requires research only, continue that research. " +
               "This is a progress check, not a request to create or modify a file merely to reset the timer."
-            : "Squad Dash has not observed a successful workspace file-writing tool call in the last 15 minutes. " +
-              "You may be doing valid research. Please check whether you are making progress or repeating the same exploration, " +
-              "and adjust if needed. Continue your work. " +
+            : $"Squad Dash has not observed a successful {progressDescription} in the last {minutesSinceWrite} minutes. " +
+              "Please check whether the current reading and searching has identified a concrete next change. " +
+              "If it has, make that smallest safe change now; otherwise narrow the remaining investigation. " +
               "This is a progress check, not a request to create or modify a file merely to reset the timer.";
         var providerSessionId = thread.ProviderSessionId;
         var steeringTurnId = thread.SteeringTurnId;
@@ -4243,7 +4273,7 @@ public partial class MainWindow : Window
                         PlanRepairReplayPolicy.TaskResultRepairSourceTag,
                         StringComparison.Ordinal)
                         ? SystemTranscriptStatusPrefix +
-                          "Correcting the current step result without repeating implementation work…"
+                          "Checking the current step's completion record…"
                         : string.Equals(
                             item.SourceTag,
                             PlanApprovedReviewNotesFollowUp.SourceTag,
@@ -5662,41 +5692,6 @@ public partial class MainWindow : Window
         tipPathTt.Padding = new Thickness(6, 4, 6, 4);
         ToolTipService.SetToolTip(path, tipPathTt);
         return path;
-    }
-
-    private void RefreshQueuedWorkstreamIndicators()
-    {
-        if (!Dispatcher.CheckAccess())
-        {
-            Dispatcher.BeginInvoke(new Action(RefreshQueuedWorkstreamIndicators));
-            return;
-        }
-        if (!_promptQueueCoordinator.IsConfigured)
-            return;
-        var tabs = QueueTabStrip.Children.OfType<Border>().Where(tab => tab.Tag is string).ToArray();
-        if (!tabs.Select(tab => (string)tab.Tag).SequenceEqual(_promptQueue.Items.Reverse().Select(item => item.Id)) ||
-            tabs.Any(tab => tab.Child is not StackPanel panel ||
-                !panel.Children.OfType<FrameworkElement>().Any(child => child.Tag is WorkstreamTargetPresentation)))
-        {
-            // Dispatch completion can remove an item. Preserve structural queue refreshes,
-            // but do not replace a live native menu just because its target changed.
-            SyncQueuePanel();
-            return;
-        }
-        var workstreams = _promptQueueCoordinator.GetWorkstreams();
-        var items = _promptQueue.Items.ToDictionary(item => item.Id);
-        foreach (var tab in tabs)
-        {
-            if (tab.Tag is not string id || !items.TryGetValue(id, out var item) ||
-                tab.Child is not StackPanel panel)
-                continue;
-            var glyph = panel.Children.OfType<FrameworkElement>()
-                .FirstOrDefault(child => child.Tag is WorkstreamTargetPresentation);
-            if (glyph is null)
-                continue;
-            var presentation = WorkstreamTargetPresentation.For(item, _promptQueueCoordinator.ExecutionWorkstreamId, workstreams);
-            presentation.ApplyTo(glyph);
-        }
     }
 
     private UIElement CreateQueueTab(string? id, string label, string? tooltip = null,
@@ -17369,7 +17364,8 @@ public partial class MainWindow : Window
                     {
                         var decision = _planRecoveryDecision.HandleFreshAttemptDecision(
                             groupId, taskId, durableTaskCommit);
-                        ScheduleDecomposeSystemEntry(decision.UserMessage);
+                        if (!decision.Allowed)
+                            ScheduleDecomposeSystemEntry(decision.UserMessage);
                         if (!decision.Allowed)
                         {
                             recoveryAction = PlanExecutionRecoveryAction.Block;
@@ -17426,7 +17422,8 @@ public partial class MainWindow : Window
                 {
                     var repairDecision = _planRecoveryDecision.HandleRepairDecision(
                         groupId, taskId, durableRepairCommit);
-                    ScheduleDecomposeSystemEntry(repairDecision.UserMessage);
+                    if (!repairDecision.Allowed)
+                        ScheduleDecomposeSystemEntry(repairDecision.UserMessage);
                     if (!repairDecision.Allowed)
                     {
                         // Recovery exhausted — do not proceed with repair prompt
@@ -17556,13 +17553,12 @@ public partial class MainWindow : Window
                             repairPlan, taskId, _CodeHealthGroupRunner.GetCurrentStepTitle());
                     if (!holdRepairForPause)
                     {
-                        ScheduleDecomposeSystemEntry(resultEnvelopeWasPresent
-                            ? "⚙ The task result JSON did not match the required schema. " +
-                              "SquadDash is asking the AI to correct it without repeating the work.\n\n" +
-                              $"Technical detail — {repairError}"
-                            : $"{stepIdentity} is not yet accepted. " +
-                              "SquadDash is requesting the missing result envelope without repeating the task.\n\n" +
-                              $"Technical detail — {repairError}");
+                        SquadDashTrace.Write(
+                            "PlanRuntime",
+                            $"Step result record needs repair plan={groupId} task={taskId}: {repairError}");
+                        ScheduleDecomposeSystemEntry(
+                            $"SquadDash is correcting the completion record for {stepIdentity}. " +
+                            "Completed implementation work will not repeat.");
                     }
                 }
                 if (activeExecution.PendingInboxLinkRepairError is { } inboxLinkError)
@@ -17604,7 +17600,7 @@ public partial class MainWindow : Window
                     ScheduleDecomposeSystemEntry(
                         "Plan pause took effect after the task work finished. SquadDash preserved " +
                         "the pending completion-record correction and will run it when the plan resumes; " +
-                        $"implementation work will not repeat.\n\nTechnical detail — {repairError}",
+                        "implementation work will not repeat.",
                         groupId,
                         revision,
                         taskId);
@@ -17892,7 +17888,7 @@ public partial class MainWindow : Window
             LoadTasksPanel();
             RefreshOpenPlanViewersAfterAutomaticContinuation(updated);
             ScheduleDecomposeSystemEntry(
-                continuation.Summary + "\n\nPlan execution is continuing automatically.",
+                continuation.Summary,
                 groupId,
                 updated.Revision,
                 taskId);
@@ -43737,7 +43733,9 @@ public partial class MainWindow : Window
         _notesPanel?.Refresh(_noteItems);
 
         _planStore = new PlanStore(_currentWorkspace.SquadFolderPath);
-        _planRuntimeCoordinator = new PlanRuntimeCoordinator(_planStore);
+        _planRuntimeCoordinator = new PlanRuntimeCoordinator(
+            _planStore,
+            recoveryHandlers: CreateCorePlanRuntimeRecoveryHandlers());
         _inboxStore = new InboxStore(_currentWorkspace.SquadFolderPath);
         _planRecoveryProvenance = new PlanRecoveryProvenanceService(_planStore);
         _planRecoveryDecision = new PlanRecoveryDecisionHandler(
@@ -52858,6 +52856,11 @@ public partial class MainWindow : Window
     {
         _bridge.NamedAgentRoutes = BuildNamedAgentRoutes();
         _bridge.TemporaryAgentRoute = BuildTemporaryAgentRoute();
+        SquadDashTrace.Write(
+            "Bridge",
+            _bridge.TemporaryAgentRoute is { } route
+                ? $"Temporary-agent route resolved profile={route.ProfileAlias ?? "default"} model={route.Model ?? "auto"}."
+                : "Temporary-agent route inherits the active parent session profile.");
     }
 
     private SquadSdkNamedAgentRoute? BuildTemporaryAgentRoute()

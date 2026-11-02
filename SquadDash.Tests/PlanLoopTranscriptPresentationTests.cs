@@ -71,8 +71,7 @@ internal sealed class PlanLoopTranscriptPresentationTests
 
         var text = PlanLoopTranscriptPresentation.BuildVerifyingCompletedWorkMessage(plan, task.TaskId, task.Title);
 
-        Assert.That(text, Is.EqualTo(
-            "Reviewing the completed Step 4A. No code changes will occur during this review."));
+        Assert.That(text, Is.EqualTo("Verifying Step 4A…"));
     }
 
     [TestCase(PlanTranscriptPhase.VerifyingWork, "Verifying work · Step 2 of 2 · Second task")]

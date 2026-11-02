@@ -5,13 +5,18 @@ internal sealed class PlanRuntimeCoordinator
 {
     private readonly PlanStore _store;
     private readonly PlanStateMachine _stateMachine;
+    private readonly IReadOnlyList<IPlanRuntimeEffectHandler> _recoveryHandlers;
     private readonly Dictionary<string, SemaphoreSlim> _planGates = new(StringComparer.Ordinal);
     private readonly object _gateSync = new();
 
-    internal PlanRuntimeCoordinator(PlanStore store, PlanStateMachine? stateMachine = null)
+    internal PlanRuntimeCoordinator(
+        PlanStore store,
+        PlanStateMachine? stateMachine = null,
+        IReadOnlyList<IPlanRuntimeEffectHandler>? recoveryHandlers = null)
     {
         _store = store;
         _stateMachine = stateMachine ?? new PlanStateMachine();
+        _recoveryHandlers = recoveryHandlers ?? [];
     }
 
     internal async Task<PlanRuntimeDecision> HandleAsync(
@@ -59,21 +64,25 @@ internal sealed class PlanRuntimeCoordinator
         IReadOnlyList<IPlanRuntimeEffectHandler> handlers,
         CancellationToken cancellationToken = default)
     {
+        var effectiveHandlers = MergeHandlers(handlers, _recoveryHandlers);
         var existing = _store.Load(input.PlanId)
             ?? throw new InvalidOperationException($"Plan '{input.PlanId}' could not be loaded.");
         var pending = existing.RuntimeState?.PendingEffects ?? [];
         if (pending.Count > 0 && !PlanStateMachine.CanSupersedePendingEffects(existing, input))
         {
             var unhandled = pending.FirstOrDefault(effect =>
-                !handlers.Any(handler => handler.CanHandle(effect)));
+                !effectiveHandlers.Any(handler => handler.CanHandle(effect)));
             if (unhandled is not null)
             {
+                SquadDashTrace.Write(
+                    "PlanRuntime",
+                    $"Pending effect has no recovery port plan={input.PlanId} effect={unhandled.Kind} command={input.GetType().Name}.");
                 throw new InvalidOperationException(
-                    $"Plan '{input.PlanId}' has pending runtime effect '{unhandled.Kind}' " +
-                    "that this command cannot safely resume.");
+                    "SquadDash could not restore an interrupted plan transition. " +
+                    "Existing repository work and plan progress are preserved.");
             }
 
-            await new PlanRuntimeEffectExecutor(this, handlers).ExecuteAsync(
+            await new PlanRuntimeEffectExecutor(this, effectiveHandlers).ExecuteAsync(
                 new PlanRuntimeDecision(existing, pending, Applied: true),
                 cancellationToken);
         }
@@ -81,7 +90,7 @@ internal sealed class PlanRuntimeCoordinator
         var decision = await HandleAsync(input, cancellationToken);
         if (!decision.Applied || decision.Effects.Count == 0)
             return decision;
-        return await new PlanRuntimeEffectExecutor(this, handlers)
+        return await new PlanRuntimeEffectExecutor(this, effectiveHandlers)
             .ExecuteAsync(decision, cancellationToken);
     }
 
@@ -101,7 +110,9 @@ internal sealed class PlanRuntimeCoordinator
         var decision = new PlanRuntimeDecision(plan, pending, Applied: pending.Count > 0);
         if (pending.Count == 0)
             return decision;
-        return await new PlanRuntimeEffectExecutor(this, handlers)
+        return await new PlanRuntimeEffectExecutor(
+                this,
+                MergeHandlers(handlers, _recoveryHandlers))
             .ExecuteAsync(decision, cancellationToken);
     }
 
@@ -115,5 +126,19 @@ internal sealed class PlanRuntimeCoordinator
             _planGates.Add(planId, created);
             return created;
         }
+    }
+
+    private static IReadOnlyList<IPlanRuntimeEffectHandler> MergeHandlers(
+        IReadOnlyList<IPlanRuntimeEffectHandler> commandHandlers,
+        IReadOnlyList<IPlanRuntimeEffectHandler> recoveryHandlers)
+    {
+        if (recoveryHandlers.Count == 0)
+            return commandHandlers;
+        if (commandHandlers.Count == 0)
+            return recoveryHandlers;
+
+        // Command-specific handlers take precedence. This preserves deliberately specialized
+        // behavior while making durable effects replayable from any later command surface.
+        return commandHandlers.Concat(recoveryHandlers).ToArray();
     }
 }

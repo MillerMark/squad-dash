@@ -108,7 +108,7 @@ internal sealed class WorkstreamGlyphResourceTests
         for (var directory = new DirectoryInfo(TestContext.CurrentContext.TestDirectory);
              directory is not null; directory = directory.Parent)
         {
-            var path = Path.Combine(directory.FullName, "SquadDash", "MainWindow.xaml");
+            var path = Path.Combine(directory.FullName, "SquadDash", "Themes", "WorkstreamIcons.xaml");
             if (File.Exists(path))
             {
                 var document = XDocument.Load(path);
@@ -116,6 +116,6 @@ internal sealed class WorkstreamGlyphResourceTests
                     (string?)element.Attribute(Xaml + "Key") == key));
             }
         }
-        throw new FileNotFoundException("Could not locate MainWindow.xaml.");
+        throw new FileNotFoundException("Could not locate Themes/WorkstreamIcons.xaml.");
     }
 }
