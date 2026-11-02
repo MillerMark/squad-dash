@@ -2235,10 +2235,18 @@ internal sealed class PromptExecutionController {
                 PreserveExistingRecovery: preserveExistingRecovery,
                 WorkstreamStableId: targetWorkstreamIdOverride),
             async (workspace, configDirectory, forceFreshSession) => {
-                var freshnessInstruction = _consumeInterruptedPromptFreshnessInstructionAsync is null
+                var allowInterruptedPromptFreshness = ShouldConsumeInterruptedPromptFreshness(
+                    planRuntimeDispatch,
+                    IsLoopRunning,
+                    CurrentDispatchedItem);
+                var freshnessInstruction = !allowInterruptedPromptFreshness ||
+                                           _consumeInterruptedPromptFreshnessInstructionAsync is null
                     ? null
                     : await _consumeInterruptedPromptFreshnessInstructionAsync();
-                var bridgePrompt = BuildBridgePrompt(prompt, freshnessInstruction);
+                var bridgePrompt = BuildBridgePrompt(
+                    prompt,
+                    freshnessInstruction,
+                    allowInterruptedPromptFreshness);
                 var sessionId = forceFreshSession
                     ? null
                     : sessionIdOverride ?? _conversationManager.CurrentSessionId;
@@ -2944,7 +2952,10 @@ internal sealed class PromptExecutionController {
         _transcriptSink.RenderResponseEntry(entry);
     }
 
-    private string BuildBridgePrompt(string prompt, string? interruptedPromptFreshnessInstruction = null) {
+    private string BuildBridgePrompt(
+        string prompt,
+        string? interruptedPromptFreshnessInstruction = null,
+        bool allowInterruptedPromptFreshness = true) {
         var pending   = _getPendingSupplementalInstruction();
         var docsCtx   = DocumentationModeActive ? BuildDocumentationContextInstruction() : null;
         var tasksCtx  = ShouldInjectTasksContext(SuppressTasksContextForCurrentPrompt)
@@ -2963,12 +2974,13 @@ internal sealed class PromptExecutionController {
                 prompt;
         }
 
-        if (!string.IsNullOrWhiteSpace(interruptedPromptFreshnessInstruction)) {
+        if (allowInterruptedPromptFreshness &&
+            !string.IsNullOrWhiteSpace(interruptedPromptFreshnessInstruction)) {
             _nextPromptShouldNoticeForceStop = false;
             SquadDashTrace.Write("UI", "Injecting durable force-stop freshness context for next prompt.");
             prompt = interruptedPromptFreshnessInstruction.Trim() + "\n\n" + prompt;
         }
-        else if (_nextPromptShouldNoticeForceStop) {
+        else if (allowInterruptedPromptFreshness && _nextPromptShouldNoticeForceStop) {
             _nextPromptShouldNoticeForceStop = false;
             SquadDashTrace.Write("UI", "Injecting force-stop notice prefix for next prompt.");
             prompt =
@@ -3023,6 +3035,14 @@ internal sealed class PromptExecutionController {
         bool isLoopRunning,
         PromptQueueItem? dispatchedItem) =>
         !isLoopRunning || dispatchedItem is { IsSystemInjected: false };
+
+    internal static bool ShouldConsumeInterruptedPromptFreshness(
+        PlanRuntimeDispatchContext? planRuntimeDispatch,
+        bool isLoopRunning,
+        PromptQueueItem? dispatchedItem) =>
+        planRuntimeDispatch is null &&
+        !isLoopRunning &&
+        dispatchedItem is not { IsSystemInjected: true };
 
     internal static bool ShouldInjectTasksContext(bool suppressForCurrentPrompt) =>
         !suppressForCurrentPrompt;

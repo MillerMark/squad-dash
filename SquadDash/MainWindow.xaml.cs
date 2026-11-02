@@ -10988,9 +10988,26 @@ public partial class MainWindow : Window
         try
         {
             AppendLoopOutputLine("🔄 Resuming loop after restart…", LoopLifecycleBrush);
-            var claimed = await ResumeLoopImmediateAsync(resumeFromIteration);
-            if (!claimed)
-                throw new InvalidOperationException("The persisted loop execution could not be reclaimed safely.");
+            var planId = execution?.IsExecutingPlan == true
+                ? execution.DecomposeGroupId
+                : null;
+            if (!string.IsNullOrWhiteSpace(planId))
+            {
+                if (_planRuntimeCoordinator is null)
+                    throw new InvalidOperationException(
+                        "The authoritative plan runtime is unavailable during restart recovery.");
+                await _planRuntimeCoordinator.ResumePendingEffectsAsync(
+                    planId,
+                    CreateCorePlanRuntimeRecoveryHandlers());
+            }
+
+            if (!_loopController.IsRunning &&
+                !string.Equals(_activeDecomposeGroupId, planId, StringComparison.Ordinal))
+            {
+                var claimed = await ResumeLoopImmediateAsync(resumeFromIteration);
+                if (!claimed)
+                    throw new InvalidOperationException("The persisted loop execution could not be reclaimed safely.");
+            }
 
             // This global flag is retained only for backward compatibility. The workspace
             // envelope remains authoritative while the claimed loop is active, but the
@@ -13776,10 +13793,40 @@ public partial class MainWindow : Window
         Plan durablePlan,
         string taskId)
     {
-        if (!durablePlan.IsPaused)
-            return durablePlan;
         if (_planRuntimeCoordinator is null)
             return null;
+
+        if (!durablePlan.IsPaused)
+        {
+            var replayed = await _planRuntimeCoordinator.ResumePendingEffectsAsync(
+                durablePlan.PlanId,
+                [
+                    new DelegatingPlanRuntimeEffectHandler(
+                        PlanRuntimeEffectKind.RunWorkspacePreflight,
+                        RunWorkspacePreflightEffectAsync),
+                    new DelegatingPlanRuntimeEffectHandler(
+                        PlanRuntimeEffectKind.BeginExecution,
+                        (plan, _) => Task.FromResult(
+                            new PlanRuntimeDecision(plan, [], Applied: true))),
+                    new DelegatingPlanRuntimeEffectHandler(
+                        PlanRuntimeEffectKind.PresentWorkspaceBlock,
+                        PresentWorkspaceBlockEffectAsync),
+                ]);
+            if (!replayed.Applied)
+                return durablePlan;
+            if (replayed.Plan.IsPaused ||
+                replayed.Plan.RuntimeState?.PendingEffects is { Count: > 0 })
+            {
+                ReportPlanActionIssue(
+                    durablePlan.PlanId,
+                    "Plan transition not ready",
+                    replayed.RejectionReason ??
+                    "SquadDash could not finish the interrupted workspace readiness transition.");
+                return null;
+            }
+
+            return replayed.Plan;
+        }
 
         var operationId = Guid.NewGuid().ToString("N");
         var decision = await _planRuntimeCoordinator.HandleAndExecuteAsync(

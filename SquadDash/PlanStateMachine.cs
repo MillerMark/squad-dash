@@ -1032,6 +1032,15 @@ internal sealed class PlanStateMachine
         if (plan.IsPaused && state.Phase != PlanRuntimePhase.PauseRequested)
             return Reject(plan, "A paused plan cannot start a new provider send.");
 
+        if ((state.PendingEffects ?? []).Any(effect =>
+                string.Equals(
+                    effect.Kind,
+                    PlanRuntimeEffectKind.RunWorkspacePreflight,
+                    StringComparison.Ordinal)))
+            return Reject(
+                plan,
+                "The workspace readiness check must finish before plan work can contact the provider.");
+
         var sameOperation = OperationMatches(state, input.OperationId);
         var operation = sameOperation
             ? state.CurrentOperation! with { Status = PlanRuntimeOperationStatus.Active }

@@ -298,6 +298,41 @@ internal sealed class PromptExecutionControllerTests {
             Assert.That(PromptExecutionController.ShouldInjectTasksContext(true), Is.False);
         });
     }
+
+    [Test]
+    public void ShouldConsumeInterruptedPromptFreshness_OnlyForOrdinaryUserDispatches()
+    {
+        var planDispatch = new PlanRuntimeDispatchContext(
+            "PLAN-1", "revision-1", "operation-1", "send-1", "PLAN-1-001", 1);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                PromptExecutionController.ShouldConsumeInterruptedPromptFreshness(
+                    planDispatch, isLoopRunning: true, dispatchedItem: null),
+                Is.False,
+                "authoritative plan prompts must never inherit stale-user-work warnings");
+            Assert.That(
+                PromptExecutionController.ShouldConsumeInterruptedPromptFreshness(
+                    planRuntimeDispatch: null,
+                    isLoopRunning: false,
+                    dispatchedItem: new PromptQueueItem { IsSystemInjected = true }),
+                Is.False,
+                "host-managed prompts must leave the warning for a future user prompt");
+            Assert.That(
+                PromptExecutionController.ShouldConsumeInterruptedPromptFreshness(
+                    planRuntimeDispatch: null,
+                    isLoopRunning: false,
+                    dispatchedItem: new PromptQueueItem { IsSystemInjected = false }),
+                Is.True);
+            Assert.That(
+                PromptExecutionController.ShouldConsumeInterruptedPromptFreshness(
+                    planRuntimeDispatch: null,
+                    isLoopRunning: false,
+                    dispatchedItem: null),
+                Is.True);
+        });
+    }
     [Test]
     public void PromptDispatchDiagnosticsStore_AppendsExactPromptTextAndQueueMetadata() {
         using var workspace = new TestWorkspace();

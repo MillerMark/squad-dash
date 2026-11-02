@@ -951,6 +951,63 @@ internal sealed class PlanStateMachineTests
     private Plan BeginResume(Plan plan) => _machine.Decide(plan, new ResumePlanCommand(
         "command-1", "operation-1", plan.PlanId, plan.Revision, Now)).Plan;
 
+    [Test]
+    public void ProviderSendStarted_IsRejectedWhileWorkspacePreflightEffectIsPending()
+    {
+        var preflighting = BeginResume(MakePlan(PlanLifecycleStatus.Interrupted));
+
+        var decision = _machine.Decide(preflighting, new ProviderSendStartedEvent(
+            "send-started-too-early",
+            "operation-1",
+            preflighting.PlanId,
+            preflighting.Revision,
+            Now.AddSeconds(1),
+            "send-1",
+            "PLAN-001-001",
+            1));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Applied, Is.False);
+            Assert.That(decision.RejectionReason, Does.Contain("readiness check"));
+            Assert.That(decision.Plan.RuntimeState!.CurrentSend, Is.Null);
+        });
+    }
+
+    [Test]
+    public void ProviderSendStarted_IsAllowedAfterPreflightEffectCompletes()
+    {
+        var preflighting = BeginResume(MakePlan(PlanLifecycleStatus.Interrupted));
+        var preflightEffect = preflighting.RuntimeState!.PendingEffects!.Single();
+        var passed = _machine.Decide(preflighting, new WorkspacePreflightPassedEvent(
+            "preflight-passed",
+            "operation-1",
+            preflighting.PlanId,
+            preflighting.Revision,
+            Now.AddSeconds(1),
+            "abcdef1234567890")).Plan;
+        var ready = _machine.Decide(passed, new PlanRuntimeEffectCompletedEvent(
+            "preflight-effect-completed",
+            "operation-1",
+            passed.PlanId,
+            passed.Revision,
+            Now.AddSeconds(2),
+            preflightEffect.EffectId!)).Plan;
+
+        var decision = _machine.Decide(ready, new ProviderSendStartedEvent(
+            "send-started",
+            "operation-1",
+            ready.PlanId,
+            ready.Revision,
+            Now.AddSeconds(3),
+            "send-1",
+            "PLAN-001-001",
+            1));
+
+        Assert.That(decision.Applied, Is.True);
+        Assert.That(decision.Plan.RuntimeState!.CurrentSend!.SendId, Is.EqualTo("send-1"));
+    }
+
     private Plan BeginSend(Plan plan, string sendId = "send-1", int attempt = 1)
     {
         var evt = new ProviderSendStartedEvent(
