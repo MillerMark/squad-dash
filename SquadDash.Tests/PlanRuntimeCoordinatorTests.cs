@@ -317,6 +317,54 @@ internal sealed class PlanRuntimeCoordinatorTests
     }
 
     [Test]
+    public async Task PlanExecutionEngine_DefaultExecutionUsesItsConfiguredEffectRegistry()
+    {
+        var plan = MakePlan();
+        _store.Save(plan);
+        const string operationId = "operation-authority";
+        PlanExecutionEngine? engine = null;
+        var preflightExecutions = 0;
+        engine = new PlanExecutionEngine(
+            _store,
+            recoveryHandlers:
+            [
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.RunWorkspacePreflight,
+                    (current, _) =>
+                    {
+                        preflightExecutions++;
+                        return engine!.HandleAsync(new WorkspacePreflightPassedEvent(
+                            "preflight-authority",
+                            operationId,
+                            current.PlanId,
+                            current.Revision,
+                            DateTimeOffset.UtcNow,
+                            "abcdef1"));
+                    }),
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.BeginExecution,
+                    (current, _) => Task.FromResult(
+                        new PlanRuntimeDecision(current, [], Applied: true))),
+            ]);
+
+        var result = await engine.HandleAndExecuteAsync(new ResumePlanCommand(
+            "resume-authority",
+            operationId,
+            plan.PlanId,
+            plan.Revision,
+            DateTimeOffset.UtcNow));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(preflightExecutions, Is.EqualTo(1));
+            Assert.That(result.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Executing));
+            Assert.That(result.Plan.RuntimeState!.PendingEffects, Is.Empty);
+            Assert.That(_store.Load(plan.PlanId)!.RuntimeState!.ObservedWorkspaceHead,
+                Is.EqualTo("abcdef1"));
+        });
+    }
+
+    [Test]
     public async Task HandleAndExecuteAsync_AcceptedReviewRecovery_SupersedesStaleTerminalDiagnostic()
     {
         var plan = MakeAcceptedReviewFailurePlan();

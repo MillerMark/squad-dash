@@ -3,8 +3,8 @@ namespace SquadDash;
 public partial class MainWindow
 {
     /// <summary>
-    /// Durable effects can outlive the command that created them. Keep their replay ports in one
-    /// coordinator fallback set instead of making each later button know every earlier phase.
+    /// Durable effects can outlive the command that created them. Register context-free host ports
+    /// once with the execution authority instead of making each later button know earlier phases.
     /// </summary>
     private IReadOnlyList<IPlanRuntimeEffectHandler> CreateCorePlanRuntimeRecoveryHandlers() =>
     [
@@ -20,6 +20,30 @@ public partial class MainWindow
         new DelegatingPlanRuntimeEffectHandler(
             PlanRuntimeEffectKind.PresentWorkspaceBlock,
             PresentWorkspaceBlockEffectAsync),
+        new DelegatingPlanRuntimeEffectHandler(
+            PlanRuntimeEffectKind.RetryProviderSend,
+            RetryPlanProviderSendEffectAsync),
+        new DelegatingPlanRuntimeEffectHandler(
+            PlanRuntimeEffectKind.StopExecution,
+            StopPlanRuntimeExecutionEffectAsync),
+        new DelegatingPlanRuntimeEffectHandler(
+            PlanRuntimeEffectKind.PublishTerminalDiagnostics,
+            PublishPlanRuntimeTerminalDiagnosticsEffectAsync),
+        new DelegatingPlanRuntimeEffectHandler(
+            PlanRuntimeEffectKind.RetractQueuedPlanTurns,
+            RetractQueuedPlanTurnsEffectAsync),
+        new DelegatingPlanRuntimeEffectHandler(
+            PlanRuntimeEffectKind.PrepareAutomatedReviewCandidate,
+            PrepareAutomatedReviewCandidateEffectAsync),
+        new DelegatingPlanRuntimeEffectHandler(
+            PlanRuntimeEffectKind.BeginAutomatedReview,
+            BeginAutomatedReviewEffectAsync),
+        new DelegatingPlanRuntimeEffectHandler(
+            PlanRuntimeEffectKind.PrepareAcceptedReviewCandidate,
+            PrepareAcceptedReviewCandidateEffectAsync),
+        new DelegatingPlanRuntimeEffectHandler(
+            PlanRuntimeEffectKind.CommitAcceptedReview,
+            CommitAcceptedReviewEffectAsync),
     ];
 
     private Task<PlanRuntimeDecision> ResumePendingBeginExecutionEffectAsync(

@@ -8304,18 +8304,7 @@ public partial class MainWindow : Window
                 ExpectedRevision: context.Revision,
                 OccurredAt: DateTimeOffset.UtcNow,
                 SendId: context.SendId,
-                Message: error),
-            [
-                new DelegatingPlanRuntimeEffectHandler(
-                    PlanRuntimeEffectKind.RetryProviderSend,
-                    RetryPlanProviderSendEffectAsync),
-                new DelegatingPlanRuntimeEffectHandler(
-                    PlanRuntimeEffectKind.StopExecution,
-                    StopPlanRuntimeExecutionEffectAsync),
-                new DelegatingPlanRuntimeEffectHandler(
-                    PlanRuntimeEffectKind.PublishTerminalDiagnostics,
-                    PublishPlanRuntimeTerminalDiagnosticsEffectAsync),
-            ]);
+                Message: error));
         var state = decision.Plan.RuntimeState;
         var supersededFailure = state?.LastSupersededFailure;
         var wasSuperseded = string.Equals(
@@ -9312,12 +9301,7 @@ public partial class MainWindow : Window
                     OccurredAt: DateTimeOffset.UtcNow,
                     Condition: blocked.Condition,
                     ChangedPaths: blocked.ChangedPaths,
-                    TargetBranch: blocked.TargetBranch),
-                [
-                    new DelegatingPlanRuntimeEffectHandler(
-                        PlanRuntimeEffectKind.PresentWorkspaceBlock,
-                        PresentWorkspaceBlockEffectAsync),
-                ]);
+                    TargetBranch: blocked.TargetBranch));
             if (!decision.Applied && !decision.IsDuplicate)
                 throw new InvalidOperationException(
                     decision.RejectionReason ?? "The plan runtime rejected the workspace block.");
@@ -10996,9 +10980,7 @@ public partial class MainWindow : Window
                 if (_planRuntimeCoordinator is null)
                     throw new InvalidOperationException(
                         "The authoritative plan runtime is unavailable during restart recovery.");
-                await _planRuntimeCoordinator.ResumePendingEffectsAsync(
-                    planId,
-                    CreateCorePlanRuntimeRecoveryHandlers());
+                await _planRuntimeCoordinator.ResumePendingEffectsAsync(planId);
             }
 
             if (!_loopController.IsRunning &&
@@ -12471,7 +12453,7 @@ public partial class MainWindow : Window
         var active = _planStore?.Load(updated.PlanId) ?? updated;
         if (PlanExecutionBoundaryPolicy.IsReadyToComplete(active))
         {
-            var completed = PlanStoreUpdater.ApplyCompleted(active with { InterruptionData = null });
+            var completed = _planRuntimeCoordinator!.ApplyCompleted(active with { InterruptionData = null });
             if (!TryPublishPlanProgress(completed, out var completionError))
             {
                 AppendLine($"⚠ Plan revision was approved but completion could not be saved: {completionError}");
@@ -12531,7 +12513,7 @@ public partial class MainWindow : Window
 
     private async Task<Plan> ActivateRevisionApprovalBoundaryAsync(Plan previous, Plan active)
     {
-        var recovered = PlanStoreUpdater.ApplyApprovalBoundaryRecovery(active);
+        var recovered = _planRuntimeCoordinator!.ApplyApprovalBoundaryRecovery(active);
         if (!TryPublishPlanProgress(recovered, out var publishError))
         {
             AppendLine($"⚠ Plan revision was approved but its approval checkpoint could not be reopened: {publishError}");
@@ -13085,7 +13067,7 @@ public partial class MainWindow : Window
                     return;
                 }
 
-                var restored = PlanStoreUpdater.ApplyRestoredForRevision(archived);
+                var restored = _planRuntimeCoordinator!.ApplyRestoredForRevision(archived);
                 if (!TryPublishPlanProgress(restored, out var restoreError))
                 {
                     status.Text = "SquadDash could not restore the plan: " + restoreError;
@@ -13799,19 +13781,7 @@ public partial class MainWindow : Window
         if (!durablePlan.IsPaused)
         {
             var replayed = await _planRuntimeCoordinator.ResumePendingEffectsAsync(
-                durablePlan.PlanId,
-                [
-                    new DelegatingPlanRuntimeEffectHandler(
-                        PlanRuntimeEffectKind.RunWorkspacePreflight,
-                        RunWorkspacePreflightEffectAsync),
-                    new DelegatingPlanRuntimeEffectHandler(
-                        PlanRuntimeEffectKind.BeginExecution,
-                        (plan, _) => Task.FromResult(
-                            new PlanRuntimeDecision(plan, [], Applied: true))),
-                    new DelegatingPlanRuntimeEffectHandler(
-                        PlanRuntimeEffectKind.PresentWorkspaceBlock,
-                        PresentWorkspaceBlockEffectAsync),
-                ]);
+                durablePlan.PlanId);
             if (!replayed.Applied)
                 return durablePlan;
             if (replayed.Plan.IsPaused ||
@@ -13836,19 +13806,7 @@ public partial class MainWindow : Window
                 PlanId: durablePlan.PlanId,
                 ExpectedRevision: durablePlan.Revision,
                 OccurredAt: DateTimeOffset.UtcNow,
-                TaskId: taskId),
-            [
-                new DelegatingPlanRuntimeEffectHandler(
-                    PlanRuntimeEffectKind.RunWorkspacePreflight,
-                    RunWorkspacePreflightEffectAsync),
-                new DelegatingPlanRuntimeEffectHandler(
-                    PlanRuntimeEffectKind.BeginExecution,
-                    (plan, _) => Task.FromResult(
-                        new PlanRuntimeDecision(plan, [], Applied: true))),
-                new DelegatingPlanRuntimeEffectHandler(
-                    PlanRuntimeEffectKind.PresentWorkspaceBlock,
-                    PresentWorkspaceBlockEffectAsync),
-            ]);
+                TaskId: taskId));
         if (!decision.Applied || decision.Plan.IsPaused)
         {
             ReportPlanActionIssue(
@@ -14564,7 +14522,7 @@ public partial class MainWindow : Window
                 $"Plan {currentGroup.GroupId} requires branch '{currentGroup.Branch}', but '{revalidatedBranch}' is active.");
 
         // Canonical recovery is committed before its Markdown view is refreshed.
-        var recoveredPlan = PlanStoreUpdater.ApplyRecoveryWithProvenance(
+        var recoveredPlan = _planRuntimeCoordinator!.ApplyRecoveryWithProvenance(
             durablePlan,
             taskId,
             durablePlan.Tasks.FirstOrDefault(task =>
@@ -16512,7 +16470,7 @@ public partial class MainWindow : Window
             if (!PlanTaskStatus.IsVerifying(plan.Tasks.FirstOrDefault(candidate =>
                     string.Equals(candidate.TaskId, verificationTaskId, StringComparison.Ordinal))?.Status))
             {
-                plan = PlanStoreUpdater.ApplyTaskVerificationStarted(plan, verificationTaskId);
+                plan = _planRuntimeCoordinator!.ApplyTaskVerificationStarted(plan, verificationTaskId);
                 if (!TryPublishPlanProgress(plan, out var verificationStartError))
                     throw new InvalidOperationException(
                         $"Task {verificationTaskId} verification started, but its active state could not be persisted: " +
@@ -16698,7 +16656,7 @@ public partial class MainWindow : Window
 
         if (durablePlan is not null && currentTaskId is not null)
         {
-            var startedPlan = PlanStoreUpdater.ApplyTaskStarted(durablePlan, currentTaskId);
+            var startedPlan = _planRuntimeCoordinator!.ApplyTaskStarted(durablePlan, currentTaskId);
             if (!ReferenceEquals(startedPlan, durablePlan) &&
                 !TryPublishPlanProgress(startedPlan, out var startProjectionError))
                 SquadDashTrace.Write(
@@ -17768,7 +17726,7 @@ public partial class MainWindow : Window
             var verificationPlan = _planStore?.Load(groupId);
             if (verificationPlan is not null)
             {
-                var updated = PlanStoreUpdater.ApplyTaskVerificationPending(
+                var updated = _planRuntimeCoordinator!.ApplyTaskVerificationPending(
                     verificationPlan, taskId, result, changedFiles, baseline);
                 if (!TryPublishPlanProgress(updated, out var verificationProgressError))
                 {
@@ -17816,7 +17774,7 @@ public partial class MainWindow : Window
 
             if (continuation.Action == DecomposeStepContinuationAction.HumanRequired)
             {
-                var recorded = PlanStoreUpdater.ApplyStepAccepted(canonical, nextExecutingTaskId: null, result);
+                var recorded = _planRuntimeCoordinator!.ApplyStepAccepted(canonical, nextExecutingTaskId: null, result);
                 if (!TryPublishPlanProgress(recorded, out var humanResultSaveError))
                 {
                     StopAndOfferDecomposeRecovery(
@@ -17837,7 +17795,7 @@ public partial class MainWindow : Window
             if (!PlanExecutionRecoveryPolicy.HasAutomaticContinuationAvailable(
                     originTask.AutomaticContinuationCount))
             {
-                var recorded = PlanStoreUpdater.ApplyStepAccepted(canonical, nextExecutingTaskId: null, result);
+                var recorded = _planRuntimeCoordinator!.ApplyStepAccepted(canonical, nextExecutingTaskId: null, result);
                 if (!TryPublishPlanProgress(recorded, out var exhaustedSaveError))
                 {
                     StopAndOfferDecomposeRecovery(
@@ -17858,10 +17816,10 @@ public partial class MainWindow : Window
             var updated = continuation.Action switch
             {
                 DecomposeStepContinuationAction.RetryCurrentTask =>
-                    PlanStoreUpdater.ApplyAutomaticTaskRetry(
+                    _planRuntimeCoordinator!.ApplyAutomaticTaskRetry(
                         canonical, result, continuation.Instructions!),
                 DecomposeStepContinuationAction.InsertPrerequisiteTasks =>
-                    PlanStoreUpdater.ApplyAutomaticPrerequisiteTasks(
+                    _planRuntimeCoordinator!.ApplyAutomaticPrerequisiteTasks(
                         canonical, result, continuation, DateTimeOffset.UtcNow),
                 _ => canonical,
             };
@@ -18247,9 +18205,6 @@ public partial class MainWindow : Window
                         (plan, effect) => RequestVerificationResultRepairEffectAsync(
                             plan, effect, activeExecution, retryKind)),
                     new DelegatingPlanRuntimeEffectHandler(
-                        PlanRuntimeEffectKind.StopExecution,
-                        StopPlanRuntimeExecutionEffectAsync),
-                    new DelegatingPlanRuntimeEffectHandler(
                         PlanRuntimeEffectKind.PublishTerminalDiagnostics,
                         (plan, effect) => PublishVerificationTerminalEffectAsync(
                             plan,
@@ -18294,7 +18249,7 @@ public partial class MainWindow : Window
         if (combinableHumanReview is not null)
             foreach (var gate in combinableHumanReview.CurrentGates)
                 if (gate.Status == PlanGateStatus.Pending)
-                    reviewedPlan = PlanStoreUpdater.ApplyGateReady(reviewedPlan, gate.GateId);
+                    reviewedPlan = _planRuntimeCoordinator!.ApplyGateReady(reviewedPlan, gate.GateId);
         if (!TryPublishPlanProgress(reviewedPlan, out var progressError))
         {
             StopAndOfferDecomposeRecovery(
@@ -18473,10 +18428,10 @@ public partial class MainWindow : Window
             // prerequisites while the node still carries Pending/Stale rather than Ready.
             var readyPlan = validation.Status == PlanValidationStatus.Validating
                 ? plan
-                : PlanStoreUpdater.ApplyValidationReady(plan, validation.ValidationId);
+                : _planRuntimeCoordinator!.ApplyValidationReady(plan, validation.ValidationId);
             var updated = validation.Status == PlanValidationStatus.Validating
                 ? readyPlan
-                : PlanStoreUpdater.ApplyValidationStarted(readyPlan, validation.ValidationId);
+                : _planRuntimeCoordinator!.ApplyValidationStarted(readyPlan, validation.ValidationId);
             if (!TryPublishPlanProgress(updated, out var progressError))
             {
                 SquadDashTrace.Write("PlanValidation",
@@ -18891,7 +18846,7 @@ public partial class MainWindow : Window
         _bridge.RestartBridgeForNewSettings();
         ClearRuntimeIssue();
 
-        var updated = PlanStoreUpdater.ApplyValidationRetry(plan, validationId);
+        var updated = _planRuntimeCoordinator!.ApplyValidationRetry(plan, validationId);
         if (!TryPublishPlanProgress(updated, out var error))
             throw new InvalidOperationException(error ?? "The validation retry could not be saved.");
 
@@ -18916,7 +18871,7 @@ public partial class MainWindow : Window
         if (validation is null || validation.Status != PlanValidationStatus.Failed)
             throw new InvalidOperationException("This validation is no longer waiting for a repair.");
 
-        var updated = PlanStoreUpdater.ApplyValidationRepairRequested(plan, validationId);
+        var updated = _planRuntimeCoordinator!.ApplyValidationRepairRequested(plan, validationId);
         if (ReferenceEquals(updated, plan))
             throw new InvalidOperationException("SquadDash could not create a focused corrective step for this validation.");
         if (!TryPublishPlanProgress(updated, out var error))
@@ -18974,7 +18929,7 @@ public partial class MainWindow : Window
         {
             var plan = _planStore?.Load(groupId);
             if (plan is null) return null;
-            var updated = PlanStoreUpdater.ApplyValidationResult(
+            var updated = _planRuntimeCoordinator!.ApplyValidationResult(
                 plan, validationId, passed, summary, evidence, validatedCommit);
             return TryPublishPlanProgress(updated, out _) ? updated : null;
         }
@@ -19521,7 +19476,7 @@ public partial class MainWindow : Window
 
             try
             {
-                var recovered = PlanStoreUpdater.ApplyApprovalBoundaryRecovery(plan);
+                var recovered = _planRuntimeCoordinator!.ApplyApprovalBoundaryRecovery(plan);
                 var advance = await _planApprovalRuntime.AdvanceAsync(recovered);
                 if (TryPublishPlanProgress(advance.UpdatedPlan, out var recoveryError))
                 {
@@ -20904,7 +20859,7 @@ public partial class MainWindow : Window
             var completedAtApproval = false;
             if (PlanExecutionBoundaryPolicy.IsReadyToComplete(resolution.UpdatedPlan))
             {
-                var completedPlan = PlanStoreUpdater.ApplyCompleted(resolution.UpdatedPlan);
+                var completedPlan = _planRuntimeCoordinator!.ApplyCompleted(resolution.UpdatedPlan);
                 if (TryPublishPlanProgress(completedPlan, out var completionError))
                 {
                     completedAtApproval = true;
@@ -21560,7 +21515,7 @@ public partial class MainWindow : Window
         var recordedBy = _currentWorkspace is null
             ? Environment.UserName
             : await HumanApprovalIdentityResolver.ResolveAsync(_currentWorkspace.FolderPath);
-        var updated = PlanStoreUpdater.ApplyHumanReviewClarification(
+        var updated = _planRuntimeCoordinator!.ApplyHumanReviewClarification(
             plan, response, item, recordedBy);
         if (ReferenceEquals(updated, plan))
         {
@@ -21763,7 +21718,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        var updated = PlanStoreUpdater.ApplyManualReviewActivity(
+        var updated = _planRuntimeCoordinator!.ApplyManualReviewActivity(
             plan,
             response.TaskIds,
             response.Summary);
@@ -22052,7 +22007,7 @@ public partial class MainWindow : Window
             var reopenedTaskId = taskIds[0];
             var reopenedTaskTitle = result.UpdatedPlan.Tasks.FirstOrDefault(candidate =>
                 string.Equals(candidate.TaskId, reopenedTaskId, StringComparison.Ordinal))?.Title ?? reopenedTaskId;
-            var pausedPlan = PlanStoreUpdater.ApplyWaitingForCleanWorktree(result.UpdatedPlan);
+            var pausedPlan = _planRuntimeCoordinator!.ApplyWaitingForCleanWorktree(result.UpdatedPlan);
             if (!TryPublishPlanProgress(pausedPlan, out var pauseError))
             {
                 AppendLine("⚠ The rework was prepared but SquadDash could not save its paused recovery state: " +
@@ -22384,7 +22339,7 @@ public partial class MainWindow : Window
         }
         catch (PlanPreflightBlockedException blocked)
         {
-            var pausedPlan = PlanStoreUpdater.ApplyWaitingForCleanWorktree(result.UpdatedPlan);
+            var pausedPlan = _planRuntimeCoordinator!.ApplyWaitingForCleanWorktree(result.UpdatedPlan);
             if (!TryPublishPlanProgress(pausedPlan, out var pauseError))
             {
                 AppendLine("⚠ The amendment was prepared but SquadDash could not save its paused recovery state: " +
@@ -22846,7 +22801,7 @@ public partial class MainWindow : Window
         if (current is null) return;
         var previous = ResolveHumanReviewItemResponse(current, item);
         var answerChanged = previous.IsApproved != normalized.IsApproved;
-        var updated = PlanStoreUpdater.ApplyGateHumanReviewResponse(
+        var updated = _planRuntimeCoordinator!.ApplyGateHumanReviewResponse(
             current,
             item.GateId,
             item.ItemId,
@@ -24502,15 +24457,7 @@ public partial class MainWindow : Window
                     PlanId: current.PlanId,
                     ExpectedRevision: current.Revision,
                     OccurredAt: DateTimeOffset.UtcNow,
-                    TaskId: taskId),
-                [
-                    new DelegatingPlanRuntimeEffectHandler(
-                        PlanRuntimeEffectKind.PrepareAutomatedReviewCandidate,
-                        PrepareAutomatedReviewCandidateEffectAsync),
-                    new DelegatingPlanRuntimeEffectHandler(
-                        PlanRuntimeEffectKind.BeginAutomatedReview,
-                        BeginAutomatedReviewEffectAsync),
-                ]);
+                    TaskId: taskId));
         if (!decision.Applied && !decision.IsDuplicate)
             throw new InvalidOperationException(
                 decision.RejectionReason ?? "The plan runtime rejected the automated-review retry.");
@@ -24630,12 +24577,6 @@ public partial class MainWindow : Window
                 TaskId: taskId),
             [
                 new DelegatingPlanRuntimeEffectHandler(
-                    PlanRuntimeEffectKind.PrepareAcceptedReviewCandidate,
-                    PrepareAcceptedReviewCandidateEffectAsync),
-                new DelegatingPlanRuntimeEffectHandler(
-                    PlanRuntimeEffectKind.CommitAcceptedReview,
-                    CommitAcceptedReviewEffectAsync),
-                new DelegatingPlanRuntimeEffectHandler(
                     PlanRuntimeEffectKind.ContinueAfterAcceptedStep,
                     (plan, effect) => ContinueAfterAcceptedStepEffectAsync(
                         plan, effect, activeExecution)),
@@ -24732,7 +24673,7 @@ public partial class MainWindow : Window
                 candidate = candidate with { Commits = commits };
         }
 
-        var provisional = PlanStoreUpdater.ApplyStepAccepted(plan, nextExecutingTaskId: null, candidate);
+        var provisional = _planRuntimeCoordinator!.ApplyStepAccepted(plan, nextExecutingTaskId: null, candidate);
         var schedule = PlanExecutionSchedulePolicy.SelectNext(
             provisional,
             UnionBlockedTaskIds(provisional));
@@ -25722,7 +25663,7 @@ public partial class MainWindow : Window
             var nextTaskId = durable.Tasks.FirstOrDefault(task =>
                 !string.Equals(task.TaskId, context.TaskId, StringComparison.Ordinal) &&
                 task.Status is not PlanTaskStatus.Complete and not PlanTaskStatus.Superseded)?.TaskId;
-            updated = PlanStoreUpdater.ApplyStepAccepted(
+            updated = _planRuntimeCoordinator!.ApplyStepAccepted(
                 durable, nextTaskId, syntheticResult) with
             {
                 LifecycleStatus = PlanLifecycleStatus.Executing,
@@ -25755,7 +25696,7 @@ public partial class MainWindow : Window
             switch (AssessedPlanContinuationPolicy.Resolve(updated, nextTaskId, nextValidation))
             {
                 case AssessedPlanContinuationAction.Complete:
-                    updated = PlanStoreUpdater.ApplyCompleted(updated);
+                    updated = _planRuntimeCoordinator!.ApplyCompleted(updated);
                     if (!TryPublishPlanProgress(updated, out var completionError))
                         throw new IOException(completionError ?? "The completed plan could not be saved.");
                     PublishPlanCompletionSummary(updated);
@@ -26603,7 +26544,7 @@ public partial class MainWindow : Window
 
         if (shouldAdvanceToApprovalBoundary)
         {
-            var boundary = PlanStoreUpdater.ApplyApprovalBoundaryRecovery(acceptedPlan);
+            var boundary = _planRuntimeCoordinator!.ApplyApprovalBoundaryRecovery(acceptedPlan);
             await ProcessPlanApprovalsAfterStepAsync(
                 boundary.PlanId,
                 boundary.Revision,
@@ -26633,7 +26574,7 @@ public partial class MainWindow : Window
         {
             var plan = _planStore?.Load(groupId);
             if (plan is null) return null;
-            var updated = PlanStoreUpdater.ApplyValidationHumanReviewRequired(
+            var updated = _planRuntimeCoordinator!.ApplyValidationHumanReviewRequired(
                 plan, validationId, summary, evidence, validatedCommit, proofRequirements);
             return TryPublishPlanProgress(updated, out _) ? updated : null;
         }
@@ -27071,7 +27012,7 @@ public partial class MainWindow : Window
         // Update canonical plan progress, then refresh its Markdown view.
         if (_planStore is not null)
         {
-            var updated = PlanStoreUpdater.ApplyStepAccepted(
+            var updated = _planRuntimeCoordinator!.ApplyStepAccepted(
                 storedPlan,
                 nextExecutingTaskId: null,
                 syntheticResult);
@@ -63387,21 +63328,7 @@ public partial class MainWindow : Window
                 $"resume-plan:{operationId}", operationId, current.PlanId, current.Revision,
                 DateTimeOffset.UtcNow);
         var decision = await _planRuntimeCoordinator.HandleAndExecuteAsync(
-            command,
-            [
-                new DelegatingPlanRuntimeEffectHandler(
-                    PlanRuntimeEffectKind.RunWorkspacePreflight,
-                    RunWorkspacePreflightEffectAsync),
-                new DelegatingPlanRuntimeEffectHandler(
-                    PlanRuntimeEffectKind.BeginExecution,
-                    BeginPlanExecutionEffectAsync),
-                new DelegatingPlanRuntimeEffectHandler(
-                    PlanRuntimeEffectKind.RestoreApprovalSurface,
-                    RestorePlanApprovalSurfaceEffectAsync),
-                new DelegatingPlanRuntimeEffectHandler(
-                    PlanRuntimeEffectKind.PresentWorkspaceBlock,
-                    PresentWorkspaceBlockEffectAsync),
-            ]);
+            command);
         if (!decision.Applied && !decision.IsDuplicate)
             throw new InvalidOperationException(
                 decision.RejectionReason ?? "The plan runtime rejected the start or resume command.");
@@ -63657,9 +63584,9 @@ public partial class MainWindow : Window
 
     private void ArchivePlan(Plan plan)
     {
-        if (_planStore is null)
+        if (_planStore is null || _planRuntimeCoordinator is null)
         {
-            AppendLine("Plan could not be archived: the plan store is unavailable.");
+            AppendLine("Plan could not be archived: the plan execution engine is unavailable.");
             return;
         }
         var current = _planStore.Load(plan.PlanId);
@@ -63682,7 +63609,7 @@ public partial class MainWindow : Window
                 MessageBoxResult.No) == MessageBoxResult.Yes))
             return;
 
-        var archived = PlanStoreUpdater.ApplyArchived(current);
+        var archived = _planRuntimeCoordinator.ApplyArchived(current);
         // A modal confirmation pumps the dispatcher; do not overwrite progress changed meanwhile.
         if (!TryPublishPlanRecoveryProgress(current, archived, out _, out var error))
         {
@@ -63696,9 +63623,9 @@ public partial class MainWindow : Window
 
     private void ReactivatePlan(Plan plan)
     {
-        if (_planStore is null)
+        if (_planStore is null || _planRuntimeCoordinator is null)
         {
-            AppendLine("Plan could not be reactivated: the plan store is unavailable.");
+            AppendLine("Plan could not be reactivated: the plan execution engine is unavailable.");
             return;
         }
         var current = _planStore.Load(plan.PlanId);
@@ -63713,7 +63640,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        var restored = PlanStoreUpdater.ApplyRestoredForRevision(current);
+        var restored = _planRuntimeCoordinator.ApplyRestoredForRevision(current);
         // Restoring visibility is not a completion transition and must not queue follow-up work.
         if (!TryPublishPlanProgressCore(
                 restored,
@@ -63845,12 +63772,7 @@ public partial class MainWindow : Window
                     OperationId: operationId,
                     PlanId: current.PlanId,
                     ExpectedRevision: current.Revision,
-                    OccurredAt: DateTimeOffset.UtcNow),
-                [
-                    new DelegatingPlanRuntimeEffectHandler(
-                        PlanRuntimeEffectKind.RetractQueuedPlanTurns,
-                        RetractQueuedPlanTurnsEffectAsync),
-                ]);
+                    OccurredAt: DateTimeOffset.UtcNow));
             if (!decision.Applied && !decision.IsDuplicate)
                 return (false, decision.Plan, decision.RejectionReason ?? "The plan runtime rejected the pause request.");
             return (true, decision.Plan, null);
@@ -64143,7 +64065,7 @@ public partial class MainWindow : Window
                     ? PlanRecoveryResumePolicy.BuildReworkPreflightReason(
                         "No matching workspace execution envelope was available after restart.")
                     : "No matching workspace execution envelope was available after restart.";
-                var repaired = PlanStoreUpdater.ApplyInterrupted(
+                var repaired = _planRuntimeCoordinator!.ApplyInterrupted(
                     plan,
                     reason:        repairReason,
                     loopIteration: 0,
@@ -64159,7 +64081,7 @@ public partial class MainWindow : Window
 
             foreach (var plan in _planStore.LoadAll())
             {
-                var repaired = PlanStoreUpdater.RepairInconsistentState(plan);
+                var repaired = _planRuntimeCoordinator!.RepairInconsistentState(plan);
                 if (!ReferenceEquals(repaired, plan))
                 {
                     SquadDashTrace.Write("PlanRepair", $"Repaired inconsistent plan {plan.PlanId}: {plan.LifecycleStatus} → {repaired.LifecycleStatus}");
@@ -64459,11 +64381,11 @@ public partial class MainWindow : Window
             }
 
             var updated = existing is not null
-                ? PlanStoreUpdater.ApplyExecutionStarted(
+                ? _planRuntimeCoordinator!.ApplyExecutionStarted(
                     existing,
                     _CodeHealthGroupRunner?.CurrentStepId,
                     executionBaselineCommit)
-                : PlanStoreUpdater.ApplyExecutionStarted(
+                : _planRuntimeCoordinator!.ApplyExecutionStarted(
                     null,
                     resolvedGroup,
                     revision,
@@ -64492,7 +64414,7 @@ public partial class MainWindow : Window
 
     private Plan RepairPlanSchemaBeforeExecution(Plan plan)
     {
-        var repaired = PlanStoreUpdater.RepairValidationHumanProofGateSchema(plan);
+        var repaired = _planRuntimeCoordinator!.RepairValidationHumanProofGateSchema(plan);
         if (ReferenceEquals(repaired, plan))
             return plan;
 
@@ -64541,7 +64463,7 @@ public partial class MainWindow : Window
                 : PlanRecoveryResumePolicy.HasPendingRework(plan)
                 ? PlanRecoveryResumePolicy.BuildReworkPreflightReason(reason)
                 : $"Automatic plan continuation failed: {reason}";
-            var interrupted = PlanStoreUpdater.ApplyInterrupted(
+            var interrupted = _planRuntimeCoordinator!.ApplyInterrupted(
                 plan,
                 interruptionReason,
                 execution.LastCompletedIteration,
@@ -64615,7 +64537,7 @@ public partial class MainWindow : Window
                 return false;
             }
 
-            var accepted = PlanStoreUpdater.ApplyStepAccepted(
+            var accepted = _planRuntimeCoordinator!.ApplyStepAccepted(
                 existing,
                 nextExecutingTaskId: null,
                 acceptedResult);
@@ -64640,7 +64562,7 @@ public partial class MainWindow : Window
             {
                 updated = PlanValidationReadinessEvaluator.AllRequiredPassed(accepted) &&
                           ApprovalGateReadinessEvaluator.AllRequiredApproved(accepted)
-                    ? PlanStoreUpdater.ApplyCompleted(accepted)
+                    ? _planRuntimeCoordinator!.ApplyCompleted(accepted)
                     : accepted;
             }
             else
@@ -64679,7 +64601,7 @@ public partial class MainWindow : Window
         {
             var existing = _planStore.Load(groupId);
             if (existing is null) return;
-            var updated = PlanStoreUpdater.ApplyBlocked(existing, taskId);
+            var updated = _planRuntimeCoordinator!.ApplyBlocked(existing, taskId);
             PublishPlanProgress(updated);
         }
         catch (Exception ex)
@@ -64706,7 +64628,7 @@ public partial class MainWindow : Window
         {
             var existing = _planStore.Load(groupId);
             if (existing is null) return;
-            var updated = PlanStoreUpdater.ApplyInterrupted(
+            var updated = _planRuntimeCoordinator!.ApplyInterrupted(
                 existing,
                 reason:            reason,
                 loopIteration:     _loopCurrentIteration,
@@ -64748,7 +64670,7 @@ public partial class MainWindow : Window
             MessageBoxImage.Warning);
         if (confirmation != MessageBoxResult.OK) return;
 
-        var updated = PlanStoreUpdater.ApplyStopped(current);
+        var updated = _planRuntimeCoordinator!.ApplyStopped(current);
         PublishPlanProgress(updated);
     }
 
