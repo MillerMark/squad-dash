@@ -16843,7 +16843,6 @@ public partial class MainWindow : Window
         }
 
         string? planExecutionContext = null;
-        string? automaticContinuationContext = null;
         if (durablePlan is not null)
         {
             var durableTask = durablePlan.Tasks.FirstOrDefault(task =>
@@ -16859,15 +16858,6 @@ public partial class MainWindow : Window
                     "the projection is an inspectable plan-only reference and tasks.md is not an execution source. " +
                     "Inspect the current implementation and tests before changing anything. Treat requirements already satisfied by earlier or concurrent work as complete, avoid duplicating equivalent work, and report either the terminal changed commit or a `verified-no-op` result with requirement-scoped repository evidence from the current inspected snapshot; SquadDash records the full commit range without attributing concurrent commits to this step. " +
                     "Capability discovery must be non-mutating: never run a mutating subcommand followed by `--help` in the active workspace. Inspect top-level help, installed source, or official documentation, or use an isolated disposable copy. Specifically, never run `squad upgrade --help`; Squad CLI 0.10 executes the upgrade instead of showing subcommand help.";
-                if (!string.IsNullOrWhiteSpace(durableTask.ResumeInstructions))
-                {
-                    automaticContinuationContext =
-                        "## Focused automatic continuation (host-owned)\n\n" +
-                        "The approved task contract above remains authoritative. Preserve completed work and focus this attempt on:\n" +
-                        durableTask.ResumeInstructions +
-                        "\n\nValidate the whole task before returning the normal result envelope. " +
-                        "Do not omit contract requirements merely because this retry is focused.";
-                }
             }
         }
 
@@ -16890,7 +16880,7 @@ public partial class MainWindow : Window
 
         var contexts = new[]
             { planExecutionContext, continuationContext, assessedRecoveryContext, verificationReworkContext,
-              automaticContinuationContext, verificationOnlyContext, routingContext, proofContext }
+              verificationOnlyContext, routingContext, proofContext }
             .Where(value => !string.IsNullOrWhiteSpace(value));
         var taskContext = string.Join("\n\n", contexts);
         if (durablePlan is not null)

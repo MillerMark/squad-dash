@@ -102,6 +102,7 @@ internal static class PlanExecutionContextBuilder
                 AppendCodeFence(builder, example.ExpectedBehavior, example.Language);
             }
         }
+        AppendPreservedCurrentStepProgress(builder, currentTask);
         builder.AppendLine();
         builder.AppendLine("Implement this task as part of that larger intent. Preserve accepted upstream contracts, " +
                            "integrate with their actual production surfaces, and do not claim work that the repository evidence does not support.");
@@ -110,6 +111,48 @@ internal static class PlanExecutionContextBuilder
                            "array with the exact requirement, reason, and downstream `ownerTaskIds`. Otherwise return `deferredWork: []`. " +
                            "Never silently omit a requirement or assume a later task will absorb it.");
         return builder.ToString().TrimEnd();
+    }
+
+    private static void AppendPreservedCurrentStepProgress(StringBuilder builder, PlanTask currentTask)
+    {
+        if (currentTask.AttemptHistory is not { Count: > 0 } &&
+            string.IsNullOrWhiteSpace(currentTask.ResumeInstructions))
+            return;
+
+        builder.AppendLine();
+        builder.AppendLine("### Preserved current-step progress (host-owned and authoritative)");
+        builder.AppendLine("This is a continuation of the same step. The original contract remains the final goal, but " +
+                           "the durable progress below supersedes any original prerequisite, recovery instruction, or " +
+                           "historical file location that would repeat this completed work. Do not recover, recreate, " +
+                           "or ask the user to provide an item recorded as completed here. Inspect the current repository " +
+                           "before declaring any referenced artifact missing, preserve these results, and continue only " +
+                           "the remaining work.");
+
+        if (currentTask.AttemptHistory is { Count: > 0 })
+        {
+            foreach (var (attempt, index) in currentTask.AttemptHistory.Select((value, index) => (value, index)))
+            {
+                builder.AppendLine();
+                builder.AppendLine($"- Prior attempt {index + 1} (`{attempt.Disposition}`)");
+                if (!string.IsNullOrWhiteSpace(attempt.Commit))
+                    builder.AppendLine($"  - Preserved commit: `{attempt.Commit}`");
+                if (!string.IsNullOrWhiteSpace(attempt.Summary))
+                    builder.AppendLine($"  - Recorded result: {attempt.Summary}");
+                if (attempt.CompletedWork is { Count: > 0 })
+                {
+                    builder.AppendLine("  - Completed work that must not be repeated:");
+                    foreach (var item in attempt.CompletedWork)
+                        builder.AppendLine($"    - {item}");
+                }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(currentTask.ResumeInstructions))
+        {
+            builder.AppendLine();
+            builder.AppendLine("Remaining-work focus:");
+            builder.AppendLine(currentTask.ResumeInstructions);
+        }
     }
 
     private static void AppendCodeFence(StringBuilder builder, string value, string? language)

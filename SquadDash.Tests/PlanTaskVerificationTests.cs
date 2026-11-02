@@ -181,6 +181,43 @@ internal sealed class PlanTaskVerificationTests
     }
 
     [Test]
+    public void Context_ContinuationCarriesAuthoritativeCurrentStepProgressPastStalePrerequisite()
+    {
+        var task = MakePlan().Tasks[1] with
+        {
+            Description = "Recover glyphs from an old conversation path. If unavailable, ask the user to reattach them.",
+            AttemptHistory =
+            [
+                new PlanTaskAttempt(
+                    "partial",
+                    "8044fddc837ae180ad4af6e0969e6d0c5264a3ce",
+                    DateTimeOffset.UtcNow.AddMinutes(-5),
+                    "Committed exact glyph resources and tests.",
+                    "automatic-continuation",
+                    "Continue the remaining UI integration.",
+                    ["Preserved both supplied glyphs without substituting geometry or fills."]),
+            ],
+            ResumeInstructions = "Complete navigation and panel integration.",
+        };
+        var plan = MakePlan() with { Tasks = [MakePlan().Tasks[0], task] };
+
+        var text = PlanExecutionContextBuilder.Build(plan, task);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(text, Does.Contain("Preserved current-step progress (host-owned and authoritative)"));
+            Assert.That(text, Does.Contain("durable progress below supersedes any original prerequisite"));
+            Assert.That(text, Does.Contain("Do not recover, recreate, or ask the user to provide an item recorded as completed here"));
+            Assert.That(text, Does.Contain("8044fddc837ae180ad4af6e0969e6d0c5264a3ce"));
+            Assert.That(text, Does.Contain("Preserved both supplied glyphs without substituting geometry or fills."));
+            Assert.That(text, Does.Contain("Complete navigation and panel integration."));
+            Assert.That(
+                text.IndexOf("ask the user to reattach them", StringComparison.Ordinal),
+                Is.LessThan(text.IndexOf("Preserved current-step progress", StringComparison.Ordinal)));
+        });
+    }
+
+    [Test]
     public void ExecutionJournal_PersistsExactSentAndReturnedPayloadsOutsidePlanState()
     {
         var directory = Path.Combine(Path.GetTempPath(), "SquadDashJournalTests", Guid.NewGuid().ToString("N"));
@@ -731,6 +768,32 @@ internal sealed class PlanTaskVerificationTests
             Assert.That(markdown, Does.Contain("Normative examples:"));
             Assert.That(markdown, Does.Contain("exact-overload"));
             Assert.That(markdown, Does.Contain("Change Save(string), not Save()."));
+        });
+    }
+
+    [Test]
+    public void ExecutionProjection_ContainsPreservedCurrentTaskProgressAndRemainingFocus()
+    {
+        var task = MakePlan().Tasks[1] with
+        {
+            AttemptHistory =
+            [
+                new PlanTaskAttempt(
+                    "partial", "8044fdd", DateTimeOffset.UtcNow, "Glyph slice complete.",
+                    "automatic-continuation", CompletedWork: ["Preserved exact glyph resources."]),
+            ],
+            ResumeInstructions = "Finish navigation.",
+        };
+
+        var markdown = PlanExecutionProjectionWriter.Build(
+            MakePlan() with { Tasks = [MakePlan().Tasks[0], task] });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(markdown, Does.Contain("Preserved current-task attempts:"));
+            Assert.That(markdown, Does.Contain("8044fdd"));
+            Assert.That(markdown, Does.Contain("Completed: Preserved exact glyph resources."));
+            Assert.That(markdown, Does.Contain("Remaining-work focus: Finish navigation."));
         });
     }
 

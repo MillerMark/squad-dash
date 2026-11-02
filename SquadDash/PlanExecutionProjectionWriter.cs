@@ -75,6 +75,26 @@ internal static class PlanExecutionProjectionWriter
                 var latest = task.VerificationHistory[^1];
                 builder.AppendLine($"- Latest verification: `{latest.Verdict}` — {latest.Summary}");
             }
+            if (task.AttemptHistory is { Count: > 0 })
+            {
+                builder.AppendLine("- Preserved current-task attempts:");
+                foreach (var attempt in task.AttemptHistory)
+                {
+                    var commit = string.IsNullOrWhiteSpace(attempt.Commit)
+                        ? string.Empty
+                        : $" at `{attempt.Commit}`";
+                    var summary = !string.IsNullOrWhiteSpace(attempt.Summary)
+                        ? attempt.Summary
+                        : !string.IsNullOrWhiteSpace(attempt.Note)
+                            ? attempt.Note
+                            : attempt.Status;
+                    builder.AppendLine($"  - `{attempt.Disposition}`{commit}: {summary}");
+                    foreach (var item in attempt.CompletedWork ?? [])
+                        builder.AppendLine($"    - Completed: {item}");
+                }
+            }
+            if (!string.IsNullOrWhiteSpace(task.ResumeInstructions))
+                builder.AppendLine($"- Remaining-work focus: {task.ResumeInstructions}");
         }
         return builder.ToString();
     }
