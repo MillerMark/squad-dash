@@ -20,6 +20,8 @@ internal sealed class ValidationStateSimulator : IDisposable
     private readonly WeakEventBroker _broker;
     private readonly PlanStore? _planStore;
     private readonly int _stepIntervalMs;
+    private readonly object _publishedEventsGate = new();
+    private readonly List<object> _publishedEvents = new();
     private Timer? _stateTimer;
     private Timer? _pulseTimer;
     private bool _disposed;
@@ -34,8 +36,24 @@ internal sealed class ValidationStateSimulator : IDisposable
     /// <summary>Number of full Ready→…→Stale cycles completed (for test assertions).</summary>
     internal int CycleCount => _cycleCount;
 
-    /// <summary>Log of events published during the simulation (for test assertions).</summary>
-    internal List<object> PublishedEvents { get; } = new();
+    /// <summary>
+    /// Snapshot of events published during the simulation. Pulse callbacks run on a timer thread,
+    /// so callers must never enumerate the mutable backing collection directly.
+    /// </summary>
+    internal IReadOnlyList<object> PublishedEvents
+    {
+        get
+        {
+            lock (_publishedEventsGate)
+                return _publishedEvents.ToArray();
+        }
+    }
+
+    internal void ClearPublishedEvents()
+    {
+        lock (_publishedEventsGate)
+            _publishedEvents.Clear();
+    }
 
     /// <summary>Whether the next result transition should simulate a failure (alternates).</summary>
     internal bool NextResultIsFailed { get; set; }
@@ -188,7 +206,7 @@ internal sealed class ValidationStateSimulator : IDisposable
     {
         if (_disposed || Phase != SimulationPhase.Validating) return;
         var pulse = new PlanValidationActivityPulseEvent(PlanId, ValidationId, SpinnerActivityKind.Thinking);
-        PublishedEvents.Add(pulse);
+        RecordPublishedEvent(pulse);
         _broker.Publish(pulse);
     }
 
@@ -198,8 +216,14 @@ internal sealed class ValidationStateSimulator : IDisposable
     {
         _planStore?.Save(plan);
         var evt = new PlanProgressEvent(plan.PlanId, plan);
-        PublishedEvents.Add(evt);
+        RecordPublishedEvent(evt);
         _broker.Publish(evt);
+    }
+
+    private void RecordPublishedEvent(object evt)
+    {
+        lock (_publishedEventsGate)
+            _publishedEvents.Add(evt);
     }
 
     private void StopTimers()

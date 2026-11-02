@@ -34,7 +34,7 @@ internal sealed class ValidationStateSimulatorTests
         var broker = CreateBroker();
         using var simulator = new ValidationStateSimulator(broker, planStore: null, stepIntervalMs: 100_000);
         simulator.Start();
-        simulator.PublishedEvents.Clear();
+        simulator.ClearPublishedEvents();
 
         simulator.AdvanceState();
 
