@@ -912,52 +912,7 @@ internal sealed class AgentThreadRegistry {
             if (_agentThreadsByKey.ContainsKey(record.ThreadId))
                 continue;
 
-            var thread = new TranscriptThreadState(
-                record.ThreadId,
-                TranscriptThreadKind.Agent,
-                record.Title,
-                record.StartedAt) {
-                AgentId = record.AgentId,
-                ToolCallId = record.ToolCallId,
-                AgentName = record.AgentName,
-                AgentDisplayName = record.AgentDisplayName,
-                AgentDescription = record.AgentDescription,
-                AgentType = record.AgentType,
-                AgentCardKey = record.AgentCardKey,
-                OriginAgentDisplayName = record.OriginAgentDisplayName,
-                OriginParentToolCallId = record.OriginParentToolCallId,
-                AssignedPlanTaskId = record.AssignedPlanTaskId,
-                PlanId = record.PlanId,
-                PlanWorkItemKind = record.PlanWorkItemKind,
-                PlanWorkItemId = record.PlanWorkItemId,
-                RosterIdentityVerified = record.RosterIdentityVerified,
-                Prompt = record.Prompt,
-                LatestResponse = SanitizeResponseTextOrNull(record.LatestResponse),
-                LastCoordinatorAnnouncedResponse = SanitizeResponseTextOrNull(record.LastCoordinatorAnnouncedResponse),
-                LatestIntent = record.LatestIntent,
-                RecentActivity = record.RecentActivity.ToArray(),
-                ErrorText = record.ErrorText,
-                StatusText = record.StatusText,
-                DetailText = record.DetailText,
-                CompletedAt = record.CompletedAt,
-                CompletionFooterProfileAlias = record.CompletionFooterProfileAlias,
-                SuppressCoordinatorPromotion = record.SuppressCoordinatorPromotion == true,
-                InternalPlanProtocolSourceTag = record.InternalPlanProtocolSourceTag,
-                IsCurrentBackgroundRun = false,
-                WasObservedAsBackgroundTask = record.WasObservedAsBackgroundTask == true ||
-                                               IsPersistedBackgroundThread(record)
-            };
-
-            thread.SavedTurns.AddRange(record.Turns);
-            RecoverInterruptedRestoredThread(thread);
-            if (IsTerminalBackgroundStatus(thread.StatusText)) {
-                thread.LastObservedActivityAt = thread.CompletedAt ?? record.CompletedAt ?? record.StartedAt;
-            }
-            else {
-                thread.LastObservedActivityAt = record.CompletedAt ?? record.StartedAt;
-                thread.StatusText = string.Empty;
-            }
-
+            var thread = CreateRestoredThread(record);
             NormalizeThreadAgentIdentity(thread);
             NormalizeInactiveThreadState(thread);
             _agentThreadsByKey[record.ThreadId] = thread;
@@ -973,6 +928,58 @@ internal sealed class AgentThreadRegistry {
                 pendingRenders.Add((thread, record.Turns));
         }
         return pendingRenders;
+    }
+
+    // Materialization is shared by execution restore and detached workstream browsing.
+    // It must not register threads or invoke callbacks on the live execution registry.
+    internal static TranscriptThreadState CreateRestoredThread(TranscriptThreadRecord record) {
+        var thread = new TranscriptThreadState(
+            record.ThreadId,
+            TranscriptThreadKind.Agent,
+            record.Title,
+            record.StartedAt) {
+            AgentId = record.AgentId,
+            ToolCallId = record.ToolCallId,
+            AgentName = record.AgentName,
+            AgentDisplayName = record.AgentDisplayName,
+            AgentDescription = record.AgentDescription,
+            AgentType = record.AgentType,
+            AgentCardKey = record.AgentCardKey,
+            OriginAgentDisplayName = record.OriginAgentDisplayName,
+            OriginParentToolCallId = record.OriginParentToolCallId,
+            AssignedPlanTaskId = record.AssignedPlanTaskId,
+            PlanId = record.PlanId,
+            PlanWorkItemKind = record.PlanWorkItemKind,
+            PlanWorkItemId = record.PlanWorkItemId,
+            RosterIdentityVerified = record.RosterIdentityVerified,
+            Prompt = record.Prompt,
+            LatestResponse = SanitizeResponseTextOrNull(record.LatestResponse),
+            LastCoordinatorAnnouncedResponse = SanitizeResponseTextOrNull(record.LastCoordinatorAnnouncedResponse),
+            LatestIntent = record.LatestIntent,
+            RecentActivity = record.RecentActivity.ToArray(),
+            ErrorText = record.ErrorText,
+            StatusText = record.StatusText,
+            DetailText = record.DetailText,
+            CompletedAt = record.CompletedAt,
+            CompletionFooterProfileAlias = record.CompletionFooterProfileAlias,
+            SuppressCoordinatorPromotion = record.SuppressCoordinatorPromotion == true,
+            InternalPlanProtocolSourceTag = record.InternalPlanProtocolSourceTag,
+            IsCurrentBackgroundRun = false,
+            WasObservedAsBackgroundTask = record.WasObservedAsBackgroundTask == true ||
+                                           IsPersistedBackgroundThread(record)
+        };
+
+        thread.SavedTurns.AddRange(record.Turns);
+        RecoverInterruptedRestoredThread(thread);
+        if (IsTerminalBackgroundStatus(thread.StatusText)) {
+            thread.LastObservedActivityAt = thread.CompletedAt ?? record.CompletedAt ?? record.StartedAt;
+        }
+        else {
+            thread.LastObservedActivityAt = record.CompletedAt ?? record.StartedAt;
+            thread.StatusText = string.Empty;
+        }
+
+        return thread;
     }
 
     private static bool IsPersistedBackgroundThread(TranscriptThreadRecord record) =>

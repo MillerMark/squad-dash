@@ -93,7 +93,7 @@ internal sealed class PromptExecutionController {
         }
         await coordinator.BeginWorkstreamDispatchAsync(targetId, item, async id => {
             if (_conversationManager.ConversationState.WorkstreamStableId != id)
-                await _conversationManager.LoadWorkspaceConversationAsync(id);
+                await _conversationManager.LoadWorkstreamForExecutionAsync(id);
         });
         if (beginProviderTurn)
             PressureMonitor.BeginTurn(targetId);

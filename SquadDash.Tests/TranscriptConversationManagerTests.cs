@@ -1095,8 +1095,8 @@ internal sealed class TranscriptConversationManagerTests {
         var pendingField = typeof(TranscriptConversationManager).GetField(
             "_pendingAgentRenders",
             BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var pending = (Dictionary<string, IReadOnlyList<TranscriptTurnRecord>>)pendingField.GetValue(manager)!;
-        pending[thread.ThreadId] = new[] { turn };
+        var pending = (Dictionary<TranscriptThreadState, IReadOnlyList<TranscriptTurnRecord>>)pendingField.GetValue(manager)!;
+        pending[thread] = new[] { turn };
 
         var first = manager.EnsureAgentThreadRenderedAsync(thread);
         var second = manager.EnsureAgentThreadRenderedAsync(thread);
@@ -1675,7 +1675,278 @@ internal sealed class TranscriptConversationManagerTests {
         Assert.That(store.Load(repoPath).Turns.Single().ResponseText, Is.EqualTo("DURABLE_HISTORY"));
     }
 
+    [Test, Apartment(ApartmentState.STA)]
+    public void ReadWorkstreamPresentation_PreservesExecutionEditorRegistryAndVirtualWindow() {
+        using var workspace = new TestWorkspace();
+        var store = new WorkspaceConversationStore(workspace.GetPath("private"));
+        var execution = store.Load(workspace.RootPath);
+        var other = store.CreateWorkstream(workspace.RootPath, "B");
+        var savedAgent = MakePresentationAgent("same-thread", "B result");
+        store.SaveWorkstream(workspace.RootPath, other.StableId, WorkspaceConversationState.Empty with {
+            PromptDraft = "B saved draft",
+            SessionId = "B session",
+            PromptHistory = ["B history"],
+            Turns = [MakeTurn("B coordinator")],
+            Threads = [savedAgent],
+            InactiveSecondaryPanes = [new("pane-2", 2), new("pane-1", 1)]
+        });
+        store.SaveWorkstream(workspace.RootPath, execution.WorkstreamStableId!, execution with {
+            SessionId = "A session",
+            PromptDraft = "A saved draft",
+            PromptHistory = ["A history"],
+            Turns = Enumerable.Range(0, 9).Select(index => MakeTurn($"A {index}")).ToArray(),
+            Threads = [MakePresentationAgent("same-thread", "A result")]
+        });
+        var promptText = "typed workspace draft";
+        var promptAssignments = 0;
+        var renders = 0;
+        var coordinator = new TranscriptThreadState("coordinator", TranscriptThreadKind.Coordinator, "Coordinator", DateTimeOffset.UtcNow);
+        var registry = MakeRegistry();
+        var manager = MakeManager(workspace: SessionWorkspace.Create(workspace.RootPath),
+            conversationStore: store, coordinatorThread: coordinator, registry: registry,
+            getPromptText: () => promptText,
+            setPromptText: (text, _, _, _) => { promptText = text; promptAssignments++; },
+            renderPersistedTurn: (_, _, _) => renders++);
+        CompleteDispatcherTask(manager.LoadWorkspaceConversationAsync(execution.WorkstreamStableId));
+        promptText = "typed workspace draft";
+        manager.HistoryIndex = 0;
+        manager.HistoryDraft = "history navigation draft";
+        var originalState = manager.ConversationState;
+        manager.PendingConversationSave = (workspace.RootPath, originalState);
+        var liveAgent = registry.ThreadOrder.Single();
+        var currentTurn = new TranscriptTurnView(coordinator, "running", DateTimeOffset.UtcNow, new Section(), []);
+        coordinator.CurrentTurn = currentTurn;
+        coordinator.Document.Blocks.Add(new Paragraph(new Run("live coordinator")));
+        var box = new System.Windows.Controls.RichTextBox(coordinator.Document);
+        box.SelectAll();
+        var selectedText = box.Selection.Text;
+        var initialRenders = renders;
+        var initialAssignments = promptAssignments;
+        var indexBefore = store.LoadWorkstreams(workspace.RootPath);
+
+        var read = manager.ReadWorkstreamPresentationAsync(other.StableId);
+        CompleteDispatcherTask(read);
+        var presentation = read.Result;
+        var foreignAgent = presentation.Agents.Single();
+        CompleteDispatcherTask(manager.EnsureAgentThreadRenderedAsync(foreignAgent));
+
+        Assert.Multiple(() => {
+            Assert.That(manager.ConversationState, Is.SameAs(originalState));
+            Assert.That(manager.CurrentSessionId, Is.EqualTo("A session"));
+            Assert.That(manager.PromptHistory, Is.EqualTo(new[] { "A history" }));
+            Assert.That(manager.HistoryIndex, Is.Zero);
+            Assert.That(manager.HistoryDraft, Is.EqualTo("history navigation draft"));
+            Assert.That(manager.PendingConversationSave?.State, Is.SameAs(originalState));
+            Assert.That(manager.HasMoreTurnsAbove, Is.True);
+            Assert.That(manager.HasPendingRender(liveAgent), Is.True);
+            Assert.That(manager.HasPendingRender(foreignAgent), Is.False);
+            Assert.That(registry.ThreadOrder.Single(), Is.SameAs(liveAgent));
+            Assert.That(coordinator.CurrentTurn, Is.SameAs(currentTurn));
+            Assert.That(box.Selection.Text, Is.EqualTo(selectedText));
+            Assert.That(promptText, Is.EqualTo("typed workspace draft"));
+            Assert.That(promptAssignments, Is.EqualTo(initialAssignments));
+            Assert.That(renders, Is.EqualTo(initialRenders));
+            Assert.That(presentation.IsExecutionOwned, Is.False);
+            Assert.That(presentation.WorkstreamStableId, Is.EqualTo(other.StableId));
+            Assert.That(presentation.DisplayName, Is.EqualTo("B"));
+            Assert.That(presentation.Coordinator.Title, Is.EqualTo("B"));
+            Assert.That(presentation.Coordinator.Document, Is.Not.SameAs(coordinator.Document));
+            Assert.That(presentation.Coordinator.Document.Dispatcher, Is.SameAs(Dispatcher.CurrentDispatcher));
+            Assert.That(presentation.Coordinator.SavedTurns.Single().ResponseText, Is.EqualTo("B coordinator"));
+            Assert.That(foreignAgent.ThreadId, Is.EqualTo(liveAgent.ThreadId));
+            Assert.That(foreignAgent.Document, Is.Not.SameAs(liveAgent.Document));
+            Assert.That(foreignAgent.SavedTurns.Single().ResponseText, Is.EqualTo("B result"));
+            Assert.That(foreignAgent.AgentDisplayName, Is.EqualTo(savedAgent.AgentDisplayName));
+            Assert.That(foreignAgent.PlanId, Is.EqualTo(savedAgent.PlanId));
+            Assert.That(presentation.InactiveSecondaryPanes.Select(pane => pane.PaneId),
+                Is.EqualTo(new[] { "pane-1", "pane-2" }));
+            Assert.That(JsonSerializer.Serialize(store.LoadWorkstreams(workspace.RootPath)),
+                Is.EqualTo(JsonSerializer.Serialize(indexBefore)));
+        });
+        CompleteDispatcherTask(manager.EnsureAgentThreadRenderedAsync(liveAgent));
+        Assert.That(renders, Is.EqualTo(initialRenders + 1));
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void ReadWorkstreamPresentation_ExecutionOwnerReusesLiveDocumentsWithoutCallbacks() {
+        using var workspace = new TestWorkspace();
+        var store = new WorkspaceConversationStore(workspace.GetPath("private"));
+        var state = store.Load(workspace.RootPath);
+        var coordinator = new TranscriptThreadState("coordinator", TranscriptThreadKind.Coordinator, "Coordinator", DateTimeOffset.UtcNow);
+        var registry = MakeRegistry();
+        registry.RestorePersistedAgentThreads([MakePresentationAgent("agent", "result")]);
+        var agent = registry.ThreadOrder.Single();
+        var manager = MakeManager(workspace: SessionWorkspace.Create(workspace.RootPath),
+            conversationStore: store, coordinatorThread: coordinator, registry: registry,
+            setPromptText: (_, _, _, _) => Assert.Fail("Viewing must not apply a draft."),
+            renderPersistedTurn: (_, _, _) => Assert.Fail("Viewing must not render into execution documents."));
+        manager.ConversationState = state;
+        var task = manager.ReadWorkstreamPresentationAsync(state.WorkstreamStableId!);
+        CompleteDispatcherTask(task);
+        Assert.Multiple(() => {
+            Assert.That(task.Result.IsExecutionOwned, Is.True);
+            Assert.That(task.Result.Coordinator, Is.SameAs(coordinator));
+            Assert.That(task.Result.Agents.Single(), Is.SameAs(agent));
+        });
+        registry.ClearAll();
+        Assert.That(task.Result.Agents.Single(), Is.SameAs(agent), "An ownership handoff must not erase the old presentation's document references.");
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    [Apartment(ApartmentState.STA)]
+    public void ReadWorkstreamPresentation_CancellationDoesNotReplaceExecution(bool cancelBeforeRead) {
+        using var workspace = new TestWorkspace();
+        var store = new WorkspaceConversationStore(workspace.GetPath("private"));
+        var manager = MakeManager(workspace: SessionWorkspace.Create(workspace.RootPath), conversationStore: store);
+        manager.ConversationState = store.Load(workspace.RootPath);
+        var original = manager.ConversationState;
+        var other = store.CreateWorkstream(workspace.RootPath, "B");
+        using var cancellation = new CancellationTokenSource();
+        if (cancelBeforeRead)
+            cancellation.Cancel();
+        var read = manager.ReadWorkstreamPresentationAsync(other.StableId, cancellation.Token);
+        cancellation.Cancel();
+        Assert.Catch<OperationCanceledException>(() => CompleteDispatcherTask(read));
+        Assert.That(manager.ConversationState, Is.SameAs(original));
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void ReadWorkstreamPresentation_RejectsWorkspaceChangedDuringRead() {
+        using var workspace = new TestWorkspace();
+        var store = new WorkspaceConversationStore(workspace.GetPath("private"));
+        SessionWorkspace? active = SessionWorkspace.Create(workspace.RootPath);
+        var manager = MakeManager(workspaceSource: () => active, conversationStore: store);
+        manager.ConversationState = store.Load(workspace.RootPath);
+        var original = manager.ConversationState;
+        var other = store.CreateWorkstream(workspace.RootPath, "B");
+        var read = manager.ReadWorkstreamPresentationAsync(other.StableId);
+        active = null;
+        Assert.Catch<OperationCanceledException>(() => CompleteDispatcherTask(read));
+        Assert.That(manager.ConversationState, Is.SameAs(original));
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void LoadWorkstreamForExecution_PreservesEditorAndFinishesOutgoingPersistence() {
+        using var workspace = new TestWorkspace();
+        var store = new WorkspaceConversationStore(workspace.GetPath("private"));
+        var state = store.Load(workspace.RootPath);
+        var other = store.CreateWorkstream(workspace.RootPath, "B");
+        store.SaveWorkstream(workspace.RootPath, other.StableId, WorkspaceConversationState.Empty with {
+            SessionId = "B session", PromptDraft = "obsolete B draft",
+            PromptDraftCaretIndex = 1, PromptDraftSelectionStart = 0, PromptDraftSelectionLength = 1
+        });
+        var promptText = "live workspace editor";
+        var manager = MakeManager(workspace: SessionWorkspace.Create(workspace.RootPath), conversationStore: store,
+            getPromptText: () => promptText,
+            setPromptText: (_, _, _, _) => Assert.Fail("Dispatch must not replace text, caret or selection."));
+        manager.ConversationState = state;
+        manager.PersistConversationState(state with { Turns = [MakeTurn("last A response")] });
+
+        CompleteDispatcherTask(manager.LoadWorkstreamForExecutionAsync(other.StableId));
+
+        Assert.Multiple(() => {
+            Assert.That(promptText, Is.EqualTo("live workspace editor"));
+            Assert.That(manager.CurrentSessionId, Is.EqualTo("B session"));
+            Assert.That(manager.ConversationState.WorkstreamStableId, Is.EqualTo(other.StableId));
+            Assert.That(store.LoadWorkstream(workspace.RootPath, state.WorkstreamStableId!, markViewed: false)
+                .Turns.Single().ResponseText, Is.EqualTo("last A response"));
+            Assert.That(store.LoadWorkstreams(workspace.RootPath).ActiveWorkstreamId, Is.EqualTo(state.WorkstreamStableId));
+        });
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void LoadWorkstreamForExecution_FlushesDebouncedAgentSnapshotBeforeSwitching() {
+        using var workspace = new TestWorkspace();
+        var store = new WorkspaceConversationStore(workspace.GetPath("private"));
+        var registry = MakeRegistry();
+        var state = store.Load(workspace.RootPath);
+        var other = store.CreateWorkstream(workspace.RootPath, "B");
+        var manager = MakeManager(workspace: SessionWorkspace.Create(workspace.RootPath), conversationStore: store, registry: registry);
+        manager.ConversationState = state;
+        registry.RestorePersistedAgentThreads([MakePresentationAgent("agent", "unsaved child result")]);
+        manager.SchedulePersistAgentThreadSnapshot(registry.ThreadOrder.Single());
+
+        CompleteDispatcherTask(manager.LoadWorkstreamForExecutionAsync(other.StableId));
+
+        Assert.That(store.LoadWorkstream(workspace.RootPath, state.WorkstreamStableId!, markViewed: false)
+            .GetThreads().Single().Turns.Single().ResponseText, Is.EqualTo("unsaved child result"));
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void LoadWorkstreamForExecution_PersistenceFailureLeavesOriginalStateOwned() {
+        using var workspace = new TestWorkspace();
+        var store = new WorkspaceConversationStore(workspace.GetPath("private"));
+        var manager = MakeManager(workspace: SessionWorkspace.Create(workspace.RootPath), conversationStore: store);
+        manager.ConversationState = store.Load(workspace.RootPath);
+        var original = manager.ConversationState;
+        var other = store.CreateWorkstream(workspace.RootPath, "B");
+        typeof(TranscriptConversationManager).GetField("_backgroundSaveFailure",
+            BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(manager, new IOException("test save failure"));
+
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            CompleteDispatcherTask(manager.LoadWorkstreamForExecutionAsync(other.StableId)));
+
+        Assert.Multiple(() => {
+            Assert.That(exception!.Message, Does.Contain("persistence failed"));
+            Assert.That(manager.ConversationState, Is.SameAs(original));
+        });
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void FailedConversationLoad_PreservesPendingExecutionRenders() {
+        using var workspace = new TestWorkspace();
+        var store = new WorkspaceConversationStore(workspace.GetPath("private"));
+        var registry = MakeRegistry();
+        var state = store.Load(workspace.RootPath);
+        store.SaveWorkstream(workspace.RootPath, state.WorkstreamStableId!, state with {
+            Threads = [MakePresentationAgent("agent", "pending result")]
+        });
+        var manager = MakeManager(workspace: SessionWorkspace.Create(workspace.RootPath),
+            conversationStore: store, registry: registry);
+        CompleteDispatcherTask(manager.LoadWorkspaceConversationAsync(state.WorkstreamStableId));
+        var original = manager.ConversationState;
+        var thread = registry.ThreadOrder.Single();
+
+        Assert.Throws<InvalidOperationException>(() =>
+            CompleteDispatcherTask(manager.LoadWorkspaceConversationAsync(Guid.NewGuid().ToString("D"))));
+
+        Assert.Multiple(() => {
+            Assert.That(manager.ConversationState, Is.SameAs(original));
+            Assert.That(manager.HasPendingRender(thread), Is.True);
+        });
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void ReadWorkstreamPresentation_ValidatesLiveIdentityAndRefreshesOnlyPresentationName() {
+        using var workspace = new TestWorkspace();
+        var store = new WorkspaceConversationStore(workspace.GetPath("private"));
+        store.Load(workspace.RootPath);
+        var other = store.CreateWorkstream(workspace.RootPath, "B");
+        var manager = MakeManager(workspace: SessionWorkspace.Create(workspace.RootPath), conversationStore: store);
+        manager.ConversationState = store.LoadWorkstream(workspace.RootPath, other.StableId, markViewed: false);
+        var original = manager.ConversationState;
+        store.RenameWorkstream(workspace.RootPath, other.StableId, "Renamed");
+        var read = manager.ReadWorkstreamPresentationAsync(other.StableId);
+        CompleteDispatcherTask(read);
+        Assert.Multiple(() => {
+            Assert.That(read.Result.DisplayName, Is.EqualTo("Renamed"));
+            Assert.That(manager.ConversationState, Is.SameAs(original));
+        });
+
+        store.DeleteWorkstream(workspace.RootPath, other.StableId);
+        Assert.Throws<InvalidOperationException>(() =>
+            CompleteDispatcherTask(manager.ReadWorkstreamPresentationAsync(other.StableId)));
+        Assert.That(manager.ConversationState, Is.SameAs(original));
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────
+
+    private static TranscriptThreadRecord MakePresentationAgent(string id, string response) =>
+        new(id, "Worker", "agent-id", "tool-id", "worker", "Worker Display", "Description", "task", "card",
+            "agent prompt", response, null, "completed intent", [], null, "Completed", "Done",
+            DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow, [MakeTurn(response)],
+            PlanId: "plan-id", PlanWorkItemKind: "implementation", PlanWorkItemId: "task-id");
 
     private static void CompleteDispatcherTask(Task task) {
         var dispatcher = Dispatcher.CurrentDispatcher;
@@ -1828,7 +2099,9 @@ internal sealed class TranscriptConversationManagerTests {
         TranscriptThreadState? coordinatorThread = null,
         TranscriptTurnView? currentTurn = null,
         Action<TranscriptThreadState, TranscriptTurnRecord, bool>? renderPersistedTurn = null,
-        WorkspaceConversationStore? conversationStore = null) {
+        WorkspaceConversationStore? conversationStore = null,
+        AgentThreadRegistry? registry = null,
+        Func<SessionWorkspace?>? workspaceSource = null) {
         var promptText = string.Empty;
         getPromptText ??= () => promptText;
         setPromptText ??= (t, _, _, _) => promptText = t;
@@ -1839,7 +2112,7 @@ internal sealed class TranscriptConversationManagerTests {
             DateTimeOffset.UtcNow);
 
         return new TranscriptConversationManager(
-            getWorkspace:             () => workspace,
+            getWorkspace:             workspaceSource ?? (() => workspace),
             getPromptText:            getPromptText,
             setPromptText:            setPromptText,
             getPromptCaretState:      () => (0, 0, 0),
@@ -1851,7 +2124,7 @@ internal sealed class TranscriptConversationManagerTests {
             syncAgentCardsWithThreads: () => { },
             dispatcher:               Dispatcher.CurrentDispatcher,
             scrollOutputToEnd:        _ => { },
-            agentThreadRegistry:      MakeRegistry(),
+            agentThreadRegistry:      registry ?? MakeRegistry(),
             getToolEntries:           () => new Dictionary<string, ToolTranscriptEntry>(),
             getCurrentTurn:           () => currentTurn,
             setCurrentTurnNull:       () => { },

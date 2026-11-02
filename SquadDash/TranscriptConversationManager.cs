@@ -59,13 +59,12 @@ internal sealed class TranscriptConversationManager {
 
     // Lazy-render store: agent thread FlowDocuments are NOT populated at startup.
     // Turns are stored here and flushed into the document the first time the user
-    // selects that thread.  Keyed by ThreadId (case-insensitive).
-    private readonly Dictionary<string, IReadOnlyList<TranscriptTurnRecord>> _pendingAgentRenders
-        = new(StringComparer.OrdinalIgnoreCase);
+    // selects that thread. Identity is the document owner, not the persisted ID:
+    // different workstreams can contain the same persisted thread ID.
+    private readonly Dictionary<TranscriptThreadState, IReadOnlyList<TranscriptTurnRecord>> _pendingAgentRenders = [];
     // Keep the render task after it starts so search navigation can await the same
     // lazy render that a transcript selection already initiated.
-    private readonly Dictionary<string, Task> _agentRenderTasks
-        = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<TranscriptThreadState, Task> _agentRenderTasks = [];
 
     // ── Virtual window — coordinator transcript ─────────────────────────────────
     // At startup only the last InitialTurnWindow turns are rendered.  Older turns
@@ -248,17 +247,59 @@ internal sealed class TranscriptConversationManager {
             $"SessionGap: PrependSessionBoundary registered shutdownTime={shutdownTime:O} offline={offlineDuration.TotalSeconds:F1}s");
     }
 
-    internal async Task LoadWorkspaceConversationAsync(string? workstreamStableId = null) {
-        CancelScheduledAgentThreadSnapshotPersist();
-        // Clear any pending renders left over from a previous workspace.
-        _pendingAgentRenders.Clear();
-        _agentRenderTasks.Clear();
+    /// <summary>
+    /// Reads presentation objects without adopting a provider session, replacing the
+    /// draft/history, reconciling tools, or registering agents in the execution registry.
+    /// The caller owns selection, rendering and the lifetime of detached presentations.
+    /// </summary>
+    internal async Task<WorkstreamTranscriptPresentation> ReadWorkstreamPresentationAsync(
+        string workstreamStableId, CancellationToken cancellationToken = default) {
+        _dispatcher.VerifyAccess();
+        ArgumentException.ThrowIfNullOrWhiteSpace(workstreamStableId);
+        cancellationToken.ThrowIfCancellationRequested();
+        var workspace = _getWorkspace()
+            ?? throw new InvalidOperationException("A workspace is required to view a workstream.");
+        var folderPath = workspace.FolderPath;
+        var state = await Task.Run(() =>
+            _conversationStore.LoadWorkstream(folderPath, workstreamStableId, markViewed: false),
+            cancellationToken).ConfigureAwait(false);
+        return await _dispatcher.InvokeAsync(() => {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_isClosing() || !string.Equals(_getWorkspace()?.FolderPath, folderPath, StringComparison.OrdinalIgnoreCase))
+                throw new OperationCanceledException("The workspace changed while loading its presentation.");
+
+            // Execution may have adopted this stream while the disk read was pending.
+            return _conversationState.WorkstreamStableId == workstreamStableId
+                ? WorkstreamTranscriptPresentation.FromExecution(
+                    folderPath, _conversationState with { WorkstreamDisplayName = state.WorkstreamDisplayName },
+                    _coordinatorThread(), _agentThreadRegistry.ThreadOrder)
+                : WorkstreamTranscriptPresentation.FromSavedState(folderPath, state);
+        });
+    }
+
+    /// <summary>Called only after the queue has acquired fully-idle execution ownership.</summary>
+    internal async Task LoadWorkstreamForExecutionAsync(string workstreamStableId) {
+        _dispatcher.VerifyAccess();
+        ArgumentException.ThrowIfNullOrWhiteSpace(workstreamStableId);
+        if (_getWorkspace() is null)
+            throw new InvalidOperationException("A workspace is required to activate a workstream.");
+        OnAgentThreadSnapshotPersistTimerTick(null, EventArgs.Empty);
+        await WaitForPendingSavesAsync();
+        await LoadWorkspaceConversationAsync(workstreamStableId, restorePromptDraft: false);
+    }
+
+    internal async Task LoadWorkspaceConversationAsync(
+        string? workstreamStableId = null, bool restorePromptDraft = true) {
         var workspace = _getWorkspace();
         if (workspace is null) {
+            CancelScheduledAgentThreadSnapshotPersist();
+            _pendingAgentRenders.Clear();
+            _agentRenderTasks.Clear();
             _conversationState = WorkspaceConversationState.Empty;
             _currentSessionId = null;
             _promptHistory.Clear();
-            ApplyPromptText(string.Empty);
+            if (restorePromptDraft)
+                ApplyPromptText(string.Empty);
             return;
         }
 
@@ -266,7 +307,7 @@ internal sealed class TranscriptConversationManager {
         // Run the file I/O + JSON parse off the UI thread to avoid blocking Loaded/OpenWorkspace.
         var dataSw = Stopwatch.StartNew();
         var folderPath = workspace.FolderPath;
-        _conversationState = await Task.Run(() => {
+        var loadedState = await Task.Run(() => {
             var id = workstreamStableId;
             if (id is null) {
                 var index = _conversationStore.LoadWorkstreams(folderPath);
@@ -274,6 +315,10 @@ internal sealed class TranscriptConversationManager {
             }
             return _conversationStore.LoadWorkstream(folderPath, id, markViewed: workstreamStableId is null);
         }).ConfigureAwait(true);
+        CancelScheduledAgentThreadSnapshotPersist();
+        _pendingAgentRenders.Clear();
+        _agentRenderTasks.Clear();
+        _conversationState = loadedState;
         dataSw.Stop();
         var dataLoadMs = dataSw.ElapsedMilliseconds;
 
@@ -347,11 +392,12 @@ internal sealed class TranscriptConversationManager {
         }
         
         _promptHistory.AddRange(historyFromState);
-        ApplyPromptText(
-            _conversationState.PromptDraft ?? string.Empty,
-            _conversationState.PromptDraftCaretIndex,
-            _conversationState.PromptDraftSelectionStart ?? 0,
-            _conversationState.PromptDraftSelectionLength ?? 0);
+        if (restorePromptDraft)
+            ApplyPromptText(
+                _conversationState.PromptDraft ?? string.Empty,
+                _conversationState.PromptDraftCaretIndex,
+                _conversationState.PromptDraftSelectionStart ?? 0,
+                _conversationState.PromptDraftSelectionLength ?? 0);
 
         var threadRestoreSw = Stopwatch.StartNew();
         // RestorePersistedAgentThreads now returns pending (thread, turns) pairs instead
@@ -419,8 +465,9 @@ internal sealed class TranscriptConversationManager {
         _conversationState = _conversationState with { Turns = turns, Threads = threads };
         _allCoordinatorTurns = turns;
         foreach (var thread in threads)
-            if (_pendingAgentRenders.ContainsKey(thread.ThreadId))
-                _pendingAgentRenders[thread.ThreadId] = thread.Turns;
+            if (_agentThreadRegistry.ThreadsByKey.TryGetValue(thread.ThreadId, out var owner) &&
+                _pendingAgentRenders.ContainsKey(owner))
+                _pendingAgentRenders[owner] = thread.Turns;
         PersistConversationStateInBackground(
             _conversationState,
             nameof(ReconcileRestoredIncompleteTools));
@@ -714,7 +761,7 @@ internal sealed class TranscriptConversationManager {
         long dataLoadMs) {
         // Store agent thread turns for lazy on-demand rendering — do NOT render now.
         foreach (var (thread, turns) in agentRenders)
-            _pendingAgentRenders[thread.ThreadId] = turns;
+            _pendingAgentRenders[thread] = turns;
 
         if (agentRenders.Count > 0)
             SquadDashTrace.Write(TraceCategory.Performance,
@@ -751,7 +798,7 @@ internal sealed class TranscriptConversationManager {
     /// rendered into its <see cref="FlowDocument"/>.</summary>
     internal bool HasPendingRender(TranscriptThreadState thread) =>
         thread.Kind == TranscriptThreadKind.Agent &&
-        _pendingAgentRenders.ContainsKey(thread.ThreadId);
+        _pendingAgentRenders.ContainsKey(thread);
 
     /// <summary>
     /// Renders a deferred agent thread's conversation history on demand.
@@ -763,17 +810,17 @@ internal sealed class TranscriptConversationManager {
     internal Task EnsureAgentThreadRenderedAsync(TranscriptThreadState thread) {
         if (thread.Kind != TranscriptThreadKind.Agent)
             return Task.CompletedTask;
-        if (_agentRenderTasks.TryGetValue(thread.ThreadId, out var activeRender))
+        if (_agentRenderTasks.TryGetValue(thread, out var activeRender))
             return activeRender;
-        if (!_pendingAgentRenders.TryGetValue(thread.ThreadId, out var turns))
+        if (!_pendingAgentRenders.TryGetValue(thread, out var turns))
             return Task.CompletedTask;
 
         // Remove immediately so a second rapid selection of the same thread does not
         // queue a second render while the first is still running.
-        _pendingAgentRenders.Remove(thread.ThreadId);
+        _pendingAgentRenders.Remove(thread);
 
         var renderTask = RenderAgentThreadHistoryAsync(thread, turns);
-        _agentRenderTasks[thread.ThreadId] = renderTask;
+        _agentRenderTasks[thread] = renderTask;
         return renderTask;
     }
 
