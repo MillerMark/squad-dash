@@ -30,9 +30,13 @@ internal static class PlanRuntimeVerificationPolicy
             error = "Automated review can be retried only from a stopped recovery state.";
             return false;
         }
-        if (task is null || task.Status != PlanTaskStatus.HumanReviewRequired)
+        var interruptedDuringReview = task is not null &&
+            (task.Status == PlanTaskStatus.VerificationPending ||
+             PlanTaskStatus.IsVerifying(task.Status));
+        if (task is null ||
+            (task.Status != PlanTaskStatus.HumanReviewRequired && !interruptedDuringReview))
         {
-            error = $"Task {taskId} is not awaiting a decision after automated review.";
+            error = $"Task {taskId} is not at a resumable automated-review boundary.";
             return false;
         }
 
@@ -45,7 +49,9 @@ internal static class PlanRuntimeVerificationPolicy
                                           PlanTaskVerificationVerdict.HumanReviewRequired,
                                           StringComparison.Ordinal) &&
                                       ContainsKnownFailure(report.Summary);
-        if (!hasBoundedReviewFailure && !ContainsKnownFailure(interruptionText) &&
+        if (!interruptedDuringReview &&
+            !hasBoundedReviewFailure &&
+            !ContainsKnownFailure(interruptionText) &&
             plan.InterruptionData?.AttentionCategory != PlanAttentionCategory.AutomatedReviewIncomplete)
         {
             error = $"Task {taskId} requires human review for a reason other than an incomplete automated review.";

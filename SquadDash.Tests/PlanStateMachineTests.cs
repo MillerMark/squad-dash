@@ -179,6 +179,44 @@ internal sealed class PlanStateMachineTests
         });
     }
 
+    [TestCase(PlanTaskStatus.VerificationPending)]
+    [TestCase(PlanTaskStatus.Verifying)]
+    public void RetryAutomatedReview_InterruptedReviewBoundary_ResumesThroughStateMachine(
+        string taskStatus)
+    {
+        var source = MakeAutomatedReviewFailurePlan();
+        var plan = source with
+        {
+            Tasks = source.Tasks.Select(task => task with
+            {
+                Status = taskStatus,
+                VerificationHistory = [],
+            }).ToArray(),
+            InterruptionData = source.InterruptionData! with
+            {
+                AttentionCategory = PlanAttentionCategory.AutomatedReviewIncomplete,
+                AttentionSummary = "Independent verification was interrupted.",
+            },
+        };
+
+        var decision = _machine.Decide(plan, new RetryAutomatedReviewCommand(
+            "resume-review-1",
+            "review-operation-1",
+            plan.PlanId,
+            plan.Revision,
+            Now,
+            "PLAN-001-001"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Applied, Is.True, decision.RejectionReason);
+            Assert.That(decision.Plan.RuntimeState!.Verification!.Status,
+                Is.EqualTo(PlanRuntimeVerificationStatus.Preparing));
+            Assert.That(decision.Effects.Single().Kind,
+                Is.EqualTo(PlanRuntimeEffectKind.PrepareAutomatedReviewCandidate));
+        });
+    }
+
     [Test]
     public void AutomatedReviewCandidatePrepared_MatchingOperation_AtomicallyStartsReview()
     {

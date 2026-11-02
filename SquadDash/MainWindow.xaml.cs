@@ -7003,7 +7003,7 @@ public partial class MainWindow : Window
                             "PlanRuntime",
                             $"Recovered current-turn plan protocol result from delegated tool call {planResult.ToolCallId}.");
                     }
-                    CaptureExecutingPlanStepResult(planResult.Text);
+                    CreatePlanProviderResponseCaptureHost().Capture(planResult.Text);
                     var squadashPayload = PushNotificationService.ExtractSquadashPayload(rawResponse);
                     var notifSummary = (squadashPayload?.Notification is { Length: > 0 } sn ? sn : null)
                         ?? PushNotificationService.ExtractNotificationJson(rawResponse)
@@ -16320,126 +16320,6 @@ public partial class MainWindow : Window
             .ToArray();
     }
 
-    private void CaptureExecutingPlanStepResult(string? rawResponse)
-    {
-        var activeExecution = _conversationManager.ConversationState.ActiveLoopExecution;
-        var dispatchedItem = _pec.CurrentDispatchedItem;
-        // A stopped plan can retain a durable repair context while ordinary user prompts
-        // drain. Those turns are not plan results and must never overwrite a valid pending
-        // repair result merely because they happen before the plan is reclaimed.
-        if (!PlanRepairReplayPolicy.ShouldCaptureTurnResponse(
-                activeExecution,
-                activePlanRuntime: _activeDecomposeGroupId is not null,
-                hasDispatchedQueueItem: dispatchedItem is not null,
-                dispatchedItemIsSystemInjected: dispatchedItem?.IsSystemInjected == true,
-                dispatchedItemSourceTag: dispatchedItem?.SourceTag))
-            return;
-        if (_activeDecomposeGroupId is not null &&
-            activeExecution?.DecomposeGroupId is not null &&
-            !string.Equals(activeExecution.DecomposeGroupId, _activeDecomposeGroupId, StringComparison.Ordinal))
-            return;
-
-        var inboxDelivery = ValidateDeliveredPlanInboxOpenPaths(rawResponse);
-        var inboxDecision = PlanInboxLinkRepairPolicy.Evaluate(
-            activeExecution?.PendingInboxLinkRepairError,
-            inboxDelivery.HasInboxDelivery,
-            inboxDelivery.Error);
-        _capturedPlanInboxOpenPathError = inboxDecision.ResultError;
-        var stagedInboxResponse = inboxDelivery.HasInboxDelivery
-            ? rawResponse
-            : activeExecution?.PendingInboxDeliveryRawResponse;
-        if (activeExecution is not null &&
-            (!string.Equals(
-                 activeExecution.PendingInboxLinkRepairError,
-                 inboxDecision.PendingRepairError,
-                 StringComparison.Ordinal) ||
-             !string.Equals(
-                 activeExecution.PendingInboxDeliveryRawResponse,
-                 stagedInboxResponse,
-                 StringComparison.Ordinal)))
-        {
-            _conversationManager.UpdateActiveLoopExecutionState(
-                activeExecution with
-                {
-                    PendingInboxLinkRepairError = inboxDecision.PendingRepairError,
-                    PendingInboxDeliveryRawResponse = stagedInboxResponse,
-                });
-            activeExecution = _conversationManager.ConversationState.ActiveLoopExecution;
-        }
-
-        if (PlanTaskVerificationResultParser.TryParse(rawResponse, out var verificationResult, out var verificationError))
-        {
-            _capturedTaskVerificationRawResponse = rawResponse;
-            _capturedTaskVerificationResult = verificationResult;
-            _capturedTaskVerificationResultError = null;
-        }
-        else if (_capturedTaskVerificationResult is null)
-        {
-            // A provider can emit more than one completion notification while delegated output is
-            // being folded into the coordinator turn. Once this iteration has a valid verdict,
-            // later prose or an empty completion must not erase it and start another review.
-            _capturedTaskVerificationRawResponse = rawResponse;
-            _capturedTaskVerificationResult = null;
-            _capturedTaskVerificationResultError = verificationError;
-        }
-
-        // Try to capture a validation result first
-        if (PlanValidationResultParser.TryParse(rawResponse, out var valResult, out var valError))
-        {
-            _capturedValidationResult = valResult;
-            _capturedValidationResultError = null;
-        }
-        else
-        {
-            _capturedValidationResult = null;
-            _capturedValidationResultError = valError;
-        }
-
-        var resultOutcome = DecomposeStepResultParser.ParseDetailed(
-            rawResponse,
-            activeExecution?.DecomposeGroupId ?? _activeDecomposeGroupId,
-            activeExecution?.RecoveryTaskId ?? _CodeHealthGroupRunner?.CurrentStepId,
-            activeExecution?.DecomposeRevision ?? _CodeHealthGroupRunner?.CurrentRevision,
-            activeExecution?.PlanExecutionAttempt?.AttemptId);
-        var result = resultOutcome.Candidate;
-        var error = resultOutcome.Error;
-        _capturedDecomposeStepResult = result;
-        _capturedDecomposeStepResultError = error;
-        _capturedDecomposeStepResultViolations = resultOutcome.Violations;
-        foreach (var canonicalization in resultOutcome.Canonicalizations)
-            SquadDashTrace.Write("PlanContract", $"Canonicalized result envelope: {canonicalization}.");
-
-        // Persist the captured result durably so it survives process restart.
-        try
-        {
-            if (activeExecution is null || !activeExecution.IsExecutingPlan)
-                return;
-            // Only persist an implementation-result repair. Verification and validation have
-            // their own envelopes; treating either as a task repair can suppress their next
-            // prompt and falsely count an undispatched repair as a second failure.
-            if (!PlanRepairReplayPolicy.ShouldPersistTaskRepairResponse(activeExecution))
-                return;
-
-            if (!PlanRepairReplayPolicy.TryCreatePendingResult(
-                    activeExecution, result, error, out var pending, out var rejection,
-                    resultOutcome.Violations))
-            {
-                SquadDashTrace.Write("PlanRepair", $"Repair response was not persisted: {rejection}.");
-                return;
-            }
-
-            _conversationManager.UpdateActiveLoopExecutionState(
-                activeExecution with { PendingRepairResult = pending });
-            SquadDashTrace.Write("PlanRepair",
-                $"Persisted repaired task result plan={pending!.GroupId} task={pending.TaskId} " +
-                $"attempt={pending.AttemptId ?? "(legacy)"} before loop reclaim={_activeDecomposeGroupId is null}.");
-        }
-        catch (Exception ex)
-        {
-            SquadDashTrace.Write("PlanRepair", $"Failed to persist pending repair result: {ex.Message}");
-        }
-    }
-
     private async Task<string?> PrepareExecutingPlanIterationAsync()
     {
         if (_currentWorkspace is null || _activeDecomposeGroupId is null || _CodeHealthGroupRunner is null)
@@ -24490,59 +24370,6 @@ public partial class MainWindow : Window
             plan.Revision,
             candidateCommit,
             out recovered);
-    }
-
-    private async Task<PlanRuntimeDecision> BeginRecoveredVerificationReworkHostAsync(
-        Plan plan,
-        PlanRuntimeEffect effect)
-    {
-        if (_currentWorkspace is null)
-            throw new InvalidOperationException("No workspace is active.");
-
-        var taskId = effect.Context?.TaskId
-            ?? throw new InvalidOperationException("The recovered verification rework lost its task identity.");
-        var task = plan.Tasks.Single(candidate =>
-            string.Equals(candidate.TaskId, taskId, StringComparison.Ordinal));
-        var report = task.VerificationHistory?.LastOrDefault()
-            ?? throw new InvalidOperationException("The recovered verification rework lost its saved verdict.");
-        if (task.Status != PlanTaskStatus.Reworking ||
-            !string.Equals(report.Verdict, PlanTaskVerificationVerdict.ReworkRequired, StringComparison.Ordinal))
-            throw new InvalidOperationException("The recovered verification effect no longer owns a rework task.");
-        var instructions = report.ReworkInstructions.Count > 0
-            ? string.Join("\n", report.ReworkInstructions.Select(item => "- " + item))
-            : string.Join("\n", report.MissingOrOverstatedWork.Select(item => "- " + item));
-        var previousExecution = _conversationManager.ConversationState.ActiveLoopExecution;
-        var loopPath = Path.Combine(_currentWorkspace.SquadFolderPath, "loop-executing-plan.md");
-        var execution = new ActiveLoopExecutionState(
-            loopPath,
-            plan.PlanId,
-            plan.PlanId,
-            plan.Revision,
-            PreviousPlanExecutionAttempts: previousExecution?.PreviousPlanExecutionAttempts,
-            LastCompletedIteration: plan.InterruptionData?.LoopIteration ?? 0,
-            TaskBaselineCommit: task.Handoff?.BaselineCommit,
-            VerificationReworkCount:
-                PlanTaskVerificationRecoveryPolicy.CountCompletedAutomaticReworks(task),
-            VerificationReworkInstructions: instructions);
-        _conversationManager.UpdateActiveLoopExecutionState(execution);
-        ScheduleDecomposeSystemEntry(
-            $"Verification found one bounded correction in \"{task.Title ?? taskId}\". " +
-            "SquadDash recovered the existing verdict and is continuing only that rework.\n\n" +
-            instructions);
-        if (!await StartDecomposeLoopAsync(
-                plan.PlanId,
-                resumeFromIteration: execution.LastCompletedIteration,
-                expectedRevision: plan.Revision))
-        {
-            _conversationManager.UpdateActiveLoopExecutionState(previousExecution);
-            throw new InvalidOperationException(
-                $"SquadDash could not start the recovered rework for {taskId}.");
-        }
-
-        return new PlanRuntimeDecision(
-            _planStore?.Load(plan.PlanId) ?? plan,
-            [],
-            Applied: true);
     }
 
     private async Task<PlanRuntimeDecision> PrepareAutomatedReviewCandidateHostAsync(

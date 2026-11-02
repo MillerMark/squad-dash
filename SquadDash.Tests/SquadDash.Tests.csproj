@@ -90,6 +90,7 @@
     <Compile Include="..\SquadDash\PlanExecutionEngine.cs" Link="Source\PlanExecutionEngine.cs" />
     <Compile Include="..\SquadDash\PlanExecutionEngine.ProjectionTransitions.cs" Link="Source\PlanExecutionEngine.ProjectionTransitions.cs" />
     <Compile Include="..\SquadDash\PlanExecutionHostAdapter.cs" Link="Source\PlanExecutionHostAdapter.cs" />
+    <Compile Include="..\SquadDash\PlanExecutionWpfHost.cs" Link="Source\PlanExecutionWpfHost.cs" />
     <Compile Include="..\SquadDash\PlanExecutionTransitionService.cs" Link="Source\PlanExecutionTransitionService.cs" />
     <Compile Include="..\SquadDash\PromptDispatchOutcome.cs" Link="Source\PromptDispatchOutcome.cs" />
     <Compile Include="..\SquadDash\PlanPauseMenuPolicy.cs" Link="Source\PlanPauseMenuPolicy.cs" />
@@ -120,6 +121,8 @@
     <Compile Include="..\SquadDash\PlanValidationDetailsPresentation.cs" Link="Source\PlanValidationDetailsPresentation.cs" />
     <Compile Include="..\SquadDash\PlanValidationDetailsWindow.cs" Link="Source\PlanValidationDetailsWindow.cs" />
     <Compile Include="..\SquadDash\PlanTaskVerificationResult.cs" Link="Source\PlanTaskVerificationResult.cs" />
+    <Compile Include="..\SquadDash\PlanTaskVerificationResponseCapture.cs" Link="Source\PlanTaskVerificationResponseCapture.cs" />
+    <Compile Include="..\SquadDash\PlanProviderResponseCaptureHost.cs" Link="Source\PlanProviderResponseCaptureHost.cs" />
     <Compile Include="..\SquadDash\PlanTurnResultResolver.cs" Link="Source\PlanTurnResultResolver.cs" />
     <Compile Include="..\SquadDash\JumpListLaunchPathResolver.cs" Link="Source\JumpListLaunchPathResolver.cs" />
     <Compile Include="..\SquadDash\PlanTaskVerificationPromptBuilder.cs" Link="Source\PlanTaskVerificationPromptBuilder.cs" />
