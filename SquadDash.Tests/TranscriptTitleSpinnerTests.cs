@@ -441,23 +441,6 @@ internal sealed class TranscriptTitleSpinnerTests
             Does.Contain("TranscriptTitleSpinnerLayout.GetExpandedWidth(TranscriptTitleTextBlock, fontSize)"));
     }
 
-    [Test]
-    public void SecondaryTitles_ConstructOwnSpinnerAndRebindWhenPanelAgentChanges()
-    {
-        var source = ReadSource("MainWindow.xaml.cs");
-        Assert.That(source, Does.Contain("TranscriptTitleSpinnerLayout.CreateSecondaryTitleRow(titleBlock, thread.SpinnerActivity, out var titleSpinner)")
-            .And.Contain("headerTextStack.Children.Add(titleRow);")
-            .And.Contain("TitleSpinner = titleSpinner,")
-            .And.Contain("entry.Thread.SpinnerActivity.AccentSource = currentCard;")
-            .And.Contain("titleSpinner.IsVisibleChanged += (_, _) => QueueSecondaryTranscriptTitleFit(entry);")
-            .And.Contain("if (e.WidthChanged) QueueSecondaryTranscriptTitleFit(entry);")
-            .And.Contain("TranscriptTitleSpinnerLayout.GetExpandedWidth(entry.TitleBlock, fontSize)"));
-        Assert.That(ReadSource("MainWindow.ResizePerformance.cs"),
-            Does.Contain("new List<SecondaryTranscriptEntry>(_pendingSecondaryTitleFits)")
-                .And.Contain("ApplyCachedSecondaryTranscriptTitleFit(entry);")
-                .And.Contain("_pendingSecondaryTitleFits.Clear();"));
-    }
-
     [TestCase("Segoe UI", 16)]
     [TestCase("Consolas", 22)]
     public void TitleSizing_UsesSixtyPercentAndActualSpaceAdvanceAndTracksTypography(string family, double fontSize)

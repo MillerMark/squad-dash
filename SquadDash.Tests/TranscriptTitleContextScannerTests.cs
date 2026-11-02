@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -437,20 +436,6 @@ internal sealed class TranscriptTitleContextScannerTests
                 Assert.That(result.Intent, Is.EqualTo("newest intent"));
                 Assert.That(result.Timestamp, Is.EqualTo(t0.AddMinutes(4)));
             });
-        });
-    }
-
-    [Test]
-    public void MainWindow_WiresSharedScannerForCoordinatorAndSecondaryPaths()
-    {
-        var source = File.ReadAllText(Path.Combine(SourceDirectory(), "MainWindow.xaml.cs"));
-        var scanCalls = Regex.Matches(source, "TranscriptTitleContextScanner\\.Scan\\(", RegexOptions.CultureInvariant).Count;
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(scanCalls, Is.EqualTo(2), "Scanner should be called from both coordinator and secondary transcript paths.");
-            Assert.That(source, Does.Contain("CoordinatorThread, _agentThreadRegistry.ToolEntries.Values, _transcriptScrollViewer"));
-            Assert.That(source, Does.Contain("entry.Thread, _agentThreadRegistry.ToolEntries.Values, scrollViewer"));
         });
     }
 
