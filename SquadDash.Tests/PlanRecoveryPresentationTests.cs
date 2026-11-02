@@ -718,6 +718,60 @@ internal sealed class PlanRecoveryPresentationTests
     }
 
     [Test]
+    public void RecoveryAction_VerificationInProgressTakesPrecedenceOverExactWorkerCommit()
+    {
+        const string commit = "ba178610112bf6d7cbc8237eabbaad21465bdfd3";
+        const string baseline = "300baebabd377af8f47d10fa02c35512323b53ca";
+        var verification = new DecomposeStepVerification(
+            "passed", "dotnet test", "Tests passed.");
+        var task = new PlanTask(
+            "PLAN-001", "Verify me", "Work", [], "high",
+            PlanTaskStatus.Verifying,
+            Handoff: new PlanTaskHandoff(
+                commit,
+                "Implemented the task.",
+                ["Feature.cs"],
+                verification,
+                DateTimeOffset.UtcNow,
+                BaselineCommit: baseline),
+            DisplayStepLabel: "4");
+        var evidence = new PlanTaskCommitEvidence(
+            task.TaskId,
+            "attempt-1",
+            baseline,
+            commit,
+            "Implemented the task.",
+            verification,
+            ChangedFiles: ["Feature.cs"]);
+        var plan = TestPlan(evidence) with { Tasks = [task] };
+
+        var action = PlanRecoveryActionPresentationBuilder.Build(
+            plan,
+            task.TaskId,
+            currentHead: commit,
+            isAncestor: (_, _) => true);
+        var actionSet = PlanRecoveryActionSetBuilder.Build(
+            plan,
+            task.TaskId,
+            currentHead: commit,
+            isAncestor: (_, _) => true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(action.Kind, Is.EqualTo(PlanRecoveryPrimaryActionKind.ResumeVerification));
+            Assert.That(action.Label, Is.EqualTo("Resume Verification for Step 4"));
+            Assert.That(actionSet.Actions.Select(candidate => (candidate.Kind, candidate.Label)),
+                Is.EqualTo(new[]
+                {
+                    (PlanRecoverySurfaceActionKind.ResumeVerification, "Resume Verification for Step 4"),
+                }));
+            Assert.That(actionSet.Actions,
+                Has.None.Matches<PlanRecoverySurfaceActionPresentation>(candidate =>
+                    candidate.Kind == PlanRecoverySurfaceActionKind.AcceptStep));
+        });
+    }
+
+    [Test]
     public void RecoveryAction_RejectedVerifiedNoOpOffersExplicitHumanAcceptanceAndContinue()
     {
         var task = new PlanTask(
@@ -1507,11 +1561,10 @@ internal sealed class PlanRecoveryPresentationTests
         Assert.Multiple(() =>
         {
             Assert.That(presentation.DecisionPrompt,
-                Is.EqualTo("Choose whether to retry automated review or continue without it."));
+                Is.EqualTo("Resume automated review for the preserved Step 3 candidate."));
             Assert.That(presentation.Actions.Select(action => (action.Kind, action.Label)), Is.EqualTo(new[]
             {
                 (PlanRecoverySurfaceActionKind.ResumeVerification, "Retry Automated Review"),
-                (PlanRecoverySurfaceActionKind.AcceptStep, "Continue Without Review"),
             }));
             Assert.That(presentation.Actions,
                 Has.None.Matches<PlanRecoverySurfaceActionPresentation>(action =>

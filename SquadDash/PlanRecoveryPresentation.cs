@@ -409,7 +409,9 @@ internal static class PlanRecoveryActionSetBuilder
             }
 
             return new PlanRecoveryActionSetPresentation(
-                "Choose whether to retry automated review or continue without it.",
+                actions.Count > 1
+                    ? "Choose whether to retry automated review or continue without it."
+                    : $"Resume automated review for the preserved {stepLabel} candidate.",
                 actions);
         }
 
@@ -565,6 +567,20 @@ internal static class PlanRecoveryActionPresentationBuilder
                                        !string.Equals(evidence.Commit, currentHead, StringComparison.OrdinalIgnoreCase) &&
                                        isAncestor is not null &&
                                        isAncestor(evidence.Commit, currentHead);
+
+        // A worker commit is candidate evidence, not acceptance. When interruption occurred
+        // while that candidate was being independently verified, recovery must finish (or
+        // recover) the verifier verdict before offering the human a completion shortcut.
+        var verificationWasInProgress = task?.Status is
+            PlanTaskStatus.VerificationPending or PlanTaskStatus.Verifying;
+        if (verificationWasInProgress && PlanVerificationRecoveryPolicy.CanResume(plan, taskId))
+        {
+            return new PlanRecoveryPrimaryActionPresentation(
+                PlanRecoveryPrimaryActionKind.ResumeVerification,
+                $"Resume Verification for {stepLabel}",
+                $"Recover the saved verdict or send the preserved {stepLabel} candidate directly to independent verification. Implementation work will not be repeated, replaced, or reassessed first.",
+                "resume-verification");
+        }
 
         if (hasExactTaskEvidence)
         {
