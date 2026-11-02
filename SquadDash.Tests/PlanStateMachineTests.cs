@@ -743,6 +743,43 @@ internal sealed class PlanStateMachineTests
     }
 
     [Test]
+    public void StepResultRejected_HistoricalRecoveryProvenanceCannotVetoCurrentRuntimeAttempt()
+    {
+        var historicalEntries = Enumerable.Range(1, 3)
+            .Select(index => new ProofProvenanceEntry(
+                "PLAN-001-001",
+                "Automated test evidence",
+                "Automated",
+                Summary: $"Historical repair {index}",
+                RecoveryKind: "envelope-repair",
+                RecordedAt: Now.AddDays(-index)))
+            .ToArray();
+        var source = MakePlan(PlanLifecycleStatus.Executing);
+        var task = source.Tasks.Single() with
+        {
+            ProvenanceChain = new ProofProvenanceChain(historicalEntries),
+        };
+        var plan = BeginSend(source with { Tasks = [task] });
+
+        var rejected = _machine.Decide(plan, new StepResultRejectedEvent(
+            "reject-current-attempt", "operation-1", plan.PlanId, plan.Revision,
+            Now.AddSeconds(2), "send-1", task.TaskId,
+            PlanRuntimeRepairKind.StepResultEnvelope, "Missing result envelope."));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(rejected.Plan.RuntimeState!.CurrentFailure!.Disposition,
+                Is.EqualTo(PlanRuntimeFailureDisposition.Retrying));
+            Assert.That(rejected.Plan.RuntimeState.Recovery!.ResultEnvelopeRepairRequests,
+                Is.EqualTo(1));
+            Assert.That(rejected.Effects.Single().Kind,
+                Is.EqualTo(PlanRuntimeEffectKind.RequestResultRepair));
+            Assert.That(rejected.Plan.Tasks.Single().ProvenanceChain!.Entries,
+                Has.Count.EqualTo(3));
+        });
+    }
+
+    [Test]
     public void VerificationEnvelopeRepair_IsBoundedToOneAndThenStopsAuthoritatively()
     {
         var plan = BeginSend(MakePlan(PlanLifecycleStatus.Executing));
