@@ -1,39 +1,51 @@
 namespace SquadDash;
 
 /// <summary>
-/// Compatibility command surface for plan projections that have not yet been expressed as
-/// <see cref="PlanRuntimeInput"/> events. MainWindow may submit these named intents through the
-/// execution authority, but it must not reach into <see cref="PlanStoreUpdater"/> directly.
-/// Keeping this boundary explicit lets each intent move into PlanStateMachine independently.
+/// Application-facing projection command surface. Every runtime mutation becomes a typed
+/// <see cref="ApplyPlanProjectionEvent"/> and is decided by <see cref="PlanStateMachine"/>.
+/// The direct updater calls retained below are limited to new-plan construction and schema/load
+/// reconciliation, which do not represent a live runtime transition.
 /// </summary>
 internal sealed partial class PlanExecutionEngine
 {
-    internal Plan ApplyCompleted(Plan plan) => PlanStoreUpdater.ApplyCompleted(plan);
+    private Plan ApplyProjection(Plan plan, PlanProjectionTransition transition)
+    {
+        var operationId = plan.RuntimeState?.CurrentOperation?.OperationId ?? Guid.NewGuid().ToString("N");
+        var decision = _stateMachine.Decide(plan, new ApplyPlanProjectionEvent(
+            CommandId: $"projection:{transition.GetType().Name}:{Guid.NewGuid():N}",
+            OperationId: operationId,
+            PlanId: plan.PlanId,
+            ExpectedRevision: plan.Revision,
+            OccurredAt: DateTimeOffset.UtcNow,
+            Transition: transition));
+        return decision.Applied ? decision.Plan : plan;
+    }
+
+    internal Plan ApplyCompleted(Plan plan) =>
+        ApplyProjection(plan, new CompletePlanProjection());
 
     internal Plan ApplyApprovalBoundaryRecovery(Plan plan) =>
-        PlanStoreUpdater.ApplyApprovalBoundaryRecovery(plan);
+        ApplyProjection(plan, new RecoverApprovalBoundaryProjection());
 
     internal Plan ApplyRestoredForRevision(Plan plan) =>
-        PlanStoreUpdater.ApplyRestoredForRevision(plan);
+        ApplyProjection(plan, new RestorePlanForRevisionProjection());
 
-    internal Plan ApplyArchived(Plan plan) => PlanStoreUpdater.ApplyArchived(plan);
+    internal Plan ApplyArchived(Plan plan) =>
+        ApplyProjection(plan, new ArchivePlanProjection());
 
     internal Plan ApplyRecoveryWithProvenance(
         Plan plan,
         string taskId,
         string? previousAttemptCommit,
         string recoveryKind) =>
-        PlanStoreUpdater.ApplyRecoveryWithProvenance(
-            plan,
-            taskId,
-            previousAttemptCommit,
-            recoveryKind);
+        ApplyProjection(plan, new RecoverTaskWithProvenanceProjection(
+            taskId, previousAttemptCommit, recoveryKind));
 
     internal Plan ApplyTaskVerificationStarted(Plan plan, string taskId) =>
-        PlanStoreUpdater.ApplyTaskVerificationStarted(plan, taskId);
+        ApplyProjection(plan, new StartTaskVerificationProjection(taskId));
 
     internal Plan ApplyTaskStarted(Plan plan, string taskId) =>
-        PlanStoreUpdater.ApplyTaskStarted(plan, taskId);
+        ApplyProjection(plan, new StartTaskProjection(taskId));
 
     internal Plan ApplyTaskVerificationPending(
         Plan plan,
@@ -41,46 +53,43 @@ internal sealed partial class PlanExecutionEngine
         DecomposeStepResult candidate,
         IReadOnlyList<string> changedFiles,
         string? baselineCommit = null) =>
-        PlanStoreUpdater.ApplyTaskVerificationPending(
-            plan,
-            taskId,
-            candidate,
-            changedFiles,
-            baselineCommit);
+        ApplyProjection(plan, new MarkTaskVerificationPendingProjection(
+            taskId, candidate, changedFiles, baselineCommit));
 
     internal Plan ApplyStepAccepted(
         Plan plan,
         string? nextExecutingTaskId,
         DecomposeStepResult acceptedResult) =>
-        PlanStoreUpdater.ApplyStepAccepted(plan, nextExecutingTaskId, acceptedResult);
+        ApplyProjection(plan, new AcceptStepProjection(nextExecutingTaskId, acceptedResult));
 
     internal Plan ApplyAutomaticTaskRetry(
         Plan plan,
         DecomposeStepResult result,
         string instructions) =>
-        PlanStoreUpdater.ApplyAutomaticTaskRetry(plan, result, instructions);
+        ApplyProjection(plan, new RetryTaskProjection(result, instructions));
 
     internal Plan ApplyAutomaticPrerequisiteTasks(
         Plan plan,
         DecomposeStepResult result,
         DecomposeStepContinuation continuation,
         DateTimeOffset addedAt) =>
-        PlanStoreUpdater.ApplyAutomaticPrerequisiteTasks(plan, result, continuation, addedAt);
+        ApplyProjection(plan, new InsertAutomaticPrerequisitesProjection(
+            result, continuation, addedAt));
 
     internal Plan ApplyGateReady(Plan plan, string gateId) =>
-        PlanStoreUpdater.ApplyGateReady(plan, gateId);
+        ApplyProjection(plan, new MarkGateReadyProjection(gateId));
 
     internal Plan ApplyValidationReady(Plan plan, string validationId) =>
-        PlanStoreUpdater.ApplyValidationReady(plan, validationId);
+        ApplyProjection(plan, new MarkValidationReadyProjection(validationId));
 
     internal Plan ApplyValidationStarted(Plan plan, string validationId) =>
-        PlanStoreUpdater.ApplyValidationStarted(plan, validationId);
+        ApplyProjection(plan, new StartValidationProjection(validationId));
 
     internal Plan ApplyValidationRetry(Plan plan, string validationId) =>
-        PlanStoreUpdater.ApplyValidationRetry(plan, validationId);
+        ApplyProjection(plan, new RetryValidationProjection(validationId));
 
     internal Plan ApplyValidationRepairRequested(Plan plan, string validationId) =>
-        PlanStoreUpdater.ApplyValidationRepairRequested(plan, validationId);
+        ApplyProjection(plan, new RequestValidationRepairProjection(validationId));
 
     internal Plan ApplyValidationResult(
         Plan plan,
@@ -89,13 +98,8 @@ internal sealed partial class PlanExecutionEngine
         string summary,
         IReadOnlyList<string> evidence,
         string? validatedCommit) =>
-        PlanStoreUpdater.ApplyValidationResult(
-            plan,
-            validationId,
-            passed,
-            summary,
-            evidence,
-            validatedCommit);
+        ApplyProjection(plan, new RecordValidationResultProjection(
+            validationId, passed, summary, evidence, validatedCommit));
 
     internal Plan ApplyValidationHumanReviewRequired(
         Plan plan,
@@ -104,13 +108,8 @@ internal sealed partial class PlanExecutionEngine
         IReadOnlyList<string> evidence,
         string? validatedCommit,
         IReadOnlyList<PlanTaskProofRequirement> proofRequirements) =>
-        PlanStoreUpdater.ApplyValidationHumanReviewRequired(
-            plan,
-            validationId,
-            summary,
-            evidence,
-            validatedCommit,
-            proofRequirements);
+        ApplyProjection(plan, new RequireValidationHumanReviewProjection(
+            validationId, summary, evidence, validatedCommit, proofRequirements));
 
     internal Plan ApplyHumanReviewClarification(
         Plan plan,
@@ -118,22 +117,19 @@ internal sealed partial class PlanExecutionEngine
         PlanHumanReviewChecklistItem item,
         string recordedBy,
         DateTimeOffset? recordedAt = null) =>
-        PlanStoreUpdater.ApplyHumanReviewClarification(
-            plan,
-            response,
-            item,
-            recordedBy,
-            recordedAt);
+        ApplyProjection(plan, new RecordHumanReviewClarificationProjection(
+            response, item, recordedBy, recordedAt));
 
     internal Plan ApplyManualReviewActivity(
         Plan plan,
         IReadOnlyCollection<string> taskIds,
         string summary,
         DateTimeOffset? recordedAt = null) =>
-        PlanStoreUpdater.ApplyManualReviewActivity(plan, taskIds, summary, recordedAt);
+        ApplyProjection(plan, new RecordManualReviewActivityProjection(
+            taskIds, summary, recordedAt));
 
     internal Plan ApplyWaitingForCleanWorktree(Plan plan) =>
-        PlanStoreUpdater.ApplyWaitingForCleanWorktree(plan);
+        ApplyProjection(plan, new WaitForCleanWorktreeProjection());
 
     internal Plan ApplyGateHumanReviewResponse(
         Plan plan,
@@ -144,15 +140,8 @@ internal sealed partial class PlanExecutionEngine
         string candidateCommit,
         string? reviewTarget = null,
         DateTimeOffset? updatedAt = null) =>
-        PlanStoreUpdater.ApplyGateHumanReviewResponse(
-            plan,
-            gateId,
-            itemId,
-            isApproved,
-            note,
-            candidateCommit,
-            reviewTarget,
-            updatedAt);
+        ApplyProjection(plan, new RecordGateHumanReviewResponseProjection(
+            gateId, itemId, isApproved, note, candidateCommit, reviewTarget, updatedAt));
 
     internal Plan ApplyInterrupted(
         Plan plan,
@@ -167,19 +156,10 @@ internal sealed partial class PlanExecutionEngine
         PlanWorkCompletePendingAcceptance? workCompletePendingAcceptance = null,
         string? attentionCategory = null,
         string? attentionSummary = null) =>
-        PlanStoreUpdater.ApplyInterrupted(
-            plan,
-            reason,
-            loopIteration,
-            interruptedTaskId,
-            lastCompletedTaskId,
-            lastCommit,
-            affectedPaths,
-            partialWorkEvidence,
-            taskCommitEvidence,
-            workCompletePendingAcceptance,
-            attentionCategory,
-            attentionSummary);
+        ApplyProjection(plan, new InterruptPlanProjection(
+            reason, loopIteration, interruptedTaskId, lastCompletedTaskId, lastCommit,
+            affectedPaths, partialWorkEvidence, taskCommitEvidence,
+            workCompletePendingAcceptance, attentionCategory, attentionSummary));
 
     internal Plan RepairInconsistentState(
         Plan plan,
@@ -205,16 +185,15 @@ internal sealed partial class PlanExecutionEngine
         Plan existing,
         string? executingTaskId,
         string? executionBaselineCommit = null) =>
-        PlanStoreUpdater.ApplyExecutionStarted(
-            existing,
-            executingTaskId,
-            executionBaselineCommit);
+        ApplyProjection(existing, new StartPlanExecutionProjection(
+            executingTaskId, executionBaselineCommit));
 
     internal Plan RepairValidationHumanProofGateSchema(Plan plan) =>
         PlanStoreUpdater.RepairValidationHumanProofGateSchema(plan);
 
     internal Plan ApplyBlocked(Plan plan, string? blockedTaskId) =>
-        PlanStoreUpdater.ApplyBlocked(plan, blockedTaskId);
+        ApplyProjection(plan, new BlockPlanProjection(blockedTaskId));
 
-    internal Plan ApplyStopped(Plan plan) => PlanStoreUpdater.ApplyStopped(plan);
+    internal Plan ApplyStopped(Plan plan) =>
+        ApplyProjection(plan, new StopPlanProjection());
 }

@@ -365,6 +365,30 @@ internal sealed class PlanRuntimeCoordinatorTests
     }
 
     [Test]
+    public void PlanExecutionEngine_ProjectionIntentPersistsRuntimePhaseAndCommandIdentity()
+    {
+        var plan = MakePlan() with
+        {
+            LifecycleStatus = PlanLifecycleStatus.Executing,
+            InterruptionData = null,
+        };
+        _store.Save(plan);
+        var engine = new PlanExecutionEngine(_store);
+
+        var completed = engine.ApplyCompleted(plan);
+        engine.PersistProjection(completed);
+        var reloaded = _store.Load(plan.PlanId)!;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(reloaded.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Completed));
+            Assert.That(reloaded.RuntimeState!.Phase, Is.EqualTo(PlanRuntimePhase.Completed));
+            Assert.That(reloaded.RuntimeState.ProcessedCommandIds,
+                Has.Some.StartsWith("projection:CompletePlanProjection:"));
+        });
+    }
+
+    [Test]
     public async Task HandleAndExecuteAsync_AcceptedReviewRecovery_SupersedesStaleTerminalDiagnostic()
     {
         var plan = MakeAcceptedReviewFailurePlan();

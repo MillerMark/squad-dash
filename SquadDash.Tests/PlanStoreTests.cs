@@ -66,6 +66,52 @@ internal sealed class PlanStoreTests
     }
 
     [Test]
+    public void Load_AfterSave_PreservesDurableEffectContext()
+    {
+        var plan = MakePlan("PROJ-20260101") with
+        {
+            LifecycleStatus = PlanLifecycleStatus.Executing,
+            RuntimeState = new PlanRuntimeState(
+                1,
+                PlanRuntimePhase.Recovering,
+                CurrentOperation: new PlanRuntimeOperation(
+                    "operation-1",
+                    PlanRuntimeOperationKind.ExecuteStep,
+                    PlanRuntimeOperationStatus.Active,
+                    DateTimeOffset.UtcNow,
+                    "TASK-1"),
+                CurrentSend: new PlanRuntimeSend(
+                    "send-1",
+                    "operation-1",
+                    1,
+                    PlanRuntimeSendStatus.Pending,
+                    DateTimeOffset.UtcNow),
+                PendingEffects:
+                [
+                    new PlanRuntimeEffect(
+                        PlanRuntimeEffectKind.RequestResultRepair,
+                        "operation-1",
+                        "send-1",
+                        "effect-1",
+                        Context: new PlanRuntimeEffectContext(
+                            TaskId: "TASK-1",
+                            RepairKind: PlanRuntimeRepairKind.VerificationEnvelope,
+                            Message: "Malformed result.")),
+                ]),
+        };
+
+        _store.Save(plan);
+        var loaded = _store.Load(plan.PlanId)!;
+
+        Assert.That(
+            loaded.RuntimeState!.PendingEffects!.Single().Context,
+            Is.EqualTo(new PlanRuntimeEffectContext(
+                TaskId: "TASK-1",
+                RepairKind: PlanRuntimeRepairKind.VerificationEnvelope,
+                Message: "Malformed result.")));
+    }
+
+    [Test]
     public void Load_CorruptJson_ReturnsNull()
     {
         var planPath = _workspace.GetPath(".squad", "plans", "PROJ-20260101.json");

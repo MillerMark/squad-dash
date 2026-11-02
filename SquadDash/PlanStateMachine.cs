@@ -92,8 +92,14 @@ internal sealed record StepAcceptancePreparedEvent(
     string TaskId, string CandidateResultJson,
     IReadOnlyList<PlanRuntimeGateApproval> GateApprovals,
     IReadOnlyList<string> ChangedPaths,
-    string RangeLabel)
+    string RangeLabel,
+    PlanRuntimeHumanAcceptanceContext? ContinuationContext = null)
     : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
+
+internal sealed record PlanRuntimeHumanAcceptanceContext(
+    string StepLabel,
+    bool ApprovedAmendment,
+    bool ApprovedHumanReview);
 
 internal sealed record PlanRuntimeEffectFailedEvent(
     string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
@@ -178,12 +184,30 @@ internal static class PlanRuntimeEffectKind
     internal const string StopExecution = "stop-execution";
     internal const string PublishTerminalDiagnostics = "publish-terminal-diagnostics";
 }
+
+internal static class PlanRuntimeContinuationKind
+{
+    internal const string AcceptedReview = "accepted-review";
+    internal const string HumanAcceptance = "human-acceptance";
+}
+
+internal sealed record PlanRuntimeEffectContext(
+    string? TaskId = null,
+    string? RepairKind = null,
+    string? Message = null,
+    string? ContinuationKind = null,
+    string? StepLabel = null,
+    string? RangeLabel = null,
+    bool ApprovedAmendment = false,
+    bool ApprovedHumanReview = false);
+
 internal sealed record PlanRuntimeEffect(
     string Kind,
     string OperationId,
     string? SendId = null,
     string? EffectId = null,
-    string Status = PlanRuntimeEffectStatus.Pending);
+    string Status = PlanRuntimeEffectStatus.Pending,
+    PlanRuntimeEffectContext? Context = null);
 
 internal sealed record PlanRuntimeDecision(
     Plan Plan,
@@ -264,8 +288,106 @@ internal sealed class PlanStateMachine
             RepairFailedEvent evt => ApplyRepairFailed(plan, state, evt),
             ApproveGateCommand command => ApplyGateApproved(plan, state, command),
             AbortPlanCommand command => ApplyAbort(plan, state, command),
+            ApplyPlanProjectionEvent evt => ApplyProjectionTransition(plan, state, evt),
             _ => Reject(plan, $"Unsupported plan-runtime input '{input.GetType().Name}'."),
         };
+    }
+
+    private static PlanRuntimeDecision ApplyProjectionTransition(
+        Plan plan,
+        PlanRuntimeState state,
+        ApplyPlanProjectionEvent input)
+    {
+        var updated = input.Transition switch
+        {
+            CompletePlanProjection => PlanStoreUpdater.ApplyCompleted(plan),
+            RecoverApprovalBoundaryProjection => PlanStoreUpdater.ApplyApprovalBoundaryRecovery(plan),
+            RestorePlanForRevisionProjection => PlanStoreUpdater.ApplyRestoredForRevision(plan),
+            ArchivePlanProjection => PlanStoreUpdater.ApplyArchived(plan),
+            StopPlanProjection => PlanStoreUpdater.ApplyStopped(plan),
+            WaitForCleanWorktreeProjection => PlanStoreUpdater.ApplyWaitingForCleanWorktree(plan),
+            BlockPlanProjection transition => PlanStoreUpdater.ApplyBlocked(plan, transition.TaskId),
+            StartTaskProjection transition => PlanStoreUpdater.ApplyTaskStarted(plan, transition.TaskId),
+            StartTaskVerificationProjection transition =>
+                PlanStoreUpdater.ApplyTaskVerificationStarted(plan, transition.TaskId),
+            MarkTaskVerificationPendingProjection transition =>
+                PlanStoreUpdater.ApplyTaskVerificationPending(
+                    plan, transition.TaskId, transition.Candidate, transition.ChangedFiles,
+                    transition.BaselineCommit),
+            AcceptStepProjection transition =>
+                PlanStoreUpdater.ApplyStepAccepted(plan, transition.NextTaskId, transition.Result),
+            RetryTaskProjection transition =>
+                PlanStoreUpdater.ApplyAutomaticTaskRetry(plan, transition.Result, transition.Instructions),
+            InsertAutomaticPrerequisitesProjection transition =>
+                PlanStoreUpdater.ApplyAutomaticPrerequisiteTasks(
+                    plan, transition.Result, transition.Continuation, transition.AddedAt),
+            RecoverTaskWithProvenanceProjection transition =>
+                PlanStoreUpdater.ApplyRecoveryWithProvenance(
+                    plan, transition.TaskId, transition.PreviousAttemptCommit, transition.RecoveryKind),
+            MarkGateReadyProjection transition =>
+                PlanStoreUpdater.ApplyGateReady(plan, transition.GateId),
+            MarkValidationReadyProjection transition =>
+                PlanStoreUpdater.ApplyValidationReady(plan, transition.ValidationId),
+            StartValidationProjection transition =>
+                PlanStoreUpdater.ApplyValidationStarted(plan, transition.ValidationId),
+            RetryValidationProjection transition =>
+                PlanStoreUpdater.ApplyValidationRetry(plan, transition.ValidationId),
+            RequestValidationRepairProjection transition =>
+                PlanStoreUpdater.ApplyValidationRepairRequested(plan, transition.ValidationId),
+            RecordValidationResultProjection transition =>
+                PlanStoreUpdater.ApplyValidationResult(
+                    plan, transition.ValidationId, transition.Passed, transition.Summary,
+                    transition.Evidence, transition.ValidatedCommit),
+            RequireValidationHumanReviewProjection transition =>
+                PlanStoreUpdater.ApplyValidationHumanReviewRequired(
+                    plan, transition.ValidationId, transition.Summary, transition.Evidence,
+                    transition.ValidatedCommit, transition.ProofRequirements),
+            RecordHumanReviewClarificationProjection transition =>
+                PlanStoreUpdater.ApplyHumanReviewClarification(
+                    plan, transition.Response, transition.Item, transition.RecordedBy,
+                    transition.RecordedAt),
+            RecordManualReviewActivityProjection transition =>
+                PlanStoreUpdater.ApplyManualReviewActivity(
+                    plan, transition.TaskIds, transition.Summary, transition.RecordedAt),
+            RecordGateHumanReviewResponseProjection transition =>
+                PlanStoreUpdater.ApplyGateHumanReviewResponse(
+                    plan, transition.GateId, transition.ItemId, transition.IsApproved,
+                    transition.Note, transition.CandidateCommit, transition.ReviewTarget,
+                    transition.UpdatedAt),
+            InterruptPlanProjection transition =>
+                PlanStoreUpdater.ApplyInterrupted(
+                    plan, transition.Reason, transition.LoopIteration,
+                    transition.InterruptedTaskId, transition.LastCompletedTaskId,
+                    transition.LastCommit, transition.AffectedPaths,
+                    transition.PartialWorkEvidence, transition.TaskCommitEvidence,
+                    transition.WorkCompletePendingAcceptance, transition.AttentionCategory,
+                    transition.AttentionSummary),
+            StartPlanExecutionProjection transition =>
+                PlanStoreUpdater.ApplyExecutionStarted(
+                    plan, transition.ExecutingTaskId, transition.ExecutionBaselineCommit),
+            _ => throw new InvalidOperationException(
+                $"Unsupported plan projection transition '{input.Transition.GetType().Name}'."),
+        };
+
+        if (ReferenceEquals(updated, plan))
+            return Reject(
+                plan,
+                $"The projection transition '{input.Transition.GetType().Name}' is not applicable.");
+
+        var phase = updated.IsPaused
+            ? PlanRuntimePhase.Paused
+            : updated.LifecycleStatus switch
+            {
+                PlanLifecycleStatus.Approved or PlanLifecycleStatus.Staged => PlanRuntimePhase.Ready,
+                PlanLifecycleStatus.Executing => PlanRuntimePhase.Executing,
+                PlanLifecycleStatus.WaitingForCleanWorktree => PlanRuntimePhase.WaitingForCleanWorktree,
+                PlanLifecycleStatus.AwaitingApproval => PlanRuntimePhase.AwaitingApproval,
+                PlanLifecycleStatus.Completed => PlanRuntimePhase.Completed,
+                PlanLifecycleStatus.Stopped or PlanLifecycleStatus.Archived => PlanRuntimePhase.Stopped,
+                PlanLifecycleStatus.Interrupted or PlanLifecycleStatus.Blocked => PlanRuntimePhase.Interrupted,
+                _ => state.Phase,
+            };
+        return Apply(updated, state with { Phase = phase }, input);
     }
 
     private static PlanRuntimeDecision BeginPreflight(
@@ -556,8 +678,18 @@ internal sealed class PlanStateMachine
                 CompletedAt = input.OccurredAt,
             },
         };
+        var continuation = input.ContinuationContext;
         return Apply(updated, updatedState, input,
-            new PlanRuntimeEffect(PlanRuntimeEffectKind.ContinueAfterAcceptedStep, input.OperationId));
+            new PlanRuntimeEffect(
+                PlanRuntimeEffectKind.ContinueAfterAcceptedStep,
+                input.OperationId,
+                Context: new PlanRuntimeEffectContext(
+                    TaskId: input.TaskId,
+                    ContinuationKind: PlanRuntimeContinuationKind.HumanAcceptance,
+                    StepLabel: continuation?.StepLabel,
+                    RangeLabel: input.RangeLabel,
+                    ApprovedAmendment: continuation?.ApprovedAmendment == true,
+                    ApprovedHumanReview: continuation?.ApprovedHumanReview == true)));
     }
 
     private static bool TryReadStepAcceptanceCandidate(
@@ -735,7 +867,12 @@ internal sealed class PlanStateMachine
             },
         };
         return Apply(updatedPlan, updatedState, input,
-            new PlanRuntimeEffect(PlanRuntimeEffectKind.ContinueAfterAcceptedStep, input.OperationId));
+            new PlanRuntimeEffect(
+                PlanRuntimeEffectKind.ContinueAfterAcceptedStep,
+                input.OperationId,
+                Context: new PlanRuntimeEffectContext(
+                    TaskId: input.TaskId,
+                    ContinuationKind: PlanRuntimeContinuationKind.AcceptedReview)));
     }
 
     private static bool TryReadCandidate(
@@ -1398,7 +1535,11 @@ internal sealed class PlanStateMachine
                 new PlanRuntimeEffect(
                     PlanRuntimeEffectKind.RequestResultRepair,
                     input.OperationId,
-                    input.SendId));
+                    input.SendId,
+                    Context: new PlanRuntimeEffectContext(
+                        TaskId: input.TaskId,
+                        RepairKind: input.RepairKind,
+                        Message: input.Message)));
 
         var interruption = plan.InterruptionData is null
             ? new PlanInterruptionData(
@@ -1426,7 +1567,11 @@ internal sealed class PlanStateMachine
             new PlanRuntimeEffect(
                 PlanRuntimeEffectKind.PublishTerminalDiagnostics,
                 input.OperationId,
-                input.SendId));
+                input.SendId,
+                Context: new PlanRuntimeEffectContext(
+                    TaskId: input.TaskId,
+                    RepairKind: input.RepairKind,
+                    Message: input.Message)));
     }
 
     private static PlanRuntimeDecision ApplyGateApproved(

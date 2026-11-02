@@ -7,6 +7,33 @@ namespace SquadDash.Tests;
 internal sealed class PlanStateMachineTests
 {
     private readonly PlanStateMachine _machine = new();
+
+    [Test]
+    public void ProjectionTransition_CompletionIsDurableAndIdempotent()
+    {
+        var plan = MakePlan(PlanLifecycleStatus.Executing);
+        var input = new ApplyPlanProjectionEvent(
+            "projection-complete-1",
+            "operation-1",
+            plan.PlanId,
+            plan.Revision,
+            Now,
+            new CompletePlanProjection());
+
+        var completed = _machine.Decide(plan, input);
+        var duplicate = _machine.Decide(completed.Plan, input);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(completed.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Completed));
+            Assert.That(completed.Plan.RuntimeState!.Phase, Is.EqualTo(PlanRuntimePhase.Completed));
+            Assert.That(completed.Plan.RuntimeState.ProcessedCommandIds,
+                Does.Contain("projection-complete-1"));
+            Assert.That(duplicate.IsDuplicate, Is.True);
+            Assert.That(duplicate.Plan.RuntimeState!.Version,
+                Is.EqualTo(completed.Plan.RuntimeState.Version));
+        });
+    }
     private static readonly DateTimeOffset Now =
         new(2026, 10, 31, 12, 0, 0, TimeSpan.Zero);
 
@@ -396,6 +423,10 @@ internal sealed class PlanStateMachineTests
                 Is.EqualTo(PlanRuntimeVerificationStatus.Completed));
             Assert.That(completed.Effects.Single().Kind,
                 Is.EqualTo(PlanRuntimeEffectKind.ContinueAfterAcceptedStep));
+            Assert.That(completed.Effects.Single().Context!.ContinuationKind,
+                Is.EqualTo(PlanRuntimeContinuationKind.AcceptedReview));
+            Assert.That(completed.Effects.Single().Context!.TaskId,
+                Is.EqualTo("PLAN-001-001"));
         });
     }
 
@@ -608,7 +639,8 @@ internal sealed class PlanStateMachineTests
         var preparedEvent = new StepAcceptancePreparedEvent(
             "prepared-1", "accept-operation-1", source.PlanId, source.Revision,
             Now.AddSeconds(1), "PLAN-001-001", JsonSerializer.Serialize(candidate),
-            [], ["Feature.cs"], "abcdef1");
+            [], ["Feature.cs"], "abcdef1",
+            new PlanRuntimeHumanAcceptanceContext("Step 1", true, true));
 
         var accepted = _machine.Decide(begun.Plan, preparedEvent);
         var duplicate = _machine.Decide(accepted.Plan, preparedEvent);
@@ -625,6 +657,14 @@ internal sealed class PlanStateMachineTests
                 Is.EqualTo(PlanRuntimeOperationStatus.Completed));
             Assert.That(accepted.Effects.Single().Kind,
                 Is.EqualTo(PlanRuntimeEffectKind.ContinueAfterAcceptedStep));
+            Assert.That(accepted.Effects.Single().Context,
+                Is.EqualTo(new PlanRuntimeEffectContext(
+                    TaskId: "PLAN-001-001",
+                    ContinuationKind: PlanRuntimeContinuationKind.HumanAcceptance,
+                    StepLabel: "Step 1",
+                    RangeLabel: "abcdef1",
+                    ApprovedAmendment: true,
+                    ApprovedHumanReview: true)));
             Assert.That(duplicate.IsDuplicate, Is.True);
             Assert.That(repeatedAction.Applied, Is.False);
             Assert.That(repeatedAction.RejectionReason, Does.Contain("already been accepted"));
@@ -681,6 +721,11 @@ internal sealed class PlanStateMachineTests
                 Is.EqualTo(PlanRuntimeFailureDisposition.Retrying));
             Assert.That(rejected.Effects.Single().Kind,
                 Is.EqualTo(PlanRuntimeEffectKind.RequestResultRepair));
+            Assert.That(rejected.Effects.Single().Context,
+                Is.EqualTo(new PlanRuntimeEffectContext(
+                    TaskId: "PLAN-001-001",
+                    RepairKind: PlanRuntimeRepairKind.StepResultEnvelope,
+                    Message: "Missing result envelope.")));
         });
     }
 
@@ -710,6 +755,10 @@ internal sealed class PlanStateMachineTests
                 PlanRuntimeEffectKind.StopExecution,
                 PlanRuntimeEffectKind.PublishTerminalDiagnostics,
             }));
+            Assert.That(exhausted.Effects.Last().Context!.RepairKind,
+                Is.EqualTo(PlanRuntimeRepairKind.VerificationEnvelope));
+            Assert.That(exhausted.Effects.Last().Context!.TaskId,
+                Is.EqualTo("PLAN-001-001"));
         });
     }
 

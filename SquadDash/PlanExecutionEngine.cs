@@ -7,6 +7,7 @@ namespace SquadDash;
 internal sealed partial class PlanExecutionEngine
 {
     private readonly PlanStore _store;
+    private readonly PlanStateMachine _stateMachine;
     private readonly PlanRuntimeCoordinator _coordinator;
 
     internal PlanExecutionEngine(
@@ -15,7 +16,8 @@ internal sealed partial class PlanExecutionEngine
         PlanStateMachine? stateMachine = null)
     {
         _store = store;
-        _coordinator = new PlanRuntimeCoordinator(store, stateMachine, recoveryHandlers);
+        _stateMachine = stateMachine ?? new PlanStateMachine();
+        _coordinator = new PlanRuntimeCoordinator(store, _stateMachine, recoveryHandlers);
     }
 
     internal Task<PlanRuntimeDecision> HandleAsync(
