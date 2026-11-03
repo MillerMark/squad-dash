@@ -873,6 +873,10 @@
                               Header="Tasks"
                               IsCheckable="True"
                               Click="ViewTasksMenuItem_Click" />
+                    <MenuItem x:Name="ViewWorkstreamsMenuItem"
+                              Header="Workstreams"
+                              IsCheckable="True"
+                              Click="ViewWorkstreamsMenuItem_Click" />
                     <Separator Style="{StaticResource ThemedMenuSeparatorStyle}"/>
                     <MenuItem x:Name="ToolsRepoDocumentationMenuItem"
                               Header="_Repo Documentation"
@@ -3511,10 +3515,18 @@
                             Style="{StaticResource ThemedButtonStyle}"
                             Margin="8,0,0,3" Padding="4,2" ToolTip="Workstreams"
                             Click="WorkstreamNavigationButton_Click">
+                        <Button.ContextMenu>
+                            <ContextMenu Style="{StaticResource ThemedContextMenuStyle}"
+                                         Placement="Bottom"
+                                         Opened="WorkstreamNavigationMenu_Opened" />
+                        </Button.ContextMenu>
                         <StackPanel Orientation="Horizontal">
                             <ContentControl x:Name="WorkstreamIcon" Content="{StaticResource Workstream}"
                                             Width="18" Height="14" Margin="0,0,6,0" />
                             <TextBlock x:Name="ViewedWorkstreamName" Text="{Binding ViewedName}"
+                                       VerticalAlignment="Center" />
+                            <TextBlock Text="&#x25BE;" Margin="6,0,0,0"
+                                       Foreground="{DynamicResource LabelText}"
                                        VerticalAlignment="Center" />
                         </StackPanel>
                     </Button>

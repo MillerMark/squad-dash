@@ -34,10 +34,7 @@ internal sealed class WorkstreamsPanel : DockPanel, INotifyPropertyChanged, IDis
         LastChildFill = true;
         var create = new Button { Name = "NewWorkstreamButton", Content = "New workstream…", Margin = new Thickness(0, 6, 0, 8) };
         create.SetResourceReference(StyleProperty, "ThemedButtonStyle");
-        create.Click += (_, _) => Execute(() => {
-            var stream = _catalog.CreateForTarget(null);
-            BeginRename(stream.StableId, isNew: true);
-        });
+        create.Click += (_, _) => CreateWorkstream();
         SetDock(create, Dock.Top);
         Children.Add(create);
         Children.Add(new ScrollViewer { Content = _rows, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
@@ -120,6 +117,11 @@ internal sealed class WorkstreamsPanel : DockPanel, INotifyPropertyChanged, IDis
     }
 
     internal void SelectWorkstream(string id) => Execute(() => _catalog.Select(id));
+
+    internal void CreateWorkstream() => Execute(() => {
+        var stream = _catalog.CreateForTarget(null);
+        BeginRename(stream.StableId, isNew: true);
+    });
 
     internal void BeginRename(string id, bool isNew) {
         if (_disposed) return;

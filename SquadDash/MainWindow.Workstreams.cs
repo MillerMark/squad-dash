@@ -9,6 +9,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace SquadDash;
 
@@ -83,6 +84,8 @@ public partial class MainWindow
         _priorExecutionWorkstreamId = null;
         WorkstreamsPanelContentHost.Child = null;
         WorkstreamNavigationButton.DataContext = null;
+        WorkstreamNavigationButton.ContextMenu.IsOpen = false;
+        WorkstreamNavigationButton.ContextMenu.Items.Clear();
         SetWorkstreamsPanelVisible(false, persistChange: false);
     }
 
@@ -90,6 +93,71 @@ public partial class MainWindow
         MessageBox.Show(this, ex.Message, "Workstreams", MessageBoxButton.OK, MessageBoxImage.Warning);
 
     private void WorkstreamNavigationButton_Click(object sender, RoutedEventArgs e)
+    {
+        ShowWorkstreamsPanel();
+        var menu = WorkstreamNavigationButton.ContextMenu;
+        menu.PlacementTarget = WorkstreamNavigationButton;
+        menu.IsOpen = true;
+        e.Handled = true;
+    }
+
+    private void WorkstreamNavigationMenu_Opened(object sender, RoutedEventArgs e)
+    {
+        var menu = (ContextMenu)sender;
+        menu.Items.Clear();
+        try
+        {
+            if (_workstreamCatalog is not null)
+                foreach (var stream in _workstreamCatalog.Workstreams)
+                {
+                    var item = new MenuItem
+                    {
+                        Header = new TextBlock { Text = stream.DisplayName },
+                        Tag = stream.StableId,
+                        IsCheckable = true,
+                        IsChecked = stream.StableId == _workstreamCatalog.ViewedId
+                    };
+                    item.Click += (_, args) =>
+                    {
+                        menu.IsOpen = false;
+                        _workstreamsPanel?.SelectWorkstream(stream.StableId);
+                        args.Handled = true;
+                    };
+                    menu.Items.Add(item);
+                }
+            menu.Items.Add(new Separator());
+            var create = new MenuItem { Header = "New Workstream", IsEnabled = _workstreamsPanel is not null };
+            create.Click += (_, args) =>
+            {
+                menu.IsOpen = false;
+                ShowWorkstreamsPanel();
+                _workstreamsPanel?.CreateWorkstream();
+                args.Handled = true;
+            };
+            menu.Items.Add(create);
+            var panel = new MenuItem { Header = "Workstreams panel" };
+            panel.Click += (_, args) =>
+            {
+                menu.IsOpen = false;
+                ShowWorkstreamsPanel();
+                Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+                {
+                    if (_workstreamsPanelVisible)
+                        _workstreamsPanel?.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+                });
+                args.Handled = true;
+            };
+            menu.Items.Add(panel);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            menu.IsOpen = false;
+            ReportWorkstreamError(ex);
+        }
+        e.Handled = true;
+    }
+
+    private void ViewWorkstreamsMenuItem_Click(object sender, RoutedEventArgs e)
     {
         ToggleWorkstreamsPanel();
         e.Handled = true;
@@ -105,6 +173,7 @@ public partial class MainWindow
     {
         _workstreamsPanelVisible = visible;
         WorkstreamsPanelBorder.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        ViewWorkstreamsMenuItem.IsChecked = visible;
         _dockingService?.EnsurePanelSlot("workstreams");
         _dockingService?.OnPanelVisibilityChanged("workstreams", visible);
         NotifyToolPanelVisibilityChanged("workstreams", visible);

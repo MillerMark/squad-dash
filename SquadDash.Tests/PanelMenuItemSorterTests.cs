@@ -14,7 +14,7 @@ internal sealed class PanelMenuItemSorterTests
     public void Sort_AlphabetizesPanelsAndPreservesInstancesStateHandlersAndTrailingItems()
     {
         var menu = new MenuItem();
-        var panels = new[] { "Approvals", "Code Health", "Inbox", "Loop", "Notes", "Buttons", "Plans", "Tasks" }
+        var panels = new[] { "Approvals", "Code Health", "Inbox", "Loop", "Notes", "Buttons", "Plans", "Tasks", "Workstreams" }
             .Select(Panel).ToArray();
         foreach (var panel in panels)
             menu.Items.Add(panel);
@@ -28,21 +28,29 @@ internal sealed class PanelMenuItemSorterTests
         buttons.IsChecked = true;
         var clicked = false;
         buttons.Click += (_, _) => clicked = true;
+        var workstreams = panels[8];
+        workstreams.IsChecked = true;
+        var workstreamsClicked = false;
+        workstreams.Click += (_, _) => workstreamsClicked = true;
 
         new PanelMenuItemSorter().Sort(menu.Items);
         buttons.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        workstreams.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
 
         Assert.Multiple(() =>
         {
-            Assert.That(menu.Items.Cast<object>().Take(8),
-                Is.EqualTo(new[] { panels[0], buttons, panels[1], panels[2], panels[3], panels[4], panels[6], panels[7] }));
-            Assert.That(menu.Items[8], Is.SameAs(separator));
-            Assert.That(menu.Items[9], Is.SameAs(documentation));
-            Assert.That(menu.Items[10], Is.SameAs(history));
-            Assert.That(menu.Items.Count, Is.EqualTo(11));
+            Assert.That(menu.Items.Cast<object>().Take(9),
+                Is.EqualTo(new[] { panels[0], buttons, panels[1], panels[2], panels[3], panels[4], panels[6], panels[7], workstreams }));
+            Assert.That(menu.Items[9], Is.SameAs(separator));
+            Assert.That(menu.Items[10], Is.SameAs(documentation));
+            Assert.That(menu.Items[11], Is.SameAs(history));
+            Assert.That(menu.Items.Count, Is.EqualTo(12));
             Assert.That(buttons.IsChecked, Is.True);
             Assert.That(clicked, Is.True);
             Assert.That(buttons.Parent, Is.SameAs(menu));
+            Assert.That(workstreams.IsChecked, Is.True);
+            Assert.That(workstreamsClicked, Is.True);
+            Assert.That(workstreams.Parent, Is.SameAs(menu));
         });
     }
 

@@ -39817,6 +39817,7 @@ public partial class MainWindow : Window
             if (ViewNotesMenuItem           is not null) ViewNotesMenuItem.IsChecked           = _notesPanelVisible;
             if (ViewButtonsPanelMenuItem    is not null) ViewButtonsPanelMenuItem.IsChecked    = _buttonsPanelVisible;
             if (ViewPlansMenuItem           is not null) ViewPlansMenuItem.IsChecked           = _plansPanelVisible;
+            if (ViewWorkstreamsMenuItem     is not null) ViewWorkstreamsMenuItem.IsChecked     = _workstreamsPanelVisible;
             if (ViewCodeHealthMenuItem     is not null) ViewCodeHealthMenuItem.IsChecked     = _codeHealthPanelVisible;
             _panelMenuItemSorter.Sort(PanelsMenuItem?.Items);
         }

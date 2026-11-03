@@ -16,6 +16,10 @@ internal sealed class WorkstreamEntryPointUiTests {
     [TestCase("nine-top-slots")]
     [TestCase("legacy-docking-layout")]
     [TestCase("workspace-catalog-lifecycle")]
+    [TestCase("dropdown-selection")]
+    [TestCase("dropdown-new-workstream")]
+    [TestCase("shared-toggle-state")]
+    [TestCase("tools-panel-order")]
     public async Task RealMainWindow(string scenario) {
         var root = Path.Combine(TestContext.CurrentContext.TestDirectory,
             "WorkstreamEntryPointFixtures", Guid.NewGuid().ToString("N"));

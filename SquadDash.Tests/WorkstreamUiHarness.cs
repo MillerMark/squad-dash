@@ -8,6 +8,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -81,6 +82,10 @@ internal sealed class WorkstreamUiHarness {
                 case "nine-top-slots": await NineTopSlots(); break;
                 case "legacy-docking-layout": await LegacyDockingLayout(); break;
                 case "workspace-catalog-lifecycle": await WorkspaceCatalogLifecycle(); break;
+                case "dropdown-selection": await DropdownSelection(); break;
+                case "dropdown-new-workstream": await DropdownNewWorkstream(); break;
+                case "shared-toggle-state": await SharedToggleState(); break;
+                case "tools-panel-order": await ToolsPanelOrder(); break;
                 default: throw new ArgumentException("Unknown scenario: " + _scenario);
             }
             _result = 0;
@@ -166,9 +171,167 @@ internal sealed class WorkstreamUiHarness {
     }
 
     private void EnsureNavigationOpen() {
+        var navigation = Named<Button>("WorkstreamNavigationButton");
         if (WorkstreamsShell.Visibility != Visibility.Visible)
-            Click(Named<Button>("WorkstreamNavigationButton"));
+            Click(navigation);
+        navigation.ContextMenu.IsOpen = false;
         _window.UpdateLayout();
+    }
+
+    private async Task<ContextMenu> OpenNavigationMenu() {
+        var navigation = Named<Button>("WorkstreamNavigationButton");
+        Click(navigation);
+        await Arrange();
+        var menu = navigation.ContextMenu;
+        Check(menu.IsOpen && menu.IsVisible && menu.ActualHeight > 0,
+            "Production button opens an arranged dropdown");
+        Check(ReferenceEquals(menu.PlacementTarget, navigation) && menu.Placement == PlacementMode.Bottom,
+            "Dropdown anchors below button with native screen-edge fallback");
+        CheckVisibility(true);
+        return menu;
+    }
+
+    private void CheckVisibility(bool visible) {
+        Check(WorkstreamsShell.Visibility == (visible ? Visibility.Visible : Visibility.Collapsed) &&
+            Equals(Read(_window, "_workstreamsPanelVisible"), visible) &&
+            Named<MenuItem>("ViewWorkstreamsMenuItem").IsChecked == visible,
+            "Docked shell, shared state and Tools check agree: " + visible);
+    }
+
+    private async Task DropdownSelection() {
+        var menu = await OpenNavigationMenu();
+        var streams = ((IEnumerable)Read(Catalog, "Workstreams")!).Cast<object>().ToArray();
+        var items = menu.Items.Cast<object>().TakeWhile(item => item is not Separator).Cast<MenuItem>().ToArray();
+        Check(items.Select(item => item.Tag).SequenceEqual(streams.Select(stream => Read(stream, "StableId"))),
+            "Dropdown contains every catalog identity in catalog order");
+        Check(items.All(item => item.IsCheckable) &&
+            items.Where(item => item.IsChecked).Select(item => item.Tag).SequenceEqual(new[] { Read(Catalog, "ViewedId") }),
+            "Only the viewed workstream is checked");
+        Check(menu.Items.Count == streams.Length + 3 && menu.Items[streams.Length] is Separator &&
+            menu.Items.OfType<MenuItem>().TakeLast(2).Select(item => item.Header)
+                .SequenceEqual(new[] { "New Workstream", "Workstreams panel" }),
+            "Exactly two commands follow the catalog separator");
+        var navigation = Named<Button>("WorkstreamNavigationButton");
+        var menuTop = menu.PointToScreen(new Point());
+        var menuBottom = menu.PointToScreen(new Point(0, menu.ActualHeight));
+        var buttonTop = navigation.PointToScreen(new Point());
+        var buttonBottom = navigation.PointToScreen(new Point(0, navigation.ActualHeight));
+        Check(menuTop.Y >= buttonBottom.Y - 2 || menuBottom.Y <= buttonTop.Y + 2,
+            "Actual popup is below or above the button, not overlapping it");
+        Click(items.Single(item => Equals(item.Tag, Id("B"))));
+        await Until(() => Equals(Read(View, "WorkstreamStableId"), Id("B")) &&
+            Read(_window, "_workstreamReadPending") is false, "dropdown selects B");
+        await Arrange();
+        Check(!menu.IsOpen, "Selection dismisses dropdown");
+        CheckLabels("B");
+        var view = View;
+        var document = Document(ViewedCoordinator);
+        menu = await OpenNavigationMenu();
+        Check(menu.Items.OfType<MenuItem>().Single(item => item.IsChecked).Tag?.ToString() == Id("B"),
+            "Reopened dropdown reflects selected workstream");
+        Click(menu.Items.OfType<MenuItem>().Single(item => Equals(item.Tag, Id("B"))));
+        await Arrange();
+        Check(ReferenceEquals(view, View) && ReferenceEquals(document, Document(ViewedCoordinator)),
+            "Selecting current dropdown entry retains presentation");
+        await Rename("B", "B_under_score");
+        menu = await OpenNavigationMenu();
+        Check(menu.Items.OfType<MenuItem>().Single(item => Equals(item.Tag, Id("B"))).Header
+            is TextBlock { Text: "B_under_score" }, "Renamed labels preserve literal underscores");
+        CheckLabels("B_under_score");
+        menu.IsOpen = false;
+    }
+
+    private async Task DropdownNewWorkstream() {
+        var panel = Panel;
+        var catalog = Catalog;
+        var count = ((IEnumerable)Read(catalog, "Workstreams")!).Cast<object>().Count();
+        var menu = await OpenNavigationMenu();
+        await Move("workstreams", DockZone.Left);
+        Click(Named<Button>("WorkstreamsPanelCloseButton"));
+        CheckVisibility(false);
+        Click(menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "New Workstream")));
+        await Arrange();
+        CheckVisibility(true);
+        CheckWorkstreamsParent("LeftZonePanel");
+        var editor = Descendants<TextBox>(Panel).Single(box => box.IsVisible);
+        Check(editor.IsKeyboardFocused && editor.SelectionLength == editor.Text.Length &&
+            Read(Panel, "IsRenaming") is true && !menu.IsOpen,
+            "New command dismisses menu, shows panel and selects inline name for editing");
+        editor.Text = "Created from dropdown";
+        Enter(editor);
+        await Arrange();
+        var streams = ((IEnumerable)Read(Catalog, "Workstreams")!).Cast<object>().ToArray();
+        Check(streams.Length == count + 1 &&
+            streams.Count(stream => Equals(Read(stream, "DisplayName"), "Created from dropdown")) == 1,
+            "Dropdown creates and renames exactly one catalog entry");
+        Check(ReferenceEquals(panel, Panel) && ReferenceEquals(catalog, Catalog),
+            "New command reuses the docked content and catalog");
+        menu = await OpenNavigationMenu();
+        Check(menu.Items.OfType<MenuItem>().Count(item => item.Header is TextBlock { Text: "Created from dropdown" }) == 1,
+            "New workstream appears in subsequent navigation menu");
+        menu.IsOpen = false;
+    }
+
+    private async Task SharedToggleState() {
+        var panel = Panel;
+        var catalog = Catalog;
+        CheckVisibility(false);
+        var menu = await OpenNavigationMenu();
+        menu.IsOpen = false;
+        await Move("workstreams", DockZone.Left);
+        Click(Named<Button>("WorkstreamsPanelCloseButton"));
+        CheckVisibility(false);
+        var toolsItem = Named<MenuItem>("ViewWorkstreamsMenuItem");
+        Click(toolsItem);
+        await Arrange();
+        CheckVisibility(true);
+        CheckWorkstreamsParent("LeftZonePanel");
+        Click(toolsItem);
+        CheckVisibility(false);
+        menu = await OpenNavigationMenu();
+        Click(menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "Workstreams panel")));
+        await Arrange();
+        CheckVisibility(true);
+        Check(Panel.IsKeyboardFocusWithin && !menu.IsOpen, "Panel command focuses existing panel");
+        CheckWorkstreamsParent("LeftZonePanel");
+        Check(ReferenceEquals(panel, Panel) && ReferenceEquals(catalog, Catalog),
+            "All entry points preserve content and catalog");
+        Click(Named<MenuItem>("SaveLayoutSlot1MenuItem"));
+        Click(Named<Button>("WorkstreamsPanelCloseButton"));
+        CheckVisibility(false);
+        await Move("workstreams", DockZone.Top);
+        Click(Named<MenuItem>("RestoreLayoutSlot1MenuItem"));
+        await Arrange();
+        CheckVisibility(true);
+        CheckWorkstreamsParent("LeftZonePanel");
+    }
+
+    private async Task ToolsPanelOrder() {
+        var tools = Named<MenuItem>("PanelsMenuItem");
+        var original = tools.Items.Cast<object>().ToArray();
+        var separatorIndex = Array.FindIndex(original, item => item is Separator);
+        var trailing = original.Skip(separatorIndex).ToArray();
+        var workstreams = Named<MenuItem>("ViewWorkstreamsMenuItem");
+        Check(original.Count(item => ReferenceEquals(item, workstreams)) == 1 &&
+            separatorIndex > Array.IndexOf(original, workstreams) && workstreams.IsCheckable,
+            "One production Workstreams entry precedes first separator");
+        workstreams.IsChecked = true;
+        tools.RaiseEvent(new RoutedEventArgs(MenuItem.SubmenuOpenedEvent, tools));
+        CheckVisibility(false);
+        Check(tools.Items.Cast<object>().TakeWhile(item => item is not Separator).Cast<MenuItem>()
+            .Select(item => item.Header).SequenceEqual(new[] {
+                "Approvals", "Buttons", "Code Health", "Inbox", "Loop", "Notes", "Plans", "Tasks", "Workstreams"
+            }), "Production Tools panels are alphabetized");
+        Check(tools.Items.Cast<object>().Skip(separatorIndex).SequenceEqual(trailing) &&
+            tools.Items.Count == original.Length &&
+            original.All(item => tools.Items.Contains(item)), "Sorting retains instances and trailing commands");
+        Click(workstreams);
+        await Arrange();
+        CheckVisibility(true);
+        tools.RaiseEvent(new RoutedEventArgs(MenuItem.SubmenuOpenedEvent, tools));
+        CheckVisibility(true);
+        Click(workstreams);
+        CheckVisibility(false);
     }
 
     private async Task NavigationTitleChip() {
@@ -177,8 +340,10 @@ internal sealed class WorkstreamUiHarness {
         Click(navigation);
         Check(WorkstreamsShell.Visibility == Visibility.Visible && ReferenceEquals(navigation.DataContext, Panel),
             "Production navigation opens its catalog-bound panel");
-        Click(navigation);
-        Check(WorkstreamsShell.Visibility == Visibility.Collapsed, "Second navigation click closes panel");
+        Check(navigation.ContextMenu.IsOpen, "Navigation also opens dropdown");
+        navigation.ContextMenu.IsOpen = false;
+        Click(Named<Button>("WorkstreamsPanelCloseButton"));
+        CheckVisibility(false);
         await Select("B");
         CheckLabels("B");
         await Rename("B", "B renamed");
@@ -224,7 +389,7 @@ internal sealed class WorkstreamUiHarness {
             "Close releases the empty side zone");
         Check(ReferenceEquals(panel, Panel) && ReferenceEquals(catalog, Catalog) &&
             Read(panel, "_disposed") is false, "Hiding preserves active catalog and content");
-        Click(Named<Button>("WorkstreamNavigationButton"));
+        EnsureNavigationOpen();
         await Arrange();
         CheckWorkstreamsParent("LeftZonePanel");
         Check(Layout.Slots.Single(slot => slot.PanelId == "workstreams").Zone == DockZone.Left,
@@ -240,6 +405,7 @@ internal sealed class WorkstreamUiHarness {
         Check(top.ColumnDefinitions[column].ActualWidth == 0, "Hide releases the top panel slot");
         Invoke(_window, "BeginWorkstreamInlineRename", Id("B"));
         await Arrange();
+        CheckVisibility(true);
         var editor = Descendants<TextBox>(Row(Id("B"))).Single(box => box.IsVisible);
         CheckWorkstreamsParent("TopZonePanelsGrid");
         Check(editor.IsKeyboardFocused, "Inline rename shows docked panel before focusing editor");
@@ -311,10 +477,12 @@ internal sealed class WorkstreamUiHarness {
         await Arrange();
         Check(WorkstreamsShell.Visibility == Visibility.Collapsed,
             "Legacy null-visibility preset leaves hidden state unchanged");
+        CheckVisibility(false);
         EnsureNavigationOpen();
         Invoke(_window, "RestoreLayoutPreset", 0);
         await Arrange();
         CheckWorkstreamsParent("LeftZonePanel");
+        CheckVisibility(true);
     }
 
     private async Task WorkspaceCatalogLifecycle() {
@@ -334,6 +502,7 @@ internal sealed class WorkstreamUiHarness {
         Check(WorkstreamsShell.Visibility == Visibility.Collapsed &&
             Named<ColumnDefinition>("LeftZoneColumn").ActualWidth == 0,
             "Workspace reset releases old panel space");
+        CheckVisibility(false);
         var notificationsAfterReset = oldNotifications;
         Invoke(Queue, "NotifyQueueRestored");
         await Arrange();
@@ -351,6 +520,7 @@ internal sealed class WorkstreamUiHarness {
             "Workspace configuration attaches fresh catalog and navigation binding");
         await Arrange();
         CheckWorkstreamsParent("LeftZonePanel");
+        CheckVisibility(true);
         await Select("B");
         await Rename("B", "B fresh");
         CheckLabels("B fresh");
