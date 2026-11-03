@@ -68,6 +68,32 @@ internal sealed class PlanStateMachineTests
     }
 
     [Test]
+    public void Start_ExplicitTargetBranch_IsPersistedBeforeWorkspacePreflight()
+    {
+        var plan = MakePlan(PlanLifecycleStatus.Approved);
+        var command = new StartPlanCommand(
+            "command-1",
+            "operation-1",
+            plan.PlanId,
+            plan.Revision,
+            Now,
+            "feature/explicit-user-choice");
+
+        var decision = _machine.Decide(plan, command);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Applied, Is.True, decision.RejectionReason);
+            Assert.That(decision.Plan.Branch, Is.EqualTo("feature/explicit-user-choice"));
+            Assert.That(decision.Plan.RuntimeState!.Phase, Is.EqualTo(PlanRuntimePhase.Preflighting));
+            Assert.That(decision.Plan.RuntimeState.CurrentOperation!.Kind,
+                Is.EqualTo(PlanRuntimeOperationKind.Start));
+            Assert.That(decision.Effects.Select(effect => effect.Kind),
+                Is.EqualTo(new[] { PlanRuntimeEffectKind.RunWorkspacePreflight }));
+        });
+    }
+
+    [Test]
     public void WorkspacePreflightPassed_MatchingResume_AtomicallyBeginsExecution()
     {
         var plan = BeginResume(MakePlan(PlanLifecycleStatus.Interrupted) with

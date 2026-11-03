@@ -9,7 +9,7 @@ namespace SquadDash.Tests;
 
 /// <summary>
 /// Host-controlled synthetic runner covering the complete deterministic plan lifecycle:
-/// proposal, Inbox, editable gates, Add to Plans, explicit start, parallel named-agent
+/// proposal, Inbox, editable gates, durable collection, explicit start, parallel named-agent
 /// evidence, commit acceptance, out-of-loop repair, live progress, approval accumulation,
 /// process restart, completed-work review, safe continuation, queued-step inspection,
 /// blocked and failed variants, and completion.
@@ -159,7 +159,7 @@ internal sealed class DeterministicPlanLifecycleHarnessTests
         var pending = MakePending();
         var t0 = DateTimeOffset.UtcNow;
 
-        // 1. Collect (simulates Add to Plans from Inbox)
+        // 1. Collect (the automatic post-validation transition)
         var collectResult = _collectionService.Collect(pending, t0);
         Assert.That(collectResult.Outcome, Is.EqualTo(CollectionOutcome.Collected));
         var plan = collectResult.Plan!;

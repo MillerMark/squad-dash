@@ -10,7 +10,8 @@ internal abstract record PlanRuntimeInput(
     DateTimeOffset OccurredAt);
 
 internal sealed record StartPlanCommand(
-    string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt)
+    string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
+    string? TargetBranch = null)
     : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
 
 internal sealed record PausePlanCommand(
@@ -393,6 +394,13 @@ internal sealed class PlanStateMachine
         if (PlanLifecycleStatus.IsTerminal(plan.LifecycleStatus))
             return Reject(plan, $"Plan '{plan.PlanId}' is terminal and cannot begin '{kind}'.");
 
+        if (input is StartPlanCommand { TargetBranch: { } targetBranch } &&
+            string.IsNullOrWhiteSpace(targetBranch))
+            return Reject(plan, "The requested execution branch is empty.");
+
+        var admittedPlan = input is StartPlanCommand { TargetBranch: { } requestedBranch }
+            ? plan with { Branch = requestedBranch.Trim() }
+            : plan;
         var operation = new PlanRuntimeOperation(
             input.OperationId,
             kind,
@@ -410,7 +418,7 @@ internal sealed class PlanStateMachine
             WorkspaceBlock = null,
             PendingEffects = [],
         };
-        return Apply(plan, updatedState, input,
+        return Apply(admittedPlan, updatedState, input,
             new PlanRuntimeEffect(PlanRuntimeEffectKind.RunWorkspacePreflight, input.OperationId));
     }
 

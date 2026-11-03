@@ -148,9 +148,10 @@ internal enum CollectionOutcome
 }
 
 /// <summary>
-/// Removes legacy pending proposals that were already collected under the same durable revision.
-/// A different durable revision is deliberately left alone because it may represent a real pending
-/// revision that still needs the user's decision.
+/// Migrates legacy pending proposals into the automatically collected lifecycle. A proposal with
+/// no durable plan is collected; a matching durable revision is cleaned up idempotently. A
+/// different durable revision is deliberately left alone because it may represent a real pending
+/// revision that still needs a separate revision decision.
 /// </summary>
 internal static class PendingPlanCollectionReconciler
 {
@@ -159,15 +160,17 @@ internal static class PendingPlanCollectionReconciler
         PendingDecomposePlanStore pendingStore)
     {
         var removed = new List<PendingDecomposePlan>();
+        var collectionService = new PlanCollectionService(planStore, pendingStore);
         foreach (var pending in pendingStore.LoadAll())
         {
             var durable = planStore.Load(pending.Group.GroupId);
-            if (durable is null ||
+            if (durable is not null &&
                 !string.Equals(durable.Revision, pending.Revision, StringComparison.Ordinal))
                 continue;
 
-            pendingStore.Delete(pending.Group.GroupId);
-            removed.Add(pending);
+            var result = collectionService.Collect(pending, DateTimeOffset.UtcNow);
+            if (result.Outcome is CollectionOutcome.Collected or CollectionOutcome.AlreadyCollected)
+                removed.Add(pending);
         }
         return removed;
     }

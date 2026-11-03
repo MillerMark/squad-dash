@@ -356,7 +356,7 @@ internal sealed class PlanCollectionServiceTests
     }
 
     [Test]
-    public void StartupReconciliation_PreservesProposalWithoutDurablePlan()
+    public void StartupReconciliation_AutomaticallyCollectsProposalWithoutDurablePlan()
     {
         var pending = _pendingStore.Save(MakeGroup());
 
@@ -364,8 +364,10 @@ internal sealed class PlanCollectionServiceTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(removed, Is.Empty);
-            Assert.That(_pendingStore.Load("COLLECT-001")?.Revision, Is.EqualTo(pending.Revision));
+            Assert.That(removed.Select(item => item.Revision), Is.EqualTo(new[] { pending.Revision }));
+            Assert.That(_pendingStore.Load("COLLECT-001"), Is.Null);
+            Assert.That(_planStore.Load("COLLECT-001")?.LifecycleStatus,
+                Is.EqualTo(PlanLifecycleStatus.Approved));
         });
     }
 

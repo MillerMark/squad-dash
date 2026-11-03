@@ -722,22 +722,22 @@ internal sealed class DecomposePlanInboxTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(message.Subject, Is.EqualTo("Plan proposal awaiting decision: Plan"));
-            Assert.That(message.Body, Does.Contain("validated plan proposal"));
-            Assert.That(message.Body, Does.Contain("has not yet been saved to Plans"));
+            Assert.That(message.Subject, Is.EqualTo("Plan ready to execute: Plan"));
+            Assert.That(message.Body, Does.Contain("validated plan was added to Plans"));
+            Assert.That(message.Body, Does.Contain("saved in the Plans panel"));
             Assert.That(message.Body, Does.Not.Contain("staged in the transcript"));
             Assert.That(message.Priority, Is.EqualTo("high"));
             Assert.That(message.Attachments, Has.Count.EqualTo(1));
             Assert.That(message.Attachments[0].Type, Is.EqualTo(DecomposePlanInbox.AttachmentType));
             Assert.That(message.Attachments[0].PlanGroupId, Is.EqualTo(group.GroupId));
             Assert.That(message.Actions.Select(a => a.Label), Is.EqualTo(new[]
-                { "Add to Plans", "Execute in feature/plan Branch", "Execute in Active Branch" }));
+                { "Execute in feature/plan Branch", "Execute in Active Branch" }));
             Assert.That(message.Actions.All(a => a.RouteMode == DecomposePlanInbox.ActionRouteMode), Is.True);
         });
 
         Assert.That(DecomposePlanInbox.TryReadSnapshot(message.Attachments[0], out var restored), Is.True);
         Assert.That(restored!.Group.GroupTitle, Is.EqualTo(group.GroupTitle));
-        Assert.That(DecomposeDecisionParser.TryParse(message.Actions[1].Prompt, out var decision), Is.True);
+        Assert.That(DecomposeDecisionParser.TryParse(message.Actions[0].Prompt, out var decision), Is.True);
         Assert.That(decision!.Action, Is.EqualTo("execute-new-branch"));
         Assert.That(decision.Branch, Is.EqualTo(group.Branch));
     }
@@ -756,7 +756,7 @@ internal sealed class DecomposePlanInboxTests
             activeBranch: "feature/plan");
 
         Assert.That(message.Actions.Select(action => action.Label), Is.EqualTo(new[]
-            { "Add to Plans", "Execute in Active Branch" }));
+            { "Execute in Active Branch" }));
     }
 
     [Test]
@@ -785,9 +785,9 @@ internal sealed class DecomposePlanInboxTests
         {
             Assert.That(DecomposePlanInbox.HasSameHostOwnedContent(legacy, refreshed), Is.False);
             Assert.That(DecomposePlanInbox.HasSameHostOwnedContent(refreshed, refreshed), Is.True);
-            Assert.That(refreshed.Subject, Is.EqualTo("Plan proposal awaiting decision: Plan"));
+            Assert.That(refreshed.Subject, Is.EqualTo("Plan ready to execute: Plan"));
             Assert.That(refreshed.Body, Does.Not.Contain("staged in the transcript"));
-            Assert.That(refreshed.Body, Does.Contain("has not yet been saved to Plans"));
+            Assert.That(refreshed.Body, Does.Contain("saved in the Plans panel"));
             Assert.That(refreshed.Timestamp, Is.EqualTo(timestamp));
             Assert.That(refreshed.Read, Is.True);
             Assert.That(refreshed.UsedActions, Is.EqualTo(new[] { "Add to Plans" }));
@@ -1863,7 +1863,7 @@ internal sealed class BuildFilterInstructionDecomposeTests
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// DecomposePlanInbox — "Add to Plans" (collect) action
+// Legacy collection-action compatibility
 // ════════════════════════════════════════════════════════════════════════════
 
 [TestFixture]
@@ -1889,32 +1889,27 @@ internal sealed class DecomposePlanCollectActionTests
     }
 
     [Test]
-    public void BuildActionDefinitions_IncludesAddToPlansWithCollectAction()
+    public void BuildActionDefinitions_OmitsRedundantCollectAction()
     {
         var pending = MakePending();
         var actions = DecomposePlanInbox.BuildActionDefinitions(pending, activeBranch: null);
 
-        var collect = actions.FirstOrDefault(a => a.Action == "collect");
-        Assert.That(collect, Is.Not.Null, "Expected 'collect' action in action definitions");
-        Assert.That(collect!.Label, Is.EqualTo("Add to Plans"));
-        Assert.That(collect.Hint, Does.Contain("without starting work"));
+        Assert.That(actions, Has.None.Matches<DecomposePlanActionDefinition>(action =>
+            action.Action == "collect"));
     }
 
     [Test]
-    public void BuildActionDefinitions_AddToPlansAppearsBeforeExecutionAndBacklogIsAbsent()
+    public void BuildActionDefinitions_ContainsOnlyExecutionChoices()
     {
         var pending = MakePending();
         var actions = DecomposePlanInbox.BuildActionDefinitions(pending, activeBranch: null);
         var labels = actions.Select(a => a.Label).ToList();
 
-        var collectIdx = labels.IndexOf("Add to Plans");
-        var execIdx = labels.FindIndex(l => l.Contains("Execute"));
-
         Assert.Multiple(() =>
         {
             Assert.That(labels, Does.Not.Contain("Add to Backlog"));
-            Assert.That(collectIdx, Is.GreaterThanOrEqualTo(0));
-            Assert.That(execIdx, Is.GreaterThan(collectIdx), "Execution actions should follow Add to Plans");
+            Assert.That(labels, Is.EqualTo(new[]
+                { "Execute in feature/plan Branch", "Execute in Active Branch" }));
         });
     }
 
@@ -1925,17 +1920,17 @@ internal sealed class DecomposePlanCollectActionTests
         var actions = DecomposePlanInbox.BuildActionDefinitions(pending, activeBranch: "main");
 
         Assert.That(actions.Select(a => a.Action), Is.EqualTo(new[]
-            { "collect", "execute-new-branch", "execute-active-branch" }));
+            { "execute-new-branch", "execute-active-branch" }));
     }
 
     [Test]
-    public void BuildActionDefinitions_WhenBranchMatchesActive_OmitsNewBranchButKeepsCollect()
+    public void BuildActionDefinitions_WhenBranchMatchesActive_KeepsOnlyActiveBranchExecution()
     {
         var pending = MakePending("feature/plan");
         var actions = DecomposePlanInbox.BuildActionDefinitions(pending, activeBranch: "feature/plan");
 
         Assert.That(actions.Select(a => a.Action), Is.EqualTo(new[]
-            { "collect", "execute-active-branch" }));
+            { "execute-active-branch" }));
     }
 
     [Test]
@@ -1947,16 +1942,14 @@ internal sealed class DecomposePlanCollectActionTests
     }
 
     [Test]
-    public void BuildInboxMessage_CollectActionHasDecomposeRouteMode()
+    public void BuildInboxMessage_HasNoCollectAction()
     {
         var pending = MakePending();
         var message = DecomposePlanInbox.BuildMessage(
             pending, DateTimeOffset.Parse("2026-08-02T12:00:00Z"), false);
 
-        var collectAction = message.Actions.FirstOrDefault(a => a.Label == "Add to Plans");
-        Assert.That(collectAction, Is.Not.Null);
-        Assert.That(collectAction!.RouteMode, Is.EqualTo(DecomposePlanInbox.ActionRouteMode));
-        Assert.That(collectAction.Hint, Does.Contain("without starting work"));
+        Assert.That(message.Actions, Has.None.Matches<InboxAction>(action =>
+            action.Label == "Add to Plans"));
     }
 
     [Test]

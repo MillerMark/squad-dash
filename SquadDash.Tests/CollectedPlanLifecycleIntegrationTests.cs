@@ -217,7 +217,7 @@ internal sealed class CollectedPlanLifecycleIntegrationTests
         AssertTasksMdUnmodified();
     }
 
-    // ── 3. Duplicate Add to Plans clicks — idempotent, no duplicate plan rows ─
+    // ── 3. Legacy duplicate collection requests — idempotent, no duplicate plan rows ─
 
     [Test]
     public void DuplicateAddToPlans_SecondClickIsIdempotent_NoDuplicateRows()
@@ -747,22 +747,20 @@ internal sealed class CollectedPlanLifecycleIntegrationTests
         AssertTasksMdUnmodified();
     }
 
-    // ── 19. DecomposePlanInbox.BuildActionDefinitions includes "Add to Plans" ─
+    // ── 19. Collected plans expose only explicit execution choices ────────────
 
     [Test]
-    public void InboxActionDefinitions_IncludeAddToPlansCollectAction()
+    public void InboxActionDefinitions_ContainOnlyExecutionActions()
     {
         var pending = MakePending();
         var actions = DecomposePlanInbox.BuildActionDefinitions(pending, activeBranch: "main");
 
-        var collectAction = actions.FirstOrDefault(a =>
-            string.Equals(a.Action, "collect", StringComparison.Ordinal));
-
         Assert.Multiple(() =>
         {
-            Assert.That(collectAction, Is.Not.Null,
-                "Action definitions must include 'collect' action.");
-            Assert.That(collectAction!.Label, Is.EqualTo("Add to Plans"));
+            Assert.That(actions.Select(action => action.Action),
+                Is.EqualTo(new[] { "execute-new-branch", "execute-active-branch" }));
+            Assert.That(actions, Has.None.Matches<DecomposePlanActionDefinition>(action =>
+                string.Equals(action.Action, "collect", StringComparison.Ordinal)));
         });
     }
 

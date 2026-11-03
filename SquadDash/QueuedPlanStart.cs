@@ -9,7 +9,7 @@ namespace SquadDash;
 /// coordinator. The payload lives in the normal prompt queue so restart persistence,
 /// ordering, and cancellation use the same path as other queued work.
 /// </summary>
-internal sealed record QueuedPlanStart(string PlanId, string DisplayName)
+internal sealed record QueuedPlanStart(string PlanId, string DisplayName, string? TargetBranch = null)
 {
     private const string Prefix = "SQUADDASH_QUEUED_PLAN_START_V1:";
 
@@ -35,6 +35,9 @@ internal sealed record QueuedPlanStart(string PlanId, string DisplayName)
             {
                 PlanId = parsed.PlanId.Trim(),
                 DisplayName = parsed.DisplayName.Trim(),
+                TargetBranch = string.IsNullOrWhiteSpace(parsed.TargetBranch)
+                    ? null
+                    : parsed.TargetBranch.Trim(),
             };
             return true;
         }

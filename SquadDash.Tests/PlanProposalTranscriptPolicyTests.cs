@@ -139,7 +139,7 @@ internal sealed class PlanProposalTranscriptPolicyTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(summary.Heading, Is.EqualTo("✓ Plan proposal “Validated plan title” is validated and ready for review."));
+            Assert.That(summary.Heading, Is.EqualTo("✓ Plan “Validated plan title” was validated and added to Plans."));
             Assert.That(summary.Summary, Is.EqualTo("Authoritative summary from the parsed plan."));
             Assert.That(summary.Counts, Is.EqualTo("2 tasks · 1 approval checkpoint · 1 validation"));
             Assert.That(summary.Branch, Is.EqualTo("feature/validated-plan"));

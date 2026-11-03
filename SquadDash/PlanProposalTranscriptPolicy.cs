@@ -79,7 +79,7 @@ internal static class PlanProposalTranscriptPolicy
         var validationCount = group.Validations?.Count ?? 0;
 
         return new ValidatedPlanTranscriptSummary(
-            $"✓ Plan proposal “{group.GroupTitle}” is validated and ready for review.",
+            $"✓ Plan “{group.GroupTitle}” was validated and added to Plans.",
             group.Summary,
             $"{taskCount} task{PluralSuffix(taskCount)} · " +
             $"{gateCount} approval checkpoint{PluralSuffix(gateCount)} · " +

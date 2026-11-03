@@ -4201,7 +4201,9 @@ public partial class MainWindow : Window
             }
 
             SquadDashTrace.Write("Queue", $"Dispatching queued plan start plan={request.PlanId}.");
-            await DispatchQueuedHostOperationAsync(item, () => StartOrResumeDurablePlanAsync(plan));
+            await DispatchQueuedHostOperationAsync(
+                item,
+                () => StartOrResumeDurablePlanAsync(plan, targetBranch: request.TargetBranch));
             return;
         }
 
@@ -4380,7 +4382,9 @@ public partial class MainWindow : Window
                 }
 
                 SquadDashTrace.Write("Queue", $"Dispatching queued plan start plan={request.PlanId}.");
-                await DispatchQueuedHostOperationAsync(item, () => StartOrResumeDurablePlanAsync(plan));
+                await DispatchQueuedHostOperationAsync(
+                    item,
+                    () => StartOrResumeDurablePlanAsync(plan, targetBranch: request.TargetBranch));
                 break;
             }
 
@@ -12972,6 +12976,28 @@ public partial class MainWindow : Window
 
         if (previousPlan is not null && !string.Equals(previousPlan.Revision, plan.Revision, StringComparison.Ordinal))
             ArchiveDecomposePlanInboxReminder(previousPlan);
+
+        Plan? collectedPlan = null;
+        var durableStore = _planStore ?? new PlanStore(_currentWorkspace.SquadFolderPath);
+        var existingDurable = durableStore.Load(group.GroupId);
+        if (existingDurable is null ||
+            string.Equals(existingDurable.Revision, plan.Revision, StringComparison.Ordinal))
+        {
+            var collection = new PlanCollectionService(durableStore, store)
+                .Collect(plan, DateTimeOffset.UtcNow);
+            if (collection.Outcome is not (CollectionOutcome.Collected or CollectionOutcome.AlreadyCollected) ||
+                collection.Plan is null)
+            {
+                var reason = $"Plan {group.GroupId} was validated but could not be added to Plans " +
+                             $"({collection.Outcome}).";
+                RemovePlanValidationStatus();
+                AppendPlanStagingFailure(reason, retryResponse, ownerView);
+                SquadDashTrace.Write(TraceCategory.General, reason);
+                return false;
+            }
+            collectedPlan = collection.Plan;
+            _plansPanelController?.RevealCollectedPlan(collectedPlan);
+        }
         RemovePlanValidationStatus();
         try
         {
@@ -12990,7 +13016,7 @@ public partial class MainWindow : Window
         }
 
         SquadDashTrace.Write(TraceCategory.General,
-            $"Plan proposal {group.GroupId} validated and ready for review revision={plan.Revision} " +
+            $"Plan {group.GroupId} validated and added to Plans revision={plan.Revision} " +
             $"delivery={(DecomposePlanInbox.RequestsInboxDelivery(group) ? "inbox" : "transcript")}.");
         _conversationManager.SupersedeLatestPlanStagingFailure(group.GroupId);
         TranscriptQuickReplyFactory.RemovePlanStagingFailureNotices(
@@ -13555,8 +13581,19 @@ public partial class MainWindow : Window
         var plan = store.Load(decision.GroupId);
         if (plan is null)
         {
-            SquadDashTrace.Write(TraceCategory.General, $"Decompose decision ignored: pending group '{decision.GroupId}' was not found.");
-            return;
+            var durable = (_planStore ?? new PlanStore(_currentWorkspace.SquadFolderPath))
+                .Load(decision.GroupId);
+            if (durable is null ||
+                durable.LifecycleStatus != PlanLifecycleStatus.Approved ||
+                !string.Equals(durable.Revision, decision.Revision, StringComparison.Ordinal))
+            {
+                SquadDashTrace.Write(
+                    TraceCategory.General,
+                    $"Decompose decision ignored: collected plan '{decision.GroupId}' at revision '{decision.Revision}' was not found.");
+                return;
+            }
+
+            plan = PendingDecomposePlanAdapter.FromPlan(durable);
         }
         if (!string.Equals(plan.Revision, decision.Revision, StringComparison.Ordinal))
         {
@@ -14835,7 +14872,7 @@ public partial class MainWindow : Window
             LoopLifecycleBrush);
     }
 
-    private async Task QueueOrStartDurablePlanAsync(Plan plan)
+    private async Task QueueOrStartDurablePlanAsync(Plan plan, string? targetBranch = null)
     {
         var shouldQueue = PlanStartQueuePolicy.ShouldQueue(
             coordinatorTurnActive: _isPromptRunning,
@@ -14847,24 +14884,35 @@ public partial class MainWindow : Window
             queuedItemCount: _promptQueue.Count);
         if (!shouldQueue)
         {
-            await StartOrResumeDurablePlanAsync(plan);
+            await StartOrResumeDurablePlanAsync(plan, targetBranch: targetBranch);
             return;
         }
 
-        EnsureDurablePlanStartQueued(plan);
+        EnsureDurablePlanStartQueued(plan, targetBranch);
     }
 
-    private bool EnsureDurablePlanStartQueued(Plan plan)
+    private bool EnsureDurablePlanStartQueued(Plan plan, string? targetBranch = null)
     {
-        var alreadyQueued = _promptQueue.Items.Any(item =>
+        var existing = _promptQueue.Items.FirstOrDefault(item =>
             string.Equals(item.SourceTag, QueuedPlanStartTag, StringComparison.Ordinal) &&
             QueuedPlanStart.TryDecode(item.Text, out var queued) &&
             string.Equals(queued?.PlanId, plan.PlanId, StringComparison.Ordinal));
-        if (alreadyQueued)
+        if (existing is not null)
+        {
+            var replacement = new QueuedPlanStart(plan.PlanId, plan.DisplayName, targetBranch);
+            if (!string.Equals(existing.Text, replacement.Encode(), StringComparison.Ordinal))
+            {
+                existing.Text = replacement.Encode();
+                SyncQueuePanel();
+                SquadDashTrace.Write(
+                    "Queue",
+                    $"Updated queued plan start plan={plan.PlanId} targetBranch='{targetBranch ?? "(plan default)"}'.");
+            }
             return false;
+        }
 
         var isContinuation = plan.LifecycleStatus != PlanLifecycleStatus.Approved;
-        var request = new QueuedPlanStart(plan.PlanId, plan.DisplayName);
+        var request = new QueuedPlanStart(plan.PlanId, plan.DisplayName, targetBranch);
         _promptQueue.EnqueueItem(new PromptQueueItem
         {
             Text = request.Encode(),
@@ -15398,8 +15446,15 @@ public partial class MainWindow : Window
             !DecomposePlanActionDispatchPolicy.CanApplyWhilePromptRunning(action))
             throw new InvalidOperationException(
                 "Wait for the current prompt to finish before applying the task plan.");
-        var currentPlan = new PendingDecomposePlanStore(_currentWorkspace.SquadFolderPath).Load(plan.Group.GroupId);
-        if (currentPlan is null || !string.Equals(currentPlan.Revision, plan.Revision, StringComparison.Ordinal))
+        var pendingStore = new PendingDecomposePlanStore(_currentWorkspace.SquadFolderPath);
+        var currentPlan = pendingStore.Load(plan.Group.GroupId);
+        var durablePlan = _planStore?.Load(plan.Group.GroupId)
+            ?? new PlanStore(_currentWorkspace.SquadFolderPath).Load(plan.Group.GroupId);
+        var matchesCollectedPlan = durablePlan is not null &&
+            durablePlan.LifecycleStatus == PlanLifecycleStatus.Approved &&
+            string.Equals(durablePlan.Revision, plan.Revision, StringComparison.Ordinal);
+        if ((currentPlan is null || !string.Equals(currentPlan.Revision, plan.Revision, StringComparison.Ordinal)) &&
+            !matchesCollectedPlan)
             throw new InvalidOperationException("This task-plan approval is stale. Use the controls on the latest plan response.");
         var group = plan.Group;
         if (!TasksJsonParser.TryParse(
@@ -15414,7 +15469,7 @@ public partial class MainWindow : Window
                 _currentWorkspace.SquadFolderPath,
                 out var assignmentCatalogError,
                 requireExplicitRouting:
-                    currentPlan.CreatedAt is not null &&
+                    plan.CreatedAt is not null &&
                     PlanAgentRoutingPolicy.Normalize(_settingsSnapshot.PlanAgentRoutingPolicy) != PlanAgentRoutingPolicy.Off,
                 enforceAssignments:
                     PlanAgentRoutingPolicy.Normalize(_settingsSnapshot.PlanAgentRoutingPolicy) != PlanAgentRoutingPolicy.Off))
@@ -15422,6 +15477,36 @@ public partial class MainWindow : Window
         if (!CodeHealthGroupRunner.HasNoDependencyCycle(group, out _))
             throw new InvalidOperationException("The saved task plan contains a dependency cycle.");
         var workspace = _currentWorkspace.FolderPath;
+
+        // Validated new plans are collected before their execution choices are shown. The
+        // snapshot-backed transcript and Inbox actions remain valid after pending cleanup by
+        // starting that exact durable revision through the plan runtime.
+        if (matchesCollectedPlan && IsInitialPlanExecutionAction(action))
+        {
+            string targetBranch;
+            if (action == "execute-active-branch")
+            {
+                targetBranch = ReadGitBranch(workspace);
+                if (string.IsNullOrWhiteSpace(targetBranch) ||
+                    targetBranch.StartsWith("(detached", StringComparison.Ordinal))
+                    throw new PlanPreflightBlockedException(
+                        PlanPreflightBlockedException.RepositoryInitializationRequiredCondition,
+                        [],
+                        targetBranch: null);
+            }
+            else
+            {
+                targetBranch = string.IsNullOrWhiteSpace(branchOverride)
+                    ? durablePlan!.Branch
+                    : branchOverride.Trim();
+            }
+
+            pendingStore.Delete(group.GroupId);
+            ArchiveDecomposePlanInboxReminder(plan);
+            await QueueOrStartDurablePlanAsync(durablePlan!, targetBranch);
+            return true;
+        }
+
         var effective = group with { HostRevision = plan.Revision };
         if (!TryValidateDecomposeRevisionAgainstWorkspace(group, out var isRevision, out var revisionError))
             throw new InvalidOperationException(
@@ -15438,7 +15523,6 @@ public partial class MainWindow : Window
         }
         if (action == "collect")
         {
-            var pendingStore = new PendingDecomposePlanStore(_currentWorkspace.SquadFolderPath);
             var collectionService = new PlanCollectionService(
                 _planStore ?? new PlanStore(_currentWorkspace.SquadFolderPath),
                 pendingStore);
@@ -63398,7 +63482,8 @@ public partial class MainWindow : Window
     private async Task StartOrResumeDurablePlanAsync(
         Plan plan,
         string? correlatedOperationId = null,
-        string? queuedExpectedRevision = null)
+        string? queuedExpectedRevision = null,
+        string? targetBranch = null)
     {
         if (_planStore is null || _planRuntimeCoordinator is null)
             throw new InvalidOperationException("The authoritative plan runtime is unavailable.");
@@ -63413,7 +63498,7 @@ public partial class MainWindow : Window
         var command = current.LifecycleStatus == PlanLifecycleStatus.Approved
             ? (PlanRuntimeInput)new StartPlanCommand(
                 $"start-plan:{operationId}", operationId, current.PlanId, current.Revision,
-                DateTimeOffset.UtcNow)
+                DateTimeOffset.UtcNow, targetBranch)
             : new ResumePlanCommand(
                 $"resume-plan:{operationId}", operationId, current.PlanId, current.Revision,
                 DateTimeOffset.UtcNow);
@@ -64209,12 +64294,13 @@ public partial class MainWindow : Window
 
             foreach (var pending in removed)
             {
-                _inboxStore?.MarkActionUsed(
-                    DecomposePlanInbox.BuildMessageId(pending),
-                    "Add to Plans");
+                var collected = _planStore.Load(pending.Group.GroupId);
+                if (collected is not null)
+                    _plansPanelController?.RevealCollectedPlan(collected);
+                ArchiveDecomposePlanInboxReminder(pending);
                 SquadDashTrace.Write(
                     TraceCategory.UI,
-                    $"Removed already-collected pending plan group={pending.Group.GroupId} revision={pending.Revision} during workspace hydration.");
+                    $"Automatically collected pending plan group={pending.Group.GroupId} revision={pending.Revision} during workspace hydration.");
             }
             _inboxPanel?.Refresh(_inboxStore?.LoadAll() ?? []);
             RemovePendingDecomposeApprovalButtons();

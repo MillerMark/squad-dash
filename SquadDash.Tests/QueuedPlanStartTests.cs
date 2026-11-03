@@ -4,15 +4,30 @@ namespace SquadDash.Tests;
 internal sealed class QueuedPlanStartTests
 {
     [Test]
-    public void EncodeDecode_PreservesPlanIdentityAndDisplayName()
+    public void EncodeDecode_PreservesPlanIdentityDisplayNameAndTargetBranch()
     {
-        var request = new QueuedPlanStart("plan-42", "Ship queue-safe plan starts");
+        var request = new QueuedPlanStart(
+            "plan-42",
+            "Ship queue-safe plan starts",
+            "feature/explicit-user-choice");
 
         var decoded = QueuedPlanStart.TryDecode(request.Encode(), out var restored);
 
         Assert.That(decoded, Is.True);
         Assert.That(restored?.PlanId, Is.EqualTo(request.PlanId));
         Assert.That(restored?.DisplayName, Is.EqualTo(request.DisplayName));
+        Assert.That(restored?.TargetBranch, Is.EqualTo(request.TargetBranch));
+    }
+
+    [Test]
+    public void TryDecode_LegacyPayloadWithoutTargetBranch_RemainsCompatible()
+    {
+        var request = new QueuedPlanStart("plan-42", "Legacy queued start");
+
+        var decoded = QueuedPlanStart.TryDecode(request.Encode(), out var restored);
+
+        Assert.That(decoded, Is.True);
+        Assert.That(restored?.TargetBranch, Is.Null);
     }
 
     [TestCase(null)]

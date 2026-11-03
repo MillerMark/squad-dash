@@ -95,8 +95,8 @@ internal static class DecomposePlanInbox
     {
         var group = plan.Group;
         var reason = explicitlyRequested
-            ? "This validated plan proposal was sent to your Inbox as requested."
-            : "This validated plan proposal is still awaiting your decision. SquadDash added this Inbox reminder so it remains easy to find.";
+            ? "This validated plan was added to Plans and sent to your Inbox as requested."
+            : "This validated plan was added to Plans. SquadDash added this Inbox reminder so it remains easy to find.";
         var actions = BuildActionDefinitions(plan, activeBranch)
             .Select(action => BuildInboxAction(plan, action))
             .ToList();
@@ -104,7 +104,7 @@ internal static class DecomposePlanInbox
         return new InboxMessage
         {
             Id = BuildMessageId(plan),
-            Subject = $"Plan proposal awaiting decision: {group.GroupTitle}",
+            Subject = $"Plan ready to execute: {group.GroupTitle}",
             From = "SquadDash",
             Timestamp = timestamp,
             Read = false,
@@ -115,7 +115,7 @@ internal static class DecomposePlanInbox
                    $"Proposed branch: `{group.Branch}`  \n" +
                    $"Tasks: {group.Tasks.Count}  \n" +
                    $"Plan revision: `{plan.Revision}`\n\n" +
-                   "This proposal has not yet been saved to Plans. Open the attached dependency graph to inspect it, then choose an action above.",
+                   "The plan is saved in the Plans panel. Open the attached dependency graph to inspect it, execute it above, or leave it in Plans for later.",
             Attachments =
             [
                 new InboxAttachment
@@ -380,14 +380,7 @@ internal static class DecomposePlanInbox
         string? activeBranch)
     {
         var group = plan.Group;
-        var actions = new List<DecomposePlanActionDefinition>
-        {
-            new(
-                "Add to Plans",
-                "collect",
-                null,
-                "Save this validated proposal to the Plans panel without starting work. You can launch it later."),
-        };
+        var actions = new List<DecomposePlanActionDefinition>();
         if (!string.Equals(activeBranch, group.Branch, StringComparison.Ordinal))
         {
             actions.Add(new DecomposePlanActionDefinition(
