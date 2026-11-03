@@ -55999,7 +55999,7 @@ public partial class MainWindow : Window
 
         var powershellMenuItem = new MenuItem
         {
-            Header = "PowerShell 7",
+            Header = "PowerShell (pwsh)",
             Style = (Style)FindResource("ThemedMenuItemStyle")
         };
         powershellMenuItem.Click += PowerShellMenuItem_Click;
