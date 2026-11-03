@@ -2,6 +2,8 @@ namespace SquadDash;
 
 public partial class MainWindow
 {
+    private PlanExecutionWpfHost? _planExecutionWpfHost;
+
     private PlanProviderResponseCaptureHost CreatePlanProviderResponseCaptureHost() =>
         new(new PlanProviderResponseCapturePorts(
             () => _conversationManager.ConversationState.ActiveLoopExecution,
@@ -41,17 +43,7 @@ public partial class MainWindow
     /// </summary>
     private PlanExecutionHostAdapter CreatePlanExecutionHostAdapter()
     {
-        var wpfHost = new PlanExecutionWpfHost(new PlanExecutionWpfHostPorts(
-            () => _currentWorkspace?.SquadFolderPath,
-            () => _conversationManager.ConversationState.ActiveLoopExecution,
-            execution => _conversationManager.UpdateActiveLoopExecutionState(execution),
-            message => ScheduleDecomposeSystemEntry(message),
-            RemoveRecoveredVerificationRelayPrompts,
-            (planId, iteration, revision) => StartDecomposeLoopAsync(
-                planId,
-                resumeFromIteration: iteration,
-                expectedRevision: revision),
-            planId => _planStore?.Load(planId)));
+        var wpfHost = GetPlanExecutionWpfHost();
 
         return new PlanExecutionHostAdapter(new PlanExecutionHostPorts(
             RunWorkspacePreflightHostAsync,
@@ -75,6 +67,26 @@ public partial class MainWindow
             () => _conversationManager.ConversationState.ActiveLoopExecution));
     }
 
+    private PlanExecutionWpfHost GetPlanExecutionWpfHost() =>
+        _planExecutionWpfHost ??= new PlanExecutionWpfHost(new PlanExecutionWpfHostPorts(
+            () => _currentWorkspace?.SquadFolderPath,
+            () => _conversationManager.ConversationState.ActiveLoopExecution,
+            execution => _conversationManager.UpdateActiveLoopExecutionState(execution),
+            message => ScheduleDecomposeSystemEntry(message),
+            RemoveRecoveredVerificationRelayPrompts,
+            (planId, iteration, revision) => StartDecomposeLoopAsync(
+                planId,
+                resumeFromIteration: iteration,
+                expectedRevision: revision),
+            planId => _planStore?.Load(planId),
+            () => _promptQueue.Items.Select(item => new PlanVerificationRelayQueueItem(
+                item.Id,
+                item.IsSystemInjected,
+                item.Text)).ToArray(),
+            (tag, planId) => _promptQueue.RemoveByTagAndPlanScope(tag, planId),
+            id => _promptQueue.Remove(id),
+            SyncQueuePanel));
+
     private void RemoveRecoveredVerificationRelayPrompts(
         string planId,
         string taskId,
@@ -93,4 +105,5 @@ public partial class MainWindow
         foreach (var id in obsoleteIds)
             _promptQueue.Remove(id);
     }
+
 }

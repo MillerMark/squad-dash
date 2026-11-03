@@ -19605,6 +19605,8 @@ public partial class MainWindow : Window
 
         try
         {
+            foreach (var plan in eligiblePlans)
+                GetPlanExecutionWpfHost().ReconcileApprovalQueue(plan);
             await _planApprovalRuntime.RestoreAsync(eligiblePlans);
             if (_inboxStore is not null)
             {
@@ -63479,7 +63481,7 @@ public partial class MainWindow : Window
         PlanRuntimeEffect effect)
     {
         _pausePlanAfterCurrentStepRequested = false;
-        SetPlanResultRepairQueueHold(plan.PlanId, hold: false);
+        GetPlanExecutionWpfHost().ReconcileApprovalQueue(plan);
         RemovePlanPauseRequestedEntries(plan.PlanId);
         RestoreAwaitingApprovalGateUI(plan.PlanId);
         RefreshOpenPlanViewersAfterPauseTransition(plan);

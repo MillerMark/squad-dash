@@ -28,7 +28,11 @@ internal sealed class PlanExecutionWpfHostTests
                 started = (planId, iteration, revision);
                 return Task.FromResult(true);
             },
-            _ => plan));
+            _ => plan,
+            () => [],
+            (_, _) => 0,
+            _ => { },
+            () => { }));
 
         var decision = await host.BeginRecoveredVerificationReworkAsync(
             plan,
@@ -62,7 +66,11 @@ internal sealed class PlanExecutionWpfHostTests
             (planId, taskId, revision, commit) =>
                 removedRelay = (planId, taskId, revision, commit),
             (_, _, _) => Task.FromResult(true),
-            _ => plan));
+            _ => plan,
+            () => [],
+            (_, _) => 0,
+            _ => { },
+            () => { }));
 
         await host.RetractRecoveredVerificationRelayAsync(
             plan,
@@ -91,7 +99,11 @@ internal sealed class PlanExecutionWpfHostTests
             _ => { },
             (_, _, _, _) => { },
             (_, _, _) => Task.FromResult(false),
-            _ => plan));
+            _ => plan,
+            () => [],
+            (_, _) => 0,
+            _ => { },
+            () => { }));
 
         Assert.That(async () => await host.BeginRecoveredVerificationReworkAsync(
                 plan,
@@ -101,6 +113,57 @@ internal sealed class PlanExecutionWpfHostTests
                     Context: new PlanRuntimeEffectContext(TaskId: "PLAN-001-001"))),
             Throws.TypeOf<InvalidOperationException>());
         Assert.That(active, Is.SameAs(previous));
+    }
+
+    [Test]
+    public void ApprovalBoundary_RemovesOnlySupersededPlanReviewQueueItems()
+    {
+        var original = MakeReworkPlan();
+        var task = original.Tasks[0] with { Status = PlanTaskStatus.HumanReviewRequired };
+        var gate = new PlanApprovalGate(
+            "PLAN-001-GATE-001",
+            "Review the step",
+            [task.TaskId],
+            ["PLAN-001-002"],
+            PlanGateStatus.AwaitingApproval);
+        var plan = original with
+        {
+            LifecycleStatus = PlanLifecycleStatus.AwaitingApproval,
+            Tasks = [task],
+            ApprovalGates = [gate],
+        };
+        var relayText =
+            "The following subagents completed their work while your turn was active, but no response was generated.\n" +
+            $"Review {plan.PlanId} task {task.TaskId} at abcdef1234567890.\nCaptured report:\nFinding.";
+        var queue = new List<PlanVerificationRelayQueueItem>
+        {
+            new("relay", true, relayText),
+            new("user", false, relayText),
+        };
+        var removedIds = new List<string>();
+        var refreshCount = 0;
+        var host = new PlanExecutionWpfHost(new PlanExecutionWpfHostPorts(
+            () => "D:\\repo\\.squad",
+            () => null,
+            _ => { },
+            _ => { },
+            (_, _, _, _) => { },
+            (_, _, _) => Task.FromResult(true),
+            _ => plan,
+            () => queue,
+            (tag, planId) =>
+                tag == PlanRepairReplayPolicy.TaskResultRepairSourceTag && planId == plan.PlanId ? 1 : 0,
+            id => removedIds.Add(id),
+            () => refreshCount++));
+
+        var removed = host.ReconcileApprovalQueue(plan);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(removed, Is.EqualTo(2));
+            Assert.That(removedIds, Is.EqualTo(new[] { "relay" }));
+            Assert.That(refreshCount, Is.EqualTo(1));
+        });
     }
 
     private static Plan MakeReworkPlan()

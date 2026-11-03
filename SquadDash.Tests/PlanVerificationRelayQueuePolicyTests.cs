@@ -82,6 +82,34 @@ internal sealed class PlanVerificationRelayQueuePolicyTests
         Assert.That(ids, Is.Empty);
     }
 
+    [Test]
+    public void ReviewBoundary_MatchingMultiReportRelayIsRemovedAfterDurableReview()
+    {
+        var relay = "The following subagents completed their work while your turn was active, " +
+                    "but no response was generated.\n\n" +
+                    $"Review {PlanId} task {TaskId} at candidate {Commit}.\n" +
+                    "Captured report:\nA prose-only inspection finding.";
+
+        var ids = PlanVerificationRelayQueuePolicy.FindSupersededReviewRelayIds(
+        [
+            new PlanVerificationRelayQueueItem("matching", true, relay),
+            new PlanVerificationRelayQueueItem("user", false, relay),
+            new PlanVerificationRelayQueueItem(
+                "different-commit",
+                true,
+                relay.Replace(Commit, "9999999999999999", StringComparison.Ordinal)),
+            new PlanVerificationRelayQueueItem(
+                "unrelated-system",
+                true,
+                $"Summarize {PlanId} task {TaskId} at {Commit}."),
+        ],
+        PlanId,
+        TaskId,
+        Commit);
+
+        Assert.That(ids, Is.EqualTo(new[] { "matching" }));
+    }
+
     private static PlanTaskVerificationResult MakeResult() => new(
         PlanId,
         TaskId,

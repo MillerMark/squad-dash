@@ -245,6 +245,30 @@ internal static class TranscriptApprovalCardBuilder
         progressBlock.Margin = new Thickness(0, 0, 0, 4);
         stack.Children.Add(progressBlock);
 
+        // Keep the durable Inbox request discoverable even when the task itself is waiting for
+        // human review and therefore is not represented in CompletedTasks. The Inbox message is
+        // the authoritative operator surface for setup, observations, and cleanup instructions.
+        if (onOpenInbox is not null)
+        {
+            var inboxPrompt = CreateStyledTextBlock("Open ", fontSize - 1, "SubtleText");
+            inboxMessageLink = new Hyperlink(new Run(snapshot.HasOperatorInstructions
+                ? "approval instructions in Inbox"
+                : "approval details in Inbox"))
+            {
+                Cursor = Cursors.Hand,
+                ToolTip = ToolTipHelper.MakeThemedToolTip(
+                    snapshot.HasOperatorInstructions
+                        ? "Open the durable approval request and its operator instructions"
+                        : "Open the durable approval request with additional details"),
+            };
+            inboxMessageLink.SetResourceReference(TextElement.ForegroundProperty, "DocumentLinkText");
+            inboxMessageLink.Click += (_, _) => onOpenInbox();
+            inboxPrompt.Inlines.Add(inboxMessageLink);
+            inboxPrompt.Inlines.Add(new Run("."));
+            inboxPrompt.Margin = new Thickness(0, 1, 0, 7);
+            stack.Children.Add(inboxPrompt);
+        }
+
         // ── Human verification question ──────────────────────────────────
         TextBlock? questionBlock = null;
         Border? reviewSection = null;
@@ -586,24 +610,6 @@ internal static class TranscriptApprovalCardBuilder
                 stack.Children.Add(summary);
             }
 
-            if (onOpenInbox is not null)
-            {
-                var inboxPrompt = CreateStyledTextBlock("See your ", fontSize - 1, "SubtleText");
-                inboxMessageLink = new Hyperlink(new Run("inbox message"))
-                {
-                    Cursor = Cursors.Hand,
-                    ToolTip = ToolTipHelper.MakeThemedToolTip(
-                        "Open the approval request with additional details"),
-                };
-                inboxMessageLink.SetResourceReference(TextElement.ForegroundProperty, "DocumentLinkText");
-                inboxMessageLink.Click += (_, _) => onOpenInbox();
-                inboxPrompt.Inlines.Add(inboxMessageLink);
-                inboxPrompt.Inlines.Add(new Run(snapshot.HasOperatorInstructions
-                    ? " for more detail and instructions for performing these observations."
-                    : " for more detail."));
-                inboxPrompt.Margin = new Thickness(0, 3, 0, 3);
-                stack.Children.Add(inboxPrompt);
-            }
             stack.Children.Add(new Border { Height = 3 });
         }
 

@@ -94,6 +94,49 @@ internal sealed class PlanExecutionWpfHost
             report.EvaluatedCommit);
         return Task.FromResult(new PlanRuntimeDecision(plan, [], Applied: true));
     }
+
+    /// <summary>
+    /// Reconciles host-owned queue presentation when the durable engine reaches an approval
+    /// boundary. Result-envelope repairs no longer have an execution owner, and late generic
+    /// subagent relays are obsolete once the matching review report is durable.
+    /// </summary>
+    internal int ReconcileApprovalQueue(Plan plan)
+    {
+        var removed = _ports.RemoveQueueByTagAndPlanScope(
+            PlanRepairReplayPolicy.TaskResultRepairSourceTag,
+            plan.PlanId);
+        var reviewTaskIds = plan.ApprovalGates
+            .Where(gate => gate.Status == PlanGateStatus.AwaitingApproval)
+            .SelectMany(gate => gate.AfterTaskIds)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        var relayIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var taskId in reviewTaskIds)
+        {
+            var task = plan.Tasks.FirstOrDefault(candidate =>
+                string.Equals(candidate.TaskId, taskId, StringComparison.Ordinal));
+            var evaluatedCommit = task?.VerificationHistory?.LastOrDefault()?.EvaluatedCommit;
+            if (string.IsNullOrWhiteSpace(evaluatedCommit))
+                continue;
+
+            foreach (var id in PlanVerificationRelayQueuePolicy.FindSupersededReviewRelayIds(
+                         _ports.GetQueueItems(),
+                         plan.PlanId,
+                         taskId,
+                         evaluatedCommit))
+                relayIds.Add(id);
+        }
+
+        foreach (var id in relayIds)
+        {
+            _ports.RemoveQueueItem(id);
+            removed++;
+        }
+
+        if (removed > 0)
+            _ports.RefreshQueuePresentation();
+        return removed;
+    }
 }
 
 internal sealed record PlanExecutionWpfHostPorts(
@@ -103,4 +146,8 @@ internal sealed record PlanExecutionWpfHostPorts(
     Action<string> PublishSystemEntry,
     Action<string, string, string, string> RemoveRecoveredVerificationRelays,
     Func<string, int, string, Task<bool>> StartLoopAsync,
-    Func<string, Plan?> LoadPlan);
+    Func<string, Plan?> LoadPlan,
+    Func<IReadOnlyList<PlanVerificationRelayQueueItem>> GetQueueItems,
+    Func<string, string, int> RemoveQueueByTagAndPlanScope,
+    Action<string> RemoveQueueItem,
+    Action RefreshQueuePresentation);
