@@ -463,12 +463,12 @@ public class TranscriptApprovalCardBuilderTests
             Assert.That(text, Does.Contain("Test Plan"));
             Assert.That(text, Does.Contain(gate.Question));
             Assert.That(text, Does.Contain("evidence"));
-            Assert.That(text, Does.Contain("Open approval details in Inbox."));
+            Assert.That(text, Does.Contain("Approval details."));
         });
     }
 
-    [TestCase(false, "Open approval details in Inbox.")]
-    [TestCase(true, "Open approval instructions in Inbox.")]
+    [TestCase(false, "Approval details.")]
+    [TestCase(true, "Approval instructions.")]
     [Apartment(ApartmentState.STA)]
     public void Build_InboxFooterReflectsOperatorInstructionsAndPreservesLink(bool hasInstructions, string expected)
     {
@@ -478,14 +478,15 @@ public class TranscriptApprovalCardBuilderTests
             BuildTestSnapshot() with { HasOperatorInstructions = hasInstructions },
             plan, plan.ApprovalGates[0], 14, _ => { },
             onOpenInbox: () => openedInbox = true);
-        var footer = (TextBlock)card.InboxMessageLink!.Parent;
-
-        card.InboxMessageLink.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
+        var inboxMessageLink = card.InboxMessageLink!;
+        inboxMessageLink.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
 
         Assert.Multiple(() =>
         {
-            Assert.That(new TextRange(footer.ContentStart, footer.ContentEnd).Text, Is.EqualTo(expected));
             Assert.That(TranscriptCopyService.BuildCardText(card.Container), Does.Contain(expected));
+            Assert.That(
+                inboxMessageLink.Inlines.OfType<Run>().Single().Text + ".",
+                Is.EqualTo(expected));
             Assert.That(openedInbox, Is.True);
         });
     }
@@ -513,7 +514,7 @@ public class TranscriptApprovalCardBuilderTests
         {
             Assert.That(
                 TranscriptCopyService.BuildCardText(card.Container),
-                Does.Contain("Open approval instructions in Inbox."));
+                Does.Contain("Approval instructions."));
             Assert.That(openedInbox, Is.True);
         });
     }
@@ -755,7 +756,7 @@ public class TranscriptApprovalCardBuilderTests
         Assert.Multiple(() =>
         {
             Assert.That(directText, Has.Some.Contains("ready for review (evidence)."));
-            Assert.That(directText, Has.Some.Contains("Open approval details in Inbox."));
+            Assert.That(TranscriptCopyService.BuildCardText(card.Container), Does.Contain("Approval details."));
             Assert.That(directText, Has.None.Contains("Gate:"));
             Assert.That(directText, Has.None.Contains("Review completed tasks before continuing"));
             Assert.That(directText, Has.None.Contains("unblocked by approval"));
@@ -803,8 +804,8 @@ public class TranscriptApprovalCardBuilderTests
             Assert.That(directText, Has.Some.Contains("Step 7 ready for review (evidence)."));
             var step7Index = Array.FindIndex(directText,
                 text => text.Contains("Step 7 ready for review", StringComparison.Ordinal));
-            var inboxIndex = Array.FindIndex(directText,
-                text => text.Contains("Open approval details in Inbox.", StringComparison.Ordinal));
+            var inboxIndex = card.ContentStack.Children.IndexOf(
+                (UIElement)card.InboxMessageLink!.Parent);
             Assert.That(inboxIndex, Is.GreaterThanOrEqualTo(0));
             Assert.That(inboxIndex, Is.LessThan(step7Index));
             Assert.That(card.ApproveButton.Content?.ToString(),

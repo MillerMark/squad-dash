@@ -166,6 +166,74 @@ internal sealed class PlanExecutionWpfHostTests
         });
     }
 
+    [Test]
+    public void RestoredApprovalQueues_ReconcilesOnlyAfterQueueHydrationAndOnlyForApprovalPlans()
+    {
+        var original = MakeReworkPlan();
+        var task = original.Tasks[0] with { Status = PlanTaskStatus.HumanReviewRequired };
+        var gate = new PlanApprovalGate(
+            "PLAN-001-GATE-001",
+            "Review the step",
+            [task.TaskId],
+            ["PLAN-001-002"],
+            PlanGateStatus.AwaitingApproval);
+        var approvalPlan = original with
+        {
+            LifecycleStatus = PlanLifecycleStatus.AwaitingApproval,
+            Tasks = [task],
+            ApprovalGates = [gate],
+        };
+        var executingPlan = approvalPlan with
+        {
+            PlanId = "PLAN-002",
+            LifecycleStatus = PlanLifecycleStatus.Executing,
+        };
+        var queue = new List<PlanVerificationRelayQueueItem>();
+        var removedIds = new List<string>();
+        var repairPresent = false;
+        var host = new PlanExecutionWpfHost(new PlanExecutionWpfHostPorts(
+            () => "D:\\repo\\.squad",
+            () => null,
+            _ => { },
+            _ => { },
+            (_, _, _, _) => { },
+            (_, _, _) => Task.FromResult(true),
+            _ => approvalPlan,
+            () => queue,
+            (tag, planId) =>
+            {
+                if (!repairPresent ||
+                    tag != PlanRepairReplayPolicy.TaskResultRepairSourceTag ||
+                    planId != approvalPlan.PlanId)
+                    return 0;
+                repairPresent = false;
+                return 1;
+            },
+            id => removedIds.Add(id),
+            () => { }));
+
+        Assert.That(
+            host.ReconcileRestoredApprovalQueues([approvalPlan, executingPlan]),
+            Is.Zero,
+            "Nothing is visible to reconcile before persisted queue hydration.");
+
+        repairPresent = true;
+        queue.Add(new PlanVerificationRelayQueueItem(
+            "relay",
+            true,
+            "The following subagents completed their work while your turn was active, but no response was generated.\n" +
+            $"Review {approvalPlan.PlanId} task {task.TaskId} at abcdef1234567890."));
+
+        var removed = host.ReconcileRestoredApprovalQueues([approvalPlan, executingPlan]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(removed, Is.EqualTo(2));
+            Assert.That(repairPresent, Is.False);
+            Assert.That(removedIds, Is.EqualTo(new[] { "relay" }));
+        });
+    }
+
     private static Plan MakeReworkPlan()
     {
         var report = new PlanTaskVerificationReport(

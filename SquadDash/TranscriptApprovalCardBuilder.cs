@@ -250,10 +250,10 @@ internal static class TranscriptApprovalCardBuilder
         // the authoritative operator surface for setup, observations, and cleanup instructions.
         if (onOpenInbox is not null)
         {
-            var inboxPrompt = CreateStyledTextBlock("Open ", fontSize - 1, "SubtleText");
+            var inboxPrompt = CreateStyledTextBlock("", fontSize - 1, "SubtleText");
             inboxMessageLink = new Hyperlink(new Run(snapshot.HasOperatorInstructions
-                ? "approval instructions in Inbox"
-                : "approval details in Inbox"))
+                ? "Approval instructions"
+                : "Approval details"))
             {
                 Cursor = Cursors.Hand,
                 ToolTip = ToolTipHelper.MakeThemedToolTip(

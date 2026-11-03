@@ -43995,6 +43995,11 @@ public partial class MainWindow : Window
                         .ToList();
                 }
             }
+            // Approval cards are restored before queue hydration so their transcript controls
+            // survive workspace loading. Reconcile again now that persisted queue records exist,
+            // and before any restored item can drain. The host owns plan/queue eligibility rules.
+            GetPlanExecutionWpfHost().ReconcileRestoredApprovalQueues(
+                _planStore?.LoadAll() ?? []);
             SyncQueuePanel();
 
             // Restore active tab selection before held/drain decision so label logic sees correct state.

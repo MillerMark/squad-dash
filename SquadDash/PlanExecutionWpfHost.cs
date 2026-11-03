@@ -137,6 +137,18 @@ internal sealed class PlanExecutionWpfHost
             _ports.RefreshQueuePresentation();
         return removed;
     }
+
+    /// <summary>
+    /// Reconciles approval-owned queue work after persisted queue hydration. Startup restores
+    /// approval surfaces before queue entries, so this second boundary is what can retract
+    /// obsolete records loaded from the conversation store before queue draining begins.
+    /// </summary>
+    internal int ReconcileRestoredApprovalQueues(IEnumerable<Plan> plans) =>
+        plans
+            .Where(plan =>
+                plan.LifecycleStatus == PlanLifecycleStatus.AwaitingApproval &&
+                plan.ApprovalGates.Any(gate => gate.Status == PlanGateStatus.AwaitingApproval))
+            .Sum(ReconcileApprovalQueue);
 }
 
 internal sealed record PlanExecutionWpfHostPorts(
