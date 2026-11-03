@@ -6,10 +6,15 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>
+    <OutputType>Exe</OutputType>
+    <StartupObject>SquadDash.Tests.WorkstreamUiHarness</StartupObject>
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\SquadDash\SquadDash.csproj" Aliases="ProductionApp"
+                      AdditionalProperties="EnableRunSlotDeployment=false" />
     <Compile Include="..\SquadDash\WorkstreamReviewSession.cs" Link="Source\WorkstreamReviewSession.cs" />
+    <Compile Include="..\SquadDash\WorkstreamReviewDispatcher.cs" Link="Source\WorkstreamReviewDispatcher.cs" />
     <Compile Include="..\SquadDash\WorkstreamCatalogController.cs" Link="Source\WorkstreamCatalogController.cs" />
     <Compile Include="..\SquadDash\WorkstreamTargetPresentation.cs" Link="Source\WorkstreamTargetPresentation.cs" />
     <Compile Include="..\SquadDash\WorkstreamTargetMenu.cs" Link="Source\WorkstreamTargetMenu.cs" />

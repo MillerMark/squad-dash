@@ -22,6 +22,7 @@ public partial class MainWindow
     private string? _workstreamWorkspace;
     private string? _workstreamCatalogFingerprint;
     private bool _workstreamReadPending;
+    private int _workstreamActivationVersion;
     private readonly Dictionary<TranscriptThreadState, List<Image>> _detachedWorkstreamToolIcons = new();
     private readonly Dictionary<TranscriptThreadState, double> _pendingWorkstreamPaneWidths = new();
     private readonly HashSet<TranscriptThreadState> _restoredWorkstreamPaneThreads = new();
@@ -61,6 +62,7 @@ public partial class MainWindow
 
     private void ResetWorkstreamUi()
     {
+        ++_workstreamActivationVersion;
         ReleaseDetachedWorkstreamUi(all: true);
         _workstreamView.Dispose();
         if (_workstreamCatalog is not null)
@@ -167,6 +169,14 @@ public partial class MainWindow
         if (_workstreamView.IsExecutionTransition || _workstreamCatalog is null ||
             _promptQueueCoordinator.ViewedWorkstreamId is not { } id)
             return;
+        ++_workstreamActivationVersion;
+        if (_workstreamView.Viewed is { } viewed && viewed.WorkstreamStableId == id)
+        {
+            _workstreamView.CancelRead();
+            _workstreamReadPending = false;
+            ActivateWorkstreamCoordinator(viewed.Coordinator, new(id));
+            return;
+        }
         var token = _workstreamView.BeginRead();
         _workstreamReadPending = true;
         var workspace = _workstreamWorkspace;
@@ -178,6 +188,7 @@ public partial class MainWindow
                 !_workstreamView.TryAdopt(presentation, token))
                 return;
             ApplyWorkstreamPresentation(presentation);
+            ActivateWorkstreamCoordinator(presentation.Coordinator, new(id));
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or System.Text.Json.JsonException)
@@ -216,12 +227,26 @@ public partial class MainWindow
             _restoredWorkstreamPaneThreads.Clear();
             _restoredWorkstreamPaneThreads.UnionWith(WorkstreamViewOwnership.ResolvePanes(presentation, panes));
             _pendingWorkstreamPaneWidths.Clear();
+            var loadedCoordinator = _secondaryTranscripts.FirstOrDefault(entry =>
+                ReferenceEquals(entry.Thread, presentation.Coordinator));
             foreach (var entry in _secondaryTranscripts.ToArray())
-                if (!IsRunningWorkstreamThread(entry.Thread))
+                if (!ReferenceEquals(entry, loadedCoordinator) && !IsRunningWorkstreamThread(entry.Thread))
                     CloseSecondaryPanel(entry);
             RenderDetachedWorkstreamThread(presentation.Coordinator);
-            ShowMainTranscript();
-            SelectTranscriptThreadCore(presentation.Coordinator, false, false, null);
+            if (loadedCoordinator is null)
+            {
+                ShowMainTranscript();
+                SelectTranscriptThreadCore(presentation.Coordinator, false, false, null);
+            }
+            else if (_selectedTranscriptThread is null || !IsRunningWorkstreamThread(_selectedTranscriptThread))
+            {
+                // The coordinator already owns a secondary host. Remove the obsolete primary
+                // presentation without moving its document or rebuilding that secondary border.
+                HideMainTranscript();
+                OutputTextBox.Document = CreateEmptyTranscriptDocument();
+                HidePrimaryAgentTranscriptHost();
+                _selectedTranscriptThread = presentation.Coordinator;
+            }
             SyncAgentCardsWithThreads();
             RetainRunningWorkstreamPanels();
             foreach (var thread in WorkstreamViewOwnership.ResolvePanes(presentation, panes))
@@ -381,22 +406,49 @@ public partial class MainWindow
             SaveViewedWorkstreamPanes();
             var presentation = WorkstreamTranscriptPresentation.FromExecution(_workstreamWorkspace!,
                 _conversationManager.ConversationState, CoordinatorThread, _agentThreadRegistry.ThreadOrder);
-            _workstreamView.Adopt(presentation);
-            ApplyWorkstreamPresentation(presentation);
+            if (_workstreamView.Viewed is not { IsExecutionOwned: true } current ||
+                !ReferenceEquals(current.Coordinator, presentation.Coordinator))
+            {
+                _workstreamView.Adopt(presentation);
+                ApplyWorkstreamPresentation(presentation);
+            }
         }
         else if (request.LoadCoordinator)
             RetainRunningWorkstreamPanels();
         if (wasTransitioning && _promptQueueCoordinator.ViewedWorkstreamId != request.WorkstreamId)
             OnViewedWorkstreamChanged();
-        var secondary = _secondaryTranscripts.FirstOrDefault(entry => ReferenceEquals(entry.Thread, CoordinatorThread));
-        var border = secondary?.PanelBorder ?? MainTranscriptBorder;
-        if (request.FlashCoordinator)
-            FlashGlowHighlight(border, Colors.CornflowerBlue);
-        if (request.FocusCoordinator && _workstreamsPanel?.IsRenaming != true)
+        ActivateWorkstreamCoordinator(CoordinatorThread, request);
+    }
+
+    private void ActivateWorkstreamCoordinator(TranscriptThreadState coordinator, WorkstreamActivationRequest request)
+    {
+        var secondary = _secondaryTranscripts.FirstOrDefault(entry => ReferenceEquals(entry.Thread, coordinator));
+        if (secondary is null && request.LoadCoordinator)
         {
-            border.BringIntoView();
-            (secondary?.TranscriptBox ?? OutputTextBox).Focus();
+            ShowMainTranscript();
+            SelectTranscriptThreadCore(coordinator, false, false, null);
         }
+        var border = secondary?.PanelBorder ?? MainTranscriptBorder;
+        var transcript = secondary?.TranscriptBox ?? OutputTextBox;
+        var version = ++_workstreamActivationVersion;
+        void CompleteActivation()
+        {
+            if (version != _workstreamActivationVersion || !border.IsVisible ||
+                !ReferenceEquals(transcript.Document, coordinator.Document))
+                return;
+            if (request.FlashCoordinator)
+                FlashGlowHighlight(border, Colors.CornflowerBlue);
+            if (request.FocusCoordinator && _workstreamsPanel?.IsRenaming != true)
+            {
+                border.BringIntoView();
+                transcript.Focus();
+            }
+        }
+        // Rebuilding the pane grid detaches its controls and discards keyboard focus.
+        if (_gridRebuildPending)
+            _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, CompleteActivation);
+        else
+            CompleteActivation();
     }
 
     private IEnumerable<TranscriptThreadState> ViewedAgentThreads =>

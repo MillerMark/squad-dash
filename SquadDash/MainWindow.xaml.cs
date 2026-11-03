@@ -47315,7 +47315,11 @@ public partial class MainWindow : Window
             RepeatBehavior = new System.Windows.Media.Animation.RepeatBehavior(2)
         };
 
-        blurAnim.Completed += (_, _) => targetBorder.Effect = null;
+        blurAnim.Completed += (_, _) =>
+        {
+            if (ReferenceEquals(targetBorder.Effect, glow))
+                targetBorder.Effect = null;
+        };
 
         glow.BeginAnimation(System.Windows.Media.Effects.DropShadowEffect.BlurRadiusProperty, blurAnim);
         glow.BeginAnimation(System.Windows.Media.Effects.DropShadowEffect.OpacityProperty, opacityAnim);
@@ -53624,7 +53628,9 @@ public partial class MainWindow : Window
 
         var state = InteractiveControlStateCalculator.Calculate(
             hasWorkspace: _currentWorkspace is not null,
-            squadInstalled: _currentInstallationState?.IsSquadInstalledForActiveDirectory == true,
+            squadInstalled: _currentInstallationState?.IsSquadInstalledForActiveDirectory == true ||
+                (WorkstreamReviewSession.Current is { } review &&
+                 string.Equals(review.WorkspacePath, _currentWorkspace?.FolderPath, StringComparison.OrdinalIgnoreCase)),
             isInstallingSquad: _isInstallingSquad,
             isPromptRunning: _isPromptRunning,
             canAbortBackgroundTask: canAbortBackgroundTask,

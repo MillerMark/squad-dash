@@ -71,7 +71,7 @@ internal sealed class WorkstreamsPanel : DockPanel, INotifyPropertyChanged, IDis
                 var id = stream.StableId;
                 var select = new Button { HorizontalContentAlignment = HorizontalAlignment.Left };
                 select.SetResourceReference(StyleProperty, "ThemedButtonStyle");
-                select.Click += (_, _) => Execute(() => _catalog.Select(id));
+                select.Click += (_, _) => SelectWorkstream(id);
                 var editor = new TextBox { Name = "WorkstreamNameEditor", Visibility = Visibility.Collapsed, MinWidth = 150 };
                 editor.SetResourceReference(Control.ForegroundProperty, "LabelText");
                 editor.SetResourceReference(Control.BackgroundProperty, "InputSurface");
@@ -123,6 +123,8 @@ internal sealed class WorkstreamsPanel : DockPanel, INotifyPropertyChanged, IDis
         }
         PropertyChanged?.Invoke(this, new(nameof(ViewedName)));
     }
+
+    internal void SelectWorkstream(string id) => Execute(() => _catalog.Select(id));
 
     internal void BeginRename(string id, bool isNew) {
         if (_disposed) return;

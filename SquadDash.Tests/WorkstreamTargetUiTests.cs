@@ -1,9 +1,6 @@
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Markup;
-using System.Windows.Threading;
-using System.Xml.Linq;
 
 namespace SquadDash.Tests;
 
@@ -297,31 +294,6 @@ internal sealed class WorkstreamTargetUiTests {
     }
 
     [Test]
-    public void ProductionGlyphFactory_UsesExactResourceAndTracksFontSize_LeftOfLabel() {
-        var b = _catalog.Create("B");
-        var item = Enqueue();
-        _catalog.Target(item.Id, b.StableId);
-        var label = new TextBlock { Text = "Queue #1", FontSize = 12 };
-        var glyph = Presentation(item).CreateGlyph(LoadTargetGlyph, label);
-        var panel = new StackPanel { Orientation = Orientation.Horizontal };
-        panel.Children.Add(glyph);
-        panel.Children.Add(label);
-        foreach (var size in new[] { 12d, 16d, 22d }) {
-            label.FontSize = size;
-            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Render);
-            panel.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            panel.Arrange(new Rect(panel.DesiredSize));
-            Assert.Multiple(() => {
-                Assert.That(glyph, Is.TypeOf<Viewbox>());
-                Assert.That(glyph.ActualHeight, Is.EqualTo(label.FontSize).Within(0.001));
-                Assert.That(glyph.ActualWidth, Is.EqualTo(label.FontSize).Within(0.001));
-                Assert.That(glyph.ToolTip, Is.EqualTo("This prompt will run in the B workstream."));
-                Assert.That(panel.Children[0], Is.SameAs(glyph));
-            });
-        }
-    }
-
-    [Test]
     public void Create_PreservesUnresolvedQueueTargetsWithoutImplicitMigration() {
         var missing = new QueuedPromptEntry("missing target", false) { SourceQueueItemId = "missing" };
         _store.SaveWorkspaceQueue(_workspace, WorkspaceQueueState.Empty with { Entries = [missing] });
@@ -338,42 +310,7 @@ internal sealed class WorkstreamTargetUiTests {
         Assert.That(menu.Items.OfType<MenuItem>().Skip(1).Select(item => ((TextBlock)item.Header).Text), Does.Contain("B_1"));
     }
 
-    [Test]
-    public async Task ProductionGlyphRefresh_UpdatesSameVisualAcrossEveryCatalogNotification() {
-        var b = _catalog.Create("B");
-        var item = Enqueue();
-        var glyph = Presentation(item).CreateGlyph(LoadTargetGlyph, new TextBlock());
-        _catalog.Changed += () => Presentation(item).ApplyTo(glyph);
-        Assert.That(glyph.Visibility, Is.EqualTo(Visibility.Collapsed));
-        _catalog.Target(item.Id, b.StableId);
-        Assert.That(glyph.Visibility, Is.EqualTo(Visibility.Visible));
-        _catalog.Rename(b.StableId, "Renamed");
-        Assert.That(glyph.ToolTip, Is.EqualTo("This prompt will run in the Renamed workstream."));
-        _catalog.Select(b.StableId);
-        Assert.That(glyph.Visibility, Is.EqualTo(Visibility.Visible));
-        await _queue.BeginWorkstreamDispatchAsync(b.StableId, null, _ => Task.CompletedTask);
-        Assert.That(glyph.Visibility, Is.EqualTo(Visibility.Collapsed));
-        _queue.FinishWorkstreamDispatch(true);
-        Assert.That(glyph.Visibility, Is.EqualTo(Visibility.Collapsed));
-        item.TargetWorkstreamStableId = _default;
-        _queue.NotifyQueueRestored();
-        Assert.That(glyph.Visibility, Is.EqualTo(Visibility.Visible));
-        Assert.That(glyph.ToolTip, Is.EqualTo("This prompt will run in the Default workstream."));
-    }
-
     private WorkstreamTargetPresentation Presentation(PromptQueueItem item) =>
         WorkstreamTargetPresentation.For(item, _catalog.ExecutionId, _catalog.Workstreams);
 
-    private static FrameworkElement LoadTargetGlyph() {
-        for (var directory = new DirectoryInfo(TestContext.CurrentContext.TestDirectory); directory is not null; directory = directory.Parent) {
-            var path = Path.Combine(directory.FullName, "SquadDash", "Themes", "WorkstreamIcons.xaml");
-            if (!File.Exists(path)) continue;
-            XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
-            var element = new XElement(XDocument.Load(path).Descendants().Single(node => (string?)node.Attribute(xaml + "Key") == "TargetIcon"));
-            element.Attribute(xaml + "Key")!.Remove();
-            element.Attribute(xaml + "Shared")!.Remove();
-            return (FrameworkElement)XamlReader.Parse(element.ToString());
-        }
-        throw new FileNotFoundException("Could not locate Themes/WorkstreamIcons.xaml.");
-    }
 }

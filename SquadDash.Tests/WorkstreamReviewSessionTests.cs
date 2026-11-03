@@ -8,7 +8,7 @@ namespace SquadDash.Tests;
 
 [TestFixture]
 [NonParallelizable]
-internal sealed class WorkstreamReviewSessionTests {
+internal sealed partial class WorkstreamReviewSessionTests {
     private static readonly string[] ScenarioNames = [
         "Panes", "Selection", "DeletionRecency", "Migration",
         "QueuedTargets", "DraftRouting", "Navigation", "PanelLifecycle"
@@ -656,7 +656,7 @@ internal sealed class WorkstreamReviewSessionTests {
     }
 
     [Test]
-    public async Task StartComplete_EmitOrderedHooksPersistRunIdentitiesAndNeverConsumeQueue() {
+    public async Task LegacyFixtureStartComplete_EmitOrderedHooksPersistRunIdentitiesWithoutDispatchingQueue() {
         var session = Open("QueuedTargets");
         Assert.That(session.RunningWorkstreamId, Is.EqualTo(WorkstreamReviewSession.WorkstreamId("A")));
         Assert.That(session.ExecutionTask!.IsCompleted, Is.False);

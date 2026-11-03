@@ -1,0 +1,482 @@
+extern alias ProductionApp;
+
+using System.Collections;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Effects;
+using System.Windows.Threading;
+
+namespace SquadDash.Tests;
+
+// A separate process owns WPF Application, production statics and a disposable review profile.
+// Only fixture setup/inspection uses reflection; UI actions go through production routed events.
+internal sealed class WorkstreamUiHarness {
+    private const BindingFlags Members = BindingFlags.Instance | BindingFlags.Static |
+        BindingFlags.Public | BindingFlags.NonPublic;
+    private static readonly Assembly Production = typeof(ProductionApp::SquadDash.MainWindow).Assembly;
+    private readonly string _scenario;
+    private Window _window = null!;
+    private readonly ProductionApp::SquadDash.App _app = new();
+    private Dispatcher Dispatcher => _app.Dispatcher;
+    private int _result = 1;
+    private readonly Dictionary<Border, DropShadowEffect> _navigationFlashes = new();
+
+    private WorkstreamUiHarness(string scenario) {
+        _scenario = scenario;
+    }
+
+    [STAThread]
+    public static int Main(string[] args) {
+        if (args.Length != 6 || args[0] != "--app-root" ||
+            args[2] != "--workstream-review-profile" || args[4] != "--workstream-review-scenario")
+            return 2;
+        // Relative WPF theme URIs must resolve as they do in the production executable.
+        Assembly.SetEntryAssembly(Production);
+        var harness = new WorkstreamUiHarness(
+            Environment.GetEnvironmentVariable("SQUADDASH_UI_TEST_SCENARIO")!);
+        harness._app.InitializeComponent();
+        harness._app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        harness._app.Startup += (_, _) => harness.RunTests();
+        harness._app.Run();
+        return harness._result;
+    }
+
+    private async void RunTests() {
+        try {
+            await Until(() => _app.MainWindow is ProductionApp::SquadDash.MainWindow,
+                "production App startup");
+            _window = _app.MainWindow;
+            _window.ShowInTaskbar = false;
+            await Ready();
+            var review = Read(Production.GetType("SquadDash.WorkstreamReviewSession", true)!, "Current")!;
+            var stateDirectory = (string)Invoke(Read(review, "Store")!, "GetWorkspaceStateDirectory",
+                Read(review, "WorkspacePath"))!;
+            // Seed a non-default persisted order so a registry-order reconstruction cannot pass.
+            File.WriteAllText(Path.Combine(stateDirectory, $"workstream-panes-{Id("B")}.json"),
+                JsonSerializer.Serialize(new[] {
+                    new { PaneId = "b2", Order = 0, ThreadId = "review-B-agent-2", Layout = "1.5" },
+                    new { PaneId = "b1", Order = 1, ThreadId = "review-B-agent-1", Layout = "0.75" }
+                }));
+            switch (_scenario) {
+                case "navigation-title-chip": await NavigationTitleChip(); break;
+                case "unloaded-pane-restoration": await UnloadedPaneRestoration(); break;
+                case "unloaded-coordinator-focus": await UnloadedCoordinatorFocus(); break;
+                case "same-view-selection": await SameViewSelection(); break;
+                case "loaded-running-selection": await LoadedRunningSelection(); break;
+                case "inline-rename-focus": await InlineRenameFocus(); break;
+                case "queued-glyph-notifications": await QueuedGlyphNotifications(); break;
+                case "queued-review-dispatch": await QueuedReviewDispatch(); break;
+                default: throw new ArgumentException("Unknown scenario: " + _scenario);
+            }
+            _result = 0;
+            Console.WriteLine("PASS " + _scenario);
+        }
+        catch (Exception ex) {
+            Console.Error.WriteLine(ex);
+        }
+        finally {
+            try {
+                if (_window is not null) {
+                    if (Read(_window, "_reviewCoordinatorActive") is true)
+                        await ReviewAction("CompleteCoordinator");
+                    if (Read(_window, "_reviewAgentActive") is true)
+                        await ReviewAction("CompleteAgent");
+                    if (Read(Queue, "RunningWorkstreamId") is not null)
+                        Invoke(Queue, "FinishWorkstreamDispatch", false, null);
+                    await (Task)Invoke(Read(_window, "_conversationManager")!, "WaitForPendingSavesAsync")!;
+                    _window.Close();
+                }
+                else _app.Shutdown();
+            }
+            catch (Exception ex) {
+                _result = 1;
+                Console.Error.WriteLine("Harness cleanup failed: " + ex);
+                _app.Shutdown(1);
+            }
+        }
+    }
+
+    private async Task Ready() {
+        await Until(() => Read(_window, "_workstreamsPanel") is not null &&
+            Read(Queue, "IsConfigured") is true &&
+            Read(_window, "_queueStateHydrationInProgress") is false &&
+            Read(_window, "_workstreamReadPending") is false &&
+            Read(Read(_window, "_workstreamView")!, "Viewed") is not null, "workspace/view initialization");
+        await Dispatcher.InvokeAsync(() => _window.UpdateLayout(), DispatcherPriority.ApplicationIdle);
+    }
+
+    private object Queue => Read(_window, "_promptQueueCoordinator")!;
+    private object Catalog => Read(_window, "_workstreamCatalog")!;
+    private FrameworkElement Panel => (FrameworkElement)Read(_window, "_workstreamsPanel")!;
+    private object View => Read(Read(_window, "_workstreamView")!, "Viewed")!;
+    private object ViewedCoordinator => Read(View, "Coordinator")!;
+    private object ExecutionCoordinator => Read(_window, "CoordinatorThread")!;
+    private object[] Panes => ((IEnumerable)Read(_window, "_secondaryTranscripts")!).Cast<object>().ToArray();
+    private T Named<T>(string name) where T : class => (T)_window.FindName(name);
+    private static string Id(string name) => (string)Invoke(
+        Production.GetType("SquadDash.WorkstreamReviewSession", true)!, "WorkstreamId", name)!;
+    private static FlowDocument Document(object thread) => (FlowDocument)Read(thread, "Document")!;
+    private static string Text(object thread) =>
+        new TextRange(Document(thread).ContentStart, Document(thread).ContentEnd).Text;
+    private static Border Border(object pane) => (Border)Read(pane, "PanelBorder")!;
+    private static object Thread(object pane) => Read(pane, "Thread")!;
+    private static string ThreadId(object pane) => (string)Read(Thread(pane), "ThreadId")!;
+
+    private Border Row(string id) => Descendants<Border>(Panel).Single(row => Equals(row.Tag, id));
+    private static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    private static void Click(MenuItem item) => item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+    private async Task Select(string name) {
+        EnsureNavigationOpen();
+        _window.Activate();
+        _navigationFlashes.Clear();
+        var borders = Panes.Select(Border).Prepend(Named<Border>("MainTranscriptBorder")).ToArray();
+        var descriptor = DependencyPropertyDescriptor.FromProperty(UIElement.EffectProperty, typeof(Border));
+        void ObserveFlash(object? sender, EventArgs _) {
+            if (sender is Border { Effect: DropShadowEffect effect } border && effect.Color == Colors.CornflowerBlue)
+                _navigationFlashes[border] = effect;
+        }
+        foreach (var border in borders) descriptor.AddValueChanged(border, ObserveFlash);
+        try {
+            Click(Descendants<Button>(Row(Id(name))).Single());
+            await Until(() => Equals(Read(View, "WorkstreamStableId"), Id(name)) &&
+                Read(_window, "_workstreamReadPending") is false, "select " + name);
+            await Dispatcher.InvokeAsync(() => _window.UpdateLayout(), DispatcherPriority.ApplicationIdle);
+        }
+        finally {
+            foreach (var border in borders) descriptor.RemoveValueChanged(border, ObserveFlash);
+        }
+    }
+
+    private void EnsureNavigationOpen() {
+        if (Named<ColumnDefinition>("WorkstreamsPanelColumn").Width.Value == 0)
+            Click(Named<Button>("WorkstreamNavigationButton"));
+        _window.UpdateLayout();
+    }
+
+    private async Task NavigationTitleChip() {
+        var navigation = Named<Button>("WorkstreamNavigationButton");
+        var column = Named<ColumnDefinition>("WorkstreamsPanelColumn");
+        Check(column.Width.Value == 0, "Navigation starts closed");
+        Click(navigation);
+        Check(column.Width.Value > 0 && ReferenceEquals(navigation.DataContext, Panel),
+            "Production navigation opens its catalog-bound panel");
+        Click(navigation);
+        Check(column.Width.Value == 0, "Second navigation click closes panel");
+        await Select("B");
+        CheckLabels("B");
+        await Rename("B", "B renamed");
+        CheckLabels("B renamed");
+        Check(Equals(Read(View, "WorkstreamStableId"), Id("B")), "Rename preserves viewed identity");
+        Check(ReferenceEquals(Document(ViewedCoordinator).Parent, Read(_window, "ActiveTranscriptBox")),
+            "Title belongs to the actual displayed coordinator document");
+    }
+
+    private void CheckLabels(string name) {
+        Check(Named<TextBlock>("TranscriptTitleTextBlock").Text == name, "Actual transcript title: " + name);
+        Check(Descendants<TextBlock>(Named<Button>("WorkstreamNavigationButton")).Any(text => text.Text == name),
+            "Actual navigation chip binding: " + name);
+        var row = Row(Id("B"));
+        Check(Equals(row.ToolTip, "Viewed workstream"), "Actual row viewed marker");
+        Check(Descendants<Button>(row).Single().FontWeight == FontWeights.Bold, "Actual row selected weight");
+        CheckAgentChips("B");
+    }
+
+    private void CheckAgentChips(string name) {
+        var chips = Descendants<Button>(Named<ItemsControl>("InactiveAgentItemsControl"))
+            .Where(button => button.DataContext?.GetType().FullName == "SquadDash.TranscriptThreadState")
+            .ToArray();
+        var ids = chips.Select(button => (string)Read(button.DataContext, "ThreadId")!).ToArray();
+        Check(ids.Contains($"review-{name}-agent-1") && ids.Contains($"review-{name}-agent-2"),
+            "Actual inactive agent-card chips belong to viewed workstream " + name);
+        Check(ids.All(id => id.StartsWith($"review-{name}-agent-")),
+            "Actual inactive agent-card chips exclude other workstreams");
+        foreach (var chip in chips)
+            Check(Descendants<TextBlock>(chip).Any(text => Equals(text.Text, Read(chip.DataContext, "ChipLabel"))) &&
+                Equals(chip.ToolTip, Read(chip.DataContext, "ChipToolTip")), "Actual chip label/tooltip bindings");
+    }
+
+    private async Task UnloadedPaneRestoration() {
+        var execution = ExecutionCoordinator;
+        var executionDocument = Document(execution);
+        var executionText = Text(execution);
+        await Select("B");
+        Check(Read(View, "IsExecutionOwned") is false, "B is a detached presentation, not execution hydration");
+        Check(ReferenceEquals(Read(_window, "_selectedTranscriptThread"), ViewedCoordinator),
+            "Unloaded row selects its coordinator in primary");
+        Check(Text(ViewedCoordinator).Contains("PanelLifecycle / B"), "B history was really rendered");
+        CheckPaneOrderAndWidths();
+        await Select("C");
+        Check(Text(ViewedCoordinator).Contains("PanelLifecycle / C"), "C history distinct from B");
+        await Select("B");
+        CheckPaneOrderAndWidths();
+        Check(ReferenceEquals(execution, ExecutionCoordinator) &&
+            ReferenceEquals(executionDocument, Document(execution)) && executionText == Text(execution),
+            "Detached browsing cannot replace or mutate execution coordinator/document");
+        Check(Equals(Read(Queue, "ExecutionWorkstreamId"), Id("A")), "Browsing does not change execution identity");
+    }
+
+    private async Task UnloadedCoordinatorFocus() {
+        await Select("B");
+        Check(ReferenceEquals(Read(_window, "_selectedTranscriptThread"), ViewedCoordinator),
+            "Unloaded row selects its coordinator in primary");
+        var box = (UIElement)Document(ViewedCoordinator).Parent;
+        Check(box.IsKeyboardFocused,
+            $"Unloaded coordinator gets focus (active={_window.IsActive}, focused={Keyboard.FocusedElement}, visible={box.IsVisible}, enabled={box.IsEnabled}, focusable={box.Focusable}, hitTest={box.IsHitTestVisible})");
+        CheckFlash(Named<Border>("MainTranscriptBorder"));
+        Check(Grid.GetColumn(Named<Border>("MainTranscriptBorder")) <
+            Panes.Min(pane => Grid.GetColumn(Border(pane))), "Unloaded coordinator is far-left");
+    }
+
+    private void CheckPaneOrderAndWidths() {
+        var panes = Panes.Where(pane => ThreadId(pane).StartsWith("review-B-agent-")).ToArray();
+        Check(panes.Select(ThreadId).SequenceEqual(new[] { "review-B-agent-2", "review-B-agent-1" }),
+            "Actual secondary pane list follows persisted order");
+        var mainColumn = Grid.GetColumn(Named<Border>("MainTranscriptBorder"));
+        Check(mainColumn < Grid.GetColumn(Border(panes[0])) &&
+            Grid.GetColumn(Border(panes[0])) < Grid.GetColumn(Border(panes[1])), "Coordinator far-left; pane visual order");
+        var columns = Named<Grid>("TranscriptPanelsGrid").ColumnDefinitions;
+        foreach (var (pane, width) in panes.Zip(new[] { 1.5, 0.75 })) {
+            Check(Math.Abs(columns[Grid.GetColumn(Border(pane))].Width.Value /
+                columns[mainColumn].Width.Value - width) < 0.01, "Persisted pane width restored");
+            Check(ReferenceEquals(Document(Thread(pane)), ((RichTextBox)Read(pane, "TranscriptBox")!).Document),
+                "Pane uses the actual viewed agent document");
+            Check(Text(Thread(pane)).Contains("PanelLifecycle / B"), "Restored pane renders saved transcript");
+        }
+        Check(panes.All(pane => ((TextBlock)Read(pane, "TitleBlock")!).Text.Contains("B")),
+            "Actual restored pane titles belong to B");
+    }
+
+    private async Task SameViewSelection() {
+        await Select("B");
+        var view = View;
+        var coordinator = ViewedCoordinator;
+        var document = Document(coordinator);
+        var panes = Panes;
+        Named<Border>("MainTranscriptBorder").Effect = null;
+        await Select("B");
+        Check(ReferenceEquals(View, view) && ReferenceEquals(ViewedCoordinator, coordinator) &&
+            ReferenceEquals(Document(ViewedCoordinator), document), "Same viewed row must preserve presentation/object/document");
+        Check(Panes.SequenceEqual(panes), "Same viewed row must preserve pane objects");
+        CheckFlash(Named<Border>("MainTranscriptBorder"));
+        Check(((UIElement)document.Parent).IsKeyboardFocused,
+            $"Same viewed coordinator refocuses (active={_window.IsActive}, focused={Keyboard.FocusedElement}, visible={((UIElement)document.Parent).IsVisible})");
+    }
+
+    private async Task LoadedRunningSelection() {
+        await ReviewAction("StartA");
+        var execution = ExecutionCoordinator;
+        var document = Document(execution);
+        await Select("B");
+        CheckAgentChips("B");
+        var runningPane = Panes.Single(pane => ReferenceEquals(Thread(pane), execution));
+        var runningBorder = Border(runningPane);
+        var box = (RichTextBox)Read(runningPane, "TranscriptBox")!;
+        var before = Text(execution);
+        var detached = ViewedCoordinator;
+        var detachedText = Text(detached);
+        await ReviewAction("EmitOutput");
+        Check(Text(execution).Length > before.Length && Text(detached) == detachedText,
+            "Production output belongs to execution, not detached viewed coordinator");
+        runningBorder.Effect = null;
+        await Select("A");
+        CheckAgentChips("A");
+        Check(ReferenceEquals(ViewedCoordinator, execution) && ReferenceEquals(document, Document(execution)),
+            "Selecting loaded running coordinator reuses execution objects");
+        Check(ReferenceEquals(Panes.SingleOrDefault(pane => ReferenceEquals(Thread(pane), execution)), runningPane),
+            "Selecting loaded running coordinator preserves existing secondary entry/border");
+        Check(ReferenceEquals(box.Document, document) && box.IsKeyboardFocused,
+            "Loaded secondary document stays attached and gets keyboard focus");
+        CheckFlash(runningBorder);
+        Check(((TextBlock)Read(runningPane, "TitleBlock")!).Text == "A", "Actual running-pane title owner");
+        Check(Descendants<TextBlock>(Named<Button>("WorkstreamNavigationButton")).Any(text => text.Text == "A"),
+            "Navigation chip switches to loaded running workstream");
+        Check(!Panes.Any(pane => ThreadId(pane).StartsWith("review-B-agent-")),
+            "Old detached panes removed on loaded-running selection");
+        Check(Panes.Count(pane => ThreadId(pane).StartsWith("review-A-agent-")) == 2,
+            "Selected running workstream restores its own two saved panes");
+        var view = View;
+        await Select("A");
+        Check(ReferenceEquals(View, view) && ReferenceEquals(Panes.Single(pane =>
+            ReferenceEquals(Thread(pane), execution)), runningPane), "Repeated running row selection is nondestructive");
+    }
+
+    private async Task InlineRenameFocus() {
+        await Select("B");
+        var row = Row(Id("B"));
+        Click(row.ContextMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "Rename")));
+        await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+        var editor = Descendants<TextBox>(row).Single(box => box.IsVisible);
+        Check(editor.IsKeyboardFocused, "Production inline rename owns focus");
+        editor.Text = "B edited";
+        await Select("B");
+        Invoke(Queue, "NotifyQueueRestored");
+        Check(editor.IsKeyboardFocused && editor.Text == "B edited" && Read(Panel, "IsRenaming") is true,
+            "Selection/queue refresh does not steal or replace inline rename focus");
+        Check(ReferenceEquals(editor, Descendants<TextBox>(row).Single(box => box.IsVisible)),
+            "Inline editor is not reconstructed");
+        Enter(editor);
+        CheckLabels("B edited");
+    }
+
+    private async Task Rename(string name, string replacement) {
+        var row = Row(Id(name));
+        Click(row.ContextMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "Rename")));
+        await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+        var editor = Descendants<TextBox>(row).Single(box => box.IsVisible);
+        editor.Text = replacement;
+        Enter(editor);
+        await Dispatcher.InvokeAsync(() => _window.UpdateLayout(), DispatcherPriority.ApplicationIdle);
+    }
+
+    private static void Enter(TextBox editor) => editor.RaiseEvent(
+        new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(editor), 0, Key.Enter) {
+            RoutedEvent = Keyboard.KeyDownEvent
+        });
+
+    private async Task ReviewAction(string action) {
+        if (Read(_window, "_reviewControls") is null)
+            Invoke(_window, "ShowWorkstreamReviewControls");
+        var controls = (Panel)Read(_window, "_reviewControls")!;
+        Click(controls.Children.OfType<Button>().Single(button => button.Tag?.ToString() == action));
+        await Until(() => Read(_window, "_reviewActionPending") is false, "review action " + action);
+        _window.Activate();
+        await Dispatcher.InvokeAsync(() => _window.UpdateLayout(), DispatcherPriority.ApplicationIdle);
+        if (action.StartsWith("Start"))
+            Check(Read(_window, "_reviewCoordinatorActive") is true, "Review action actually started execution");
+    }
+
+    private async Task QueuedGlyphNotifications() {
+        var rawQueue = Read(Queue, "Queue")!;
+        var item = Activator.CreateInstance(Production.GetType("SquadDash.PromptQueueItem", true)!)!;
+        Write(item, "Text", "UI notification fixture");
+        Write(item, "TargetWorkstreamStableId", Id("A"));
+        Invoke(rawQueue, "EnqueueItem", item);
+        Invoke(Queue, "NotifyQueueRestored");
+        var id = (string)Read(item, "Id")!;
+        var tab = Named<Panel>("QueueTabStrip").Children.OfType<Border>().Single(tab => Equals(tab.Tag, id));
+        var content = (StackPanel)tab.Child;
+        var glyph = content.Children.OfType<FrameworkElement>().Single(child =>
+            child.Tag?.GetType().FullName == "SquadDash.WorkstreamTargetPresentation");
+        var label = content.Children.OfType<TextBlock>().Single();
+        var menu = tab.ContextMenu;
+        Check(glyph.Visibility == Visibility.Collapsed, "Target A matches initial last-run A");
+        var targets = menu.Items.OfType<MenuItem>().Single(entry => Equals(entry.Header, "Target workstream"));
+        Click(targets.Items.OfType<MenuItem>().Single(entry => Equals(entry.Tag, Id("B"))));
+        Check(glyph.Visibility == Visibility.Visible, "Real target-menu click refreshes existing queue glyph");
+        Check(ReferenceEquals(tab.ContextMenu, menu) && content.Children.Contains(glyph),
+            "Retarget notification preserves native menu and visual");
+        await Select("B");
+        Check(glyph.Visibility == Visibility.Visible, "Viewing target does not hide execution-relative glyph");
+        await Rename("B", "B renamed");
+        Check(Equals(glyph.ToolTip, "This prompt will run in the B renamed workstream."),
+            "Production rename subscription refreshes existing tooltip");
+        foreach (var size in new[] { 12d, 18d, 22d }) {
+            label.FontSize = size;
+            await Dispatcher.InvokeAsync(() => _window.UpdateLayout(), DispatcherPriority.Render);
+            Check(Math.Abs(glyph.ActualWidth - size) < 0.01 && Math.Abs(glyph.ActualHeight - size) < 0.01,
+                "Actual tab glyph uses production font-size bindings");
+            Check(content.Children.IndexOf(glyph) < content.Children.IndexOf(label), "Actual glyph left of label");
+        }
+        Func<string, Task> load = async target => {
+            Check(glyph.Visibility == Visibility.Collapsed, "Running notification hides glyph before hydration/last-run");
+            await (Task)Invoke(Read(_window, "_conversationManager")!, "LoadWorkstreamForExecutionAsync", target)!;
+        };
+        await (Task)Invoke(Queue, "BeginWorkstreamDispatchAsync", Id("B"), null, load)!;
+        Invoke(Queue, "FinishWorkstreamDispatch", true, null);
+        Check(Equals(Read(Queue, "LastRunWorkstreamId"), Id("B")) && glyph.Visibility == Visibility.Collapsed,
+            "After running completes, glyph follows last-run owner");
+        var manager = Read(_window, "_conversationManager")!;
+        var store = Read(manager, "ConversationStore")!;
+        var workspace = Read(Read(_window, "_currentWorkspace")!, "FolderPath")!;
+        Invoke(store, "SetRunIdentities", workspace, null, Id("A"));
+        Invoke(Queue, "ConfigureWorkstreams", store, workspace, (Func<bool>)(() => true));
+        Check(glyph.Visibility == Visibility.Visible, "LastRunWorkstreamChanged alone refreshes existing glyph");
+        Write(item, "TargetWorkstreamStableId", Id("A"));
+        Invoke(Queue, "NotifyQueueRestored");
+        Check(glyph.Visibility == Visibility.Collapsed &&
+            Equals(glyph.ToolTip, "This prompt will run in the A workstream."),
+            "Restoration refreshes existing glyph and tooltip without test subscriptions");
+        Check(ReferenceEquals(tab, Named<Panel>("QueueTabStrip").Children.OfType<Border>()
+            .Single(candidate => Equals(candidate.Tag, id))), "Notifications preserve production tab object");
+    }
+
+    private async Task QueuedReviewDispatch() {
+        var queue = Read(Queue, "Queue")!;
+        var items = new[] { "B", "C" }.Select(name => {
+            var item = Activator.CreateInstance(Production.GetType("SquadDash.PromptQueueItem", true)!)!;
+            Write(item, "Text", "Stored target " + name);
+            Write(item, "TargetWorkstreamStableId", Id(name));
+            Write(item, "IsHeld", true);
+            Write(item, "HoldReason", "review-only");
+            Invoke(queue, "EnqueueItem", item);
+            return item;
+        }).ToArray();
+        Invoke(Queue, "NotifyQueueRestored");
+        await ReviewAction("DispatchFirstWaiting");
+        Check(ReferenceEquals(Read(Read(_window, "_reviewDispatcher")!, "ActiveItem"), items[0]) &&
+            Read(items[0], "IsClaimed") is true, "Production review button claims the actual first queued item");
+        Check(Equals(Read(Queue, "RunningWorkstreamId"), Id("B")) &&
+            Equals(Read(Queue, "ViewedWorkstreamId"), Id("A")), "Stored B target executes while A remains viewed");
+        await ReviewAction("CompleteCoordinator");
+        Check(Read(items[0], "IsClaimed") is true && Read(_window, "_reviewAgentActive") is true,
+            "Coordinator completion retains queue claim through child finalization");
+        await ReviewAction("CompleteAgent");
+        Check(((IEnumerable)Read(queue, "Items")!).Cast<object>().SequenceEqual(new[] { items[1] }) &&
+            Read(items[0], "IsClaimed") is false, "Production finalization consumes only the claimed item");
+        Check(Read(Queue, "RunningWorkstreamId") is null && Equals(Read(Queue, "LastRunWorkstreamId"), Id("B")),
+            "Production completion leaves B last-run and the remaining queue idle");
+    }
+
+    private static void Write(object instance, string name, object? value) =>
+        instance.GetType().GetProperty(name, Members)!.SetValue(instance, value);
+
+    // Capture the actual border effect during selection; slow layout may outlast the short flash.
+    private void CheckFlash(Border border) => Check(_navigationFlashes.GetValueOrDefault(border) is {
+        Color: var color, HasAnimatedProperties: true
+    } && color == Colors.CornflowerBlue, "Production coordinator flash animation");
+
+    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++) {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) yield return match;
+            foreach (var nested in Descendants<T>(child)) yield return nested;
+        }
+    }
+    private static async Task Until(Func<bool> predicate, string operation) {
+        var elapsed = Stopwatch.StartNew();
+        while (!predicate()) {
+            if (elapsed.Elapsed > TimeSpan.FromSeconds(45))
+                throw new TimeoutException(operation);
+            await Task.Delay(20);
+        }
+    }
+
+    internal static object? Read(object instance, string name) {
+        var type = instance as Type ?? instance.GetType();
+        return type.GetProperty(name, Members) is { } property
+            ? property.GetValue(instance is Type ? null : instance)
+            : (type.GetField(name, Members) ?? throw new MissingMemberException(type.FullName, name))
+                .GetValue(instance is Type ? null : instance);
+    }
+
+    internal static object? Invoke(object instance, string name, params object?[] args) {
+        var type = instance as Type ?? instance.GetType();
+        var method = type.GetMethods(Members).Single(candidate => candidate.Name == name &&
+            candidate.GetParameters().Length == args.Length &&
+            candidate.GetParameters().Zip(args).All(pair => pair.Second is null ||
+                pair.First.ParameterType.IsInstanceOfType(pair.Second)));
+        return method.Invoke(instance is Type ? null : instance, args);
+    }
+
+    private static void Check(bool condition, string message) {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+}

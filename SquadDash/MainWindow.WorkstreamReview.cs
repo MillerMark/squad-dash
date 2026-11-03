@@ -12,12 +12,21 @@ public partial class MainWindow {
     private WorkstreamReviewControls? _reviewControls;
     private Window? _reviewWindow;
     private TranscriptThreadState? _reviewAgent;
-    private bool _reviewCoordinatorActive;
-    private bool _reviewAgentActive;
+    private WorkstreamReviewDispatcher? _reviewDispatcher;
+    private bool _reviewCoordinatorActive => _reviewDispatcher?.CoordinatorActive == true;
+    private bool _reviewAgentActive => _reviewDispatcher?.AgentActive == true;
     private bool _reviewActionPending;
     private bool? _reviewRestart;
 
     private bool IsWorkstreamReviewIdle => !_reviewCoordinatorActive && !_reviewAgentActive;
+
+    private WorkstreamReviewDispatcher ReviewDispatcher => _reviewDispatcher ??= new(
+        _promptQueueCoordinator, () => _currentWorkspace?.FolderPath,
+        _conversationManager.LoadWorkstreamForExecutionAsync,
+        async () => {
+            SyncQueuePanel();
+            await _conversationManager.WaitForPendingSavesAsync();
+        }, NextQueueNumber);
 
     private void InitializeWorkstreamReviewUi() {
         var simulations = DeveloperMenuItem.Items.OfType<MenuItem>()
@@ -79,7 +88,7 @@ public partial class MainWindow {
         _reviewWindow = new Window {
             Title = $"REVIEW PROFILE - {review.Scenario}",
             Owner = this,
-            Width = 320,
+            Width = 380,
             SizeToContent = SizeToContent.Height,
             Content = _reviewControls,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
@@ -110,6 +119,9 @@ public partial class MainWindow {
                 case WorkstreamReviewAction.StartB:
                     await StartWorkstreamReviewActivity(action == WorkstreamReviewAction.StartA ? "A" : "B");
                     break;
+                case WorkstreamReviewAction.DispatchFirstWaiting:
+                    await StartWorkstreamReviewActivity();
+                    break;
                 case WorkstreamReviewAction.EmitOutput:
                     RequireWorkstreamReviewActivity();
                     if (_reviewCoordinatorActive) AppendText(CoordinatorThread, "\nControlled coordinator output.");
@@ -119,37 +131,36 @@ public partial class MainWindow {
                     break;
                 case WorkstreamReviewAction.CompleteCoordinator:
                     RequireWorkstreamReviewActivity();
-                    if (!_reviewCoordinatorActive)
-                        throw new InvalidOperationException("The coordinator is already complete. Complete the agent and finalization next.");
-                    FinalizeCurrentTurnResponse(CoordinatorThread);
-                    _conversationManager.SaveCurrentTurnToConversation(DateTimeOffset.Now, "workstream-review");
-                    _reviewCoordinatorActive = false;
+                    ReviewDispatcher.CompleteCoordinator(() => {
+                        FinalizeCurrentTurnResponse(CoordinatorThread);
+                        _conversationManager.SaveCurrentTurnToConversation(DateTimeOffset.Now, "workstream-review");
+                    });
                     UpdateLeadAgent("Working", "", "Coordinator complete; review agent and finalization are still active.");
                     _leadAgent?.FireActivityPulse(SpinnerActivityKind.Thinking);
                     break;
                 case WorkstreamReviewAction.CompleteAgent:
                     RequireWorkstreamReviewActivity();
-                    if (_reviewCoordinatorActive)
-                        throw new InvalidOperationException("Complete the coordinator first to observe child-only activity.");
-                    FinalizeCurrentTurnResponse(_reviewAgent!);
-                    _reviewAgent!.StatusText = "Completed";
-                    _reviewAgent.CompletedAt = DateTimeOffset.Now;
-                    _reviewAgent.IsCurrentBackgroundRun = false;
-                    _reviewAgent.SpinnerActivity.NotifyTurnEnded();
-                    SyncThreadChip(_reviewAgent);
-                    UpdateAgentCardFromThread(_reviewAgent, syncBuckets: true);
-                    _conversationManager.PersistAgentThreadSnapshot(_reviewAgent);
-                    await _conversationManager.WaitForPendingSavesAsync();
-                    _reviewAgentActive = false;
-                    _promptQueueCoordinator.FinishWorkstreamDispatch(succeeded: true);
+                    await ReviewDispatcher.CompleteAgentAndFinalizationAsync(async () => {
+                        FinalizeCurrentTurnResponse(_reviewAgent!);
+                        _reviewAgent!.StatusText = "Completed";
+                        _reviewAgent.CompletedAt = DateTimeOffset.Now;
+                        _reviewAgent.IsCurrentBackgroundRun = false;
+                        _reviewAgent.SpinnerActivity.NotifyTurnEnded();
+                        SyncThreadChip(_reviewAgent);
+                        UpdateAgentCardFromThread(_reviewAgent, syncBuckets: true);
+                        _conversationManager.PersistAgentThreadSnapshot(_reviewAgent);
+                        await _conversationManager.WaitForPendingSavesAsync();
+                    });
                     _leadAgent?.NotifyTurnEnded();
                     UpdateLeadAgent("Ready", "", "Controlled review activity finished.");
                     _reviewAgent = null;
+                    SyncQueuePanel();
                     break;
                 case WorkstreamReviewAction.ActivateCoordinator:
                     RequireWorkstreamReviewActivity();
                     Activate();
-                    OnWorkstreamCoordinatorActivation(new(_promptQueueCoordinator.RunningWorkstreamId!));
+                    var runningId = _promptQueueCoordinator.RunningWorkstreamId!;
+                    _workstreamsPanel!.SelectWorkstream(runningId);
                     break;
                 case WorkstreamReviewAction.QueueDraft:
                     if (_activeTabId is not null)
@@ -183,7 +194,8 @@ public partial class MainWindow {
             RefreshWorkstreamPresentationLabels();
             _reviewControls?.SetStatus(_promptQueueCoordinator.RunningWorkstreamId is null
                 ? "Idle. Profile and queue remain isolated."
-                : _reviewCoordinatorActive ? "Coordinator and agent active." : "Agent and finalization active; coordinator complete.");
+                : $"Queued item #{ReviewDispatcher.ActiveItem!.QueueNumber} claimed for {_promptQueueCoordinator.RunningWorkstreamId}. " +
+                    (_reviewCoordinatorActive ? "Coordinator and agent active." : "Agent and finalization active; coordinator complete."));
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception) {
             _reviewControls?.SetStatus(ex.Message);
@@ -193,19 +205,16 @@ public partial class MainWindow {
     }
 
     private void RequireWorkstreamReviewActivity() {
-        if (_reviewAgent is null || _promptQueueCoordinator.RunningWorkstreamId is null)
-            throw new InvalidOperationException("Start A or B activity first.");
+        ReviewDispatcher.RequireActivity();
     }
 
-    private async Task StartWorkstreamReviewActivity(string name) {
-        if (!IsWorkstreamReviewIdle || _promptQueueCoordinator.RunningWorkstreamId is not null)
-            throw new InvalidOperationException("Complete the current coordinator, agent and finalization first.");
-        var id = _promptQueueCoordinator.GetWorkstreams().SingleOrDefault(stream => stream.DisplayName == name)?.StableId
-            ?? throw new InvalidOperationException($"Restore the scenario to start workstream {name}.");
-        await _promptQueueCoordinator.BeginWorkstreamDispatchAsync(id, null, _conversationManager.LoadWorkstreamForExecutionAsync);
-        _reviewCoordinatorActive = true;
-        _reviewAgentActive = true;
-        BeginTranscriptTurn(CoordinatorThread, $"Controlled {name} coordinator activity");
+    private async Task StartWorkstreamReviewActivity(string? syntheticName = null) {
+        var item = syntheticName is null
+            ? await ReviewDispatcher.DispatchFirstWaitingAsync()
+            : await ReviewDispatcher.EnqueueAndDispatchSyntheticAsync(syntheticName);
+        var name = _promptQueueCoordinator.GetWorkstreams()
+            .Single(stream => stream.StableId == item.TargetWorkstreamStableId).DisplayName;
+        BeginTranscriptTurn(CoordinatorThread, item.Text);
         AppendText(CoordinatorThread, $"{name}: review coordinator is running. No provider is connected.");
         _reviewAgent = _agentThreadRegistry.GetOrCreateAgentThread(
             "review-live-" + Guid.NewGuid().ToString("N"), "review-agent-" + name,
@@ -221,5 +230,6 @@ public partial class MainWindow {
         _leadAgent?.FireActivityPulse(SpinnerActivityKind.Thinking);
         _reviewAgent.SpinnerActivity.FireActivityPulse(SpinnerActivityKind.Thinking);
         RetainRunningWorkstreamPanels();
+        SyncQueuePanel();
     }
 }

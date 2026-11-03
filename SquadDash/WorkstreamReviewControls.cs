@@ -10,6 +10,7 @@ internal enum WorkstreamReviewAction {
     Reopen,
     StartA,
     StartB,
+    DispatchFirstWaiting,
     EmitOutput,
     CompleteCoordinator,
     CompleteAgent,
@@ -23,8 +24,9 @@ internal sealed class WorkstreamReviewControls : StackPanel {
     internal static IReadOnlyList<(WorkstreamReviewAction Action, string Label)> Commands { get; } = [
         (WorkstreamReviewAction.Reset, "Reset scenario"),
         (WorkstreamReviewAction.Reopen, "Save and reopen"),
-        (WorkstreamReviewAction.StartA, "Start A activity"),
-        (WorkstreamReviewAction.StartB, "Start B activity"),
+        (WorkstreamReviewAction.StartA, "Enqueue and dispatch synthetic A"),
+        (WorkstreamReviewAction.StartB, "Enqueue and dispatch synthetic B"),
+        (WorkstreamReviewAction.DispatchFirstWaiting, "Dispatch first waiting queued item"),
         (WorkstreamReviewAction.EmitOutput, "Emit output"),
         (WorkstreamReviewAction.CompleteCoordinator, "Complete coordinator"),
         (WorkstreamReviewAction.CompleteAgent, "Complete agent and finalization"),
@@ -48,7 +50,11 @@ internal sealed class WorkstreamReviewControls : StackPanel {
         Children.Add(title);
         var safety = new TextBlock {
             Text = "Synthetic workspace only. Provider execution is disabled. " +
-                "Queued prompts stay held. Close/reopen preserves this isolated profile.",
+                "No automatic dispatch. Dispatch first waiting uses its stored target, not the viewed workstream, " +
+                "and overrides only the review-only hold. A/B enqueue dedicated synthetic items. " +
+                "Select Active Draft to finish editing a queued item before dispatch. " +
+                "Complete coordinator, then agent and finalization, to remove the claimed item. " +
+                "Close/reopen preserves this isolated profile.",
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 0, 0, 8)
         };

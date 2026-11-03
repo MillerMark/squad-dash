@@ -1,7 +1,6 @@
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Data;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -200,24 +199,6 @@ internal sealed class WorkstreamViewUiTests {
         var result = WorkstreamViewOwnership.ResolvePanes(b, [new("missing", 0), new("coordinator", 1), new("coordinator", 2)]);
         Assert.That(result, Has.Count.EqualTo(1));
         Assert.That(result[0], Is.SameAs(b.Coordinator));
-    }
-
-    [Test]
-    public void NativeNameBindingAndViewedIndicatorRefreshAfterSelectAndRename() {
-        using var panel = new WorkstreamsPanel(_catalog, _errors.Add, _ => false, _ => { });
-        var label = new TextBlock { DataContext = panel };
-        label.SetBinding(TextBlock.TextProperty, new Binding(nameof(WorkstreamsPanel.ViewedName)));
-        var b = _catalog.Create("B");
-        _catalog.Select(b.StableId);
-        _catalog.Rename(b.StableId, "Renamed");
-        DrainDispatcher();
-        var row = Rows(panel).Single(row => Equals(row.Tag, b.StableId));
-        Assert.Multiple(() => {
-            Assert.That(label.Text, Is.EqualTo("Renamed"));
-            Assert.That(row.ToolTip, Is.EqualTo("Viewed workstream"));
-            Assert.That(Descendants<Button>(row).Single().FontWeight, Is.EqualTo(FontWeights.Bold));
-            Assert.That(_errors, Is.Empty);
-        });
     }
 
     [Test]
