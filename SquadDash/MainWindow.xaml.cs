@@ -34688,13 +34688,7 @@ public partial class MainWindow : Window
         try
         {
             string workingDir = _currentWorkspace?.FolderPath ?? _workspacePaths.ApplicationRoot;
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = "powershell.exe",
-                Arguments = "-NoExit",
-                WorkingDirectory = workingDir,
-                UseShellExecute = true,
-            });
+            WorkspacePowerShellLauncher.Launch(workingDir);
         }
         catch (Exception ex)
         {
@@ -56005,7 +55999,7 @@ public partial class MainWindow : Window
 
         var powershellMenuItem = new MenuItem
         {
-            Header = "PowerShell",
+            Header = "PowerShell 7",
             Style = (Style)FindResource("ThemedMenuItemStyle")
         };
         powershellMenuItem.Click += PowerShellMenuItem_Click;
