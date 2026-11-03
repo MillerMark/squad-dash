@@ -431,6 +431,12 @@ internal sealed class InboxMessageWindow : ChromedWindow
 
         _bodyViewer.PreviewKeyDown += (_, e) =>
         {
+            // Allow nested TextBox controls (e.g., approval notes) to handle Home/End keys
+            // for text editing rather than scrolling. Let the text box handle its own navigation.
+            var focusedElement = Keyboard.FocusedElement;
+            if (focusedElement is TextBox)
+                return;
+
             var sv = FindScrollViewer(_bodyViewer);
             if (sv is null) return;
             switch (e.Key)
