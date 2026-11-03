@@ -988,11 +988,26 @@ internal sealed class PlanStateMachineTests
     [Test]
     public void RecoverAutomatedReviewResult_ExactAcceptedVerdictBypassesFullReviewRetryBudget()
     {
+        var priorOperation = new PlanRuntimeOperation(
+            "prior-review-operation",
+            PlanRuntimeOperationKind.RetryAutomatedReview,
+            PlanRuntimeOperationStatus.Failed,
+            Now.AddMinutes(-2),
+            "PLAN-001-001",
+            Now.AddMinutes(-1));
         var source = MakeAutomatedReviewFailurePlan() with
         {
             IsPaused = true,
             RuntimeState = PlanRuntimeState.FromLegacy(MakeAutomatedReviewFailurePlan()) with
             {
+                CurrentOperation = priorOperation,
+                CurrentSend = new PlanRuntimeSend(
+                    "prior-review-send",
+                    priorOperation.OperationId,
+                    1,
+                    PlanRuntimeSendStatus.Succeeded,
+                    Now.AddMinutes(-2),
+                    Now.AddMinutes(-1)),
                 Recovery = new PlanRuntimeRecoveryState(
                     AutomatedReviewAttempts: 2,
                     MaxAutomatedReviewAttempts: 2),
@@ -1029,6 +1044,8 @@ internal sealed class PlanStateMachineTests
                 Is.EqualTo(PlanTaskVerificationVerdict.Accepted));
             Assert.That(recovered.Plan.RuntimeState!.CurrentOperation!.Kind,
                 Is.EqualTo(PlanRuntimeOperationKind.RecoverAutomatedReviewResult));
+            Assert.That(recovered.Plan.RuntimeState.CurrentSend, Is.Null);
+            Assert.That(PlanAggregateInvariantValidator.Validate(recovered.Plan), Is.Empty);
             Assert.That(recovered.Plan.RuntimeState.Recovery!.AutomatedReviewAttempts,
                 Is.EqualTo(2));
             Assert.That(recovered.Effects.Single().Kind,
@@ -1075,6 +1092,8 @@ internal sealed class PlanStateMachineTests
             Assert.That(recovered.Plan.Tasks.Single().VerificationHistory!.Last().Verdict,
                 Is.EqualTo(PlanTaskVerificationVerdict.ReworkRequired));
             Assert.That(recovered.Plan.InterruptionData, Is.Null);
+            Assert.That(recovered.Plan.RuntimeState!.CurrentSend, Is.Null);
+            Assert.That(PlanAggregateInvariantValidator.Validate(recovered.Plan), Is.Empty);
             Assert.That(recovered.Effects.Select(effect => effect.Kind), Is.EqualTo(new[]
             {
                 PlanRuntimeEffectKind.RetractRecoveredVerificationRelay,

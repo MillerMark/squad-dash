@@ -570,6 +570,7 @@ internal sealed class PlanStateMachine
                 ? PlanRuntimePhase.AwaitingApproval
                 : PlanRuntimePhase.Executing,
             CurrentOperation = operation,
+            CurrentSend = null,
             CurrentFailure = state.CurrentFailure is null
                 ? null
                 : state.CurrentFailure with
