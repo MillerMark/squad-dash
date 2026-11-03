@@ -51,6 +51,12 @@ internal sealed class PromptQueue {
     private readonly List<PromptQueueItem> _items = new();
 
     public IReadOnlyList<PromptQueueItem> Items => _items;
+    /// <summary>
+    /// Items that are still waiting for dispatch and may therefore be presented as queue entries.
+    /// A claimed item remains owned internally until its dispatch finishes, but it is no longer
+    /// waiting and must not remain available through queue UI actions.
+    /// </summary>
+    public IReadOnlyList<PromptQueueItem> WaitingItems => _items.Where(item => !item.IsClaimed).ToArray();
 
     /// <summary>Fired when an item is removed for any reason (user delete, dispatch, clear).</summary>
     public event Action<PromptQueueItem>? ItemRemoved;
@@ -160,6 +166,7 @@ internal sealed class PromptQueue {
         var index = _items.FindIndex(i => i.Id == id);
         if (index <= 0) return; // already first or not found
         var item = _items[index];
+        if (item.IsClaimed) return;
         _items.RemoveAt(index);
         _items.Insert(0, item);
     }
@@ -172,7 +179,7 @@ internal sealed class PromptQueue {
     public void Reorder(string id, int newIndex)
     {
         var item = _items.FirstOrDefault(i => i.Id == id);
-        if (item is null) return;
+        if (item is null || item.IsClaimed) return;
         _items.Remove(item);
         newIndex = Math.Clamp(newIndex, 0, _items.Count);
         _items.Insert(newIndex, item);

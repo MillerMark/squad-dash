@@ -3977,7 +3977,7 @@ public partial class MainWindow : Window
     private async Task DispatchQueuedTabAsync(string id)
     {
         var item = _promptQueue.Items.FirstOrDefault(i => i.Id == id);
-        if (item is null) return;
+        if (item is null || item.IsClaimed) return;
 
         var prompt = PromptTextBox.GetPlainText().Trim();
         if (string.IsNullOrWhiteSpace(prompt)) return;
@@ -4037,7 +4037,7 @@ public partial class MainWindow : Window
     private async Task DispatchRightmostQueuedTabAsQuickReplyAsync(string id)
     {
         var item = _promptQueue.Items.FirstOrDefault(i => i.Id == id);
-        if (item is null) return;
+        if (item is null || item.IsClaimed) return;
 
         var prompt = PromptTextBox.GetPlainText().Trim();
         if (string.IsNullOrWhiteSpace(prompt)) return;
@@ -4707,15 +4707,16 @@ public partial class MainWindow : Window
     /// </summary>
     private bool IsRightmostQueueTabActive() =>
         _activeTabId is not null &&
-        _promptQueue.Count > 0 &&
-        _promptQueue.Items[0].Id == _activeTabId &&
-        !_promptQueue.Items[0].IsLocked;
+        _promptQueue.WaitingItems.Count > 0 &&
+        _promptQueue.WaitingItems[0].Id == _activeTabId &&
+        !_promptQueue.WaitingItems[0].IsLocked;
 
     private int? GetActiveQueueTabIndex()
     {
         if (_activeTabId is null) return null;
-        for (var i = 0; i < _promptQueue.Items.Count; i++)
-            if (_promptQueue.Items[i].Id == _activeTabId) return i;
+        var waitingItems = _promptQueue.WaitingItems;
+        for (var i = 0; i < waitingItems.Count; i++)
+            if (waitingItems[i].Id == _activeTabId) return i;
         return null;
     }
 
@@ -4964,7 +4965,8 @@ public partial class MainWindow : Window
     private void SyncQueuePanelCore()
     {
         var swFull = Stopwatch.StartNew();
-        var items = _promptQueue.Items;
+        var allItems = _promptQueue.Items;
+        var items = _promptQueue.WaitingItems;
         if (_activeTabId is not null && items.All(item => item.Id != _activeTabId))
         {
             _activeTabId = null;
@@ -5038,14 +5040,14 @@ public partial class MainWindow : Window
         }
 
         SyncQueueTabHint();
-        _conversationManager.UpdateQueuedPromptsState(items, _followUpAttachments, queueRightmostHeld: IsRightmostQueueTabActive(), loopQueuedToDequeue: _loopQueued, activeDraftSimEntry: _pec.ActiveDraftSimEntry, activeTabIndex: GetActiveQueueTabIndex(), queueDayCounter: _queueDayCounter, queueCounterDate: _queueCounterDate);
+        _conversationManager.UpdateQueuedPromptsState(allItems, _followUpAttachments, queueRightmostHeld: IsRightmostQueueTabActive(), loopQueuedToDequeue: _loopQueued, activeDraftSimEntry: _pec.ActiveDraftSimEntry, activeTabIndex: GetActiveQueueTabIndex(), queueDayCounter: _queueDayCounter, queueCounterDate: _queueCounterDate);
         SyncSendButton();
         BuildShortcutsHint();
         // Keep play/pause button icon/label in sync with current paused state.
         SetQueuePaused(_queueManuallyPaused);
         SyncPromptTextBoxSimBorder();
         SquadDashTrace.Write(TraceCategory.Performance,
-            $"SyncQueuePanel: full rebuild of {items.Count} queued tabs in {swFull.ElapsedMilliseconds}ms");
+            $"SyncQueuePanel: full rebuild of {items.Count} waiting tabs ({allItems.Count - items.Count} claimed) in {swFull.ElapsedMilliseconds}ms");
         // Keep loop status in sync when queue count changes while loop is queued.
         if (_loopQueued)
             SyncLoopPanel();
@@ -5065,7 +5067,7 @@ public partial class MainWindow : Window
         // waiting for it, the warning is redundant — suppress it.
         if (IsRightmostQueueTabActive() && !_isPromptRunning) return;
 
-        var items = _promptQueue.Items;
+        var items = _promptQueue.WaitingItems;
         var nextReadyId = items.FirstOrDefault(i => !i.IsEditing)?.Id;
         var activeItem = items.FirstOrDefault(i => i.Id == _activeTabId);
         if (activeItem is null) return;
@@ -5555,7 +5557,7 @@ public partial class MainWindow : Window
             var tabId = tab.Tag as string;
             if (tabId is not null)
             {
-                var nextReadyId = _promptQueue.Items.FirstOrDefault(i => !i.IsEditing)?.Id;
+                var nextReadyId = _promptQueue.WaitingItems.FirstOrDefault(i => !i.IsEditing)?.Id;
                 var plainTooltip = tabId == nextReadyId
                     ? "This prompt is next in the Squad queue."
                     : "This item is in the Squad queue.";
@@ -5575,12 +5577,13 @@ public partial class MainWindow : Window
     private void UpdateQueueTabHint(TextBlock? existingHint, string? newActiveId)
     {
         string? activeTabLabel = null;
+        var waitingItems = _promptQueue.WaitingItems;
         if (newActiveId is not null)
         {
-            var item = _promptQueue.Items.FirstOrDefault(i => i.Id == newActiveId);
+            var item = waitingItems.FirstOrDefault(i => i.Id == newActiveId);
             if (item is not null)
             {
-                var nextReadyId = _promptQueue.Items.FirstOrDefault(i => !i.IsEditing)?.Id;
+                var nextReadyId = waitingItems.FirstOrDefault(i => !i.IsEditing)?.Id;
                 activeTabLabel = item.Id == nextReadyId
                     ? $"Queue #{item.QueueNumber}"
                     : $"#{item.QueueNumber}";
@@ -5590,8 +5593,8 @@ public partial class MainWindow : Window
         // Suppress the hint when the queue is already paused because the active tab is
         // the rightmost (first-to-dispatch) tab and no turn is in progress.
         bool rightmostPaused = newActiveId is not null
-            && _promptQueue.Count > 0
-            && _promptQueue.Items[0].Id == newActiveId
+            && waitingItems.Count > 0
+            && waitingItems[0].Id == newActiveId
             && !_isPromptRunning;
         if (rightmostPaused)
             activeTabLabel = null;
@@ -5728,7 +5731,7 @@ public partial class MainWindow : Window
         IReadOnlyList<WorkstreamDescriptor>? workstreams = null)
     {
         bool isActive = _activeTabId == id;
-        var queueItem = id is null ? null : _promptQueue.Items.FirstOrDefault(item => item.Id == id);
+        var queueItem = id is null ? null : _promptQueue.WaitingItems.FirstOrDefault(item => item.Id == id);
         var isLocked = queueItem?.IsLocked == true;
 
         var textBlock = new TextBlock
@@ -5813,7 +5816,7 @@ public partial class MainWindow : Window
                     BeginWorkstreamInlineRename, ReportWorkstreamError));
 
             // Only show Prioritize when this item is not already next-to-dispatch (index 0).
-            bool isAlreadyFirst = _promptQueue.Items.Count > 0 && _promptQueue.Items[0].Id == capturedId;
+            bool isAlreadyFirst = _promptQueue.WaitingItems.Count > 0 && _promptQueue.WaitingItems[0].Id == capturedId;
             if (!isAlreadyFirst && !isQueuedLoop && !isQueuedPlanStart &&
                 !isQueuedPlanRuntimeCommand && !isPlanContinuation)
             {
@@ -5871,7 +5874,7 @@ public partial class MainWindow : Window
         // Build ordered list matching visual layout: null = Active Draft (leftmost),
         // then items newest→oldest (left→right), mirroring the Reverse() in SyncQueuePanel.
         var tabIds = new List<string?> { null };
-        foreach (var item in _promptQueue.Items.Reverse())
+        foreach (var item in _promptQueue.WaitingItems.Reverse())
             tabIds.Add(item.Id);
 
         var currentIndex = tabIds.IndexOf(_activeTabId);
@@ -5982,6 +5985,7 @@ public partial class MainWindow : Window
 
     private void OnQueueTabPrioritize(string id)
     {
+        if (_promptQueue.WaitingItems.All(item => item.Id != id)) return;
         _promptQueue.MoveToFront(id);
         _promptQueue.RenumberSequentially();
         SyncQueuePanel();
@@ -6002,6 +6006,7 @@ public partial class MainWindow : Window
 
     private void OnQueueTabRemove(string id)
     {
+        if (_promptQueue.WaitingItems.All(item => item.Id != id)) return;
         if (_activeTabId == id)
         {
             _activeTabId = null;
@@ -6035,7 +6040,7 @@ public partial class MainWindow : Window
 
     private void OnQueueTabDeleteConfirm(string id, FrameworkElement anchor)
     {
-        var item = _promptQueue.Items.FirstOrDefault(i => i.Id == id);
+        var item = _promptQueue.WaitingItems.FirstOrDefault(i => i.Id == id);
         if (item is null) return;
 
         // When this item is the active tab, live edits are in PromptTextBox — not
@@ -6077,7 +6082,7 @@ public partial class MainWindow : Window
         if (_activeTabId is null) return;
         var id = _activeTabId;
 
-        var item = _promptQueue.Items.FirstOrDefault(i => i.Id == id);
+        var item = _promptQueue.WaitingItems.FirstOrDefault(i => i.Id == id);
         if (item is null) return;
 
         // Active tab's live text lives in PromptTextBox (not yet flushed to item.Text).
@@ -6098,7 +6103,7 @@ public partial class MainWindow : Window
         // Determine adjacent tab before removal.
         // Visual order matches CycleQueueTab: null (draft) at [0], Items.Reverse() after.
         var tabIds = new List<string?> { null };
-        foreach (var itm in _promptQueue.Items.Reverse())
+        foreach (var itm in _promptQueue.WaitingItems.Reverse())
             tabIds.Add(itm.Id);
 
         var currentIndex = tabIds.IndexOf(id);

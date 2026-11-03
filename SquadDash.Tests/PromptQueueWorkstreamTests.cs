@@ -72,6 +72,8 @@ internal sealed class PromptQueueWorkstreamTests {
         _host.QueuedIndicatorsChanged += () => order.Add("indicators");
         await _host.BeginWorkstreamDispatchAsync(item.TargetWorkstreamStableId!, item, _ => {
             Assert.That(item.IsClaimed, Is.True);
+            Assert.That(_host.Queue.WaitingItems, Is.Empty,
+                "claimed work remains internally owned but is no longer presented as waiting");
             Assert.That(_host.RunningWorkstreamId, Is.EqualTo(_a));
             order.Add("session");
             return Task.CompletedTask;
@@ -82,6 +84,7 @@ internal sealed class PromptQueueWorkstreamTests {
         Assert.Throws<InvalidOperationException>(() => _host.FinishWorkstreamDispatch(true));
         Assert.That(_host.RunningWorkstreamId, Is.EqualTo(_a));
         Assert.That(item.IsClaimed, Is.True);
+        Assert.That(_host.Queue.WaitingItems, Is.Empty);
         Assert.That(WorkspaceExecutionLease.TryAcquire(_folder), Is.Null);
         _idle = true;
         _host.FinishWorkstreamDispatch(true);
@@ -121,6 +124,7 @@ internal sealed class PromptQueueWorkstreamTests {
         }
         Assert.Multiple(() => {
             Assert.That(_host.Queue.Items, Is.EqualTo(new[] { first, second }));
+            Assert.That(_host.Queue.WaitingItems, Is.EqualTo(new[] { first, second }));
             Assert.That(first.IsClaimed, Is.False);
             Assert.That(first.DispatchError, Is.Not.Empty);
             Assert.That(_host.Queue.GetAutoDispatchCandidate(null, false), Is.Null);
