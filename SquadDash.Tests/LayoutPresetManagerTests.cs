@@ -136,6 +136,46 @@ internal sealed class LayoutPresetManagerTests
     // ── basic save / retrieve ─────────────────────────────────────────────────
 
     [Test]
+    public void SavePreset_NineTopWidths_AreClonedAndRestored()
+    {
+        var mgr = CreateInitialized();
+        var layout = DockLayout.CreateDefault();
+        var widths = Enumerable.Range(0, 9).Select(i => 240.0 + i * 10).ToList();
+        layout.TopZonePanelWidths = widths.ToList();
+        mgr.SavePreset(0, layout, new HashSet<string> { "workstreams", "buttons" });
+        layout.TopZonePanelWidths[8] = 999;
+
+        var preset = CreateInitialized().GetPreset(0)!;
+        Assert.That(mgr.GetPreset(0)!.TopZonePanelWidths, Is.EqualTo(widths));
+        Assert.That(preset.TopZonePanelWidths, Is.EqualTo(widths));
+        var svc = new PanelDockingService();
+        svc.ApplyLayout(preset);
+        Assert.That(svc.CurrentLayout.TopZonePanelWidths, Is.EqualTo(widths));
+        Assert.That(svc.CurrentLayout.VisiblePanelIds, Is.EquivalentTo(new[] { "workstreams", "buttons" }));
+    }
+
+    [Test]
+    public void ApplyLegacyPreset_RepairsWorkstreams_WithoutChangingNullVisibilitySemantics()
+    {
+        var mgr = CreateInitialized();
+        var legacy = DockLayout.CreateDefault();
+        legacy.Slots.RemoveAll(s => s.PanelId == "workstreams");
+        legacy.Slots.Add(new PanelSlot("watch-health", DockZone.Top, 8));
+        mgr.SavePreset(0, legacy);
+        var preset = CreateInitialized().GetPreset(0)!;
+        var svc = new PanelDockingService();
+
+        svc.ApplyLayout(preset);
+
+        Assert.That(preset.VisiblePanelIds, Is.Null);
+        Assert.That(svc.CurrentLayout.VisiblePanelIds, Is.Null);
+        Assert.That(svc.CurrentLayout.DocumentationVisible, Is.Null);
+        Assert.That(svc.CurrentLayout.Slots.Select(s => s.PanelId), Does.Contain("workstreams"));
+        Assert.That(svc.CurrentLayout.Slots.Select(s => s.PanelId), Does.Contain("watch-health"));
+        Assert.That(svc.CurrentLayout.Slots, Has.Count.EqualTo(10));
+    }
+
+    [Test]
     public void SavePreset_HasPreset_ReturnsTrueAfterSave()
     {
         var mgr = CreateInitialized();

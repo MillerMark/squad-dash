@@ -12,6 +12,10 @@ internal sealed class WorkstreamEntryPointUiTests {
     [TestCase("inline-rename-focus")]
     [TestCase("queued-glyph-notifications")]
     [TestCase("queued-review-dispatch")]
+    [TestCase("docking-lifecycle")]
+    [TestCase("nine-top-slots")]
+    [TestCase("legacy-docking-layout")]
+    [TestCase("workspace-catalog-lifecycle")]
     public async Task RealMainWindow(string scenario) {
         var root = Path.Combine(TestContext.CurrentContext.TestDirectory,
             "WorkstreamEntryPointFixtures", Guid.NewGuid().ToString("N"));

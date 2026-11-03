@@ -97,23 +97,23 @@ internal sealed class PanelDockingService
     // Used only to validate which panels may live in the top zone.
     private static readonly Dictionary<string, int> TopZoneColumnMap = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["loop"]        = 4,
-        ["tasks"]       = 6,
-        ["approvals"]   = 10,
-        ["notes"]       = 12,
-        ["buttons"]     = 20,
-        ["maintenance"] = 14,
-        ["inbox"]       = 16,
-        ["plans"]       = 18,
-        ["watch-health"] = 18,
+        ["loop"]        = 5,
+        ["tasks"]       = 7,
+        ["approvals"]   = 11,
+        ["notes"]       = 13,
+        ["buttons"]     = 21,
+        ["maintenance"] = 15,
+        ["inbox"]       = 17,
+        ["plans"]       = 19,
+        ["workstreams"] = 23,
     };
 
     // Physical grid columns available for dockable top-zone panels, in left-to-right order.
     // Skip the splitter, WatchPanel, and buffer columns.
-    private static readonly int[] TopZonePhysicalColumns = [5, 7, 11, 13, 15, 17, 19, 21];
+    private static readonly int[] TopZonePhysicalColumns = [5, 7, 11, 13, 15, 17, 19, 21, 23];
 
     // Splitter columns to the left of each panel slot (index i is left of PhysicalColumns[i]).
-    private static readonly int[] TopZoneSplitterColumns = [4, 6, 10, 12, 14, 16, 18, 20];
+    private static readonly int[] TopZoneSplitterColumns = [4, 6, 10, 12, 14, 16, 18, 20, 22];
 
     // Width of the thin insertion-indicator strip used for both top-zone and empty side-zone
     // docking previews, keeping the visual language consistent across all drop targets.
@@ -157,8 +157,9 @@ internal sealed class PanelDockingService
     private GridSplitter? _topZoneSplitter56;
     private GridSplitter? _topZoneSplitter67;
     private GridSplitter? _topZoneSplitter78;
+    private GridSplitter? _topZoneSplitter89;
     private UIElement? _watchPanelElement;
-    private readonly ColumnDefinition?[] _topZonePanelColumns = new ColumnDefinition?[8];
+    private readonly ColumnDefinition?[] _topZonePanelColumns = new ColumnDefinition?[TopZonePhysicalColumns.Length];
     // Legacy absorber column retained by the fixed top-zone grid. It is kept collapsed so
     // Roster & History, not a blank column, fills the space up to the leftmost splitter.
     private ColumnDefinition? _topZoneFlexAbsorberColumn;
@@ -389,7 +390,8 @@ internal sealed class PanelDockingService
         ColumnDefinition[] panelColumnDefs,
         ColumnDefinition? flexAbsorberColumn = null,
         ColumnDefinition? leftBoundaryColumn = null,
-        GridSplitter? splitter78 = null)
+        GridSplitter? splitter78 = null,
+        GridSplitter? splitter89 = null)
     {
         _topZoneSplitter01 = splitter01;
         _topZoneSplitter12 = splitter12;
@@ -399,6 +401,7 @@ internal sealed class PanelDockingService
         _topZoneSplitter56 = splitter56;
         _topZoneSplitter67 = splitter67;
         _topZoneSplitter78 = splitter78;
+        _topZoneSplitter89 = splitter89;
         _watchPanelElement = watchPanel;
         _topZoneFlexAbsorberColumn = flexAbsorberColumn;
         _topZoneLeftBoundaryColumn = leftBoundaryColumn;
@@ -406,7 +409,7 @@ internal sealed class PanelDockingService
         for (int i = 0; i < Math.Min(panelColumnDefs.Length, _topZonePanelColumns.Length); i++)
             _topZonePanelColumns[i] = panelColumnDefs[i];
 
-        foreach (var splitter in new[] { splitter01, splitter12, splitter23, splitter34, splitter45, splitter56, splitter67, splitter78 })
+        foreach (var splitter in new[] { splitter01, splitter12, splitter23, splitter34, splitter45, splitter56, splitter67, splitter78, splitter89 })
         {
             if (splitter is null) continue;
             splitter.PreviewMouseLeftButtonDown += OnTopZoneSplitterMouseLeftButtonDown;
@@ -652,6 +655,7 @@ internal sealed class PanelDockingService
         if (ReferenceEquals(splitter, _topZoneSplitter56)) return 5;
         if (ReferenceEquals(splitter, _topZoneSplitter67)) return 6;
         if (ReferenceEquals(splitter, _topZoneSplitter78)) return 7;
+        if (ReferenceEquals(splitter, _topZoneSplitter89)) return 8;
         return -1;
     }
 
@@ -2009,6 +2013,7 @@ internal sealed class PanelDockingService
         bool rank5 = occupiedRanks.Length > 5 && occupiedRanks[5];
         bool rank6 = occupiedRanks.Length > 6 && occupiedRanks[6];
         bool rank7 = occupiedRanks.Length > 7 && occupiedRanks[7];
+        bool rank8 = occupiedRanks.Length > 8 && occupiedRanks[8];
 
         SetSplitterVisibility(_topZoneSplitter01, rank0);
         SetSplitterVisibility(_topZoneSplitter12, rank1);
@@ -2018,6 +2023,7 @@ internal sealed class PanelDockingService
         SetSplitterVisibility(_topZoneSplitter56, rank5);
         SetSplitterVisibility(_topZoneSplitter67, rank6);
         SetSplitterVisibility(_topZoneSplitter78, rank7);
+        SetSplitterVisibility(_topZoneSplitter89, rank8);
     }
 
     private static void SetSplitterVisibility(GridSplitter? splitter, bool visible) =>
@@ -2322,6 +2328,10 @@ internal sealed class PanelDockingService
             Left7ZoneWidth  = (_left7ZoneColumn  is { } l7c && l7c.Width.IsAbsolute && l7c.Width.Value > 0) ? l7c.Width.Value : (double?)null,
             Right7ZoneWidth = (_right7ZoneColumn is { } r7c && r7c.Width.IsAbsolute && r7c.Width.Value > 0) ? r7c.Width.Value : (double?)null,
             TopZonePanelWidths = CurrentLayout.TopZonePanelWidths,
+            VisiblePanelIds = _panelRegistry is null
+                ? CurrentLayout.VisiblePanelIds?.ToList()
+                : GetCurrentLayoutData().VisiblePanelIds.ToList(),
+            DocumentationVisible = CurrentLayout.DocumentationVisible,
         };
 
         if (idx >= 0)
@@ -2342,6 +2352,7 @@ internal sealed class PanelDockingService
     {
         _workspacePath = workspacePath;
         CurrentLayout = ReadActiveLayout(workspacePath);
+        RepairLegacyLayout(CurrentLayout);
         return CurrentLayout;
     }
 
@@ -2422,6 +2433,7 @@ internal sealed class PanelDockingService
     public void ApplyLayout(DockLayout targetLayout)
     {
         var targetSnapshot = CloneLayout(targetLayout);
+        RepairLegacyLayout(targetSnapshot);
         var currentSlots = CurrentLayout.Slots.ToList();
 
         foreach (var slot in currentSlots.Where(s => s.Zone != DockZone.Top))
@@ -2434,6 +2446,19 @@ internal sealed class PanelDockingService
 
         // Reassign physical top-zone columns to match the restored layout order.
         RebuildTopZoneLayout();
+    }
+
+    private static void RepairLegacyLayout(DockLayout layout)
+    {
+        // Preserve saved slots, including retired panel IDs used by docking recordings.
+        // Only registered, visible panels consume physical top-zone columns.
+        if (!layout.Slots.Any(s =>
+                string.Equals(s.PanelId, "workstreams", StringComparison.OrdinalIgnoreCase)))
+        {
+            var nextOrder = layout.Slots.Where(s => s.Zone == DockZone.Top)
+                .Select(s => s.Order).DefaultIfEmpty(-1).Max() + 1;
+            layout.Slots.Add(new PanelSlot("workstreams", DockZone.Top, nextOrder));
+        }
     }
 
     private static DockLayout CloneLayout(DockLayout layout) => new()
@@ -2455,6 +2480,8 @@ internal sealed class PanelDockingService
         Left7ZoneWidth  = layout.Left7ZoneWidth,
         Right7ZoneWidth = layout.Right7ZoneWidth,
         TopZonePanelWidths = layout.TopZonePanelWidths is null ? null : [..layout.TopZonePanelWidths],
+        VisiblePanelIds = layout.VisiblePanelIds is null ? null : [..layout.VisiblePanelIds],
+        DocumentationVisible = layout.DocumentationVisible,
     };
 
     private static DockLayout ReadActiveLayout(string workspacePath)

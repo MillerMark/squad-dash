@@ -17,6 +17,7 @@ internal static class DockingMapBuilder
             ["approvals"]   = "Aprvl",
             ["notes"]       = "Notes",
             ["buttons"]     = "Buttons",
+            ["workstreams"] = "Workstreams",
             ["inbox"]       = "Inbox",
             ["maintenance"] = "Maint",
             ["watch-health"] = "Watch",

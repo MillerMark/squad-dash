@@ -1334,11 +1334,7 @@
             <ColumnDefinition Width="*" MinWidth="320" />
             <ColumnDefinition x:Name="DocsSplitterColumn" Width="0" />
             <ColumnDefinition x:Name="DocsPanelColumn" Width="0" />
-            <ColumnDefinition x:Name="WorkstreamsPanelColumn" Width="0" />
         </Grid.ColumnDefinitions>
-
-        <Border x:Name="WorkstreamsPanelHost" Grid.Column="3" Grid.RowSpan="6"
-                Background="{DynamicResource CardSurface}" />
 
         <!-- Restart Status Panel: shown when restart is requested and active turn is running -->
         <local:RestartStatusPanel x:Name="RestartStatusPanelControl"
@@ -1527,6 +1523,10 @@
                         <!-- col 20: TopZoneSplitter78 (left of rank-7 panel) -->
                         <ColumnDefinition Width="4" />
                         <!-- col 21: rank-7 panel slot -->
+                        <ColumnDefinition Width="Auto" />
+                        <!-- col 22: TopZoneSplitter89 (left of rank-8 panel) -->
+                        <ColumnDefinition Width="4" />
+                        <!-- col 23: rank-8 panel slot -->
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
@@ -2766,6 +2766,52 @@
                         </Grid>
                     </panelDocking:GripStripBorder>
 
+                    <panelDocking:GripStripBorder x:Name="WorkstreamsPanelBorder"
+                            Grid.Column="23"
+                            MinWidth="200"
+                            DockMinimumWidth="200"
+                            DockMaximumUsefulWidth="360"
+                            DockMaximumUsefulHeight="520"
+                            VerticalAlignment="Top"
+                            Padding="12,8,12,12"
+                            Background="{DynamicResource RosterPanelSurface}"
+                            BorderBrush="{DynamicResource RosterPanelBorder}"
+                            BorderThickness="1"
+                            CornerRadius="16"
+                            Visibility="Collapsed">
+                        <Border.Height>
+                            <MultiBinding Converter="{StaticResource MaxValueConverter}">
+                                <Binding Path="ActualHeight" ElementName="ActiveAgentsPanelBorder" />
+                                <Binding Path="ActualHeight" ElementName="InactiveAgentsPanelBorder" />
+                            </MultiBinding>
+                        </Border.Height>
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+                            <DockPanel Grid.Row="0" LastChildFill="False">
+                                <Button x:Name="WorkstreamsPanelCloseButton"
+                                        DockPanel.Dock="Right"
+                                        Content="&#xD7;"
+                                        Width="22"
+                                        Height="22"
+                                        FontSize="{DynamicResource FontSizeNormal}"
+                                        VerticalAlignment="Top"
+                                        Style="{StaticResource PanelCloseButtonStyle}"
+                                        ToolTip="Hide Workstreams panel"
+                                        Click="WorkstreamsPanelCloseButton_Click" />
+                                <TextBlock DockPanel.Dock="Left"
+                                           Text="Workstreams"
+                                           FontSize="{DynamicResource FontSizeLarge}"
+                                           FontWeight="SemiBold"
+                                           Foreground="{DynamicResource PanelTitle}"
+                                           VerticalAlignment="Center" />
+                            </DockPanel>
+                            <Border x:Name="WorkstreamsPanelContentHost" Grid.Row="1" />
+                        </Grid>
+                    </panelDocking:GripStripBorder>
+
                     <GridSplitter x:Name="TopZoneSplitter01"
                                   Grid.Column="4"
                                   Width="4"
@@ -2831,6 +2877,15 @@
                                   Visibility="Collapsed" />
                     <GridSplitter x:Name="TopZoneSplitter78"
                                   Grid.Column="20"
+                                  Width="4"
+                                  HorizontalAlignment="Stretch"
+                                  VerticalAlignment="Stretch"
+                                  ResizeBehavior="PreviousAndNext"
+                                  Background="Transparent"
+                                  ToolTip="Resize adjacent panels"
+                                  Visibility="Collapsed" />
+                    <GridSplitter x:Name="TopZoneSplitter89"
+                                  Grid.Column="22"
                                   Width="4"
                                   HorizontalAlignment="Stretch"
                                   VerticalAlignment="Stretch"

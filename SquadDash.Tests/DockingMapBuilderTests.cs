@@ -8,6 +8,20 @@ namespace SquadDash.Tests;
 [TestFixture]
 public class DockingMapBuilderTests
 {
+    [Test]
+    public void BuildDockingMap_DefaultRegistry_ShowsWorkstreamsAsNinthPanel()
+    {
+        var layout = DockLayout.CreateDefault();
+        var visible = layout.Slots.Select(s => s.PanelId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var map = DockingMapBuilder.BuildDockingMap("workstreams", layout, visible);
+        var source = map.Slots.Single(s => s.IsSourcePanel);
+
+        Assert.That(source.Label, Is.EqualTo("Workstreams"));
+        Assert.That(source.TargetZone, Is.EqualTo(DockZone.Top));
+        Assert.That(source.TargetOrder, Is.EqualTo(8));
+        Assert.That(map.Slots.Any(s => s.Label == "Watch"), Is.False);
+    }
+
     private static readonly DockZone[] LeftZones =
     [
         DockZone.Left, DockZone.Left2, DockZone.Left3,

@@ -2,7 +2,9 @@
 
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Data;
+using System.IO;
 using SquadDash.PanelDocking;
 
 namespace SquadDash.Tests;
@@ -10,6 +12,190 @@ namespace SquadDash.Tests;
 [TestFixture]
 internal sealed class PanelDockingServiceTests
 {
+    private static readonly string[] RegisteredPanelIds =
+        ["loop", "tasks", "approvals", "notes", "maintenance", "inbox", "plans", "buttons", "workstreams"];
+    private static readonly int[] PhysicalTopColumns = [5, 7, 11, 13, 15, 17, 19, 21, 23];
+
+    [Test]
+    public void DefaultLayout_ContainsExactlyNineRegisteredPanels_WorkstreamsLast()
+    {
+        var layout = DockLayout.CreateDefault();
+
+        Assert.That(layout.Slots.OrderBy(s => s.Order).Select(s => s.PanelId),
+            Is.EqualTo(RegisteredPanelIds));
+        Assert.That(layout.Slots.All(s => s.Zone == DockZone.Top), Is.True);
+        Assert.That(layout.Slots.Select(s => s.Order), Is.EqualTo(Enumerable.Range(0, 9)));
+    }
+
+    [TestCase(DockZone.Left)]
+    [TestCase(DockZone.Right)]
+    [Apartment(ApartmentState.STA)]
+    public void Workstreams_TopSideTop_ReparentsActualElement(DockZone side)
+    {
+        var (svc, top, left, right, panels, splitter89) = CreateNinePanelService();
+        var workstreams = panels["workstreams"];
+        var sideGrid = side == DockZone.Left ? left : right;
+
+        svc.RegisterPanel("workstreams", workstreams);
+        Assert.That(svc.CurrentLayout.Slots.Count(s => s.PanelId == "workstreams"), Is.EqualTo(1));
+        svc.MovePanel("workstreams", side);
+
+        Assert.That(workstreams.Parent, Is.SameAs(sideGrid));
+        Assert.That(top.Children.Contains(workstreams), Is.False);
+        Assert.That(splitter89.Visibility, Is.EqualTo(Visibility.Collapsed));
+        Assert.That(top.ColumnDefinitions[22].Width.Value, Is.Zero);
+
+        svc.MovePanel("workstreams", DockZone.Top);
+
+        Assert.That(workstreams.Parent, Is.SameAs(top));
+        Assert.That(sideGrid.Children.Contains(workstreams), Is.False);
+        Assert.That(Grid.GetColumn(workstreams), Is.EqualTo(23));
+        Assert.That(splitter89.Visibility, Is.EqualTo(Visibility.Visible));
+        Assert.That(top.ColumnDefinitions[22].Width.Value, Is.EqualTo(4));
+    }
+
+    [TestCase(DockZone.Left)]
+    [TestCase(DockZone.Right)]
+    [Apartment(ApartmentState.STA)]
+    public void Workstreams_HideReopen_RetainsChosenSide(DockZone side)
+    {
+        var (svc, top, left, right, panels, _) = CreateNinePanelService();
+        var workstreams = panels["workstreams"];
+        var sideGrid = side == DockZone.Left ? left : right;
+        svc.MovePanel("workstreams", side);
+        var savedSlot = svc.CurrentLayout.Slots.Single(s => s.PanelId == "workstreams");
+
+        workstreams.Visibility = Visibility.Collapsed;
+        svc.OnPanelVisibilityChanged("workstreams", false);
+        Assert.That(sideGrid.Children.Contains(workstreams), Is.False);
+
+        workstreams.Visibility = Visibility.Visible;
+        svc.EnsurePanelSlot("workstreams");
+        svc.OnPanelVisibilityChanged("workstreams", true);
+
+        Assert.That(workstreams.Parent, Is.SameAs(sideGrid));
+        Assert.That(top.Children.Contains(workstreams), Is.False);
+        Assert.That(svc.CurrentLayout.Slots.Single(s => s.PanelId == "workstreams"), Is.EqualTo(savedSlot));
+        Assert.That(sideGrid.RowDefinitions.Single().Height.IsStar, Is.True);
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void Workstreams_SaveLayout_CapturesLiveVisibilityAndSidePlacement()
+    {
+        var (svc, _, _, _, panels, _) = CreateNinePanelService();
+        var workspace = Path.Combine(Path.GetTempPath(), "workstreams-layout-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            svc.MovePanel("workstreams", DockZone.Left);
+            svc.SaveLayout(workspace);
+            var open = new PanelDockingService().LoadLayout(workspace);
+            Assert.That(open.VisiblePanelIds, Does.Contain("workstreams"));
+            Assert.That(open.Slots.Single(s => s.PanelId == "workstreams").Zone, Is.EqualTo(DockZone.Left));
+
+            panels["workstreams"].Visibility = Visibility.Collapsed;
+            svc.OnPanelVisibilityChanged("workstreams", false);
+            svc.SaveLayout(workspace);
+            var closed = new PanelDockingService().LoadLayout(workspace);
+            Assert.That(closed.VisiblePanelIds, Does.Not.Contain("workstreams"));
+            Assert.That(closed.Slots.Single(s => s.PanelId == "workstreams").Zone, Is.EqualTo(DockZone.Left));
+        }
+        finally
+        {
+            if (Directory.Exists(workspace))
+                Directory.Delete(workspace, recursive: true);
+        }
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void NineVisiblePanels_OccupyDistinctRealTopColumns_WithoutClamping()
+    {
+        var (svc, top, _, _, panels, splitter89) = CreateNinePanelService();
+        ArrangeTopGrid(top);
+
+        Assert.That(RegisteredPanelIds.Select(id => Grid.GetColumn(panels[id])),
+            Is.EqualTo(PhysicalTopColumns));
+        double previousRight = 0;
+        foreach (var id in RegisteredPanelIds)
+        {
+            var element = panels[id];
+            double x = element.TranslatePoint(new Point(0, 0), top).X;
+            Assert.That(element.Parent, Is.SameAs(top));
+            Assert.That(Grid.GetColumn(element), Is.LessThan(top.ColumnDefinitions.Count));
+            Assert.That(element.ActualWidth, Is.GreaterThan(0));
+            Assert.That(x, Is.GreaterThanOrEqualTo(previousRight));
+            previousRight = x + element.ActualWidth;
+        }
+        Assert.That(Grid.GetColumn(splitter89), Is.EqualTo(22));
+        Assert.That(svc.GetCurrentLayoutData().VisiblePanelIds, Is.EquivalentTo(RegisteredPanelIds));
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void NinthTopSplitter_ResizesAndCapturesAllNineWidths()
+    {
+        var (svc, top, _, _, _, splitter89) = CreateNinePanelService();
+        ArrangeTopGrid(top);
+        double beforeLeft = top.ColumnDefinitions[21].ActualWidth;
+        double beforeRight = top.ColumnDefinitions[23].ActualWidth;
+
+        splitter89.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+        splitter89.RaiseEvent(new DragDeltaEventArgs(20, 0) { RoutedEvent = Thumb.DragDeltaEvent });
+        ArrangeTopGrid(top);
+        splitter89.RaiseEvent(new DragCompletedEventArgs(20, 0, false) { RoutedEvent = Thumb.DragCompletedEvent });
+
+        Assert.That(top.ColumnDefinitions[21].Width.Value, Is.EqualTo(beforeLeft + 20).Within(0.01));
+        Assert.That(top.ColumnDefinitions[23].Width.Value, Is.EqualTo(beforeRight - 20).Within(0.01));
+        Assert.That(svc.CurrentLayout.TopZonePanelWidths, Has.Count.EqualTo(9));
+        Assert.That(svc.CurrentLayout.TopZonePanelWidths![8], Is.EqualTo(beforeRight - 20).Within(0.01));
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void ApplyLayout_RestoresAllNineTopColumnWidths_BeforeFirstMeasure()
+    {
+        var (svc, top, _, _, _, _) = CreateNinePanelService();
+        var saved = DockLayout.CreateDefault();
+        saved.TopZonePanelWidths = Enumerable.Range(0, 9).Select(i => 200.0 + i * 10).ToList();
+
+        svc.ApplyLayout(saved);
+        ArrangeTopGrid(top);
+
+        Assert.That(PhysicalTopColumns.Select(column => top.ColumnDefinitions[column].ActualWidth),
+            Is.EqualTo(saved.TopZonePanelWidths));
+        Assert.That(top.ColumnDefinitions[22].ActualWidth, Is.EqualTo(4));
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void ApplyLegacyLayout_RepairsMissingWorkstreams_PreservesExistingPlacements()
+    {
+        var (svc, top, left, _, panels, _) = CreateNinePanelService();
+        var legacy = DockLayout.CreateDefault();
+        legacy.Slots.RemoveAll(s => s.PanelId == "workstreams");
+        legacy.Slots[1] = new PanelSlot("tasks", DockZone.Left, 4);
+        legacy.Slots.Add(new PanelSlot("watch-health", DockZone.Top, 7));
+        legacy.Slots[7] = new PanelSlot("buttons", DockZone.Top, 12);
+        var originalSlots = legacy.Slots.ToArray();
+        panels["workstreams"].Visibility = Visibility.Collapsed;
+
+        svc.ApplyLayout(legacy);
+        Assert.That(panels["tasks"].Parent, Is.SameAs(left));
+        foreach (var original in originalSlots)
+            Assert.That(svc.CurrentLayout.Slots.Single(s => s.PanelId == original.PanelId), Is.EqualTo(original));
+        Assert.That(svc.CurrentLayout.Slots, Has.Count.EqualTo(10));
+        Assert.That(svc.CurrentLayout.Slots.Single(s => s.PanelId == "workstreams").Order, Is.EqualTo(13));
+        Assert.That(legacy.Slots.Select(s => s.PanelId), Does.Not.Contain("workstreams"),
+            "Restoring must not mutate the stored preset.");
+        Assert.That(svc.CurrentLayout.VisiblePanelIds, Is.Null);
+        var priorColumns = originalSlots.Where(s => s.Zone == DockZone.Top && panels.ContainsKey(s.PanelId))
+            .ToDictionary(s => s.PanelId, s => Grid.GetColumn(panels[s.PanelId]));
+
+        panels["workstreams"].Visibility = Visibility.Visible;
+        svc.OnPanelVisibilityChanged("workstreams", true);
+
+        Assert.That(panels["workstreams"].Parent, Is.SameAs(top));
+        foreach (var (id, column) in priorColumns)
+            Assert.That(Grid.GetColumn(panels[id]), Is.EqualTo(column));
+        Assert.That(panels.Values.Where(p => p.Parent == top).Select(Grid.GetColumn).Distinct().Count(), Is.EqualTo(8));
+    }
+
     [Test]
     public void MovePanel_UpdatesCurrentLayout_ZoneIsCorrect()
     {
@@ -1075,14 +1261,19 @@ internal sealed class PanelDockingServiceTests
         FrameworkElement taskPanel,
         Grid topZone,
         Grid? leftZone = null)
+        => CreateWpfDockingService(
+            new Dictionary<string, FrameworkElement> { ["tasks"] = taskPanel }, topZone, leftZone);
+
+    private static PanelDockingService CreateWpfDockingService(
+        Dictionary<string, FrameworkElement> registry,
+        Grid topZone,
+        Grid? leftZone = null,
+        Grid? rightZone = null)
     {
         return new PanelDockingService(
-            new Dictionary<string, FrameworkElement>
-            {
-                ["tasks"] = taskPanel,
-            },
+            registry,
             leftZone ?? new Grid(),  // leftZonePanel
-            new Grid(),              // rightZonePanel
+            rightZone ?? new Grid(), // rightZonePanel
             new Grid(),              // left2ZonePanel
             new Grid(),              // right2ZonePanel
             new Grid(),              // left3ZonePanel
@@ -1142,6 +1333,42 @@ internal sealed class PanelDockingServiceTests
             new GridSplitter(),      // right5ZoneSplitter
             new GridSplitter(),      // left6ZoneSplitter
             new GridSplitter());     // right6ZoneSplitter
+    }
+
+    private static (PanelDockingService Service, Grid Top, Grid Left, Grid Right,
+        Dictionary<string, FrameworkElement> Panels, GridSplitter Splitter89) CreateNinePanelService()
+    {
+        var top = new Grid();
+        for (int i = 0; i < 24; i++)
+            top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0) });
+        var panels = RegisteredPanelIds.ToDictionary(id => id,
+            _ => (FrameworkElement)new Border { MinWidth = 80, Height = 200 });
+        foreach (var panel in panels.Values)
+            top.Children.Add(panel);
+        var splitters = PhysicalTopColumns.Select(column =>
+        {
+            var splitter = new GridSplitter { Width = 4 };
+            Grid.SetColumn(splitter, column - 1);
+            top.Children.Add(splitter);
+            return splitter;
+        }).ToArray();
+        var left = new Grid();
+        var right = new Grid();
+        var svc = CreateWpfDockingService(panels, top, left, right);
+        svc.InitializeTopZoneSplitters(
+            splitters[0], splitters[1], splitters[2], splitters[3], splitters[4],
+            splitters[5], splitters[6], new Border(),
+            PhysicalTopColumns.Select(column => top.ColumnDefinitions[column]).ToArray(),
+            splitter78: splitters[7], splitter89: splitters[8]);
+        svc.OnPanelVisibilityChanged("workstreams", true);
+        return (svc, top, left, right, panels, splitters[8]);
+    }
+
+    private static void ArrangeTopGrid(Grid top)
+    {
+        top.Measure(new Size(4000, 300));
+        top.Arrange(new Rect(0, 0, 4000, 300));
+        top.UpdateLayout();
     }
 
     private sealed class HintPanel(double maximumUsefulHeight) : FrameworkElement, IDockResizeSizeHint

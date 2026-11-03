@@ -152,6 +152,57 @@ internal sealed class PanelLayoutPersistenceTests
     // ── Round-trip ──────────────────────────────────────────────────────────
 
     [Test]
+    public void LoadLayout_LegacyWithoutWorkstreams_AppendsWithoutReorderingExistingSlots()
+    {
+        var old = new PanelDockingService();
+        old.MovePanel("tasks", DockZone.Left);
+        old.MovePanel("inbox", DockZone.Right);
+        old.CurrentLayout.Slots.RemoveAll(s => s.PanelId == "workstreams");
+        old.CurrentLayout.Slots.Add(new PanelSlot("watch-health", DockZone.Top, 20));
+        var existing = old.CurrentLayout.Slots.ToArray();
+        old.SaveLayout(_tempDir);
+
+        var svc = new PanelDockingService();
+        var loaded = svc.LoadLayout(_tempDir);
+
+        Assert.That(loaded.Slots, Has.Count.EqualTo(10));
+        foreach (var slot in existing)
+            Assert.That(loaded.Slots.Single(s => s.PanelId == slot.PanelId), Is.EqualTo(slot));
+        Assert.That(loaded.Slots.Single(s => s.PanelId == "workstreams"),
+            Is.EqualTo(new PanelSlot("workstreams", DockZone.Top,
+                existing.Where(s => s.Zone == DockZone.Top).Max(s => s.Order) + 1)));
+        svc.SaveLayout(_tempDir);
+        Assert.That(new PanelDockingService().LoadLayout(_tempDir).Slots, Is.EqualTo(loaded.Slots));
+    }
+
+    [Test]
+    public void RoundTrip_ExplicitWorkstreamsVisibility_IsPreserved()
+    {
+        var svc = new PanelDockingService();
+        svc.CurrentLayout.VisiblePanelIds = ["workstreams"];
+        svc.SaveLayout(_tempDir);
+
+        var restored = new PanelDockingService().LoadLayout(_tempDir);
+        Assert.That(restored.VisiblePanelIds, Is.EqualTo(new[] { "workstreams" }));
+    }
+
+    [Test]
+    public void RoundTrip_WorkstreamsOnSide_AndNineTopWidths_ArePreserved()
+    {
+        var svc = new PanelDockingService();
+        svc.MovePanel("workstreams", DockZone.Right);
+        var widths = Enumerable.Range(0, 9).Select(i => 200.0 + i * 10).ToList();
+        svc.CurrentLayout.TopZonePanelWidths = widths;
+        svc.SaveLayout(_tempDir);
+
+        var restored = new PanelDockingService().LoadLayout(_tempDir);
+
+        Assert.That(restored.Slots.Single(s => s.PanelId == "workstreams").Zone, Is.EqualTo(DockZone.Right));
+        Assert.That(restored.TopZonePanelWidths, Is.EqualTo(widths));
+        Assert.That(restored.VisiblePanelIds, Is.Null);
+    }
+
+    [Test]
     public void RoundTrip_SaveThenLoad_ProducesIdenticalSlots()
     {
         var svc = new PanelDockingService();

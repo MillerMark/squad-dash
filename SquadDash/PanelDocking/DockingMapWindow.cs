@@ -273,6 +273,7 @@ internal sealed class DockingMapWindow : Window
         "approvals"    => "Approvals",
         "notes"        => "Notes",
         "buttons"      => "Buttons",
+        "workstreams"  => "Workstreams",
         "maintenance"  => "Health",
         "inbox"        => "Inbox",
         "loop"         => "Loop",

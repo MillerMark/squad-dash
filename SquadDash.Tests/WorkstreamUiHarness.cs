@@ -13,6 +13,9 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
 using System.Windows.Threading;
+using DockLayout = ProductionApp::SquadDash.PanelDocking.DockLayout;
+using DockZone = ProductionApp::SquadDash.PanelDocking.DockZone;
+using SyntheticInsertKind = ProductionApp::SquadDash.PanelDocking.SyntheticInsertKind;
 
 namespace SquadDash.Tests;
 
@@ -74,6 +77,10 @@ internal sealed class WorkstreamUiHarness {
                 case "inline-rename-focus": await InlineRenameFocus(); break;
                 case "queued-glyph-notifications": await QueuedGlyphNotifications(); break;
                 case "queued-review-dispatch": await QueuedReviewDispatch(); break;
+                case "docking-lifecycle": await DockingLifecycle(); break;
+                case "nine-top-slots": await NineTopSlots(); break;
+                case "legacy-docking-layout": await LegacyDockingLayout(); break;
+                case "workspace-catalog-lifecycle": await WorkspaceCatalogLifecycle(); break;
                 default: throw new ArgumentException("Unknown scenario: " + _scenario);
             }
             _result = 0;
@@ -116,6 +123,9 @@ internal sealed class WorkstreamUiHarness {
     private object Queue => Read(_window, "_promptQueueCoordinator")!;
     private object Catalog => Read(_window, "_workstreamCatalog")!;
     private FrameworkElement Panel => (FrameworkElement)Read(_window, "_workstreamsPanel")!;
+    private Border WorkstreamsShell => Named<Border>("WorkstreamsPanelBorder");
+    private object Docking => Read(_window, "_dockingService")!;
+    private DockLayout Layout => (DockLayout)Read(Docking, "CurrentLayout")!;
     private object View => Read(Read(_window, "_workstreamView")!, "Viewed")!;
     private object ViewedCoordinator => Read(View, "Coordinator")!;
     private object ExecutionCoordinator => Read(_window, "CoordinatorThread")!;
@@ -156,20 +166,19 @@ internal sealed class WorkstreamUiHarness {
     }
 
     private void EnsureNavigationOpen() {
-        if (Named<ColumnDefinition>("WorkstreamsPanelColumn").Width.Value == 0)
+        if (WorkstreamsShell.Visibility != Visibility.Visible)
             Click(Named<Button>("WorkstreamNavigationButton"));
         _window.UpdateLayout();
     }
 
     private async Task NavigationTitleChip() {
         var navigation = Named<Button>("WorkstreamNavigationButton");
-        var column = Named<ColumnDefinition>("WorkstreamsPanelColumn");
-        Check(column.Width.Value == 0, "Navigation starts closed");
+        Check(WorkstreamsShell.Visibility == Visibility.Collapsed, "Navigation starts closed");
         Click(navigation);
-        Check(column.Width.Value > 0 && ReferenceEquals(navigation.DataContext, Panel),
+        Check(WorkstreamsShell.Visibility == Visibility.Visible && ReferenceEquals(navigation.DataContext, Panel),
             "Production navigation opens its catalog-bound panel");
         Click(navigation);
-        Check(column.Width.Value == 0, "Second navigation click closes panel");
+        Check(WorkstreamsShell.Visibility == Visibility.Collapsed, "Second navigation click closes panel");
         await Select("B");
         CheckLabels("B");
         await Rename("B", "B renamed");
@@ -177,6 +186,175 @@ internal sealed class WorkstreamUiHarness {
         Check(Equals(Read(View, "WorkstreamStableId"), Id("B")), "Rename preserves viewed identity");
         Check(ReferenceEquals(Document(ViewedCoordinator).Parent, Read(_window, "ActiveTranscriptBox")),
             "Title belongs to the actual displayed coordinator document");
+    }
+
+    private async Task Arrange() =>
+        await Dispatcher.InvokeAsync(() => _window.UpdateLayout(), DispatcherPriority.ApplicationIdle);
+
+    private async Task Move(string id, DockZone zone) {
+        Invoke(Docking, "MovePanel", id, zone, -1, SyntheticInsertKind.None);
+        await Arrange();
+    }
+
+    private void CheckWorkstreamsParent(string gridName) {
+        var parent = Named<Grid>(gridName);
+        Check(ReferenceEquals(VisualTreeHelper.GetParent(WorkstreamsShell), parent) &&
+            parent.Children.Contains(WorkstreamsShell), "Actual docked parent: " + gridName);
+        Check(WorkstreamsShell.IsVisible && WorkstreamsShell.ActualWidth > 0 &&
+            WorkstreamsShell.ActualHeight > 0 && Panel.IsVisible && Panel.ActualHeight > 0,
+            "Shell and catalog have arranged bounds: " + gridName);
+        Check(ReferenceEquals(Panel.Parent, Named<Border>("WorkstreamsPanelContentHost")),
+            "Existing catalog content belongs to docked shell");
+    }
+
+    private async Task DockingLifecycle() {
+        var panel = Panel;
+        var catalog = Catalog;
+        EnsureNavigationOpen();
+        await Arrange();
+        CheckWorkstreamsParent("TopZonePanelsGrid");
+        Check(Descendants<TextBlock>(WorkstreamsShell).Count(text => text.Text == "Workstreams") == 1,
+            "Only framework header supplies panel title");
+        await Move("workstreams", DockZone.Left);
+        CheckWorkstreamsParent("LeftZonePanel");
+        Click(Named<Button>("WorkstreamsPanelCloseButton"));
+        await Arrange();
+        Check(WorkstreamsShell.Visibility == Visibility.Collapsed &&
+            Named<ColumnDefinition>("LeftZoneColumn").ActualWidth == 0,
+            "Close releases the empty side zone");
+        Check(ReferenceEquals(panel, Panel) && ReferenceEquals(catalog, Catalog) &&
+            Read(panel, "_disposed") is false, "Hiding preserves active catalog and content");
+        Click(Named<Button>("WorkstreamNavigationButton"));
+        await Arrange();
+        CheckWorkstreamsParent("LeftZonePanel");
+        Check(Layout.Slots.Single(slot => slot.PanelId == "workstreams").Zone == DockZone.Left,
+            "Reopening preserves chosen zone");
+        await Move("workstreams", DockZone.Top);
+        CheckWorkstreamsParent("TopZonePanelsGrid");
+        var top = Named<Grid>("TopZonePanelsGrid");
+        var column = Grid.GetColumn(WorkstreamsShell);
+        Check(new[] { 5, 7, 11, 13, 15, 17, 19, 21, 23 }.Contains(column) &&
+            column < top.ColumnDefinitions.Count, "Top move uses a physical panel slot");
+        Click(Named<Button>("WorkstreamsPanelCloseButton"));
+        await Arrange();
+        Check(top.ColumnDefinitions[column].ActualWidth == 0, "Hide releases the top panel slot");
+        Invoke(_window, "BeginWorkstreamInlineRename", Id("B"));
+        await Arrange();
+        var editor = Descendants<TextBox>(Row(Id("B"))).Single(box => box.IsVisible);
+        CheckWorkstreamsParent("TopZonePanelsGrid");
+        Check(editor.IsKeyboardFocused, "Inline rename shows docked panel before focusing editor");
+        editor.Text = "B docked";
+        Enter(editor);
+        Check(((IEnumerable)Read(Catalog, "Workstreams")!).Cast<object>()
+            .Any(stream => Equals(Read(stream, "DisplayName"), "B docked")), "Docked inline rename commits");
+    }
+
+    private async Task NineTopSlots() {
+        var registry = (IDictionary)Read(Docking, "_panelRegistry")!;
+        Check(registry.Count == 9 && registry.Contains("workstreams"), "Nine registered panels include Workstreams");
+        Invoke(Docking, "ApplyLayout", DockLayout.CreateDefault());
+        foreach (DictionaryEntry entry in registry) {
+            ((FrameworkElement)entry.Value!).Visibility = Visibility.Visible;
+            Invoke(Docking, "OnPanelVisibilityChanged", (string)entry.Key, true);
+        }
+        await Arrange();
+        var top = Named<Grid>("TopZonePanelsGrid");
+        var panels = registry.Values.Cast<FrameworkElement>().OrderBy(Grid.GetColumn).ToArray();
+        Check(panels.Select(Grid.GetColumn).SequenceEqual(new[] { 5, 7, 11, 13, 15, 17, 19, 21, 23 }),
+            "Nine registered panels occupy distinct physical top slots");
+        Check(top.ColumnDefinitions.Count == 24, "Shell defines all nine panel/splitter pairs");
+        foreach (var panel in panels) {
+            Check(ReferenceEquals(VisualTreeHelper.GetParent(panel), top) &&
+                panel.ActualWidth > 0 && panel.ActualHeight > 0, "Panel has real arranged top parent: " + panel.Name);
+            var splitter = top.Children.OfType<GridSplitter>()
+                .Single(item => Grid.GetColumn(item) == Grid.GetColumn(panel) - 1);
+            Check(splitter.IsVisible && splitter.ActualWidth > 0, "Each slot has its own live splitter");
+        }
+        for (var i = 1; i < panels.Length; i++)
+            Check(panels[i].TranslatePoint(new Point(), top).X >=
+                panels[i - 1].TranslatePoint(new Point(), top).X + panels[i - 1].ActualWidth,
+                "Arranged panel bounds do not overlap");
+    }
+
+    private async Task LegacyDockingLayout() {
+        var legacy = DockLayout.CreateDefault();
+        legacy.Slots.RemoveAll(slot => slot.PanelId == "workstreams");
+        var notes = legacy.Slots.Single(slot => slot.PanelId == "notes");
+        legacy.Slots.Remove(notes);
+        legacy.Slots.Add(new("notes", DockZone.Right, 0));
+        var preserved = legacy.Slots.ToArray();
+        Named<Border>("NotesPanelBorder").Visibility = Visibility.Visible;
+        Invoke(Docking, "OnPanelVisibilityChanged", "notes", true);
+        Invoke(Docking, "ApplyLayout", legacy);
+        EnsureNavigationOpen();
+        await Arrange();
+        CheckWorkstreamsParent("TopZonePanelsGrid");
+        foreach (var slot in preserved)
+            Check(Layout.Slots.Any(current => current.PanelId == slot.PanelId &&
+                current.Zone == slot.Zone && current.Order == slot.Order),
+                "Old layout placement retained: " + slot.PanelId);
+        Check(ReferenceEquals(Named<Border>("NotesPanelBorder").Parent, Named<Grid>("RightZonePanel")),
+            "Old side placement retains actual WPF parent");
+
+        await Move("workstreams", DockZone.Left);
+        Invoke(_window, "SaveLayoutPreset", 0);
+        Click(Named<Button>("WorkstreamsPanelCloseButton"));
+        await Move("workstreams", DockZone.Top);
+        Invoke(_window, "RestoreLayoutPreset", 0);
+        await Arrange();
+        CheckWorkstreamsParent("LeftZonePanel");
+        var presets = Read(_window, "_layoutPresetManager")!;
+        var preset = (DockLayout)Invoke(presets, "GetPreset", 0)!;
+        preset.VisiblePanelIds = null;
+        Click(Named<Button>("WorkstreamsPanelCloseButton"));
+        Invoke(_window, "RestoreLayoutPreset", 0);
+        await Arrange();
+        Check(WorkstreamsShell.Visibility == Visibility.Collapsed,
+            "Legacy null-visibility preset leaves hidden state unchanged");
+        EnsureNavigationOpen();
+        Invoke(_window, "RestoreLayoutPreset", 0);
+        await Arrange();
+        CheckWorkstreamsParent("LeftZonePanel");
+    }
+
+    private async Task WorkspaceCatalogLifecycle() {
+        EnsureNavigationOpen();
+        await Move("workstreams", DockZone.Left);
+        var oldPanel = Panel;
+        var oldCatalog = Catalog;
+        var oldNotifications = 0;
+        ((INotifyPropertyChanged)oldPanel).PropertyChanged += (_, _) => oldNotifications++;
+        Invoke(_window, "BeginWorkstreamInlineRename", Id("B"));
+        Invoke(_window, "ResetWorkstreamUi");
+        await Arrange();
+        Check(Read(oldPanel, "_disposed") is true && oldPanel.Parent is null &&
+            Named<Border>("WorkstreamsPanelContentHost").Child is null &&
+            Named<Button>("WorkstreamNavigationButton").DataContext is null,
+            "Workspace reset disposes and detaches old content and navigation binding");
+        Check(WorkstreamsShell.Visibility == Visibility.Collapsed &&
+            Named<ColumnDefinition>("LeftZoneColumn").ActualWidth == 0,
+            "Workspace reset releases old panel space");
+        var notificationsAfterReset = oldNotifications;
+        Invoke(Queue, "NotifyQueueRestored");
+        await Arrange();
+        Check(oldNotifications == notificationsAfterReset && Read(oldCatalog, "Changed") is null,
+            "Old catalog callbacks and deferred editor focus are detached");
+        var workspace = (string)Read(Read(_window, "_currentWorkspace")!, "FolderPath")!;
+        var restored = (DockLayout)Invoke(Docking, "LoadAndApplyLayout", workspace)!;
+        Check(restored.VisiblePanelIds?.Contains("workstreams") == true,
+            "Workspace layout captured open Workstreams visibility before reset");
+        Invoke(_window, "SetWorkstreamsPanelVisible", true, false);
+        Invoke(_window, "ConfigureWorkstreamUi");
+        await Ready();
+        Check(!ReferenceEquals(Panel, oldPanel) && !ReferenceEquals(Catalog, oldCatalog) &&
+            ReferenceEquals(Named<Button>("WorkstreamNavigationButton").DataContext, Panel),
+            "Workspace configuration attaches fresh catalog and navigation binding");
+        await Arrange();
+        CheckWorkstreamsParent("LeftZonePanel");
+        await Select("B");
+        await Rename("B", "B fresh");
+        CheckLabels("B fresh");
+        Check(oldNotifications == notificationsAfterReset, "Fresh catalog never notifies old content");
     }
 
     private void CheckLabels(string name) {

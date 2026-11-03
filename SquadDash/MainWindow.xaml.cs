@@ -1106,6 +1106,7 @@ public partial class MainWindow : Window
                 ["maintenance"]  = CodeHealthPanelBorder,
                 ["inbox"]        = InboxPanelBorder,
                 ["plans"]        = PlansPanelBorder,
+                ["workstreams"]  = WorkstreamsPanelBorder,
             },
             LeftZonePanel,
             RightZonePanel,
@@ -1200,10 +1201,11 @@ public partial class MainWindow : Window
                 TopZonePanelsGrid.ColumnDefinitions[17],
                 TopZonePanelsGrid.ColumnDefinitions[19],
                 TopZonePanelsGrid.ColumnDefinitions[21],
+                TopZonePanelsGrid.ColumnDefinitions[23],
             },
             TopZonePanelsGrid.ColumnDefinitions[3],
             TopZonePanelsGrid.ColumnDefinitions[1],
-            TopZoneSplitter78);
+            TopZoneSplitter78, TopZoneSplitter89);
         InitializeButtonsPanel();
         WireButtonsDockSizing();
         SquadDashTrace.Write(TraceCategory.Startup, $"Constructor: InitializeComponent {ctorSw.ElapsedMilliseconds}ms.");
@@ -36020,6 +36022,7 @@ public partial class MainWindow : Window
             {
                 "notes" => _notesPanelVisible,
                 "buttons" => _buttonsPanelVisible,
+                "workstreams" => _workstreamsPanelVisible,
                 // Add other panels as needed in the future
                 _ => false
             };
@@ -38936,6 +38939,7 @@ public partial class MainWindow : Window
             ["maintenance"] = CodeHealthPanelBorder,
             ["inbox"]       = InboxPanelBorder,
             ["loop"]        = LoopPanelBorder,
+            ["workstreams"] = WorkstreamsPanelBorder,
         };
 
         bool TryGetPanelScreenRect(string panelId, out Rect rect)
@@ -40698,6 +40702,7 @@ public partial class MainWindow : Window
             (Border: InboxPanelBorder,         PanelId: "inbox"),
             (Border: LoopPanelBorder,          PanelId: "loop"),
             (Border: PlansPanelBorder,         PanelId: "plans"),
+            (Border: WorkstreamsPanelBorder,   PanelId: "workstreams"),
         };
 
         foreach (var (border, panelId) in dockable)
@@ -43731,6 +43736,9 @@ public partial class MainWindow : Window
             _layoutPresetManager.Initialize(_currentWorkspace.FolderPath);
             var loadedLayout = _dockingService.LoadAndApplyLayout(_currentWorkspace.FolderPath);
             RestoreButtonsPanelState();
+            SetWorkstreamsPanelVisible(
+                loadedLayout.VisiblePanelIds?.Contains("workstreams", StringComparer.OrdinalIgnoreCase) == true,
+                persistChange: false);
 
             if (loadedLayout.LeftZoneWidth is double lw && lw > 0
                 && LeftZoneColumn.Width.Value > 0)
@@ -58063,6 +58071,7 @@ public partial class MainWindow : Window
             ("maintenance", CodeHealthPanelBorder),
             ("inbox", InboxPanelBorder),
             ("plans", PlansPanelBorder),
+            ("workstreams", WorkstreamsPanelBorder),
             ("watch", WatchPanelBorder),
         };
 
@@ -58107,6 +58116,9 @@ public partial class MainWindow : Window
                 return true;
             case "plans":
                 element = PlansPanelBorder;
+                return true;
+            case "workstreams":
+                element = WorkstreamsPanelBorder;
                 return true;
             default:
                 element = null!;
@@ -69235,8 +69247,6 @@ public partial class MainWindow : Window
             }
 
             _dockingService.ApplyLayout(preset);
-            _dockingService.SaveLayout(_currentWorkspace.FolderPath);
-            
             // Restore zone widths
             if (preset.LeftZoneWidth is double lw && lw > 0 && LeftZoneColumn.Width.Value > 0)
                 LeftZoneColumn.Width = new System.Windows.GridLength(lw, System.Windows.GridUnitType.Pixel);
@@ -69291,6 +69301,7 @@ public partial class MainWindow : Window
 
                 _buttonsPanelVisible = ids.Contains("buttons");
                 SyncButtonsPanel();
+                SetWorkstreamsPanelVisible(ids.Contains("workstreams"), persistChange: false);
 
                 _codeHealthPanelVisible = ids.Contains("maintenance");
                 SyncCodeHealthPanel();
@@ -69321,6 +69332,7 @@ public partial class MainWindow : Window
             if (preset.DocumentationVisible is bool docsVisible)
                 SetDocumentationMode(docsVisible, persistChange: false);
 
+            _dockingService?.SaveLayout(_currentWorkspace.FolderPath);
             ShowStatusNotification($"Layout preset {slotIndex + 1} restored (F{7 + slotIndex})", 2000);
         }
         catch (Exception ex)

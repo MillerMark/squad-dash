@@ -55,7 +55,7 @@ public sealed class DockLayout
     /// <summary>Saved width of the outermost-right (Right7) dock zone column; null means use default.</summary>
     public double? Right7ZoneWidth { get; set; }
 
-    /// <summary>Saved absolute pixel widths for each top-zone panel column (index = rank 0..6). Null means equal/auto distribution.</summary>
+    /// <summary>Saved absolute pixel widths for each top-zone panel column (index = rank 0..8). Null means equal/auto distribution.</summary>
     public List<double>? TopZonePanelWidths { get; set; }
 
     /// <summary>
@@ -86,8 +86,8 @@ public sealed class DockLayout
             new PanelSlot("maintenance", DockZone.Top, 4),
             new PanelSlot("inbox",       DockZone.Top, 5),
             new PanelSlot("plans",       DockZone.Top, 6),
-            new PanelSlot("watch-health", DockZone.Top, 7),
-            new PanelSlot("buttons",      DockZone.Top, 8),
+            new PanelSlot("buttons",      DockZone.Top, 7),
+            new PanelSlot("workstreams",  DockZone.Top, 8),
         ]
     };
 }

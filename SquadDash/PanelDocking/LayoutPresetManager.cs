@@ -71,6 +71,7 @@ internal sealed class LayoutPresetManager
             Right6ZoneWidth = layout.Right6ZoneWidth,
             Left7ZoneWidth = layout.Left7ZoneWidth,
             Right7ZoneWidth = layout.Right7ZoneWidth,
+            TopZonePanelWidths = layout.TopZonePanelWidths?.ToList(),
             VisiblePanelIds = visiblePanelIds?.ToList(),
             DocumentationVisible = documentationVisible,
         };

@@ -18,6 +18,7 @@ public partial class MainWindow
     private WorkstreamCatalogController? _workstreamCatalog;
     private WorkstreamPaneLayoutStore? _workstreamPanes;
     private WorkstreamsPanel? _workstreamsPanel;
+    private bool _workstreamsPanelVisible;
     private bool _changingWorkstreamPresentation;
     private string? _workstreamWorkspace;
     private string? _workstreamCatalogFingerprint;
@@ -53,8 +54,9 @@ public partial class MainWindow
             message => MessageBox.Show(this, message, "Delete workstream", MessageBoxButton.YesNo,
                 MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes,
             id => _workstreamPanes.Delete(id));
-        WorkstreamsPanelHost.Child = _workstreamsPanel;
+        WorkstreamsPanelContentHost.Child = _workstreamsPanel;
         WorkstreamNavigationButton.DataContext = _workstreamsPanel;
+        SetWorkstreamsPanelVisible(_workstreamsPanelVisible, persistChange: false);
         _workstreamCatalog.Changed += RefreshWorkstreamPresentationLabels;
         RefreshWorkstreamPresentationLabels();
         OnViewedWorkstreamChanged();
@@ -79,9 +81,9 @@ public partial class MainWindow
         _restoredWorkstreamPaneThreads.Clear();
         _priorWorkstreamCoordinator = null;
         _priorExecutionWorkstreamId = null;
-        WorkstreamsPanelHost.Child = null;
+        WorkstreamsPanelContentHost.Child = null;
         WorkstreamNavigationButton.DataContext = null;
-        WorkstreamsPanelColumn.Width = new GridLength(0);
+        SetWorkstreamsPanelVisible(false, persistChange: false);
     }
 
     private void ReportWorkstreamError(Exception ex) =>
@@ -89,13 +91,37 @@ public partial class MainWindow
 
     private void WorkstreamNavigationButton_Click(object sender, RoutedEventArgs e)
     {
-        WorkstreamsPanelColumn.Width = new GridLength(WorkstreamsPanelColumn.Width.Value == 0 ? 260 : 0);
+        ToggleWorkstreamsPanel();
+        e.Handled = true;
+    }
+
+    internal void ShowWorkstreamsPanel() => SetWorkstreamsPanelVisible(true);
+
+    internal void HideWorkstreamsPanel() => SetWorkstreamsPanelVisible(false);
+
+    internal void ToggleWorkstreamsPanel() => SetWorkstreamsPanelVisible(!_workstreamsPanelVisible);
+
+    private void SetWorkstreamsPanelVisible(bool visible, bool persistChange = true)
+    {
+        _workstreamsPanelVisible = visible;
+        WorkstreamsPanelBorder.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        _dockingService?.EnsurePanelSlot("workstreams");
+        _dockingService?.OnPanelVisibilityChanged("workstreams", visible);
+        NotifyToolPanelVisibilityChanged("workstreams", visible);
+        UpdateMainGridSideMargins();
+        if (persistChange && _currentWorkspace is not null)
+            _dockingService?.SaveLayout(_currentWorkspace.FolderPath);
+    }
+
+    private void WorkstreamsPanelCloseButton_Click(object sender, RoutedEventArgs e)
+    {
+        HideWorkstreamsPanel();
         e.Handled = true;
     }
 
     private void BeginWorkstreamInlineRename(string id)
     {
-        WorkstreamsPanelColumn.Width = new GridLength(260);
+        ShowWorkstreamsPanel();
         _workstreamsPanel?.BeginRename(id, isNew: true);
     }
 

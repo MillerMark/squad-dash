@@ -32,11 +32,6 @@ internal sealed class WorkstreamsPanel : DockPanel, INotifyPropertyChanged, IDis
         _confirm = confirm;
         _deleted = deleted;
         LastChildFill = true;
-        Margin = new Thickness(10);
-        var heading = new TextBlock { Text = "Workstreams", FontWeight = FontWeights.SemiBold, Margin = new Thickness(4) };
-        heading.SetResourceReference(TextBlock.ForegroundProperty, "LabelText");
-        SetDock(heading, Dock.Top);
-        Children.Add(heading);
         var create = new Button { Name = "NewWorkstreamButton", Content = "New workstream…", Margin = new Thickness(0, 6, 0, 8) };
         create.SetResourceReference(StyleProperty, "ThemedButtonStyle");
         create.Click += (_, _) => Execute(() => {
