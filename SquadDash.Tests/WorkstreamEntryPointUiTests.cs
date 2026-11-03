@@ -5,6 +5,7 @@ namespace SquadDash.Tests;
 [TestFixture, NonParallelizable]
 internal sealed class WorkstreamEntryPointUiTests {
     [TestCase("navigation-title-chip")]
+    [TestCase("navigation-appearance")]
     [TestCase("unloaded-pane-restoration")]
     [TestCase("unloaded-coordinator-focus")]
     [TestCase("same-view-selection")]

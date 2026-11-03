@@ -71,6 +71,7 @@ internal sealed class WorkstreamUiHarness {
                 }));
             switch (_scenario) {
                 case "navigation-title-chip": await NavigationTitleChip(); break;
+                case "navigation-appearance": await NavigationAppearance(); break;
                 case "unloaded-pane-restoration": await UnloadedPaneRestoration(); break;
                 case "unloaded-coordinator-focus": await UnloadedCoordinatorFocus(); break;
                 case "same-view-selection": await SameViewSelection(); break;
@@ -173,13 +174,14 @@ internal sealed class WorkstreamUiHarness {
     private void EnsureNavigationOpen() {
         var navigation = Named<Button>("WorkstreamNavigationButton");
         if (WorkstreamsShell.Visibility != Visibility.Visible)
-            Click(navigation);
+            Click(Named<MenuItem>("ViewWorkstreamsMenuItem"));
         navigation.ContextMenu.IsOpen = false;
         _window.UpdateLayout();
     }
 
     private async Task<ContextMenu> OpenNavigationMenu() {
         var navigation = Named<Button>("WorkstreamNavigationButton");
+        var wasVisible = WorkstreamsShell.Visibility == Visibility.Visible;
         Click(navigation);
         await Arrange();
         var menu = navigation.ContextMenu;
@@ -187,7 +189,7 @@ internal sealed class WorkstreamUiHarness {
             "Production button opens an arranged dropdown");
         Check(ReferenceEquals(menu.PlacementTarget, navigation) && menu.Placement == PlacementMode.Bottom,
             "Dropdown anchors below button with native screen-edge fallback");
-        CheckVisibility(true);
+        CheckVisibility(wasVisible);
         return menu;
     }
 
@@ -199,6 +201,7 @@ internal sealed class WorkstreamUiHarness {
     }
 
     private async Task DropdownSelection() {
+        CheckVisibility(false);
         var menu = await OpenNavigationMenu();
         var streams = ((IEnumerable)Read(Catalog, "Workstreams")!).Cast<object>().ToArray();
         var items = menu.Items.Cast<object>().TakeWhile(item => item is not Separator).Cast<MenuItem>().ToArray();
@@ -223,7 +226,8 @@ internal sealed class WorkstreamUiHarness {
             Read(_window, "_workstreamReadPending") is false, "dropdown selects B");
         await Arrange();
         Check(!menu.IsOpen, "Selection dismisses dropdown");
-        CheckLabels("B");
+        CheckVisibility(false);
+        CheckNavigationLabels("B");
         var view = View;
         var document = Document(ViewedCoordinator);
         menu = await OpenNavigationMenu();
@@ -233,6 +237,9 @@ internal sealed class WorkstreamUiHarness {
         await Arrange();
         Check(ReferenceEquals(view, View) && ReferenceEquals(document, Document(ViewedCoordinator)),
             "Selecting current dropdown entry retains presentation");
+        CheckVisibility(false);
+        EnsureNavigationOpen();
+        CheckLabels("B");
         await Rename("B", "B_under_score");
         menu = await OpenNavigationMenu();
         Check(menu.Items.OfType<MenuItem>().Single(item => Equals(item.Tag, Id("B"))).Header
@@ -245,10 +252,11 @@ internal sealed class WorkstreamUiHarness {
         var panel = Panel;
         var catalog = Catalog;
         var count = ((IEnumerable)Read(catalog, "Workstreams")!).Cast<object>().Count();
-        var menu = await OpenNavigationMenu();
+        EnsureNavigationOpen();
         await Move("workstreams", DockZone.Left);
         Click(Named<Button>("WorkstreamsPanelCloseButton"));
         CheckVisibility(false);
+        var menu = await OpenNavigationMenu();
         Click(menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "New Workstream")));
         await Arrange();
         CheckVisibility(true);
@@ -276,8 +284,7 @@ internal sealed class WorkstreamUiHarness {
         var panel = Panel;
         var catalog = Catalog;
         CheckVisibility(false);
-        var menu = await OpenNavigationMenu();
-        menu.IsOpen = false;
+        EnsureNavigationOpen();
         await Move("workstreams", DockZone.Left);
         Click(Named<Button>("WorkstreamsPanelCloseButton"));
         CheckVisibility(false);
@@ -288,7 +295,7 @@ internal sealed class WorkstreamUiHarness {
         CheckWorkstreamsParent("LeftZonePanel");
         Click(toolsItem);
         CheckVisibility(false);
-        menu = await OpenNavigationMenu();
+        var menu = await OpenNavigationMenu();
         Click(menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "Workstreams panel")));
         await Arrange();
         CheckVisibility(true);
@@ -337,12 +344,10 @@ internal sealed class WorkstreamUiHarness {
     private async Task NavigationTitleChip() {
         var navigation = Named<Button>("WorkstreamNavigationButton");
         Check(WorkstreamsShell.Visibility == Visibility.Collapsed, "Navigation starts closed");
-        Click(navigation);
-        Check(WorkstreamsShell.Visibility == Visibility.Visible && ReferenceEquals(navigation.DataContext, Panel),
-            "Production navigation opens its catalog-bound panel");
-        Check(navigation.ContextMenu.IsOpen, "Navigation also opens dropdown");
+        await OpenNavigationMenu();
+        Check(ReferenceEquals(navigation.DataContext, Panel), "Navigation remains catalog-bound");
+        CheckVisibility(false);
         navigation.ContextMenu.IsOpen = false;
-        Click(Named<Button>("WorkstreamsPanelCloseButton"));
         CheckVisibility(false);
         await Select("B");
         CheckLabels("B");
@@ -351,6 +356,46 @@ internal sealed class WorkstreamUiHarness {
         Check(Equals(Read(View, "WorkstreamStableId"), Id("B")), "Rename preserves viewed identity");
         Check(ReferenceEquals(Document(ViewedCoordinator).Parent, Read(_window, "ActiveTranscriptBox")),
             "Title belongs to the actual displayed coordinator document");
+    }
+
+    private async Task NavigationAppearance() {
+        var navigation = Named<Button>("WorkstreamNavigationButton");
+        var branch = Named<TextBlock>("BranchNameText");
+        var name = Named<TextBlock>("ViewedWorkstreamName");
+        Named<Border>("BranchIndicatorStrip").Visibility = Visibility.Visible;
+        branch.Text = "feat/workstreams-docked-panel";
+        var originalSize = branch.FontSize;
+        foreach (var fontSize in new[] { originalSize, 10.0, 14.0, 18.0, 24.0 }) {
+            _window.Resources["FontSizeSmall"] = fontSize;
+            foreach (var behindVisible in new[] { false, true }) {
+                Named<Border>("BranchBehindIconHost").Visibility =
+                    behindVisible ? Visibility.Visible : Visibility.Collapsed;
+                await Arrange();
+                var branchBaseline = branch.TranslatePoint(new Point(0, branch.BaselineOffset), _window).Y;
+                var nameBaseline = name.TranslatePoint(new Point(0, name.BaselineOffset), _window).Y;
+                Check(Math.Abs(branchBaseline - nameBaseline) < 0.01,
+                    $"Text baselines match at font size {fontSize}, behind={behindVisible}: {branchBaseline} / {nameBaseline}");
+                Check(name.FontSize == branch.FontSize && name.FontFamily.Equals(branch.FontFamily) &&
+                    name.FontWeight == branch.FontWeight && name.FontStyle == branch.FontStyle,
+                    "Navigation typography matches branch indicator");
+            }
+        }
+        _window.Resources.Remove("FontSizeSmall");
+        Check(navigation.BorderThickness == new Thickness(0) && navigation.FocusVisualStyle is null,
+            "Flat navigation has no border or focus outline");
+        Check(navigation.Background is SolidColorBrush { Color.A: 0 },
+            "Navigation background is transparent at rest");
+        var chrome = (Border)navigation.Template.FindName("border", navigation);
+        Check(chrome.BorderThickness == new Thickness(0), "Rendered button chrome has no border");
+        navigation.Focus();
+        await Arrange();
+        Check(chrome.BorderThickness == new Thickness(0), "Keyboard focus does not add a border");
+        Check(Named<ContentControl>("WorkstreamIcon").IsVisible && name.IsVisible &&
+            Descendants<TextBlock>(navigation).Any(text => text.Text == "\u25BE" && text.IsVisible),
+            "Icon, workstream name and dropdown arrow remain visible");
+        await OpenNavigationMenu();
+        Check(chrome.BorderThickness == new Thickness(0), "Opening the dropdown does not add a border");
+        navigation.ContextMenu.IsOpen = false;
     }
 
     private async Task Arrange() =>
@@ -528,12 +573,16 @@ internal sealed class WorkstreamUiHarness {
     }
 
     private void CheckLabels(string name) {
-        Check(Named<TextBlock>("TranscriptTitleTextBlock").Text == name, "Actual transcript title: " + name);
-        Check(Descendants<TextBlock>(Named<Button>("WorkstreamNavigationButton")).Any(text => text.Text == name),
-            "Actual navigation chip binding: " + name);
+        CheckNavigationLabels(name);
         var row = Row(Id("B"));
         Check(Equals(row.ToolTip, "Viewed workstream"), "Actual row viewed marker");
         Check(Descendants<Button>(row).Single().FontWeight == FontWeights.Bold, "Actual row selected weight");
+    }
+
+    private void CheckNavigationLabels(string name) {
+        Check(Named<TextBlock>("TranscriptTitleTextBlock").Text == name, "Actual transcript title: " + name);
+        Check(Descendants<TextBlock>(Named<Button>("WorkstreamNavigationButton")).Any(text => text.Text == name),
+            "Actual navigation chip binding: " + name);
         CheckAgentChips("B");
     }
 

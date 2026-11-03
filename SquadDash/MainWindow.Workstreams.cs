@@ -94,7 +94,6 @@ public partial class MainWindow
 
     private void WorkstreamNavigationButton_Click(object sender, RoutedEventArgs e)
     {
-        ShowWorkstreamsPanel();
         var menu = WorkstreamNavigationButton.ContextMenu;
         menu.PlacementTarget = WorkstreamNavigationButton;
         menu.IsOpen = true;

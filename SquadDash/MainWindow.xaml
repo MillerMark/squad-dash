@@ -3511,9 +3511,12 @@
                                        Foreground="{DynamicResource SubtleText}" />
                         </StackPanel>
                     </Border>
+                    <!-- Match the branch content area, including its 1-DIP bottom border, without button chrome. -->
                     <Button x:Name="WorkstreamNavigationButton"
-                            Style="{StaticResource ThemedButtonStyle}"
-                            Margin="8,0,0,3" Padding="4,2" ToolTip="Workstreams"
+                            Style="{StaticResource FlatButtonStyle}"
+                            FontSize="{DynamicResource FontSizeSmall}"
+                            Foreground="{DynamicResource SubtleText}"
+                            Margin="8,-11,0,4" Padding="4,3" ToolTip="Workstreams"
                             Click="WorkstreamNavigationButton_Click">
                         <Button.ContextMenu>
                             <ContextMenu Style="{StaticResource ThemedContextMenuStyle}"
@@ -3522,7 +3525,8 @@
                         </Button.ContextMenu>
                         <StackPanel Orientation="Horizontal">
                             <ContentControl x:Name="WorkstreamIcon" Content="{StaticResource Workstream}"
-                                            Width="18" Height="14" Margin="0,0,6,0" />
+                                            Width="18" Height="14" Margin="0,0,6,0"
+                                            VerticalAlignment="Center" />
                             <TextBlock x:Name="ViewedWorkstreamName" Text="{Binding ViewedName}"
                                        VerticalAlignment="Center" />
                             <TextBlock Text="&#x25BE;" Margin="6,0,0,0"
