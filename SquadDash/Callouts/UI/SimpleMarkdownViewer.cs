@@ -498,8 +498,18 @@ public class SimpleMarkdownViewer : Control {
 
     private string ConvertEscapedCharacters() {
         const string encodedDoubleSlash = "$eScApElItErAl$";
-        string encodedEscapes = Markdown.Replace("\\\\", encodedDoubleSlash);
-        string converted = encodedEscapes.Replace("\\n", "\n");
+        const string encodedNewline = "$eScApElNl$";
+        
+        // First, protect literal \\n sequences (which should become newlines)
+        string protectedNewlines = Markdown.Replace("\\n", encodedNewline);
+        
+        // Then protect literal \\\\ (double backslashes)
+        string protectedDoubles = protectedNewlines.Replace("\\\\", encodedDoubleSlash);
+        
+        // Restore literal newlines as actual newlines
+        string converted = protectedDoubles.Replace(encodedNewline, "\n");
+        
+        // Restore literal double backslashes as single backslashes
         return converted.Replace(encodedDoubleSlash, "\\");
     }
 
