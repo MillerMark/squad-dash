@@ -63,11 +63,6 @@ internal sealed class SquadCommandOutputWindow : ChromedWindow, IProgress<string
             Margin = new Thickness(0, 0, 0, 12)
         };
         
-        var copyButton = new CopyButton { CopyTooltip = "Copy output", Margin = new Thickness(0, 0, 8, 0) };
-        WindowChrome.SetIsHitTestVisibleInChrome(copyButton, true);
-        copyButton.CopyTextProvider = () => GetOutputText();
-        busyPanel.Children.Add(copyButton);
-        
         _busyIndicator = new ProgressBar {
             IsIndeterminate = true,
             Width = 110,
@@ -146,6 +141,10 @@ internal sealed class SquadCommandOutputWindow : ChromedWindow, IProgress<string
             };
             buttons.Children.Add(delegateButton);
         }
+
+        var copyButton = new CopyButton { CopyTooltip = "Copy output", Margin = new Thickness(0, 0, 8, 0) };
+        copyButton.CopyTextProvider = () => GetOutputText();
+        buttons.Children.Add(copyButton);
 
         var closeButton = new Button {
             Content = "Close",
