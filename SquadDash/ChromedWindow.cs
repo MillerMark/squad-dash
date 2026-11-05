@@ -133,15 +133,7 @@ internal class ChromedWindow : Window {
     /// should be set to <see cref="CloseButtonHeight"/> so the title bar is the
     /// drag zone.
     /// </param>
-    /// <param name="extraHeaderElements">
-    /// Optional controls to add to the title bar between the title text and close button.
-    /// Only used when titleText is non-null. Controls should be docked to the right.
-    /// </param>
-    protected Border ApplyOuterBorder(string backgroundResource = "AppSurface", string? titleText = null, params FrameworkElement[]? extraHeaderElements) {
-        return ApplyOuterBorderInternal(backgroundResource, titleText, extraHeaderElements);
-    }
-
-    private Border ApplyOuterBorderInternal(string backgroundResource, string? titleText, params FrameworkElement[]? extraHeaderElements) {
+    protected Border ApplyOuterBorder(string backgroundResource = "AppSurface", string? titleText = null) {
         var outerBorder = new Border {
             BorderThickness = new Thickness(1.5),
             CornerRadius    = new CornerRadius(4),
@@ -215,17 +207,6 @@ internal class ChromedWindow : Window {
             var titleRow = new DockPanel { Height = CloseButtonHeight };
             DockPanel.SetDock(closeBtn, Dock.Right);
             titleRow.Children.Add(closeBtn);
-            
-            // Add extra header elements (e.g., copy button) docked to the right, before title label
-            if (extraHeaderElements != null)
-            {
-                foreach (var element in extraHeaderElements)
-                {
-                    DockPanel.SetDock(element, Dock.Right);
-                    titleRow.Children.Add(element);
-                }
-            }
-            
             titleRow.Children.Add(titleLabel);
 
             var titleBar = new Border { BorderThickness = new Thickness(0, 0, 0, 1) };

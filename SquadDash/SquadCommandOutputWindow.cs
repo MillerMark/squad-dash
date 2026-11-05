@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Data;
 using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Shell;
@@ -56,20 +55,18 @@ internal sealed class SquadCommandOutputWindow : ChromedWindow, IProgress<string
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        
-        // Create copy button for the title bar
-        var copyButton = new CopyButton { CopyTooltip = "Copy output", Width = 38, Height = CloseButtonHeight, Padding = new Thickness(0) };
-        WindowChrome.SetIsHitTestVisibleInChrome(copyButton, true);
-        copyButton.CopyTextProvider = () => GetOutputText();
-        
-        // Apply outer border with titleText and copy button in the title bar
-        ApplyOuterBorder(titleText: title, extraHeaderElements: copyButton).Child = root;
+        ApplyOuterBorder(titleText: title).Child = root;
 
         var busyPanel = new StackPanel {
             Orientation = Orientation.Horizontal,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 0, 12)
         };
+        
+        var copyButton = new CopyButton { CopyTooltip = "Copy output", Margin = new Thickness(0, 0, 8, 0) };
+        WindowChrome.SetIsHitTestVisibleInChrome(copyButton, true);
+        copyButton.CopyTextProvider = () => GetOutputText();
+        busyPanel.Children.Add(copyButton);
         
         _busyIndicator = new ProgressBar {
             IsIndeterminate = true,
