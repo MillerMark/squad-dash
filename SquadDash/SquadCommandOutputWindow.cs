@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
+using System.Windows.Shell;
 using System.Windows.Threading;
 
 namespace SquadDash;
@@ -53,7 +55,32 @@ internal sealed class SquadCommandOutputWindow : ChromedWindow, IProgress<string
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        ApplyOuterBorder(titleText: title).Child = root;
+        
+        // Create header with title and copy button
+        var header = new DockPanel { LastChildFill = false, Height = CloseButtonHeight, Background = Brushes.Transparent };
+        Grid.SetRow(header, 0);
+        root.Children.Add(header);
+
+        var titleBlock = new TextBlock
+        {
+            Text = title,
+            FontSize = (double)Application.Current.Resources["FontSizeBody"],
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0),
+        };
+        titleBlock.SetResourceReference(TextBlock.ForegroundProperty, "LabelText");
+        DockPanel.SetDock(titleBlock, Dock.Left);
+        header.Children.Add(titleBlock);
+
+        var copyButton = new CopyButton { CopyTooltip = "Copy output", Margin = new Thickness(0, 0, 8, 0) };
+        WindowChrome.SetIsHitTestVisibleInChrome(copyButton, true);
+        copyButton.CopyTextProvider = () => GetOutputText();
+        DockPanel.SetDock(copyButton, Dock.Left);
+        header.Children.Add(copyButton);
+
+        ApplyOuterBorder().Child = root;
+
 
         var busyPanel = new StackPanel {
             Orientation = Orientation.Horizontal,
@@ -338,5 +365,34 @@ internal sealed class SquadCommandOutputWindow : ChromedWindow, IProgress<string
 
     private void FlushAllPendingOutput() {
         while (FlushPendingOutputBatch(int.MaxValue) > 0) { }
+    }
+
+    /// <summary>
+    /// Extracts all text from the RichTextBox document, handling both static and live paragraphs.
+    /// </summary>
+    private string GetOutputText()
+    {
+        if (_outputBox.Document?.Blocks == null || _outputBox.Document.Blocks.Count == 0)
+            return string.Empty;
+
+        var sb = new StringBuilder();
+        foreach (var block in _outputBox.Document.Blocks)
+        {
+            if (block is Paragraph paragraph)
+            {
+                foreach (var inline in paragraph.Inlines)
+                {
+                    if (inline is Run run)
+                    {
+                        sb.Append(run.Text);
+                    }
+                    else if (inline is LineBreak)
+                    {
+                        sb.AppendLine();
+                    }
+                }
+            }
+        }
+        return sb.ToString().TrimEnd();
     }
 }
