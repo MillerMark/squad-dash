@@ -9456,12 +9456,15 @@ public partial class MainWindow : Window
             return true;
         }
 
-        await StartBackloggedDecomposeGroupAsync(
-            PendingDecomposePlanAdapter.FromPlan(latest).Group with
-            {
-                HostRevision = latest.Revision,
-            });
-        return true;
+        // Waiting-for-clean-worktree is a durable paused boundary. It must resume through the
+        // runtime command so the new preflight clears IsPaused before BeginExecution can start
+        // the loop. Starting the backlog directly leaves the pause flag set and the first
+        // provider send is correctly rejected by the state machine.
+        await StartOrResumeDurablePlanAsync(latest);
+        var resumed = _planStore?.Load(planId);
+        return resumed is not null &&
+               !resumed.IsPaused &&
+               resumed.LifecycleStatus == PlanLifecycleStatus.Executing;
     }
 
     private void OnNativeLoopIterationCompleted(int iteration)
@@ -11125,6 +11128,13 @@ public partial class MainWindow : Window
         // plan edit. The active task contract determines whether to replay its result or rebase
         // and recheck it; a revision mismatch alone is not a reason to stop the plan.
         var durablePlan = _planStore?.Load(groupId);
+        if (PlanLoopStartAdmissionPolicy.GetRejectionReason(durablePlan) is { } rejectionReason)
+        {
+            SquadDashTrace.Write(
+                "PlanRuntime",
+                $"Refused direct plan-loop start plan={groupId}: {rejectionReason}");
+            throw new InvalidOperationException(rejectionReason);
+        }
         var durableRevisionAtStart = durablePlan?.Revision;
         var priorExecution = _conversationManager.ConversationState.ActiveLoopExecution;
         var revisionDriftAction = PlanRevisionDriftAction.None;
@@ -64330,13 +64340,13 @@ public partial class MainWindow : Window
         if (_currentWorkspace is null)
             return false;
 
-        // A collected approved plan has not passed through the immediate-execution branch
-        // preparation path. Create or select its canonical branch before establishing the
-        // branch lease. Interrupted plans already own that branch and retain their statuses.
-        if (plan.LifecycleStatus == PlanLifecycleStatus.Approved)
-            await PrepareDecomposeBranchAsync(_currentWorkspace.FolderPath, plan.Branch.Trim(), plan.PlanId);
-
-        return await StartDecomposeLoopAsync(plan.PlanId);
+        // All automatic starts and retries cross the same durable command boundary. This keeps
+        // branch/worktree preflight, IsPaused, and BeginExecution in one correlated transition.
+        await StartOrResumeDurablePlanAsync(plan);
+        var current = _planStore?.Load(plan.PlanId);
+        return current is not null &&
+               !current.IsPaused &&
+               current.LifecycleStatus == PlanLifecycleStatus.Executing;
     }
 
     private void RepairActivePlanTaskProjections()

@@ -1202,7 +1202,7 @@ internal sealed class PlanStateMachine
         ProviderSendStartedEvent input)
     {
         if (plan.IsPaused && state.Phase != PlanRuntimePhase.PauseRequested)
-            return Reject(plan, "A paused plan cannot start a new provider send.");
+            return Reject(plan, PlanRuntimeFailureMessage.PausedPlanProviderSend);
 
         if ((state.PendingEffects ?? []).Any(effect =>
                 string.Equals(

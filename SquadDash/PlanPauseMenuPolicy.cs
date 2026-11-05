@@ -66,3 +66,15 @@ internal static class PlanPauseMenuPolicy
     /// </summary>
     internal static bool ShouldSuppressApprovalCard(Plan? plan) => plan?.IsPaused == true;
 }
+
+/// <summary>
+/// Final host-side admission check for a plan loop. The authoritative runtime must clear a
+/// durable pause before any caller can establish execution ownership or contact the provider.
+/// </summary>
+internal static class PlanLoopStartAdmissionPolicy
+{
+    internal static string? GetRejectionReason(Plan? plan) =>
+        plan?.IsPaused == true
+            ? $"Plan '{plan.PlanId}' is paused. Resume it through the durable plan runtime before starting execution."
+            : null;
+}

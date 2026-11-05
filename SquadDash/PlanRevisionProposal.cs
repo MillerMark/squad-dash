@@ -400,7 +400,7 @@ internal static class PlanRevisionPromptInjection
         return $$"""
             ## Optional revision of an unfinished plan
 
-            The plan executor is currently at a durable boundary. If, and only if, the user's request asks to change the specification or graph of one of the unfinished plans below, do not edit source files in this turn. Read the exact durable plan file, then propose only the requested changes with exactly one `PLAN_REVISION_JSON:` object. A conversational correction to implementation while the approved task specification remains unchanged is not a plan revision; follow the injected human-review activity protocol instead.
+            The plan executor is currently at a durable boundary. A plan revision does not require the user to say the literal words "revise the plan"; use this protocol when the request reasonably appears to ask for a change to the specification or graph of one of the unfinished plans below. In that case, do not edit source files in this turn. Read the exact durable plan file, then propose only the requested changes with exactly one `PLAN_REVISION_JSON:` object. Mere overlap with the same repository, files, feature area, or unfinished task is not enough to infer a revision. Direct implementation remains allowed in those areas. If the user says to implement the work now or directly, or says not to make it a plan revision, treat it as ordinary direct work and do not emit `PLAN_REVISION_JSON`. A conversational correction to implementation while the approved task specification remains unchanged is not a plan revision; follow the injected human-review activity protocol instead.
 
             {{string.Join("\n", lines)}}
 

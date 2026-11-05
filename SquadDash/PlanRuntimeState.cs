@@ -71,6 +71,12 @@ internal static class PlanRuntimeFailureKind
     internal const string ResultContract = "result-contract";
 }
 
+internal static class PlanRuntimeFailureMessage
+{
+    internal const string PausedPlanProviderSend =
+        "A paused plan cannot start a new provider send.";
+}
+
 internal static class PlanRuntimeEffectStatus
 {
     internal const string Pending = "pending";

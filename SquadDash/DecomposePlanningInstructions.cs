@@ -230,9 +230,14 @@ internal static class DecomposePlanningInstructions
                 .ToArray();
             if (interruptedLines.Length > 0)
             {
-                sections.Add("\nInterrupted plans — do NOT independently assign or execute remaining tasks:\n" +
+                sections.Add("\nInterrupted plans — do NOT independently assign or execute remaining plan tasks:\n" +
                     string.Join("\n", interruptedLines));
-                sections.Add("\nIf the user asks to continue an interrupted plan, use the host recovery controls " +
+                sections.Add("\nPlan recovery is opt-in. Resume an interrupted plan only when the user explicitly asks " +
+                    "to resume, continue, retry, or otherwise execute that plan through plan management. Never infer a " +
+                    "recovery request merely because new work touches the same repository, files, or feature area, or resembles " +
+                    "an unfinished plan task. An explicit request to implement work directly without resuming the plan is ordinary " +
+                    "direct work: proceed normally, do not emit DECOMPOSE_RECOVERY_JSON, and leave the interrupted plan unchanged. " +
+                    "If the user asks to continue an interrupted plan, use the host recovery controls " +
                     "or emit DECOMPOSE_RECOVERY_JSON with action continue-working. Do not independently rerun the task; " +
                     "SquadDash owns the durable plan transition and preserves existing repository work. If exact completed-work " +
                     "evidence is awaiting acceptance and the user says the step needs a bounded correction, emit action " +

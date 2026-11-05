@@ -439,6 +439,85 @@ internal sealed class PlanRuntimeCoordinatorTests
     }
 
     [Test]
+    public async Task PlanExecutionEngine_WaitingPlanResumeClearsPauseBeforeBeginExecution()
+    {
+        var now = DateTimeOffset.UtcNow;
+        const string blockedOperationId = "blocked-resume";
+        var source = MakePlan() with
+        {
+            LifecycleStatus = PlanLifecycleStatus.WaitingForCleanWorktree,
+            IsPaused = true,
+            InterruptionData = null,
+            RuntimeState = new PlanRuntimeState(
+                7,
+                PlanRuntimePhase.WaitingForCleanWorktree,
+                new PlanRuntimeOperation(
+                    blockedOperationId,
+                    PlanRuntimeOperationKind.Resume,
+                    PlanRuntimeOperationStatus.Blocked,
+                    now.AddMinutes(-1),
+                    CompletedAt: now),
+                Recovery: new PlanRuntimeRecoveryState(),
+                WorkspaceBlock: new PlanRuntimeWorkspaceBlockState(
+                    blockedOperationId,
+                    "Uncommitted changes",
+                    ["Feature.cs"],
+                    now),
+                ProcessedCommandIds: [],
+                PendingEffects: []),
+        };
+        _store.Save(source);
+        const string resumeOperationId = "resume-after-clean";
+        var observed = new List<string>();
+        PlanExecutionEngine? engine = null;
+        engine = new PlanExecutionEngine(
+            _store,
+            recoveryHandlers:
+            [
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.RunWorkspacePreflight,
+                    (current, _) =>
+                    {
+                        observed.Add($"preflight:paused={current.IsPaused}");
+                        return engine!.HandleAsync(new WorkspacePreflightPassedEvent(
+                            "preflight-passed-after-clean",
+                            resumeOperationId,
+                            current.PlanId,
+                            current.Revision,
+                            now.AddSeconds(1),
+                            "abcdef1"));
+                    }),
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.BeginExecution,
+                    (current, _) =>
+                    {
+                        observed.Add($"begin:paused={current.IsPaused}:lifecycle={current.LifecycleStatus}");
+                        return Task.FromResult(new PlanRuntimeDecision(current, [], Applied: true));
+                    }),
+            ]);
+
+        var result = await engine.HandleAndExecuteAsync(new ResumePlanCommand(
+            "resume-waiting-plan",
+            resumeOperationId,
+            source.PlanId,
+            source.Revision,
+            now));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(observed, Is.EqualTo(new[]
+            {
+                "preflight:paused=True",
+                $"begin:paused=False:lifecycle={PlanLifecycleStatus.Executing}",
+            }));
+            Assert.That(result.Plan.IsPaused, Is.False);
+            Assert.That(result.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Executing));
+            Assert.That(result.Plan.RuntimeState!.WorkspaceBlock, Is.Null);
+            Assert.That(_store.Load(source.PlanId)!.IsPaused, Is.False);
+        });
+    }
+
+    [Test]
     public void PlanExecutionEngine_ProjectionIntentPersistsRuntimePhaseAndCommandIdentity()
     {
         var plan = MakePlan() with

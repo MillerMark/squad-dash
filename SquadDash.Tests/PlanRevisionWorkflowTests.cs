@@ -945,6 +945,46 @@ internal sealed class PlanRevisionWorkflowTests
     }
 
     [Test]
+    public void PromptInjection_DirectOverlappingWorkDoesNotImplyRecoveryOrRevision()
+    {
+        using var workspace = new TestWorkspace();
+        var squadFolder = workspace.GetPath(".squad");
+        Directory.CreateDirectory(squadFolder);
+        var plan = MakePlan() with
+        {
+            LifecycleStatus = PlanLifecycleStatus.Interrupted,
+            InterruptionData = new PlanInterruptionData(
+                "Stopped before the provider began work.",
+                PlanRecoveryState.PendingRecovery,
+                1,
+                InterruptedTaskId: "REVISION-20260806-001"),
+        };
+        new PlanStore(squadFolder).Save(plan);
+
+        var recoveryContext = DecomposePlanningInstructions.BuildPendingPlanContext(squadFolder);
+        var revisionContext = PlanRevisionPromptInjection.Build(
+            squadFolder,
+            includeExecutingPlan: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(recoveryContext, Does.Contain("Plan recovery is opt-in"));
+            Assert.That(recoveryContext, Does.Contain("only when the user explicitly asks"));
+            Assert.That(recoveryContext, Does.Contain("same repository, files, or feature area"));
+            Assert.That(recoveryContext, Does.Contain("implement work directly without resuming the plan"));
+            Assert.That(recoveryContext, Does.Contain("do not emit DECOMPOSE_RECOVERY_JSON"));
+            Assert.That(recoveryContext, Does.Contain("leave the interrupted plan unchanged"));
+
+            Assert.That(revisionContext, Does.Contain("does not require the user to say the literal words"));
+            Assert.That(revisionContext, Does.Contain("reasonably appears to ask"));
+            Assert.That(revisionContext, Does.Contain("Mere overlap with the same repository"));
+            Assert.That(revisionContext, Does.Contain("Direct implementation remains allowed"));
+            Assert.That(revisionContext, Does.Contain("says not to make it a plan revision"));
+            Assert.That(revisionContext, Does.Contain("ordinary direct work"));
+        });
+    }
+
+    [Test]
     public void DispatchPolicy_AllowsUserQueueItemAtRunningLoopBoundaryButNotPlanTurn()
     {
         Assert.Multiple(() =>

@@ -2094,6 +2094,7 @@ internal static class PlanStoreUpdater
         plan = RepairLegacyAmendmentDisplayLabels(plan);
         plan = RepairContradictoryRecoveryAcceptance(plan);
         plan = RepairLostPlanRevisionReopen(plan);
+        plan = RepairPausedPreflightBypassInterruption(plan);
         plan = RepairInterruptedMissingTaskIdentity(plan);
         plan = RepairLegacyImplicitHumanProofApproval(plan);
         plan = RepairTasklessAcceptedWorkBoundary(plan);
@@ -2161,6 +2162,73 @@ internal static class PlanStoreUpdater
         }
 
         return plan;
+    }
+
+    /// <summary>
+    /// Repairs the bounded failure produced by older hosts that restarted a clean-worktree
+    /// recovery by calling the plan loop directly. That path marked the task executing while the
+    /// authoritative resume operation remained blocked and IsPaused remained true; the first
+    /// provider send was therefore rejected before any provider work began.
+    /// </summary>
+    private static Plan RepairPausedPreflightBypassInterruption(Plan plan)
+    {
+        var state = plan.RuntimeState;
+        var operation = state?.CurrentOperation;
+        var block = state?.WorkspaceBlock;
+        var interruption = plan.InterruptionData;
+        var taskId = interruption?.InterruptedTaskId;
+        var task = string.IsNullOrWhiteSpace(taskId)
+            ? null
+            : plan.Tasks.FirstOrDefault(candidate =>
+                string.Equals(candidate.TaskId, taskId, StringComparison.Ordinal));
+        var pendingEffects = state?.PendingEffects ?? [];
+
+        var isExactPreProviderFailure =
+            plan.LifecycleStatus == PlanLifecycleStatus.Interrupted &&
+            plan.IsPaused &&
+            state is not null &&
+            string.Equals(state.Phase, PlanRuntimePhase.Interrupted, StringComparison.Ordinal) &&
+            operation is not null &&
+            string.Equals(operation.Kind, PlanRuntimeOperationKind.Resume, StringComparison.Ordinal) &&
+            string.Equals(operation.Status, PlanRuntimeOperationStatus.Blocked, StringComparison.Ordinal) &&
+            block is not null &&
+            string.Equals(block.OperationId, operation.OperationId, StringComparison.Ordinal) &&
+            state.CurrentSend is null &&
+            state.CurrentFailure is null &&
+            state.Pause is null &&
+            pendingEffects.Count == 0 &&
+            interruption is not null &&
+            interruption.Reason.Contains(
+                PlanRuntimeFailureMessage.PausedPlanProviderSend,
+                StringComparison.Ordinal) &&
+            interruption.TaskCommitEvidence is null &&
+            interruption.WorkCompletePendingAcceptance is null &&
+            task is not null &&
+            task.Status == PlanTaskStatus.Executing &&
+            string.IsNullOrWhiteSpace(task.Commit) &&
+            task.Handoff is null;
+        if (!isExactPreProviderFailure)
+            return plan;
+
+        var interruptedState = state!;
+        var interruptedTaskId = task!.TaskId;
+        var tasks = plan.Tasks.Select(candidate =>
+            string.Equals(candidate.TaskId, interruptedTaskId, StringComparison.Ordinal)
+                ? candidate with { Status = PlanTaskStatus.Pending }
+                : candidate).ToArray();
+        return plan with
+        {
+            LifecycleStatus = PlanLifecycleStatus.WaitingForCleanWorktree,
+            Tasks = tasks,
+            Progress = BuildProgress(tasks, executingTaskId: null),
+            InterruptionData = null,
+            Timestamps = plan.Timestamps with { InterruptedAt = null },
+            RuntimeState = interruptedState with
+            {
+                Version = interruptedState.Version + 1,
+                Phase = PlanRuntimePhase.WaitingForCleanWorktree,
+            },
+        };
     }
 
     private static Plan RepairAwaitingApprovalPendingBoundary(Plan plan)
