@@ -55,38 +55,19 @@ internal sealed class SquadCommandOutputWindow : ChromedWindow, IProgress<string
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        
-        // Create header with title and copy button
-        var header = new DockPanel { LastChildFill = false, Height = CloseButtonHeight, Background = Brushes.Transparent };
-        Grid.SetRow(header, 0);
-        root.Children.Add(header);
-
-        var titleBlock = new TextBlock
-        {
-            Text = title,
-            FontSize = (double)Application.Current.Resources["FontSizeBody"],
-            FontWeight = FontWeights.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 8, 0),
-        };
-        titleBlock.SetResourceReference(TextBlock.ForegroundProperty, "LabelText");
-        DockPanel.SetDock(titleBlock, Dock.Left);
-        header.Children.Add(titleBlock);
-
-        var copyButton = new CopyButton { CopyTooltip = "Copy output", Margin = new Thickness(0, 0, 8, 0) };
-        WindowChrome.SetIsHitTestVisibleInChrome(copyButton, true);
-        copyButton.CopyTextProvider = () => GetOutputText();
-        DockPanel.SetDock(copyButton, Dock.Left);
-        header.Children.Add(copyButton);
-
-        ApplyOuterBorder().Child = root;
-
+        ApplyOuterBorder(titleText: title).Child = root;
 
         var busyPanel = new StackPanel {
             Orientation = Orientation.Horizontal,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 0, 12)
         };
+        
+        var copyButton = new CopyButton { CopyTooltip = "Copy output", Margin = new Thickness(0, 0, 8, 0) };
+        WindowChrome.SetIsHitTestVisibleInChrome(copyButton, true);
+        copyButton.CopyTextProvider = () => GetOutputText();
+        busyPanel.Children.Add(copyButton);
+        
         _busyIndicator = new ProgressBar {
             IsIndeterminate = true,
             Width = 110,
