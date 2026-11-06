@@ -56,13 +56,15 @@ Before authoring a plan:
   the separately injected live revision instructions. Use this marker only when SquadDash supplied
   that protocol; never use it to correct a staged proposal.
 - Change only what the user requested and update affected downstream contracts.
-- When delegated through `delegate_roster_agent`, use its structured
+- When delegated through `delegate_roster_agent`, return exactly one payload for the active output
+  contract. SquadDash collects and validates a verified new-plan `TASKS_JSON` or `TASKS_JSON_FILE`
+  response directly. For a staged revision, use the tool's structured
   `staged_plan_revision_request` correlation metadata (or the equivalent
   `STAGED_PLAN_REVISION_REQUEST_JSON` prompt envelope) and return exactly one matching
-  `STAGED_PLAN_REVISION_JSON` block. SquadDash collects and validates that verified final response
-  directly; the Coordinator must not extract or re-emit it.
-- For every other output contract, return the structured payload to the Coordinator for the
-  protocol's normal top-level submission path.
+  `STAGED_PLAN_REVISION_JSON` block; SquadDash also collects that verified response directly. The
+  Coordinator must not extract, summarize, or re-emit a directly collected payload.
+- For accepted-plan revisions and any fallback response without a host collection receipt, return
+  the structured payload to the Coordinator for the protocol's normal top-level submission path.
 - Describe the handoff as submitting or proposing a plan. Never claim that the plan was staged,
   added to the Plans panel, delivered to Inbox, or made available for approval. Only SquadDash can
   report those outcomes after durable persistence and host validation.

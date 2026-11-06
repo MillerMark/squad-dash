@@ -28,6 +28,7 @@ import {
     shouldRequestReasoningSummary,
     SquadBridgeService,
     StagedPlanRevisionHostProtocol,
+    TaskPlanProposalHostProtocol,
     tryParseStagedPlanRevisionRequest
 } from "./squadService.js";
 
@@ -1636,6 +1637,65 @@ test("verified roster revisions use structural or tool-metadata correlation and 
     assert.equal(completed[2].agent.hostProtocolVerified, true);
     assert.equal(completed[2].agent.hostProtocolCorrelationSource, "tool_metadata");
     assert.equal(completed[2].agent.latestResponse, revision);
+});
+
+test("verified Rory task plans are collected directly and return a host receipt", async () => {
+    const configs = [];
+    const completed = [];
+    let sessionNumber = 0;
+    const plan = `TASKS_JSON:\n{
+      "groupId": "GEMINIDIAG-20261106",
+      "groupTitle": "Gemini diagnostics",
+      "branch": "fix/gemini-diagnostics",
+      "summary": "Improve request diagnostics.",
+      "tasks": [{
+        "id": "GEMINIDIAG-20261106-001",
+        "title": "Improve diagnostics",
+        "description": "Preserve diagnostic metadata.",
+        "dependsOn": [],
+        "priority": "high"
+      }]
+    }`;
+    const service = new SquadBridgeService({
+        onSubagentCompleted(sessionId, agent) {
+            completed.push({ sessionId, agent });
+        }
+    });
+    service.clientCwd = "D:\\Drive\\Source\\SquadDash-public";
+    service.client = {
+        createSession: async config => {
+            configs.push(config);
+            sessionNumber++;
+            return {
+                sessionId: `session-${sessionNumber}`,
+                on() {},
+                getBackgroundTasks: async () => [],
+                sendAndWait: async () => ({ content: sessionNumber === 1 ? "Coordinator done" : plan })
+            };
+        }
+    };
+
+    await service.runPrompt("Create the plan", {}, {
+        cwd: "D:\\Drive\\Source\\SquadDash-public",
+        namedAgentRoutes: [{ handle: "rory", displayName: "Rory", role: "Planning Architect" }]
+    });
+    const rosterTool = configs[0].tools.find(tool => tool.name === "delegate_roster_agent");
+    const receipt = await rosterTool.handler({
+        agent_handle: "rory",
+        prompt: "Create a TASKS_JSON plan for the requested work."
+    }, {
+        sessionId: "session-1",
+        toolCallId: "tool-rory-plan",
+        toolName: "delegate_roster_agent",
+        arguments: {}
+    });
+
+    assert.match(receipt, /received @rory's task-plan proposal/);
+    assert.match(receipt, /host validation is in progress/);
+    assert.doesNotMatch(receipt, /"tasks"/);
+    assert.equal(completed[0].agent.hostProtocolVerified, true);
+    assert.equal(completed[0].agent.hostProtocol, TaskPlanProposalHostProtocol);
+    assert.equal(completed[0].agent.latestResponse, plan);
 });
 
 test("provider retry budget counts only retries in its recent rolling window", () => {

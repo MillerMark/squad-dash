@@ -7975,6 +7975,7 @@ public partial class MainWindow : Window
 
     private void HandleSubagentCompleted(SquadSdkEvent evt)
     {
+        var directTaskPlanAccepted = TryAcceptTaskPlanFromVerifiedAgent(evt);
         TryCollectStagedPlanRevisionFromVerifiedAgent(evt);
         if (ShouldSuppressSilentBackgroundAgent(evt))
         {
@@ -7992,7 +7993,7 @@ public partial class MainWindow : Window
             thread.InternalPlanProtocolSourceTag is not null ||
             CoordinatorThread.CurrentTurn?.SuppressTranscript == true,
             sourceTag,
-            directInternalPlanProtocolHandled);
+            directInternalPlanProtocolHandled || directTaskPlanAccepted);
         if (completionDecision.SuppressCoordinatorPromotion)
             thread.SuppressCoordinatorPromotion = true;
         if (IsArgusWeldThread(thread))
@@ -8000,9 +8001,12 @@ public partial class MainWindow : Window
         if (!completionDecision.SuppressCoordinatorPromotion &&
             !string.IsNullOrWhiteSpace(evt.LatestResponse))
             ReconcileFinalSubagentResponseText(thread, evt.LatestResponse!);
-        var directTaskPlanHandled = directInternalPlanProtocolHandled ||
+        var directTaskPlanHandled = directTaskPlanAccepted ||
+                                    directInternalPlanProtocolHandled ||
                                     TryCollectInboxLaunchedTaskPlan(thread, evt.LatestResponse);
-        var completionDetail = directInternalPlanProtocolHandled
+        var completionDetail = directTaskPlanAccepted
+            ? "Plan proposal received; SquadDash is validating it before presenting approval controls."
+            : directInternalPlanProtocolHandled
             ? BuildInternalPlanAgentCompletionDetail(sourceTag, thread.PlanWorkItemKind)
             : completionDecision.SuppressCoordinatorPromotion
                 ? "Plan-validation result could not be applied; SquadDash is stopping or retrying within the bounded plan workflow."
@@ -8099,6 +8103,36 @@ public partial class MainWindow : Window
         SquadDashTrace.Write(
             "PlanRouting",
             $"Collected TASKS_JSON directly from inbox-launched agent thread={thread.ThreadId} agent={thread.AgentId ?? thread.Title ?? "(unknown)"}; suppressed generic silent-completion recovery.");
+        return true;
+    }
+
+    private bool TryAcceptTaskPlanFromVerifiedAgent(SquadSdkEvent evt)
+    {
+        if (!TaskPlanHostCollection.TryCreateCandidate(evt, out var candidate, out var error) ||
+            candidate is null)
+        {
+            if (!string.IsNullOrWhiteSpace(error))
+            {
+                SquadDashTrace.Write(
+                    "PlanRouting",
+                    $"Rejected direct task-plan collection toolCallId={evt.ToolCallId ?? "(none)"}: {error}");
+            }
+            return false;
+        }
+
+        _lastResponseContainedTaskPlan = false;
+        TryStartDecomposeGroupFromResponse(candidate.RawResponse, ownerView: null);
+        if (!_lastResponseContainedTaskPlan)
+        {
+            SquadDashTrace.Write(
+                "PlanRouting",
+                $"Verified task-plan response could not be collected toolCallId={candidate.ToolCallId} agent={candidate.AgentName}.");
+            return false;
+        }
+
+        SquadDashTrace.Write(
+            "PlanRouting",
+            $"Accepted TASKS_JSON ingress from verified planning agent={candidate.AgentName} toolCallId={candidate.ToolCallId}; host validation owns the remaining staging workflow.");
         return true;
     }
 
@@ -13026,8 +13060,19 @@ public partial class MainWindow : Window
         if (existingDurable is null ||
             string.Equals(existingDurable.Revision, plan.Revision, StringComparison.Ordinal))
         {
-            var collection = new PlanCollectionService(durableStore, store)
-                .Collect(plan, DateTimeOffset.UtcNow);
+            if (_planRuntimeCoordinator is null)
+            {
+                var reason = $"Plan {group.GroupId} was validated but the plan execution engine is unavailable.";
+                RemovePlanValidationStatus();
+                AppendPlanStagingFailure(reason, retryResponse, ownerView);
+                SquadDashTrace.Write(TraceCategory.General, reason);
+                return false;
+            }
+
+            var collection = _planRuntimeCoordinator.CollectValidatedPlan(
+                plan,
+                store,
+                DateTimeOffset.UtcNow);
             if (collection.Outcome is not (CollectionOutcome.Collected or CollectionOutcome.AlreadyCollected) ||
                 collection.Plan is null)
             {
@@ -15576,16 +15621,18 @@ public partial class MainWindow : Window
         }
         if (action == "collect")
         {
-            var collectionService = new PlanCollectionService(
-                _planStore ?? new PlanStore(_currentWorkspace.SquadFolderPath),
-                pendingStore);
+            if (_planRuntimeCoordinator is null)
+                throw new InvalidOperationException("The authoritative plan execution engine is unavailable.");
             var collectionCandidate = revisedDurablePlan is null
                 ? plan
                 : new PendingDecomposePlan(
                     revisedDurablePlan.Revision,
                     PendingDecomposePlanAdapter.FromPlan(revisedDurablePlan).Group,
                     plan.CreatedAt);
-            var result = collectionService.Collect(collectionCandidate, DateTimeOffset.UtcNow);
+            var result = _planRuntimeCoordinator.CollectValidatedPlan(
+                collectionCandidate,
+                pendingStore,
+                DateTimeOffset.UtcNow);
             switch (result.Outcome)
             {
                 case CollectionOutcome.Collected:
@@ -15648,11 +15695,12 @@ public partial class MainWindow : Window
         {
             if (revisedDurablePlan is null)
             {
-                var collectionService = new PlanCollectionService(
-                    _planStore ?? new PlanStore(_currentWorkspace.SquadFolderPath));
-                var collected = collectionService.Collect(
+                if (_planRuntimeCoordinator is null)
+                    throw new InvalidOperationException("The authoritative plan execution engine is unavailable.");
+                var collected = _planRuntimeCoordinator.CollectValidatedPlan(
                     new PendingDecomposePlan(plan.Revision, effective),
-                    DateTimeOffset.UtcNow);
+                    pendingStore: null,
+                    timestamp: DateTimeOffset.UtcNow);
                 if (collected.Outcome is not (CollectionOutcome.Collected or CollectionOutcome.AlreadyCollected) ||
                     collected.Plan is null)
                     return false;
@@ -64423,11 +64471,10 @@ public partial class MainWindow : Window
 
     private void ReconcileCollectedPendingPlans()
     {
-        if (_currentWorkspace is null || _planStore is null) return;
+        if (_currentWorkspace is null || _planStore is null || _planRuntimeCoordinator is null) return;
         try
         {
-            var removed = PendingPlanCollectionReconciler.Reconcile(
-                _planStore,
+            var removed = _planRuntimeCoordinator.ReconcilePendingPlans(
                 new PendingDecomposePlanStore(_currentWorkspace.SquadFolderPath));
             if (removed.Count == 0) return;
 

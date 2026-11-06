@@ -528,6 +528,57 @@ internal sealed class PlanCollectionServiceTests
         });
     }
 
+    [Test]
+    public void PlanExecutionEngine_CollectValidatedPlan_OwnsApplicationFacingTransition()
+    {
+        var pending = _pendingStore.Save(MakeGroup());
+        var engine = new PlanExecutionEngine(_planStore);
+
+        var result = engine.CollectValidatedPlan(
+            pending,
+            _pendingStore,
+            DateTimeOffset.UtcNow);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Outcome, Is.EqualTo(CollectionOutcome.Collected));
+            Assert.That(_planStore.Load(pending.Group.GroupId)?.LifecycleStatus,
+                Is.EqualTo(PlanLifecycleStatus.Approved));
+            Assert.That(_pendingStore.Load(pending.Group.GroupId), Is.Null);
+        });
+    }
+
+    [Test]
+    public void PlanExecutionEngine_ReconcilePendingPlans_OwnsStartupTransition()
+    {
+        var pending = _pendingStore.Save(MakeGroup());
+        var engine = new PlanExecutionEngine(_planStore);
+
+        var reconciled = engine.ReconcilePendingPlans(_pendingStore);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(reconciled.Select(item => item.Revision),
+                Is.EqualTo(new[] { pending.Revision }));
+            Assert.That(_planStore.Load(pending.Group.GroupId), Is.Not.Null);
+            Assert.That(_pendingStore.Load(pending.Group.GroupId), Is.Null);
+        });
+    }
+
+    [Test]
+    public void MainWindow_RoutesDurableCollectionThroughPlanExecutionEngine()
+    {
+        var source = File.ReadAllText(FindRepositoryFile("SquadDash", "MainWindow.xaml.cs"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(source, Does.Contain("_planRuntimeCoordinator.CollectValidatedPlan("));
+            Assert.That(source, Does.Contain("_planRuntimeCoordinator.ReconcilePendingPlans("));
+            Assert.That(source, Does.Not.Contain("new PlanCollectionService("));
+            Assert.That(source, Does.Not.Contain("PendingPlanCollectionReconciler.Reconcile("));
+        });
+    }
+
     // ── Edge cases ───────────────────────────────────────────────────────────
 
     [Test]
@@ -543,5 +594,20 @@ internal sealed class PlanCollectionServiceTests
         var pending = new PendingDecomposePlan("rev", null!);
         Assert.Throws<ArgumentException>(
             () => _service.Collect(pending, DateTimeOffset.UtcNow));
+    }
+
+    private static string FindRepositoryFile(params string[] pathParts)
+    {
+        for (var directory = new DirectoryInfo(TestContext.CurrentContext.TestDirectory);
+             directory is not null;
+             directory = directory.Parent)
+        {
+            var candidate = Path.Combine([directory.FullName, .. pathParts]);
+            if (File.Exists(candidate))
+                return candidate;
+        }
+
+        Assert.Fail($"Could not find {Path.Combine(pathParts)} from {TestContext.CurrentContext.TestDirectory}.");
+        return string.Empty;
     }
 }

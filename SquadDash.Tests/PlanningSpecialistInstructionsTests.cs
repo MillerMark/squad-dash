@@ -38,8 +38,8 @@ internal sealed class PlanningSpecialistInstructionsTests
             Assert.That(charter, Does.Contain("exact property names"));
             Assert.That(charter, Does.Contain("Never claim that the plan was staged"));
             Assert.That(charter, Does.Contain("Only SquadDash can"));
-            Assert.That(charter, Does.Contain("SquadDash collects and validates that verified final response"));
-            Assert.That(charter, Does.Contain("must not extract or re-emit it"));
+            Assert.That(charter, Does.Contain("verified new-plan `TASKS_JSON` or `TASKS_JSON_FILE`"));
+            Assert.That(charter, Does.Contain("must not extract, summarize, or re-emit a directly collected payload"));
             Assert.That(charter, Does.Contain("`staged_plan_revision_request` correlation metadata"));
             Assert.That(charter, Does.Contain("exact-match text-edit operations"));
             Assert.That(charter, Does.Contain("revision-locked outline"));
@@ -115,8 +115,9 @@ internal sealed class PlanningSpecialistInstructionsTests
             Assert.That(guidance, Does.Contain("size-aware revisionStrategy"));
             Assert.That(guidance, Does.Contain("`PLAN_REVISION_JSON` only when revising an accepted durable\n   plan"));
             Assert.That(guidance, Does.Contain("Do not substitute one protocol\n   for another"));
-            Assert.That(guidance, Does.Contain("collected, validated, and\n   applied directly by SquadDash"));
+            Assert.That(guidance, Does.Contain("new-plan response is collected and validated directly by\n   SquadDash"));
             Assert.That(guidance, Does.Contain("do not run shell extraction"));
+            Assert.That(guidance, Does.Contain("summarize or copy the JSON"));
             Assert.That(guidance, Does.Contain("required marker at the top level"));
             Assert.That(guidance, Does.Contain("Never drop the\n   structured-output requirement"));
             Assert.That(guidance, Does.Contain("rate-limit waits are not delegation unavailability"));

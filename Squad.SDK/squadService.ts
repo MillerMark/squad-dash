@@ -603,6 +603,7 @@ type StagedPlanRevisionCorrelation = {
 const StagedPlanRevisionRequestMarker = "STAGED_PLAN_REVISION_REQUEST_JSON:";
 const StagedPlanRevisionResponseMarker = "STAGED_PLAN_REVISION_JSON:";
 export const StagedPlanRevisionHostProtocol = "staged_plan_revision";
+export const TaskPlanProposalHostProtocol = "task_plan_proposal";
 
 function countOccurrences(text: string, value: string): number {
     let count = 0;
@@ -4222,6 +4223,10 @@ export class SquadBridgeService {
             const isDirectStagedRevision = matchesStagedPlanRevisionCandidate(
                 responseText,
                 stagedRevisionRequest);
+            const isDirectTaskPlan = !isTemporaryAgent &&
+                handle === "rory" &&
+                !isDirectStagedRevision &&
+                /(?:^|\r?\n)\s*TASKS_JSON(?:_FILE)?:\s*(?:\r?\n|\{)/.test(responseText);
             if (responseText.includes(StagedPlanRevisionResponseMarker) && !stagedRevisionRequest) {
                 bridgeDiagnostic("stagedRevisionDirectCollection:missing-correlation", {
                     toolCallId: invocation.toolCallId,
@@ -4246,8 +4251,12 @@ export class SquadBridgeService {
                 retryCount,
                 totalRetryDelayMs,
                 latestResponse: finalResponse,
-                hostProtocolVerified: isDirectStagedRevision,
-                hostProtocol: isDirectStagedRevision ? StagedPlanRevisionHostProtocol : undefined,
+                hostProtocolVerified: isDirectStagedRevision || isDirectTaskPlan,
+                hostProtocol: isDirectStagedRevision
+                    ? StagedPlanRevisionHostProtocol
+                    : isDirectTaskPlan
+                        ? TaskPlanProposalHostProtocol
+                        : undefined,
                 hostProtocolGroupId: isDirectStagedRevision ? stagedRevisionRequest?.groupId : undefined,
                 hostProtocolBaseRevision: isDirectStagedRevision ? stagedRevisionRequest?.baseRevision : undefined,
                 hostProtocolCorrelationSource: isDirectStagedRevision
@@ -4258,6 +4267,10 @@ export class SquadBridgeService {
                 return `SquadDash received @${handle}'s staged-plan revision candidate for ` +
                     `${stagedRevisionRequest!.groupId} at base revision ${stagedRevisionRequest!.baseRevision} ` +
                     "and will validate and apply it directly. Do not extract or re-emit the JSON.";
+            }
+            if (isDirectTaskPlan) {
+                return `SquadDash received @${handle}'s task-plan proposal and will validate and stage it ` +
+                    "directly. Do not extract, summarize, or re-emit the JSON; report that host validation is in progress.";
             }
             return finalResponse;
         }

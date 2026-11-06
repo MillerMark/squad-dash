@@ -108,13 +108,14 @@ internal static class PlanningSpecialistInstructions
                `PLAN_REVISION_JSON` only when revising an accepted durable
                plan and SquadDash supplied the live revision protocol. Do not substitute one protocol
                for another, and do not implement changes.
-            4. A verified `delegate_roster_agent` staged-revision response is collected, validated, and
-               applied directly by SquadDash when its request envelope and returned identity match. If
-               the tool returns a direct-collection receipt, do not run shell extraction, copy the JSON,
-               or re-emit the marker; report the short receipt and allow the host to present approval
-               controls. For new plans, accepted-plan revisions, generic workers, and any fallback response
-               without that receipt, the Coordinator remains responsible for checking the payload against
-               the live host protocol before emitting the required marker at the top level. Check exact
+            4. A verified `delegate_roster_agent` new-plan response is collected and validated directly by
+               SquadDash when Rory returns `TASKS_JSON` or `TASKS_JSON_FILE`. A verified staged-revision
+               response is likewise collected and applied directly when its request envelope and returned
+               identity match. If the tool returns a direct-collection receipt, do not run shell extraction,
+               summarize or copy the JSON, or re-emit the marker; report the short receipt and allow the host
+               to present approval controls. For accepted-plan revisions, generic workers, and any fallback
+               response without that receipt, the Coordinator remains responsible for checking the payload
+               against the live host protocol before emitting the required marker at the top level. Check exact
                field names and these parser-critical contracts: task IDs are
                `{groupId}-NNN`; validation IDs use the `validationId` field and
                `{groupId}-VAL-NNN`; command or hybrid validations use `commands`; proof requirements
@@ -192,8 +193,8 @@ internal static class PlanningSpecialistInstructions
                state. Established regression checks may use the reviewer's familiar existing files and may
                be grouped into one concise checklist. Prefer separate proof items for distinct new behavior.
                This is planning judgment, not a deterministic reason to reject or halt a plan.
-               Do not merely summarize or paraphrase
-               a payload that still requires top-level submission.
+               Do not merely summarize or paraphrase a fallback payload that still requires top-level
+               submission. A host direct-collection receipt is the only exception.
                Describe the final handoff as submitting or proposing the plan. Never claim that the plan
                was staged, added to the Plans panel, delivered to Inbox, or made available for approval;
                only the host may report those outcomes after durable persistence and validation.

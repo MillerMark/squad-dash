@@ -55,6 +55,24 @@ internal sealed partial class PlanExecutionEngine
         CancellationToken cancellationToken = default) =>
         _coordinator.ResumePendingEffectsAsync(planId, [], cancellationToken);
 
+    /// <summary>
+    /// Collects a validated proposal through the same application-facing authority used for
+    /// every later durable transition. The collection service remains the transition
+    /// implementation; UI hosts do not invoke it directly.
+    /// </summary>
+    internal PlanCollectionService.CollectionResult CollectValidatedPlan(
+        PendingDecomposePlan pending,
+        PendingDecomposePlanStore? pendingStore,
+        DateTimeOffset timestamp) =>
+        new PlanCollectionService(_store, pendingStore).Collect(pending, timestamp);
+
+    /// <summary>
+    /// Reconciles legacy pending proposals through the plan authority during workspace startup.
+    /// </summary>
+    internal IReadOnlyList<PendingDecomposePlan> ReconcilePendingPlans(
+        PendingDecomposePlanStore pendingStore) =>
+        PendingPlanCollectionReconciler.Reconcile(_store, pendingStore);
+
     internal Plan PersistProjection(Plan plan) => _store.Save(plan);
 
     internal Plan PersistRecoveryTransition(Plan expected, Plan plan) =>
