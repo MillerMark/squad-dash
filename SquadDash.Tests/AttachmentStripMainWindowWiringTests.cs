@@ -278,6 +278,48 @@ internal sealed class AttachmentStripMainWindowWiringTests
     }
 
     [Test]
+    public void FailedQueueRetry_RetainsAttachmentsAndReusesTheFailedOwnedItem()
+    {
+        var source = ReadSource("MainWindow.xaml.cs");
+        var run = SourceRegion(source, "private async void RunButton_Click(", "// ── Prompt Queue");
+        var retry = SourceRegion(source, "private async Task<bool> TryRetryFailedQueuedPromptFromDraftAsync(",
+            "private void EnqueueRcPrompt(");
+        var apply = SourceRegion(source, "private string ApplyFollowUpHeader(",
+            "private static string BuildFollowUpPrompt(");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run, Does.Contain("await TryRetryFailedQueuedPromptFromDraftAsync(prompt)"));
+            Assert.That(retry, Does.Contain("_promptQueue.FindFailedRetryCandidate(prompt)"));
+            Assert.That(retry, Does.Contain("_followUpAttachments[item.Id] = restoredAttachments;"));
+            Assert.That(retry, Does.Contain("item.DispatchError = null;"));
+            Assert.That(retry, Does.Contain("await DrainQueueAsync();"));
+            Assert.That(apply, Does.Contain("if (tabId.Length == 0)"));
+            Assert.That(apply, Does.Contain("_followUpAttachments[tabId] = stamped;"));
+        });
+    }
+
+    [Test]
+    public void QueueTab_StoredDispatchErrorUsesCriticalIndicatorAndRevealsTheError()
+    {
+        var source = ReadSource("MainWindow.xaml.cs");
+        var indicator = SourceRegion(source, "private UIElement CreateQueueTabDispatchErrorIndicator(",
+            "private UIElement CreatePauseIcon(");
+        var tab = SourceRegion(source, "private UIElement CreateQueueTab(",
+            "private void CycleQueueTab(");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(indicator, Does.Contain("Text = \"!\""));
+            Assert.That(indicator, Does.Contain("TextBlock.ForegroundProperty, \"PriorityCritical\""));
+            Assert.That(indicator, Does.Contain("This prompt has a stored dispatch error"));
+            Assert.That(indicator, Does.Contain("{dispatchError}"));
+            Assert.That(tab, Does.Contain("!string.IsNullOrWhiteSpace(queueItem?.DispatchError)"));
+            Assert.That(tab, Does.Contain("CreateQueueTabDispatchErrorIndicator(queueItem!.DispatchError!)"));
+        });
+    }
+
+    [Test]
     public void NotesConfirmationAndKeyboard_SourceUsesExactPromptSafeDefaultAndShiftEnterPassThrough()
     {
         var source = ReadSource("PromptAttachmentViewerWindow.cs");

@@ -58,6 +58,22 @@ internal sealed class PromptQueue {
     /// </summary>
     public IReadOnlyList<PromptQueueItem> WaitingItems => _items.Where(item => !item.IsClaimed).ToArray();
 
+    /// <summary>
+    /// Returns the first failed user prompt when the supplied draft is an exact retry of it.
+    /// Failed items are ordering barriers, so a later failure must not be selected while an
+    /// earlier one remains unresolved.
+    /// </summary>
+    public PromptQueueItem? FindFailedRetryCandidate(string draftText)
+    {
+        var failed = _items.FirstOrDefault(item => !item.IsClaimed);
+        if (failed?.DispatchError is null || failed.IsSystemInjected || failed.IsLocked)
+            return null;
+
+        return string.Equals(failed.Text.Trim(), draftText.Trim(), StringComparison.Ordinal)
+            ? failed
+            : null;
+    }
+
     /// <summary>Fired when an item is removed for any reason (user delete, dispatch, clear).</summary>
     public event Action<PromptQueueItem>? ItemRemoved;
 

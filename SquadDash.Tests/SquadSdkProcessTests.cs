@@ -1538,6 +1538,96 @@ internal sealed class SquadSdkProcessTests {
     }
 
     [Test]
+    public async Task RunPromptAsync_ResumedAutomaticModelUnavailable_RetriesOnceWithFreshSession() {
+        var events = new List<SquadSdkEvent>();
+        var scriptQueue = new Queue<string>(new[] {
+            """
+            echo {"type":"session_ready","sessionId":"old-auto-session","sessionResumed":true}
+            echo {"type":"error","message":"Execution failed: Error: Model \"claude-sonnet-4.6\" is not available."}
+            """,
+            """
+            echo {"type":"session_ready","sessionId":"fresh-auto-session","sessionResumed":false}
+            echo {"type":"response","message":"hello from the fresh automatic session"}
+            echo {"type":"done","message":""}
+            """
+        });
+        var processStarts = 0;
+
+        ProcessStartInfo Factory() {
+            processStarts++;
+            return BuildScriptStartInfo(scriptQueue.Dequeue());
+        }
+
+        await using var sut = new SquadSdkProcess(Factory);
+        sut.EventReceived += (_, e) => events.Add(e);
+
+        await sut.RunPromptAsync(
+            "hello",
+            _workspace.RootPath,
+            sessionId: "old-auto-session",
+            configDirectory: Path.Combine(_workspace.RootPath, "sdk-config"));
+
+        Assert.Multiple(() => {
+            Assert.That(processStarts, Is.EqualTo(2));
+            Assert.That(events.Any(e => string.Equals(e.Type, "error", StringComparison.Ordinal)), Is.False);
+            Assert.That(events.Count(e => string.Equals(e.Type, "session_reset", StringComparison.Ordinal)), Is.EqualTo(1));
+            Assert.That(events.Last(e => string.Equals(e.Type, "session_ready", StringComparison.Ordinal)).SessionId,
+                Is.EqualTo("fresh-auto-session"));
+            Assert.That(events.Any(e => e.Message?.Contains("hello from the fresh automatic session", StringComparison.Ordinal) == true),
+                Is.True);
+        });
+    }
+
+    [Test]
+    public async Task RunPromptAsync_ExplicitUnavailableModel_DoesNotRetryAutomatically() {
+        var processStarts = 0;
+        await using var sut = new SquadSdkProcess(() => {
+            processStarts++;
+            return BuildScriptStartInfo(
+                """
+                echo {"type":"session_ready","sessionId":"explicit-model-session","sessionResumed":true}
+                echo {"type":"error","message":"Execution failed: Error: Model \"claude-sonnet-4.6\" is not available."}
+                """);
+        }) {
+            CopilotDefaultModel = "claude-sonnet-4.6"
+        };
+
+        var ex = Assert.ThrowsAsync<InvalidOperationException>(() => sut.RunPromptAsync(
+            "hello",
+            _workspace.RootPath,
+            sessionId: "explicit-model-session"));
+
+        Assert.Multiple(() => {
+            Assert.That(processStarts, Is.EqualTo(1));
+            Assert.That(ex!.Message, Does.Contain("not available"));
+        });
+    }
+
+    [Test]
+    public async Task RunPromptAsync_AutomaticModelUnavailableAfterVisibleActivity_DoesNotReplayPrompt() {
+        var processStarts = 0;
+        await using var sut = new SquadSdkProcess(() => {
+            processStarts++;
+            return BuildScriptStartInfo(
+                """
+                echo {"type":"session_ready","sessionId":"partially-active-session","sessionResumed":true}
+                echo {"type":"response","message":"partial response"}
+                echo {"type":"error","message":"Execution failed: Error: Model \"claude-sonnet-4.6\" is not available."}
+                """);
+        });
+
+        var ex = Assert.ThrowsAsync<InvalidOperationException>(() => sut.RunPromptAsync(
+            "do not replay me",
+            _workspace.RootPath,
+            sessionId: "partially-active-session"));
+
+        Assert.Multiple(() => {
+            Assert.That(processStarts, Is.EqualTo(1));
+            Assert.That(ex!.Message, Does.Contain("not available"));
+        });
+    }
+
+    [Test]
     public async Task RunPromptAsync_ResumedSessionNotFound_DoesNotRetryWithFreshSession() {
         var events = new List<SquadSdkEvent>();
         var scriptQueue = new Queue<string>(new[] {

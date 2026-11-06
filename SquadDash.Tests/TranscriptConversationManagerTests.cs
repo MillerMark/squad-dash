@@ -592,6 +592,38 @@ internal sealed class TranscriptConversationManagerTests {
     }
 
     [Test, Apartment(ApartmentState.STA)]
+    public void TryPersistSessionReset_PreservesTranscriptAndOnlyDetachesProviderSession() {
+        using var workspace = new TestWorkspace();
+        var manager = MakeManager(workspace: SessionWorkspace.Create(workspace.RootPath));
+        var turns = new[] {
+            new TranscriptTurnRecord(
+                DateTimeOffset.UtcNow.AddMinutes(-2),
+                DateTimeOffset.UtcNow.AddMinutes(-1),
+                "Keep this prompt",
+                "Keep this reasoning",
+                "Keep this response",
+                true,
+                Array.Empty<TranscriptToolRecord>())
+        };
+        manager.ConversationState = manager.ConversationState with {
+            SessionId = "stale-model-session",
+            Turns = turns
+        };
+        manager.CurrentSessionId = "stale-model-session";
+
+        var reset = manager.TryPersistSessionReset(out var error);
+
+        Assert.Multiple(() => {
+            Assert.That(reset, Is.True, error);
+            Assert.That(manager.CurrentSessionId, Is.Null);
+            Assert.That(manager.ConversationState.Turns, Has.Count.EqualTo(1));
+            Assert.That(manager.ConversationState.Turns.Single().Prompt, Is.EqualTo("Keep this prompt"));
+            Assert.That(manager.ConversationState.Turns.Single().ThinkingText, Is.EqualTo("Keep this reasoning"));
+            Assert.That(manager.ConversationState.Turns.Single().ResponseText, Is.EqualTo("Keep this response"));
+        });
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
     public void TryResumeSession_MatchesUniquePrefixAndMovesSelectionToFront() {
         using var workspace = new TestWorkspace();
         var manager = MakeManager(workspace: SessionWorkspace.Create(workspace.RootPath));

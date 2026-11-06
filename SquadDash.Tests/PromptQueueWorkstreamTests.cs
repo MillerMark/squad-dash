@@ -137,6 +137,24 @@ internal sealed class PromptQueueWorkstreamTests {
     }
 
     [Test]
+    public void FailedRetryCandidate_MatchesOnlyTheFirstFailedUserPromptExactly() {
+        var first = Enqueue("retry me");
+        first.DispatchError = "provider failed";
+        var second = Enqueue("later retry");
+        second.DispatchError = "provider failed later";
+
+        Assert.Multiple(() => {
+            Assert.That(_host.Queue.FindFailedRetryCandidate(" retry me "), Is.SameAs(first));
+            Assert.That(_host.Queue.FindFailedRetryCandidate("later retry"), Is.Null,
+                "a later failure cannot bypass the first failed queue item");
+            Assert.That(_host.Queue.FindFailedRetryCandidate("different"), Is.Null);
+        });
+
+        first.IsSystemInjected = true;
+        Assert.That(_host.Queue.FindFailedRetryCandidate("retry me"), Is.Null);
+    }
+
+    [Test]
     public void MissingTarget_IsNotSubstitutedOrConsumed() {
         var item = Enqueue();
         item.TargetWorkstreamStableId = Guid.NewGuid().ToString("D");

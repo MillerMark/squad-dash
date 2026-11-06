@@ -472,10 +472,30 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
                 allowRecoverableSessionReset: !string.IsNullOrWhiteSpace(effectiveSessionId)).ConfigureAwait(false);
         }
         catch (RecoverableSessionResetException ex) when (!string.IsNullOrWhiteSpace(effectiveSessionId)) {
+            var retryUnavailableAutomaticModel =
+                IsAutomaticCopilotModelSelected() && IsModelUnavailableError(ex.Message);
             SquadDashTrace.Write(
                 "Bridge",
-                $"Session {effectiveSessionId} was rejected by provider; resetting bridge process without automatic fresh-session retry. {ex.Message}");
+                retryUnavailableAutomaticModel
+                    ? $"Session {effectiveSessionId} uses an unavailable model selected by Copilot auto; resetting the bridge and retrying once with a fresh automatic session. {ex.Message}"
+                    : $"Session {effectiveSessionId} was rejected by provider; resetting bridge process without automatic fresh-session retry. {ex.Message}");
             ResetProcess();
+
+            if (retryUnavailableAutomaticModel) {
+                EventReceived?.Invoke(this, new SquadSdkEvent {
+                    Type = SessionResetEventType,
+                    Message = "Squad detected that the model pinned to this automatic session is no longer available. The transcript is being preserved while the prompt is retried once in a fresh automatic session."
+                });
+
+                await RunPromptOnceAsync(
+                    prompt,
+                    workingDirectory,
+                    sessionId: null,
+                    configDirectory,
+                    planDelegationGuard,
+                    allowRecoverableSessionReset: false).ConfigureAwait(false);
+                return;
+            }
 
             EventReceived?.Invoke(this, new SquadSdkEvent {
                 Type = SessionResetEventType,
@@ -509,6 +529,26 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
             return false;
 
         return IsLocalProviderUrl(byok.ProviderUrl);
+    }
+
+    private bool IsAutomaticCopilotModelSelected() {
+        if (ActiveProfile is { } profile) {
+            var isCopilot = string.Equals(profile.ProviderType, "copilot", StringComparison.OrdinalIgnoreCase) ||
+                            string.IsNullOrWhiteSpace(profile.ProviderUrl);
+            return isCopilot && ResolveRequestModel(profile.Model) is null;
+        }
+
+        return ByokProviderSettings is null && ResolveRequestModel(CopilotDefaultModel) is null;
+    }
+
+    internal static bool IsModelUnavailableError(string? message) {
+        if (string.IsNullOrWhiteSpace(message))
+            return false;
+
+        return message.Contains("model", StringComparison.OrdinalIgnoreCase) &&
+               (message.Contains("is not available", StringComparison.OrdinalIgnoreCase) ||
+                message.Contains("model not found", StringComparison.OrdinalIgnoreCase) ||
+                message.Contains("could not find or access model", StringComparison.OrdinalIgnoreCase));
     }
 
     internal static bool IsLocalProviderUrl(string? providerUrl) {
@@ -1184,7 +1224,10 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
             pendingRequest is not null &&
             string.Equals(evt.Type, "error", StringComparison.Ordinal) &&
             pendingRequest.AllowRecoverableSessionReset &&
-            ShouldResetSessionAndRetry(pendingRequest.SessionId, evt.Message);
+            (ShouldResetSessionAndRetry(pendingRequest.SessionId, evt.Message) ||
+             (IsAutomaticCopilotModelSelected() &&
+              !pendingRequest.HasObservablePromptActivity &&
+              IsModelUnavailableError(evt.Message)));
         string? sessionReadyMismatchMessage = null;
         var hasSessionReadyMismatch =
             pendingRequest is not null &&
@@ -1201,6 +1244,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
             return;
 
         pendingRequest.MarkActivity();
+        pendingRequest.ObservePromptActivity(evt.Type);
         if (hasSessionReadyMismatch) {
             pendingRequest.Completion.TrySetException(new InvalidOperationException(sessionReadyMismatchMessage!));
             return;
@@ -2267,11 +2311,21 @@ internal sealed class PendingBridgeRequest {
     public TaskCompletionSource<BridgeRequestOutcome> Completion { get; }
     public string? SessionId { get; }
     public bool AllowRecoverableSessionReset { get; }
+    public bool HasObservablePromptActivity { get; private set; }
     public bool SuppressSessionReadyPublication { get; }
     public string? PreparedSessionId => Volatile.Read(ref _preparedSessionId);
 
     public void MarkActivity() =>
         Interlocked.Exchange(ref _lastActivityAtUtcTicks, DateTimeOffset.UtcNow.Ticks);
+
+    public void ObservePromptActivity(string? eventType) {
+        if (eventType is "thinking_started" or "thinking_delta" or
+            "response" or "response_delta" or
+            "tool" or "tool_start" or "tool_progress" or "tool_complete" or
+            "permission_request" ||
+            eventType?.StartsWith("subagent_", StringComparison.Ordinal) == true)
+            HasObservablePromptActivity = true;
+    }
 
     public DateTimeOffset GetLastActivityAt() =>
         new(Interlocked.Read(ref _lastActivityAtUtcTicks), TimeSpan.Zero);

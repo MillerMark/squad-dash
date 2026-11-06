@@ -963,6 +963,7 @@ public partial class MainWindow : Window
                 "clipboard-editors"));
         var rawQueue = serviceProvider?.GetRequiredService<PromptQueue>() ?? new PromptQueue();
         _promptQueueCoordinator = new PromptQueueCoordinator(rawQueue);
+        rawQueue.ItemRemoved += item => _followUpAttachments.Remove(item.Id);
         _promptQueueCoordinator.BranchIndicatorUpdateRequested +=
             () => Dispatcher.InvokeAsync(UpdateBranchIndicator, System.Windows.Threading.DispatcherPriority.Normal);
         _hostCommandRegistry = serviceProvider?.GetRequiredService<HostCommandRegistry>() ?? new HostCommandRegistry();
@@ -2935,6 +2936,12 @@ public partial class MainWindow : Window
                 return;
             }
 
+            // Ctrl+Up commonly restores the prompt that just failed in the queue. Treat an
+            // exact restored draft as a retry of that owned item instead of starting a second,
+            // unrelated turn and leaving the failed queue copy behind.
+            if (await TryRetryFailedQueuedPromptFromDraftAsync(prompt))
+                return;
+
             if (_promptHasVoiceInput)
             {
                 _promptHasVoiceInput = false;
@@ -3059,6 +3066,36 @@ public partial class MainWindow : Window
         SyncQueuePanel();
         UpdateFollowUpStrip();
         PersistDraftFollowUp();
+    }
+
+    private async Task<bool> TryRetryFailedQueuedPromptFromDraftAsync(string prompt)
+    {
+        var item = _promptQueue.FindFailedRetryCandidate(prompt);
+        if (item is null || !CanAutoDispatchPromptQueue("manual-failed-retry"))
+            return false;
+
+        if (_followUpAttachments.TryGetValue(string.Empty, out var restoredAttachments) &&
+            restoredAttachments.Count > 0)
+        {
+            // Prompt history owns the most faithful retry snapshot. This also repairs queue
+            // items created by older builds that consumed their attachments before a failed send.
+            _followUpAttachments[item.Id] = restoredAttachments;
+        }
+
+        _followUpAttachments.Remove(string.Empty);
+        item.IsDictated |= _promptHasVoiceInput;
+        item.DispatchError = null;
+        _promptHasVoiceInput = false;
+        ClearPromptTextBoxLogicalBuffer("retry-failed-queued-prompt", resetUndoHistory: true);
+        PersistDraftFollowUp();
+        UpdateFollowUpStrip();
+        SyncQueuePanel();
+        SquadDashTrace.Write(
+            "Queue",
+            $"Retrying failed queued prompt from restored draft {DescribeQueueItemForTrace(item)}");
+
+        await DrainQueueAsync();
+        return true;
     }
 
     private void EnqueueRcPrompt(string text)
@@ -5699,6 +5736,25 @@ public partial class MainWindow : Window
         return btn;
     }
 
+    private UIElement CreateQueueTabDispatchErrorIndicator(string dispatchError)
+    {
+        var indicator = new TextBlock
+        {
+            Text = "!",
+            FontWeight = FontWeights.Bold,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 5, 0),
+            ToolTip = MakeThemedToolTip(
+                $"This prompt has a stored dispatch error and will not run automatically until it is retried or retargeted.\n\n{dispatchError}"),
+        };
+        indicator.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeBody");
+        indicator.SetResourceReference(TextBlock.ForegroundProperty, "PriorityCritical");
+        System.Windows.Automation.AutomationProperties.SetName(
+            indicator,
+            $"Stored dispatch error: {dispatchError}");
+        return indicator;
+    }
+
     private UIElement CreatePauseIcon()
     {
         var path = new System.Windows.Shapes.Path
@@ -5750,10 +5806,11 @@ public partial class MainWindow : Window
 
         var tabKey = id ?? "";
         bool hasAttachment = _followUpAttachments.TryGetValue(tabKey, out var attachList) && attachList.Count > 0;
+        bool hasDispatchError = !string.IsNullOrWhiteSpace(queueItem?.DispatchError);
         bool showPause = id is not null && isActive && !isLocked;
 
         UIElement tabChild;
-        if (hasAttachment || showPause || (queueItem is not null && workstreams is not null))
+        if (hasAttachment || hasDispatchError || showPause || (queueItem is not null && workstreams is not null))
         {
             var sp = new StackPanel
             {
@@ -5766,6 +5823,8 @@ public partial class MainWindow : Window
                     queueItem, _promptQueueCoordinator.ExecutionWorkstreamId, workstreams);
                 sp.Children.Add(target.CreateGlyph(() => (FrameworkElement)FindResource("TargetIcon"), textBlock));
             }
+            if (hasDispatchError)
+                sp.Children.Add(CreateQueueTabDispatchErrorIndicator(queueItem!.DispatchError!));
             sp.Children.Add(textBlock);
             if (hasAttachment)
                 sp.Children.Add(CreateQueueTabPaperclipButton(isActive, attachList!.ToList()));
@@ -63472,8 +63531,18 @@ public partial class MainWindow : Window
         }
 
         _pendingTranscriptAttachments = stamped;
-        _followUpAttachments.Remove(tabId);
-        if (tabId == "") PersistDraftFollowUp();
+        if (tabId.Length == 0)
+        {
+            _followUpAttachments.Remove(tabId);
+            PersistDraftFollowUp();
+        }
+        else
+        {
+            // A queue send is transactional: keep its attachments owned by the queue item
+            // until PromptQueueCoordinator removes that item after a successful dispatch.
+            // If provider execution fails, the retained item remains a complete retry.
+            _followUpAttachments[tabId] = stamped;
+        }
         UpdateFollowUpStrip();
 
         return BuildFollowUpPrompt(text, stamped);
