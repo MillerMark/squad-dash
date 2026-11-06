@@ -1191,6 +1191,31 @@ internal sealed class PlanRecoveryPresentationTests
         });
     }
 
+    [Test]
+    public void AttentionCard_MissingRunnerAfterRestartExplainsPreservationAndNextDecision()
+    {
+        var plan = TestPlan(null) with
+        {
+            InterruptionData = TestPlan(null).InterruptionData! with
+            {
+                Reason = "No matching workspace execution envelope was available after restart.",
+                AttentionCategory = PlanAttentionCategory.UnexpectedState,
+                AttentionSummary = null,
+            },
+        };
+
+        var presentation = PlanAttentionCardPresentationBuilder.Build(
+            plan, "PLAN-001", humanReview: null, hasHumanChecklist: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(presentation.Title, Is.EqualTo("Plan Stopped After Restart"));
+            Assert.That(presentation.Explanation, Does.Contain("No work was discarded"));
+            Assert.That(presentation.RecordedReason, Does.Contain("choose how the plan should continue"));
+            Assert.That(presentation.ShowDiagnosticsActions, Is.True);
+        });
+    }
+
     [TestCase(null, PlanAutomatedReviewInterruptionPolicy.NoDecisionOnRetrySummary)]
     [TestCase("", PlanAutomatedReviewInterruptionPolicy.NoDecisionOnRetrySummary)]
     [TestCase("PLAN_TASK_VERIFICATION_JSON: { malformed }", PlanAutomatedReviewInterruptionPolicy.UnreadableDecisionOnRetrySummary)]

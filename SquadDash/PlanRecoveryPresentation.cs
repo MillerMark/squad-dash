@@ -206,6 +206,13 @@ internal static class PlanAttentionCardPresentationBuilder
                 "Plan execution reached a decision that only you can make. Existing work and plan state are preserved.",
                 friendlyReason,
                 ShowDiagnosticsActions: false),
+            _ when IsMissingWorkspaceExecutionEnvelope(recordedReason) =>
+                new PlanAttentionCardPresentation(
+                    PlanAttentionCategory.UnexpectedState,
+                    "Plan Stopped After Restart",
+                    "SquadDash found the preserved plan state, but no active plan runner was attached after restart. No work was discarded.",
+                    "Review the preserved step, then choose how the plan should continue.",
+                    ShowDiagnosticsActions: true),
             _ => new PlanAttentionCardPresentation(
                 PlanAttentionCategory.UnexpectedState,
                 IsInterruptedWorkspacePreflight(recordedReason)
@@ -222,6 +229,12 @@ internal static class PlanAttentionCardPresentationBuilder
     private static bool IsInterruptedWorkspacePreflight(string? reason) =>
         !string.IsNullOrWhiteSpace(reason) &&
         reason.Contains("pending runtime effect 'run-workspace-preflight'", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsMissingWorkspaceExecutionEnvelope(string? reason) =>
+        !string.IsNullOrWhiteSpace(reason) &&
+        reason.Contains(
+            "No matching workspace execution envelope was available after restart",
+            StringComparison.OrdinalIgnoreCase);
 
     private static string ShortSha(string? value) =>
         string.IsNullOrWhiteSpace(value)

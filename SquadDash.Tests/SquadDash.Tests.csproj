@@ -436,6 +436,7 @@
     <Compile Include="..\SquadDash\AttachmentPromptFocusReturn.cs" Link="Source\AttachmentPromptFocusReturn.cs" />
     <Compile Include="..\SquadDash\WorkspaceConversationStore.cs" Link="Source\WorkspaceConversationStore.cs" />
     <Compile Include="..\SquadDash\PendingPlanContinuationState.cs" Link="Source\PendingPlanContinuationState.cs" />
+    <Compile Include="..\SquadDash\PlanRecoverySurfaceArbitrationPolicy.cs" Link="Source\PlanRecoverySurfaceArbitrationPolicy.cs" />
     <Compile Include="..\SquadDash\QueueRecoveryHoldState.cs" Link="Source\QueueRecoveryHoldState.cs" />
     <Compile Include="..\SquadDash\InterruptedPromptFreshnessContext.cs" Link="Source\InterruptedPromptFreshnessContext.cs" />
     <Compile Include="..\SquadDash\DecomposeRecoveryDispatchPolicy.cs" Link="Source\DecomposeRecoveryDispatchPolicy.cs" />

@@ -7166,6 +7166,10 @@ public partial class MainWindow : Window
                     // responses remain owned by CodeHealthRunner's capture callback below.
                     if (_CodeHealthRunner?.IsRunning != true)
                     {
+                        if (PlanRecoverySurfaceArbitrationPolicy.HasExplicitDirectWorkIntent(
+                                doneCurrentTurn?.Prompt))
+                            ClearRejectedPlanRevisionRecovery();
+
                         var internalPlanProtocolHandled = _internalPlanProtocolHandledForCurrentTurn;
                         _internalPlanProtocolHandledForCurrentTurn = false;
                         _lastResponseContainedTaskPlan = false;
@@ -12305,8 +12309,20 @@ public partial class MainWindow : Window
 
     private void RestoreRejectedPlanRevisionRecoverySurface()
     {
-        if (_conversationManager.ConversationState.RejectedPlanRevisionRecovery is { } recovery)
-            ScheduleRejectedPlanRevisionRecoveryEntry(recovery);
+        if (_conversationManager.ConversationState.RejectedPlanRevisionRecovery is not { } recovery)
+            return;
+
+        var plan = _planStore?.Load(recovery.Payload.PlanId);
+        if (plan is null)
+        {
+            RemoveRejectedPlanRevisionRecoveryEntry(recovery.Payload.PlanId);
+            return;
+        }
+
+        var owner = ResolvePlanRecoverySurfaceOwner(plan);
+        RetireCompetingPlanRecoverySurfaces(plan.PlanId, owner);
+        if (owner == PlanRecoverySurfaceOwner.RejectedRevision)
+            ScheduleRejectedPlanRevisionRecoveryEntry(recovery, plan);
     }
 
     private void ScheduleRejectedPlanRevisionRecoveryEntry(
@@ -12314,6 +12330,13 @@ public partial class MainWindow : Window
         Plan? previewPlan = null)
     {
         var plan = previewPlan ?? _planStore?.Load(recovery.Payload.PlanId);
+        if (plan is not null)
+        {
+            var owner = ResolvePlanRecoverySurfaceOwner(plan);
+            RetireCompetingPlanRecoverySurfaces(plan.PlanId, owner);
+            if (owner != PlanRecoverySurfaceOwner.RejectedRevision)
+                return;
+        }
         var presentation = PlanRevisionRecoveryPresentationBuilder.Build(plan, recovery);
         var tag = $"plan-revision-recovery:{recovery.Payload.PlanId}";
         foreach (var existing in CoordinatorThread.Document.Blocks
@@ -12901,6 +12924,9 @@ public partial class MainWindow : Window
                 AppendLine($"A saved plan revision proposal for {pending.Payload.PlanId} was no longer valid and was discarded. The plan was not changed.");
                 continue;
             }
+            RetireCompetingPlanRecoverySurfaces(
+                current.PlanId,
+                PlanRecoverySurfaceOwner.PendingRevision);
             AppendPlanRevisionApprovalCard(current, pending, preview, ownerView: null);
         }
     }
@@ -15123,6 +15149,16 @@ public partial class MainWindow : Window
         Func<Task<bool>>? readinessOverride = null,
         bool autoRetryWhenReady = true)
     {
+        if (_planStore?.Load(plan.Group.GroupId) is { } durablePlan)
+        {
+            var owner = ResolvePlanRecoverySurfaceOwner(
+                durablePlan,
+                worktreeRecoveryRequested: true);
+            RetireCompetingPlanRecoverySurfaces(durablePlan.PlanId, owner);
+            if (owner != PlanRecoverySurfaceOwner.WaitingForCleanWorktree)
+                return;
+        }
+
         foreach (var existing in blocks.OfType<BlockUIContainer>().Where(block =>
                      block.Tag is PlanPreflightRecoveryTag tag &&
                      string.Equals(tag.GroupId, plan.Group.GroupId, StringComparison.Ordinal)).ToArray())
@@ -22548,13 +22584,10 @@ public partial class MainWindow : Window
             .OrderByDescending(candidate => candidate.Timestamps.InterruptedAt ?? candidate.Timestamps.CreatedAt)
             .FirstOrDefault();
         if (plan is null) return;
-        if (PendingPlanRevisionOwnsRecovery(plan))
+        var owner = ResolvePlanRecoverySurfaceOwner(plan);
+        RetireCompetingPlanRecoverySurfaces(plan.PlanId, owner);
+        if (owner != PlanRecoverySurfaceOwner.InterruptedPlan)
         {
-            // RestorePendingPlanRevisionApprovalCards runs first and owns the next decision for
-            // this plan. Do not follow it with a second, competing recovery card.
-            TranscriptQuickReplyFactory.RemoveDecomposeRecoveryContainers(
-                CoordinatorThread.Document.Blocks,
-                plan.PlanId);
             return;
         }
         var taskId = plan.InterruptionData?.InterruptedTaskId
@@ -22607,6 +22640,11 @@ public partial class MainWindow : Window
             .OrderByDescending(candidate => candidate.Timestamps.LastRunAt ?? candidate.Timestamps.CreatedAt)
             .FirstOrDefault();
         if (plan is null) return;
+
+        var owner = ResolvePlanRecoverySurfaceOwner(plan);
+        RetireCompetingPlanRecoverySurfaces(plan.PlanId, owner);
+        if (owner != PlanRecoverySurfaceOwner.WaitingForCleanWorktree)
+            return;
 
         var dirtyPaths = await GetPlanPreflightDirtyPathsAsync(plan.PlanId);
         if (dirtyPaths is null)
@@ -22670,15 +22708,91 @@ public partial class MainWindow : Window
         _currentWorkspace is not null &&
         new PendingPlanRevisionProposalStore(_currentWorkspace.SquadFolderPath).Load(planId) is not null;
 
-    private bool PendingPlanRevisionOwnsRecovery(Plan plan)
+    private PlanRecoverySurfaceOwner ResolvePlanRecoverySurfaceOwner(
+        Plan plan,
+        bool worktreeRecoveryRequested = false)
     {
-        if (_currentWorkspace is null)
-            return false;
+        var pendingRevision = _currentWorkspace is not null &&
+            new PendingPlanRevisionProposalStore(_currentWorkspace.SquadFolderPath)
+                .Load(plan.PlanId) is not null;
+        var state = _conversationManager.ConversationState;
+        return PlanRecoverySurfaceArbitrationPolicy.ResolveOwner(
+            plan,
+            pendingRevision,
+            state.RejectedPlanRevisionRecovery,
+            state.PendingPlanContinuation,
+            worktreeRecoveryRequested);
+    }
 
-        var pending = new PendingPlanRevisionProposalStore(_currentWorkspace.SquadFolderPath)
-            .Load(plan.PlanId);
-        return pending is not null &&
-               PlanRevisionApprovalPresentationBuilder.Build(plan, pending).OwnsInterruptedRecovery;
+    private void ReconcilePersistedPlanRecoveryClaims()
+    {
+        var state = _conversationManager.ConversationState;
+        var continuation = state.PendingPlanContinuation;
+        var rejected = state.RejectedPlanRevisionRecovery;
+        var clearRejected = PlanRecoverySurfaceArbitrationPolicy.ShouldClearRejectedRevision(
+            rejected,
+            continuation);
+        var continuationPlan = continuation is null ? null : _planStore?.Load(continuation.PlanId);
+        var clearContinuation = PlanRecoverySurfaceArbitrationPolicy.ShouldClearContinuation(
+            continuationPlan,
+            continuation);
+        if (!clearRejected && !clearContinuation)
+            return;
+
+        _conversationManager.PersistConversationState(
+            state with
+            {
+                RejectedPlanRevisionRecovery = clearRejected ? null : rejected,
+                PendingPlanContinuation = clearContinuation ? null : continuation,
+            },
+            "ReconcilePersistedPlanRecoveryClaims");
+        if (clearRejected && rejected is not null)
+            RemoveRejectedPlanRevisionRecoveryEntry(rejected.Payload.PlanId);
+        if (clearContinuation)
+        {
+            _pendingDecomposeRecoveryResponse = null;
+            _pendingDecomposeRecoveryDispatchScheduled = false;
+            _pendingDecomposeRecoveryDispatchScheduledAt = null;
+            _pendingDecomposeRecoveryDispatchGeneration++;
+            _pendingPlanContinuationClaimedAt = null;
+            _pendingPlanContinuationDispatchAttempts = 0;
+        }
+
+        SquadDashTrace.Write(
+            "PlanRecovery",
+            $"Reconciled persisted recovery claims clearRejected={clearRejected} clearContinuation={clearContinuation}.");
+    }
+
+    private void RetireCompetingPlanRecoverySurfaces(
+        string planId,
+        PlanRecoverySurfaceOwner owner)
+    {
+        if (owner != PlanRecoverySurfaceOwner.RejectedRevision)
+            RemoveRejectedPlanRevisionRecoveryEntry(planId);
+        if (owner != PlanRecoverySurfaceOwner.InterruptedPlan)
+            TranscriptQuickReplyFactory.RemoveDecomposeRecoveryContainers(
+                CoordinatorThread.Document.Blocks,
+                planId);
+        if (owner != PlanRecoverySurfaceOwner.WaitingForCleanWorktree)
+            RemovePlanPreflightRecoverySurfaces(CoordinatorThread.Document.Blocks, planId);
+    }
+
+    private static void RemovePlanPreflightRecoverySurfaces(
+        BlockCollection blocks,
+        string planId)
+    {
+        foreach (var block in blocks.ToArray())
+        {
+            if (block is BlockUIContainer { Tag: PlanPreflightRecoveryTag tag } &&
+                string.Equals(tag.GroupId, planId, StringComparison.Ordinal))
+            {
+                blocks.Remove(block);
+                continue;
+            }
+
+            if (block is Section section)
+                RemovePlanPreflightRecoverySurfaces(section.Blocks, planId);
+        }
     }
 
     private void RestorePendingManualLoopResumeSurface()
@@ -22992,15 +23106,17 @@ public partial class MainWindow : Window
             return;
 
         var durablePlan = _planStore?.Load(plan.Group.GroupId);
-        if (!developerPreview && durablePlan is not null && PendingPlanRevisionOwnsRecovery(durablePlan))
+        if (!developerPreview && durablePlan is not null)
         {
-            SquadDashTrace.Write(
-                TraceCategory.General,
-                $"Recovery controls suppressed because plan={durablePlan.PlanId} has a pending revision that owns the next decision.");
-            TranscriptQuickReplyFactory.RemoveDecomposeRecoveryContainers(
-                CoordinatorThread.Document.Blocks,
-                durablePlan.PlanId);
-            return;
+            var owner = ResolvePlanRecoverySurfaceOwner(durablePlan);
+            RetireCompetingPlanRecoverySurfaces(durablePlan.PlanId, owner);
+            if (owner != PlanRecoverySurfaceOwner.InterruptedPlan)
+            {
+                SquadDashTrace.Write(
+                    TraceCategory.General,
+                    $"Recovery controls suppressed because plan={durablePlan.PlanId} owner={owner}.");
+                return;
+            }
         }
         if (!developerPreview &&
             (durablePlan is null || !PlanRecoveryControlPolicy.HasActionableInterruption(durablePlan)))
@@ -43917,6 +44033,7 @@ public partial class MainWindow : Window
         // but before rebuilding approval/recovery controls from that state.
         TraceWorkspaceLoadPhase("stale-plan-repair", () => RepairStalePlanExecutingState());
         TraceWorkspaceLoadPhase("collected-plan-reconcile", () => ReconcileCollectedPendingPlans());
+        TraceWorkspaceLoadPhase("plan-recovery-claim-reconcile", () => ReconcilePersistedPlanRecoveryClaims());
         // TASKS_JSON can be followed by an empty/system turn, so the plan-producing turn
         // is not necessarily the last persisted turn. Rebuild approval actions from the
         // durable pending-plan store after hydration and state repair instead of inferring
