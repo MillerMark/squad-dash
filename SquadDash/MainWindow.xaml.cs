@@ -742,6 +742,7 @@ public partial class MainWindow : Window
     private DispatcherTimer? _tintCommitTimer;         // debounces full palette apply during key-repeat bursts
     // Palette cache: keyed by (stop, sat×1000, con×1000, accentOffset); cleared on theme/baseline change.
     private readonly Dictionary<(int, int, int, int), Dictionary<string, SolidColorBrush>> _tintPaletteCache = new();
+    private bool _tintWorkspaceLoaded;                // true once workspace tint has been loaded; during startup, display grayscale
     private Slider? _saturationSlider;
     private Slider? _contrastSlider;
     private DispatcherTimer? _sliderDebounceTimer;
@@ -58752,14 +58753,17 @@ public partial class MainWindow : Window
     private void ApplyTintStop(int stop, bool notify = true)
     {
         if (_tintBaseline is null) return;
+        // During startup before workspace tint is loaded, force grayscale display (saturation = -1.0)
+        // for immediate visual feedback. Once workspace loads, switch to normal saturation.
+        var effectiveSaturation = _tintWorkspaceLoaded ? _activeSaturation : -1.0;
         // Cache key encodes every input that affects the computed palette.
         var cacheKey = (stop,
-            (int)Math.Round(_activeSaturation * 1000),
+            (int)Math.Round(effectiveSaturation * 1000),
             (int)Math.Round(_activeContrast    * 1000),
             _activeAccentHueOffset);
         if (!_tintPaletteCache.TryGetValue(cacheKey, out var palette))
         {
-            palette = ComputeTintPalette(stop);
+            palette = ComputeTintPalette(stop, effectiveSaturation);
             _tintPaletteCache[cacheKey] = palette;
         }
         var resources = Application.Current.Resources;
@@ -58773,9 +58777,10 @@ public partial class MainWindow : Window
     /// Computes the full set of frozen brushes for the given tint stop using the current
     /// saturation, contrast, and accent-hue-offset settings.  Results are cached by the caller.
     /// </summary>
-    private Dictionary<string, SolidColorBrush> ComputeTintPalette(int stop)
+    private Dictionary<string, SolidColorBrush> ComputeTintPalette(int stop, double? overrideSaturation = null)
     {
         var palette = new Dictionary<string, SolidColorBrush>(_tintBaseline!.Count, StringComparer.Ordinal);
+        var effectiveSaturation = overrideSaturation ?? _activeSaturation;
         // Subtract 35° to compensate for the ~34° baseline hue of the theme surfaces,
         // so stop 1 (Amber) lands near orange rather than yellow-green.
         // Stop 0 is always unmodified (natural theme colours).
@@ -58809,7 +58814,7 @@ public partial class MainWindow : Window
                 shouldRotate = true;
             }
             var tinted = shouldRotate ? RotateHue(baseColor, delta) : baseColor;
-            tinted = ApplySaturationAdjust(tinted, _activeSaturation);
+            tinted = ApplySaturationAdjust(tinted, effectiveSaturation);
             tinted = ApplyContrastAdjust(tinted, _activeContrast);
             var brush = new SolidColorBrush(tinted);
             brush.Freeze();
@@ -58920,6 +58925,8 @@ public partial class MainWindow : Window
         _activeContrast = _settingsSnapshot.ContrastByWorkspace.TryGetValue(key, out var con) ? con
             : (_settingsSnapshot.ContrastByWorkspace.TryGetValue("__default__", out var defCon) ? defCon : 0.0);
         ApplyTintStop(_activeTintStop);
+        // Mark that workspace tint has been loaded; clear grayscale startup mode and apply colors
+        _tintWorkspaceLoaded = true;
         UpdateTintMenuState();
         SyncSliderValues();
     }
