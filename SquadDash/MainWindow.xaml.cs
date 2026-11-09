@@ -14188,7 +14188,11 @@ public partial class MainWindow : Window
         string sourceTag,
         IReadOnlyList<FollowUpAttachment> attachments)
     {
-        var selectionStart = text.IndexOf(selectedPlaceholder, StringComparison.Ordinal);
+        // Normalize line endings to LF before calculating selection indices.
+        // The AvalonEdit control normalizes CRLF→LF, so selection indices must match that.
+        var normalizedText = text.Replace("\r\n", "\n").Replace('\r', '\n');
+        var normalizedPlaceholder = selectedPlaceholder.Replace("\r\n", "\n").Replace('\r', '\n');
+        var selectionStart = normalizedText.IndexOf(normalizedPlaceholder, StringComparison.Ordinal);
         var item = new PromptQueueItem
         {
             Text = text,
@@ -14199,7 +14203,7 @@ public partial class MainWindow : Window
             DisplayLabel = displayLabel,
             CaretIndex = selectionStart < 0 ? text.Length : selectionStart,
             SelectionStart = selectionStart < 0 ? text.Length : selectionStart,
-            SelectionLength = selectionStart < 0 ? 0 : selectedPlaceholder.Length,
+            SelectionLength = selectionStart < 0 ? 0 : normalizedPlaceholder.Length,
         };
         _promptQueue.EnqueueItemAtFront(item);
         _promptQueue.RenumberSequentially();
