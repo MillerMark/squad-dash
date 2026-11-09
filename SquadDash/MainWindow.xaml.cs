@@ -58924,9 +58924,9 @@ public partial class MainWindow : Window
             : (_settingsSnapshot.SaturationByWorkspace.TryGetValue("__default__", out var defSat) ? defSat : 0.0);
         _activeContrast = _settingsSnapshot.ContrastByWorkspace.TryGetValue(key, out var con) ? con
             : (_settingsSnapshot.ContrastByWorkspace.TryGetValue("__default__", out var defCon) ? defCon : 0.0);
-        ApplyTintStop(_activeTintStop);
-        // Mark that workspace tint has been loaded; clear grayscale startup mode and apply colors
+        // Mark that workspace tint has been loaded BEFORE applying; this clears grayscale startup mode
         _tintWorkspaceLoaded = true;
+        ApplyTintStop(_activeTintStop);
         UpdateTintMenuState();
         SyncSliderValues();
     }
