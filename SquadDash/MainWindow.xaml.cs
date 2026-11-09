@@ -54029,9 +54029,9 @@ public partial class MainWindow : Window
             ? Path.GetFileNameWithoutExtension(_currentSolutionName)
             : null;
         Title = solutionDisplay is { Length: > 0 }
-            ? $"SquadDash - {solutionDisplay}"
+            ? $"{solutionDisplay} - SquadDash"
             : _currentWorkspace is { FolderPath.Length: > 0 }
-                ? $"SquadDash - {Path.GetFileName(_currentWorkspace.FolderPath)}"
+                ? $"{Path.GetFileName(_currentWorkspace.FolderPath)} - SquadDash"
                 : "SquadDash";
         // Keep the titlebar workspace label in sync
         WorkspaceTitleDisplay = solutionDisplay is { Length: > 0 }
@@ -54041,7 +54041,7 @@ public partial class MainWindow : Window
                 : "SquadDash";
         if (WorkstreamReviewSession.Current is { } review)
         {
-            Title = $"SquadDash - REVIEW PROFILE - {review.Scenario}";
+            Title = $"{review.Scenario} - SquadDash";
             WorkspaceTitleDisplay = $"REVIEW PROFILE - {review.Scenario}";
         }
         SyncNoWorkspaceHintOverlay();
