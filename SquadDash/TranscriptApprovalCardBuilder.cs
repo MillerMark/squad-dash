@@ -1415,7 +1415,10 @@ internal static class TranscriptApprovalCardBuilder
             if (!checkBox.IsEnabled)
                 return;
 
-            _ = checkBox.Focus();
+            // Do not move keyboard focus for a pointer activation. WPF can defer the
+            // resulting BringIntoView request until after the mouse button is released,
+            // which scrolls a tall, partially visible transcript card to a new position.
+            // Keyboard activation already starts with focus on this control.
             toggle();
         }
 
