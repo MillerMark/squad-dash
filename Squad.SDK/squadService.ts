@@ -516,6 +516,7 @@ type RequestContext = {
     handlers: SquadRunHandlers;
     streamedMessageContent: string;
     emittedReasoningById: Map<string, string>;
+    reasoningReplay: ReasoningReplayState;
     activeReasoningId?: string;
     activeAnonymousReasoningContent: string;
     pendingMessageReasoningByText: Map<string, number>;
@@ -929,6 +930,22 @@ type ReasoningReconciliation = {
     unstreamedContent?: string;
 };
 
+type ActiveReasoningReplay = {
+    reasoningId?: string;
+    rawContent: string;
+    mode: "probing" | "passthrough";
+};
+
+type ReasoningReplayState = {
+    previousFinalContent?: string;
+    active?: ActiveReasoningReplay;
+};
+
+type ReasoningReplayCompletion = {
+    handled: boolean;
+    visibleContent?: string;
+};
+
 function addPendingReasoningText(pendingByText: Map<string, number>, text: string): void {
     pendingByText.set(text, (pendingByText.get(text) ?? 0) + 1);
 }
@@ -1075,6 +1092,98 @@ export function reconcileEmittedAndFinalReasoning(
         mergedContent: emitted + unstreamedContent,
         unstreamedContent
     };
+}
+
+/**
+ * Providers may restart a reasoning stream after a tool call by replaying the
+ * entire prior block and then appending new text. Hold only the portion that
+ * could still be that replay. Once the stream either extends the prior block
+ * or diverges from it, emit the new suffix or the complete distinct block.
+ */
+function filterCumulativeReasoningDelta(
+    state: ReasoningReplayState,
+    reasoningId: string | undefined,
+    text: string
+): string | undefined {
+    let deferredDistinctContent = "";
+    if (state.active &&
+        state.active.reasoningId !== reasoningId) {
+        if (state.active.mode === "probing")
+            deferredDistinctContent = state.active.rawContent;
+        state.active = undefined;
+    }
+
+    if (!state.active) {
+        state.active = {
+            reasoningId,
+            rawContent: "",
+            mode: state.previousFinalContent ? "probing" : "passthrough"
+        };
+    }
+
+    const active = state.active;
+    active.rawContent += text;
+    if (active.mode === "passthrough")
+        return deferredDistinctContent + text;
+
+    const previous = state.previousFinalContent ?? "";
+    const { normalized: normalizedPrevious } = normalizeForOverlapComparison(previous);
+    const { normalized: normalizedCurrent } = normalizeForOverlapComparison(active.rawContent);
+
+    if (normalizedPrevious.startsWith(normalizedCurrent))
+        return deferredDistinctContent || undefined;
+
+    if (normalizedCurrent.length > normalizedPrevious.length &&
+        normalizedCurrent.startsWith(normalizedPrevious)) {
+        active.mode = "passthrough";
+        const suffix = reconcileEmittedAndFinalReasoning(previous, active.rawContent).unstreamedContent;
+        return deferredDistinctContent + (suffix ?? "") || undefined;
+    }
+
+    active.mode = "passthrough";
+    return deferredDistinctContent + active.rawContent;
+}
+
+function completeCumulativeReasoningBlock(
+    state: ReasoningReplayState,
+    reasoningId: string | undefined,
+    finalContent: string
+): ReasoningReplayCompletion {
+    const active = state.active;
+    if (!active ||
+        (active.reasoningId !== undefined &&
+            reasoningId !== undefined &&
+            active.reasoningId !== reasoningId)) {
+        state.previousFinalContent = finalContent;
+        return { handled: false };
+    }
+
+    state.active = undefined;
+    const previous = state.previousFinalContent;
+    state.previousFinalContent = finalContent;
+
+    if (active.mode === "passthrough") {
+        return {
+            handled: true,
+            visibleContent: reconcileEmittedAndFinalReasoning(active.rawContent, finalContent).unstreamedContent
+        };
+    }
+
+    if (!previous)
+        return { handled: false };
+
+    const { normalized: normalizedPrevious } = normalizeForOverlapComparison(previous);
+    const { normalized: normalizedFinal } = normalizeForOverlapComparison(finalContent);
+    if (normalizedFinal === normalizedPrevious)
+        return { handled: true };
+    if (normalizedFinal.startsWith(normalizedPrevious)) {
+        return {
+            handled: true,
+            visibleContent: reconcileEmittedAndFinalReasoning(previous, finalContent).unstreamedContent
+        };
+    }
+
+    return { handled: true, visibleContent: finalContent };
 }
 
 function longestTagPrefixSuffix(text: string, tag: string): number {
@@ -3022,6 +3131,7 @@ export class SquadBridgeService {
             handlers,
             streamedMessageContent: "",
             emittedReasoningById: new Map<string, string>(),
+            reasoningReplay: {},
             activeAnonymousReasoningContent: "",
             pendingMessageReasoningByText: new Map<string, number>(),
             pendingIdentifiedReasoningByText: new Map<string, number>(),
@@ -3472,7 +3582,12 @@ export class SquadBridgeService {
             request.activeAnonymousReasoningContent += text;
         }
         request.hasObservableActivity = true;
-        request.handlers.onThinking?.(text, speaker);
+        const visibleText = filterCumulativeReasoningDelta(
+            request.reasoningReplay,
+            reasoningId,
+            text);
+        if (visibleText)
+            request.handlers.onThinking?.(visibleText, speaker);
     }
 
     private emitIdentifiedFinalRequestReasoning(
@@ -3511,9 +3626,16 @@ export class SquadBridgeService {
 
         addPendingReasoningText(request.pendingIdentifiedReasoningByText, text);
         request.lastFinalReasoningContent = text;
-        if (reconciliation.unstreamedContent) {
+        const replayCompletion = completeCumulativeReasoningBlock(
+            request.reasoningReplay,
+            reasoningId,
+            reconciliation.mergedContent);
+        const visibleContent = replayCompletion.handled
+            ? replayCompletion.visibleContent
+            : reconciliation.unstreamedContent;
+        if (visibleContent) {
             request.hasObservableActivity = true;
-            request.handlers.onThinking?.(reconciliation.unstreamedContent, speaker);
+            request.handlers.onThinking?.(visibleContent, speaker);
         }
     }
 
@@ -3552,9 +3674,16 @@ export class SquadBridgeService {
         request.lastFinalReasoningContent = text;
         request.lastFinalReasoningMessageId = messageId;
         request.lastFinalReasoningMessageContent = text;
-        if (reconciliation.unstreamedContent) {
+        const replayCompletion = completeCumulativeReasoningBlock(
+            request.reasoningReplay,
+            activeReasoningId,
+            reconciliation.mergedContent);
+        const visibleContent = replayCompletion.handled
+            ? replayCompletion.visibleContent
+            : reconciliation.unstreamedContent;
+        if (visibleContent) {
             request.hasObservableActivity = true;
-            request.handlers.onThinking?.(reconciliation.unstreamedContent, speaker);
+            request.handlers.onThinking?.(visibleContent, speaker);
         }
     }
 
@@ -3599,9 +3728,16 @@ export class SquadBridgeService {
         request.lastFinalReasoningContent = text;
         request.lastFinalReasoningMessageId = messageId;
         request.lastFinalReasoningMessageContent = text;
-        if (reconciliation.unstreamedContent) {
+        const replayCompletion = completeCumulativeReasoningBlock(
+            request.reasoningReplay,
+            activeReasoningId,
+            reconciliation.mergedContent);
+        const visibleContent = replayCompletion.handled
+            ? replayCompletion.visibleContent
+            : reconciliation.unstreamedContent;
+        if (visibleContent) {
             request.hasObservableActivity = true;
-            request.handlers.onThinking?.(reconciliation.unstreamedContent);
+            request.handlers.onThinking?.(visibleContent);
         }
     }
 

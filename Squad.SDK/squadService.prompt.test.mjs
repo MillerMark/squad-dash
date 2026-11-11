@@ -2267,6 +2267,145 @@ test("runPrompt keeps identical text from distinct reasoning blocks", async () =
     assert.deepEqual(thinkingDeltas, ["Same conclusion.", "Same conclusion."]);
 });
 
+test("runPrompt emits only new suffixes from cumulative streamed reasoning blocks", async () => {
+    const thinkingDeltas = await captureReasoningThinking(
+        "session-cumulative-streamed-reasoning",
+        listeners => {
+            const emitBlock = (index, chunks, finalContent) => {
+                const reasoningId = `reasoning-cumulative-${index}`;
+                for (const deltaContent of chunks) {
+                    listeners.get("reasoning_delta")?.({ reasoningId, deltaContent });
+                }
+                listeners.get("message")?.({
+                    messageId: `message-cumulative-${index}`,
+                    reasoningText: finalContent
+                });
+                listeners.get("reasoning")?.({ reasoningId, content: finalContent });
+            };
+
+            emitBlock(1, ["A", "B", "C"], "ABC");
+            emitBlock(2, ["A", "BC", "D", "EF"], "ABCDEF");
+            emitBlock(3, ["ABC", "DEF", "G", "HI"], "ABCDEFGHI");
+            return {
+                messageId: "message-cumulative-3",
+                content: "Done.",
+                reasoningText: "ABCDEFGHI"
+            };
+        });
+
+    assert.deepEqual(thinkingDeltas, ["A", "B", "C", "D", "EF", "G", "HI"]);
+    assert.equal(thinkingDeltas.join(""), "ABCDEFGHI");
+});
+
+test("runPrompt suppresses an exact streamed replay of the prior reasoning block", async () => {
+    const thinkingDeltas = await captureReasoningThinking(
+        "session-exact-streamed-reasoning-replay",
+        listeners => {
+            const emitBlock = (index, chunks) => {
+                const reasoningId = `reasoning-replay-${index}`;
+                for (const deltaContent of chunks)
+                    listeners.get("reasoning_delta")?.({ reasoningId, deltaContent });
+                listeners.get("message")?.({
+                    messageId: `message-replay-${index}`,
+                    reasoningText: "ABC"
+                });
+                listeners.get("reasoning")?.({ reasoningId, content: "ABC" });
+            };
+
+            emitBlock(1, ["ABC"]);
+            emitBlock(2, ["A", "B", "C"]);
+            return {
+                messageId: "message-replay-2",
+                content: "Done.",
+                reasoningText: "ABC"
+            };
+        });
+
+    assert.deepEqual(thinkingDeltas, ["ABC"]);
+});
+
+test("runPrompt preserves a distinct streamed block that only shares an opening", async () => {
+    const thinkingDeltas = await captureReasoningThinking(
+        "session-divergent-streamed-reasoning",
+        listeners => {
+            listeners.get("reasoning_delta")?.({
+                reasoningId: "reasoning-divergent-1",
+                deltaContent: "ABCDEF"
+            });
+            listeners.get("message")?.({
+                messageId: "message-divergent-1",
+                reasoningText: "ABCDEF"
+            });
+            listeners.get("reasoning")?.({
+                reasoningId: "reasoning-divergent-1",
+                content: "ABCDEF"
+            });
+
+            for (const deltaContent of ["A", "B", "C", "X"]) {
+                listeners.get("reasoning_delta")?.({
+                    reasoningId: "reasoning-divergent-2",
+                    deltaContent
+                });
+            }
+            listeners.get("message")?.({
+                messageId: "message-divergent-2",
+                reasoningText: "ABCX"
+            });
+            listeners.get("reasoning")?.({
+                reasoningId: "reasoning-divergent-2",
+                content: "ABCX"
+            });
+            return {
+                messageId: "message-divergent-2",
+                content: "Done.",
+                reasoningText: "ABCX"
+            };
+        });
+
+    assert.deepEqual(thinkingDeltas, ["ABCDEF", "ABCX"]);
+});
+
+test("runPrompt recognizes cumulative reasoning across whitespace differences", async () => {
+    const thinkingDeltas = await captureReasoningThinking(
+        "session-whitespace-cumulative-reasoning",
+        listeners => {
+            listeners.get("reasoning_delta")?.({
+                reasoningId: "reasoning-whitespace-1",
+                deltaContent: "Alpha beta."
+            });
+            listeners.get("message")?.({
+                messageId: "message-whitespace-1",
+                reasoningText: "Alpha beta."
+            });
+            listeners.get("reasoning")?.({
+                reasoningId: "reasoning-whitespace-1",
+                content: "Alpha beta."
+            });
+
+            for (const deltaContent of ["Alpha\n", "\nbeta.", " Gamma."]) {
+                listeners.get("reasoning_delta")?.({
+                    reasoningId: "reasoning-whitespace-2",
+                    deltaContent
+                });
+            }
+            listeners.get("message")?.({
+                messageId: "message-whitespace-2",
+                reasoningText: "Alpha\n\nbeta. Gamma."
+            });
+            listeners.get("reasoning")?.({
+                reasoningId: "reasoning-whitespace-2",
+                content: "Alpha\n\nbeta. Gamma."
+            });
+            return {
+                messageId: "message-whitespace-2",
+                content: "Done.",
+                reasoningText: "Alpha\n\nbeta. Gamma."
+            };
+        });
+
+    assert.deepEqual(thinkingDeltas, ["Alpha beta.", " Gamma."]);
+});
+
 test("runPrompt correlates batched message and reasoning finals by exact text", async () => {
     const thinkingDeltas = await captureReasoningThinking(
         "session-batched-reasoning-finals",

@@ -5758,12 +5758,18 @@ public partial class MainWindow : Window
 
     private UIElement CreatePauseIcon()
     {
+        // Scale pause icon to match tab text height. Tab text uses FontSizeBody (~12-14px).
+        // Query the resource to get the actual font size and scale the icon accordingly.
+        double iconSize = 12;  // Default size matching typical FontSizeBody
+        if (TryFindResource("FontSizeBody") is double fontSizeBody && fontSizeBody > 0)
+            iconSize = fontSizeBody;
+        
         var path = new System.Windows.Shapes.Path
         {
             Data              = s_pauseGeometry,
             Stretch           = Stretch.Uniform,
-            Width             = 9,
-            Height            = 10,
+            Width             = iconSize,
+            Height            = iconSize,
             StrokeThickness   = 0,
             VerticalAlignment = VerticalAlignment.Center,
             Margin            = new Thickness(4, 0, 0, 0),
