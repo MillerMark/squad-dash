@@ -21707,8 +21707,11 @@ public partial class MainWindow : Window
         }
 
         await RefreshApprovalRequestAfterGateGuidanceEditAsync(updated);
-        RefreshHumanReviewSurfaces(updated);
+        // Show the host-authored confirmation before replacing the review card. A system
+        // transcript entry intentionally retires earlier action surfaces; if it is appended
+        // after the replacement, it immediately makes the newly refreshed card historical.
         ShowSystemTranscriptEntry(BuildHumanReviewClarificationAppliedMessage(response));
+        RefreshHumanReviewSurfaces(updated);
     }
 
     private static string BuildHumanReviewClarificationAppliedMessage(
@@ -55441,8 +55444,14 @@ public partial class MainWindow : Window
             // paused and no prompt is actively running, stale background entries should not
             // block the close dialog.
             bool hasExecutableQueueItem = _promptQueue.Items.Any(item => !IsEmptyQueueItem(item));
+            // A non-empty tab is not necessarily runnable. Stored dispatch errors, approval
+            // holds, and other ordering barriers deliberately make the queue return no
+            // auto-dispatch candidate; those dormant items are persisted safely below and
+            // must not force the user through the busy-shutdown dialog.
+            bool hasAutoDispatchCandidate = GetAutoDispatchCandidate() is not null;
             bool queueBlocking = ShutdownProtectionPolicy.HasQueueWorkThatCanStart(
                 hasExecutableQueueItem,
+                hasAutoDispatchCandidate,
                 IsQueueDispatchHeld,
                 IsRightmostQueueTabActive());
             bool backgroundWorkBlocking = (_isPromptRunning || !IsQueueDispatchHeld) &&

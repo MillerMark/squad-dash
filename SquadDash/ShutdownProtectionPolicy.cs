@@ -8,9 +8,11 @@ internal static class ShutdownProtectionPolicy
     /// </summary>
     public static bool HasQueueWorkThatCanStart(
         bool hasExecutableQueueItem,
+        bool hasAutoDispatchCandidate,
         bool queueManuallyPaused,
         bool rightmostQueueTabActive) =>
         hasExecutableQueueItem &&
+        hasAutoDispatchCandidate &&
         !queueManuallyPaused &&
         !rightmostQueueTabActive;
 }
