@@ -76,7 +76,13 @@ internal sealed class WorkstreamReviewSession : IDisposable {
         };
     }
 
-    private static string Canonical(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+    private static string Canonical(string path) {
+        var fullPath = Path.GetFullPath(path);
+        // Strip Windows long-path prefix that GetFullPath may add
+        if (fullPath.StartsWith(@"\\?\", StringComparison.Ordinal))
+            fullPath = fullPath.Substring(4);
+        return Path.TrimEndingDirectorySeparator(fullPath);
+    }
     private static bool SamePath(string a, string b) =>
         Canonical(a).Equals(Canonical(b), StringComparison.OrdinalIgnoreCase);
 
