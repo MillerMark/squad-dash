@@ -371,13 +371,17 @@ public class TranscriptApprovalCardBuilderTests
         var amendmentCard = TranscriptApprovalCardBuilder.Build(
             BuildTestSnapshot(), plan, plan.ApprovalGates[0], 14, _ => { });
 
+        TranscriptApprovalCardBuilder.HideWhileCorrectionRuns(reworkCard);
+        TranscriptApprovalCardBuilder.HideWhileCorrectionRuns(amendmentCard);
         TranscriptApprovalCardBuilder.ShowReworkRequestedState(reworkCard);
         TranscriptApprovalCardBuilder.ShowAmendmentRequestedState(amendmentCard);
 
         Assert.Multiple(() =>
         {
+            Assert.That(reworkCard.RootElement.Visibility, Is.EqualTo(Visibility.Visible));
             Assert.That(reworkCard.ReviewSection!.IsEnabled, Is.False);
             Assert.That(reworkCard.ReviewSection.Background, Is.EqualTo(System.Windows.Media.Brushes.Transparent));
+            Assert.That(amendmentCard.RootElement.Visibility, Is.EqualTo(Visibility.Visible));
             Assert.That(amendmentCard.ReviewSection!.IsEnabled, Is.False);
             Assert.That(amendmentCard.ReviewSection.Background, Is.EqualTo(System.Windows.Media.Brushes.Transparent));
         });

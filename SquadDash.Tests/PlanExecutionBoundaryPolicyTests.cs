@@ -192,6 +192,26 @@ internal sealed class PlanExecutionBoundaryPolicyTests
             Is.False);
     }
 
+    [Test]
+    public void RunnableApprovalAmendment_ReopensExecutionAtAwaitingGate()
+    {
+        var plan = MakeApprovalAmendmentPlan(amendmentIsDownstreamOfGate: false);
+
+        Assert.That(
+            PlanExecutionBoundaryPolicy.HasRunnableApprovalBoundaryWork(plan),
+            Is.True);
+    }
+
+    [Test]
+    public void GateBlockedApprovalAmendment_DoesNotReopenExecution()
+    {
+        var plan = MakeApprovalAmendmentPlan(amendmentIsDownstreamOfGate: true);
+
+        Assert.That(
+            PlanExecutionBoundaryPolicy.HasRunnableApprovalBoundaryWork(plan),
+            Is.False);
+    }
+
     private static Plan MakePlan(string validationStatus, bool includeApprovalGate = false)
     {
         var tasks = new[]
@@ -212,6 +232,24 @@ internal sealed class PlanExecutionBoundaryPolicyTests
     private static PlanValidationNode MakeValidation(string id, string status) =>
         new(id, "Validate A", "Validate the contract", ["A"], ["B"],
             ["A is integrated."], [], "evidence", [], true, status);
+
+    private static Plan MakeApprovalAmendmentPlan(bool amendmentIsDownstreamOfGate)
+    {
+        var completed = new PlanTask("A", "A", "A", [], "high", PlanTaskStatus.Complete);
+        var amendment = new PlanTask(
+            "AMD-1", "Correct A", "Apply the requested correction", ["A"], "high",
+            PlanTaskStatus.Pending, AmendmentGateId: "GATE-1");
+        return new Plan(
+            "PLAN", "revision", PlanSource.TasksJson, PlanLifecycleStatus.AwaitingApproval,
+            "Plan", "feature/plan", "Summary", [completed, amendment],
+            [
+                new PlanApprovalGate(
+                    "GATE-1", "Approve A", ["A"],
+                    amendmentIsDownstreamOfGate ? [amendment.TaskId] : [],
+                    PlanGateStatus.AwaitingApproval),
+            ],
+            new PlanProgress(1, 2), new PlanTimestamps(DateTimeOffset.UtcNow));
+    }
 
     private static Plan MakeFinalValidationPlan(string gateStatus)
     {

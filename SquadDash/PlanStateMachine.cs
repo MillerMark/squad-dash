@@ -1062,16 +1062,18 @@ internal sealed class PlanStateMachine
         var interruption = plan.InterruptionData is null
             ? null
             : plan.InterruptionData with { RecoveryState = PlanRecoveryState.Recovered };
-        var awaitingApproval = plan.LifecycleStatus == PlanLifecycleStatus.AwaitingApproval;
+        var restoreApprovalBoundary =
+            plan.LifecycleStatus == PlanLifecycleStatus.AwaitingApproval &&
+            !PlanExecutionBoundaryPolicy.HasRunnableApprovalBoundaryWork(plan);
         var updatedState = state with
         {
-            Phase = awaitingApproval ? PlanRuntimePhase.AwaitingApproval : PlanRuntimePhase.Executing,
+            Phase = restoreApprovalBoundary ? PlanRuntimePhase.AwaitingApproval : PlanRuntimePhase.Executing,
             CurrentOperation = state.CurrentOperation! with
             {
-                Status = awaitingApproval
+                Status = restoreApprovalBoundary
                     ? PlanRuntimeOperationStatus.Completed
                     : PlanRuntimeOperationStatus.Active,
-                CompletedAt = awaitingApproval ? input.OccurredAt : null,
+                CompletedAt = restoreApprovalBoundary ? input.OccurredAt : null,
             },
             ObservedWorkspaceHead = input.ObservedWorkspaceHead ?? state.ObservedWorkspaceHead,
             WorkspaceBlock = null,
@@ -1079,7 +1081,7 @@ internal sealed class PlanStateMachine
         };
         var updatedPlan = plan with
         {
-            LifecycleStatus = awaitingApproval
+            LifecycleStatus = restoreApprovalBoundary
                 ? PlanLifecycleStatus.AwaitingApproval
                 : PlanLifecycleStatus.Executing,
             IsPaused = false,
@@ -1091,7 +1093,7 @@ internal sealed class PlanStateMachine
         };
         return Apply(updatedPlan, updatedState, input,
             new PlanRuntimeEffect(
-                awaitingApproval
+                restoreApprovalBoundary
                     ? PlanRuntimeEffectKind.RestoreApprovalSurface
                     : PlanRuntimeEffectKind.BeginExecution,
                 input.OperationId));

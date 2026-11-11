@@ -138,6 +138,41 @@ internal sealed class PlanStateMachineTests
     }
 
     [Test]
+    public void WorkspacePreflightPassed_AwaitingApprovalWithRunnableAmendment_BeginsExecution()
+    {
+        var completed = new PlanTask(
+            "PLAN-001-001", "Completed step", "Done", [], "high", PlanTaskStatus.Complete);
+        var amendment = new PlanTask(
+            "PLAN-001-AMD-001", "Approval amendment", "Additional work",
+            [completed.TaskId], "high", PlanTaskStatus.Pending,
+            AmendmentGateId: "GATE-001");
+        var gate = new PlanApprovalGate(
+            "GATE-001", "Review completed step", [completed.TaskId], [],
+            PlanGateStatus.AwaitingApproval);
+        var plan = BeginResume(MakePlan(PlanLifecycleStatus.AwaitingApproval) with
+        {
+            Tasks = [completed, amendment],
+            ApprovalGates = [gate],
+            Progress = new PlanProgress(1, 2),
+            IsPaused = true,
+        });
+
+        var decision = _machine.Decide(plan, new WorkspacePreflightPassedEvent(
+            "command-2", "operation-1", plan.PlanId, plan.Revision, Now.AddSeconds(1), "abc123"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Executing));
+            Assert.That(decision.Plan.IsPaused, Is.False);
+            Assert.That(decision.Plan.RuntimeState!.Phase, Is.EqualTo(PlanRuntimePhase.Executing));
+            Assert.That(decision.Plan.RuntimeState.CurrentOperation!.Status,
+                Is.EqualTo(PlanRuntimeOperationStatus.Active));
+            Assert.That(decision.Effects.Single().Kind,
+                Is.EqualTo(PlanRuntimeEffectKind.BeginExecution));
+        });
+    }
+
+    [Test]
     public void WorkspaceChanged_MatchingResume_RemainsPausedAndPersistsStructuredBlock()
     {
         var plan = BeginResume(MakePlan(PlanLifecycleStatus.Interrupted) with { IsPaused = true });

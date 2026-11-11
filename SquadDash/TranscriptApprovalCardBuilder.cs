@@ -1183,6 +1183,7 @@ internal static class TranscriptApprovalCardBuilder
     internal static void ShowReworkRequestedState(CardResult card)
     {
         card.IsRetired = true;
+        card.RootElement.Visibility = Visibility.Visible;
         SetReviewInteractionState(card, isInteractive: false);
         card.SpinnerOverlay.Visibility = Visibility.Collapsed;
         card.NoteSection.Visibility = Visibility.Collapsed;
@@ -1196,6 +1197,7 @@ internal static class TranscriptApprovalCardBuilder
     internal static void ShowAmendmentRequestedState(CardResult card)
     {
         card.IsRetired = true;
+        card.RootElement.Visibility = Visibility.Visible;
         SetReviewInteractionState(card, isInteractive: false);
         card.SpinnerOverlay.Visibility = Visibility.Collapsed;
         card.NoteSection.Visibility = Visibility.Collapsed;

@@ -14858,7 +14858,7 @@ public partial class MainWindow : Window
     private const string PlanRecoveryAssessmentQueueTag = "plan-recovery-assessment";
     private const string QueuedLoopJobTag = "queued-loop-job";
     private const string QueuedPlanStartTag = "queued-plan-start";
-    private const string QueuedPlanRuntimeCommandTag = "queued-plan-runtime-command";
+    private const string QueuedPlanRuntimeCommandTag = QueuedPlanRuntimeCommand.SourceTag;
 
     private int DiscardObsoletePlanQueueItems(
         string reason,
@@ -14902,7 +14902,7 @@ public partial class MainWindow : Window
             await _pec.BeginContinuousExecutionAsync();
             await operation();
             if (!_loopController.IsRunning && _promptQueueCoordinator.IsContinuousExecution)
-                await _pec.EndContinuousExecutionAsync(false);
+                await _pec.EndContinuousExecutionAsync(true);
         }
         catch (Exception ex) {
             item.DispatchError = ex.Message;
@@ -22265,41 +22265,68 @@ public partial class MainWindow : Window
         var plan = _planStore?.Load(planId);
         if (plan is null || PlanLifecycleStatus.IsTerminal(plan.LifecycleStatus))
             return;
-        if (_promptQueue.Items.Any(item =>
-                string.Equals(item.SourceTag, QueuedPlanRuntimeCommandTag, StringComparison.Ordinal) &&
-                string.Equals(item.PlanScopeId, planId, StringComparison.Ordinal)))
-            return;
 
+        var existingCommands = _promptQueue.Items.Where(item =>
+            string.Equals(item.SourceTag, QueuedPlanRuntimeCommandTag, StringComparison.Ordinal) &&
+            string.Equals(item.PlanScopeId, planId, StringComparison.Ordinal)).ToArray();
+        if (existingCommands.Any(item =>
+                QueuedPlanRuntimeCommand.CanReuse(item, plan.PlanId, plan.Revision)))
+            return;
+        foreach (var obsolete in existingCommands)
+            _promptQueue.Remove(obsolete.Id);
+
+        EnqueueCorrelatedPlanResume(plan, announceWaiting: true);
+    }
+
+    private void EnqueueCorrelatedPlanResume(Plan plan, bool announceWaiting)
+    {
         var operationId = Guid.NewGuid().ToString("N");
-        var command = new QueuedPlanRuntimeCommand(
-            plan.PlanId,
-            plan.Revision,
+        _promptQueue.EnqueueItem(QueuedPlanRuntimeCommand.CreateQueueItem(
+            plan,
             operationId,
-            QueuedPlanRuntimeCommand.Resume,
-            plan.DisplayName);
-        _promptQueue.EnqueueItem(new PromptQueueItem
-        {
-            Text = command.Encode(),
-            SequenceNumber = _promptQueueCoordinator.NextSequenceNumber(),
-            QueueNumber = NextQueueNumber(),
-            IsSystemInjected = true,
-            SourceTag = QueuedPlanRuntimeCommandTag,
-            PlanScopeId = plan.PlanId,
-            TargetWorkstreamStableId = _promptQueueCoordinator.DraftTargetWorkstreamId,
-            IsLocked = true,
-            DisplayLabel = $"Resume plan: {plan.DisplayName}",
-            ReadOnlyDisplayText =
-                $"Resume plan “{plan.DisplayName}” after earlier queued work finishes. " +
-                "Branch and worktree preflight will run before the paused state changes.\n\n" +
-                "This correlated command is saved across restarts. Delete it to cancel the resume request.",
-        });
+            _promptQueueCoordinator.NextSequenceNumber(),
+            NextQueueNumber(),
+            _promptQueueCoordinator.DraftTargetWorkstreamId));
         SyncQueuePanel();
         SquadDashTrace.Write(
             "PlanRuntime",
-            $"Queued correlated plan resume plan={planId} operation={operationId} " +
+            $"Queued correlated plan resume plan={plan.PlanId} operation={operationId} " +
             $"promptRunning={_isPromptRunning} loopRunning={IsLoopRunning} queueDrain={_queueDrainActive}.");
-        ScheduleDecomposeSystemEntry(
-            $"Plan {planId} has runnable work. Continuation is waiting for the current turn to finish.");
+        if (announceWaiting)
+        {
+            ScheduleDecomposeSystemEntry(
+                $"Plan {plan.PlanId} has runnable work. Continuation is waiting for the current turn to finish.");
+        }
+    }
+
+    /// <summary>
+    /// Repairs the durable half of an approval-amendment resume after queue hydration. The plan
+    /// revision and queue snapshot are saved independently, so a crash or an older failed command
+    /// can otherwise leave a permanent ordering barrier in front of the work the user requested.
+    /// </summary>
+    private bool ReconcileRestoredPlanRuntimeCommands()
+    {
+        var reconciliation = QueuedPlanRuntimeCommand.ReconcileRestored(
+            _promptQueue,
+            _planStore?.LoadAll() ?? [],
+            _promptQueueCoordinator.NextSequenceNumber,
+            NextQueueNumber,
+            _promptQueueCoordinator.DraftTargetWorkstreamId);
+        foreach (var planId in reconciliation.ReplacedPlanIds)
+        {
+            SquadDashTrace.Write(
+                "PlanRuntime",
+                $"Replaced stale restored plan resume plan={planId}.");
+        }
+        foreach (var planId in reconciliation.RecoveredPlanIds)
+        {
+            SquadDashTrace.Write(
+                "PlanRuntime",
+                $"Recovered missing restored plan resume plan={planId}.");
+        }
+        if (reconciliation.Changed)
+            SyncQueuePanel();
+        return reconciliation.HasEnqueuedCommands;
     }
 
     private void StartApprovalResumeRetryTimer(string planId)
@@ -44486,6 +44513,7 @@ public partial class MainWindow : Window
         // The queue snapshot can be written just before or just after the preflight transaction.
         // Reconcile both durable halves before releasing queue hydration: keep the matching item,
         // replace a stale one, or recreate the prompt when the transaction was saved first.
+        var recoveredPlanRuntimeWasEnqueued = ReconcileRestoredPlanRuntimeCommands();
         var recoveredPlanPreflightWasEnqueued = EnsurePendingPlanHumanProofCoverageReviewQueued();
 
         // Restore active-draft sim entry if one was saved.
@@ -44501,7 +44529,7 @@ public partial class MainWindow : Window
         // snapshot before queued dispatcher work or loop/plan resume callbacks run.
         CompleteQueueStateHydration();
         _promptQueueCoordinator.NotifyQueueRestored();
-        if (recoveredPlanPreflightWasEnqueued)
+        if (recoveredPlanRuntimeWasEnqueued || recoveredPlanPreflightWasEnqueued)
         {
             _ = Dispatcher.BeginInvoke(
                 new Action(() => _ = DrainQueueIfNeededAsync()),

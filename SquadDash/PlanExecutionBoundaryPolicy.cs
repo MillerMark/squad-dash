@@ -58,6 +58,29 @@ internal static class PlanExecutionBoundaryPolicy
         SelectValidation(plan) is null &&
         ApprovalGateReadinessEvaluator.ShouldStopForApproval(plan);
 
+    /// <summary>
+    /// Returns true when an awaiting-approval plan has host-runnable work that was inserted at
+    /// the approval boundary. In particular, an approval amendment deliberately leaves the
+    /// original gate unresolved while its new task runs; lifecycle alone therefore cannot decide
+    /// whether resume should restore the approval surface or restart execution.
+    /// </summary>
+    internal static bool HasRunnableApprovalBoundaryWork(Plan plan)
+    {
+        if (!plan.Tasks.Any(task =>
+                !string.IsNullOrWhiteSpace(task.AmendmentGateId) &&
+                task.Status is PlanTaskStatus.Pending or PlanTaskStatus.Executing or PlanTaskStatus.Reworking))
+            return false;
+
+        var blockedTaskIds = ApprovalGateReadinessEvaluator.ComputeAllBlockedTaskIds(plan)
+            .Concat(PlanValidationScheduler.ComputeBlockedTaskIds(plan))
+            .ToHashSet(StringComparer.Ordinal);
+        var schedule = PlanExecutionSchedulePolicy.SelectNext(plan, blockedTaskIds);
+        return schedule.State == DecomposeGroupExecutionState.Eligible &&
+               plan.Tasks.Any(task =>
+                   string.Equals(task.TaskId, schedule.NextTaskId, StringComparison.Ordinal) &&
+                   !string.IsNullOrWhiteSpace(task.AmendmentGateId));
+    }
+
     internal static bool HasFailedValidation(Plan plan) =>
         (plan.Validations ?? []).Any(validation =>
             validation.Status == PlanValidationStatus.Failed);
