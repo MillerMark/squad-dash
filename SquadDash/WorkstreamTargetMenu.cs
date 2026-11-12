@@ -31,6 +31,7 @@ internal static class WorkstreamTargetMenu {
         menu.Items.Add(create);
         var separator = new Separator();
         separator.SetResourceReference(FrameworkElement.StyleProperty, "ThemedMenuSeparatorStyle");
+        separator.Opacity = 0.5;
         menu.Items.Add(separator);
         foreach (var stream in controller.Workstreams) {
             var target = new MenuItem { Header = new TextBlock { Text = stream.DisplayName }, Tag = stream.StableId };
