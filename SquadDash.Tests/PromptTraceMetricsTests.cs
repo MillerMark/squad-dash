@@ -5,6 +5,21 @@ namespace SquadDash.Tests;
 [TestFixture]
 internal sealed class PromptTraceMetricsTests {
 
+    [TestCase(null, "null")]
+    [TestCase("", "null")]
+    [TestCase("abc", "abc")]
+    [TestCase("b4ae0e77-6610-45d6-8f9a-d504b64f2e5a", "b4ae0e77")]
+    public void CompactId_UsesOnlyTheFirstEightCharacters(string? id, string expected) {
+        Assert.That(PromptTraceMetrics.CompactId(id), Is.EqualTo(expected));
+    }
+
+    [TestCase(null, "null")]
+    [TestCase("", "811c9dc5")]
+    [TestCase("hello", "4f9f2cab")]
+    public void DraftHash_IsStableAndDistinguishesNullFromEmpty(string? text, string expected) {
+        Assert.That(PromptTraceMetrics.DraftHash(text), Is.EqualTo(expected));
+    }
+
     // ── FormatCharsPerSecond ──────────────────────────────────────────────────
 
     [Test]

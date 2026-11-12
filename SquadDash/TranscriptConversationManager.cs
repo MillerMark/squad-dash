@@ -322,7 +322,9 @@ internal sealed class TranscriptConversationManager {
         dataSw.Stop();
         var dataLoadMs = dataSw.ElapsedMilliseconds;
 
-        SquadDashTrace.Write(TraceCategory.Performance, $"DESER: {dataLoadMs}ms turns={_conversationState.Turns.Count}");
+        SquadDashTrace.Write(
+            TraceCategory.Performance,
+            $"DESER: {dataLoadMs}ms turns={_conversationState.Turns.Count} {ConversationTraceFingerprint(_conversationState)}");
 
         // If a session-gap boundary was registered before this load, append it to the
         // turn list now — before rendering starts — so it is rendered in sequence and
@@ -1625,7 +1627,7 @@ internal sealed class TranscriptConversationManager {
             var (caretIndex, selectionStart, selectionLength) = _getPromptCaretState();
             SquadDashTrace.Write(
                 "Shutdown",
-                $"EmergencySave: begin reason={reason} currentTurn={BuildCurrentTurnTrace(_getCurrentTurn())} stateTurns={_conversationState.Turns.Count} stateThreads={_conversationState.GetThreads().Count}");
+                $"EmergencySave: begin reason={reason} currentTurn={BuildCurrentTurnTrace(_getCurrentTurn())} stateTurns={_conversationState.Turns.Count} stateThreads={_conversationState.GetThreads().Count} {ConversationTraceFingerprint(_conversationState)}");
             var state = IncludeCurrentCoordinatorTurnIfPresent(_conversationState with {
                 SessionId          = _currentSessionId,
                 PromptDraft        = _getPromptText(),
@@ -1644,7 +1646,7 @@ internal sealed class TranscriptConversationManager {
             ApplySavedConversationStateIfCurrent(version, savedState);
             SquadDashTrace.Write(
                 "Shutdown",
-                $"EmergencySave: saved reason={reason} turns={state.Turns.Count} threads={state.GetThreads().Count} promptDraft={state.PromptDraft?.Length ?? 0} chars saveMs={emergencySaveSw.ElapsedMilliseconds}ms.");
+                $"EmergencySave: saved reason={reason} turns={state.Turns.Count} threads={state.GetThreads().Count} {ConversationTraceFingerprint(savedState)} saveMs={emergencySaveSw.ElapsedMilliseconds}ms.");
         }
         catch (Exception ex) {
             SquadDashTrace.Write("Shutdown", $"EmergencySave failed: {ex.Message}");
@@ -1990,9 +1992,9 @@ internal sealed class TranscriptConversationManager {
         _promptHistoryStore.Save(_promptHistory.Select(e => e.Text).ToArray());
     }
 
-    internal void UpdatePromptDraftState() {
+    internal void UpdatePromptDraftState(string promptDraft) {
         _conversationState = _conversationState with {
-            PromptDraft = _getPromptText()
+            PromptDraft = promptDraft
         };
     }
 
@@ -2068,7 +2070,7 @@ internal sealed class TranscriptConversationManager {
             _conversationState = updatedState;
             SquadDashTrace.Write(
                 "Queue",
-                $"UpdateQueuedPromptsState: count={entries?.Count ?? 0} changedAt={FormatQueueTimestamp(updatedState.QueueLastChangedAt)} held={queueRightmostHeld} activeTabIndex={activeTabIndex?.ToString() ?? "null"} loopQueued={loopQueuedToDequeue} draftSim={activeDraftSimEntry.HasValue} entries={DescribeQueuedEntriesForTrace(entries)}");
+                $"UpdateQueuedPromptsState: count={entries?.Count ?? 0} changedAt={FormatQueueTimestamp(updatedState.QueueLastChangedAt)} held={queueRightmostHeld} activeTabIndex={activeTabIndex?.ToString() ?? "null"} loopQueued={loopQueuedToDequeue} draftSim={activeDraftSimEntry.HasValue} {ConversationTraceFingerprint(updatedState)} entries={DescribeQueuedEntriesForTrace(entries)}");
             PersistConversationStateInBackground(_conversationState, nameof(UpdateQueuedPromptsState));
         }
         else
@@ -2164,26 +2166,14 @@ internal sealed class TranscriptConversationManager {
             return "[]";
 
         return "[" + string.Join(", ", entries.Select((entry, index) =>
-            $"#{index + 1}:chars={entry.Text.Length}:hash={StableTextHash(entry.Text)}:dictated={entry.IsDictated}:system={entry.IsSystemInjected}")) + "]";
+            $"#{index + 1}:chars={entry.Text.Length}:hash={PromptTraceMetrics.StableTextHash(entry.Text)}:dictated={entry.IsDictated}:system={entry.IsSystemInjected}")) + "]";
     }
 
     private static string FormatQueueTimestamp(DateTimeOffset? timestamp) =>
         timestamp?.ToUniversalTime().ToString("O") ?? "null";
 
-    private static string StableTextHash(string text) {
-        unchecked
-        {
-            const uint offset = 2166136261;
-            const uint prime = 16777619;
-            var hash = offset;
-            foreach (var ch in text)
-            {
-                hash ^= ch;
-                hash *= prime;
-            }
-            return hash.ToString("x8");
-        }
-    }
+    private static string ConversationTraceFingerprint(WorkspaceConversationState state) =>
+        $"ws={PromptTraceMetrics.CompactId(state.WorkstreamStableId)} draftHash={PromptTraceMetrics.DraftHash(state.PromptDraft)}";
 
     internal void UpdateLoopSettingsState(LoopMode mode, bool continuousContext) {
         _conversationState = _conversationState with {
@@ -2459,7 +2449,7 @@ internal sealed class TranscriptConversationManager {
 
         SquadDashTrace.Write(
             "Persistence",
-            $"QueueConversationSave: queued background save version={version} workerStart={shouldStartWorker} coalesced={replacedPendingSave} turns={state.Turns.Count} threads={state.GetThreads().Count}");
+            $"QueueConversationSave: queued background save version={version} workerStart={shouldStartWorker} coalesced={replacedPendingSave} turns={state.Turns.Count} threads={state.GetThreads().Count} {ConversationTraceFingerprint(state)}");
 
         if (shouldStartWorker)
             _ = Task.Run(() => ProcessQueuedConversationSavesAsync(workerToken));
@@ -2499,13 +2489,13 @@ internal sealed class TranscriptConversationManager {
                     if (HasNewerConversationSaveRequest(nextSave.Value.Version)) {
                         SquadDashTrace.Write(
                             "Persistence",
-                            $"ProcessQueuedConversationSavesAsync: skipped stale background save version={nextSave.Value.Version}");
+                            $"ProcessQueuedConversationSavesAsync: skipped stale background save version={nextSave.Value.Version} {ConversationTraceFingerprint(nextSave.Value.State)}");
                         continue;
                     }
 
                     SquadDashTrace.Write(
                         "Persistence",
-                        $"ProcessQueuedConversationSavesAsync: starting background save version={nextSave.Value.Version} turns={nextSave.Value.State.Turns.Count} threads={nextSave.Value.State.GetThreads().Count}");
+                        $"ProcessQueuedConversationSavesAsync: starting background save version={nextSave.Value.Version} turns={nextSave.Value.State.Turns.Count} threads={nextSave.Value.State.GetThreads().Count} {ConversationTraceFingerprint(nextSave.Value.State)}");
                     var savedState = SaveConversationStateSerially(
                         nextSave.Value.FolderPath,
                         nextSave.Value.State,
@@ -2519,7 +2509,7 @@ internal sealed class TranscriptConversationManager {
                         moreQueued = _queuedConversationSave is not null;
                     SquadDashTrace.Write(
                         "Persistence",
-                        $"ProcessQueuedConversationSavesAsync: finished background save version={nextSave.Value.Version} elapsedMs={saveSw.ElapsedMilliseconds} newerSaveQueued={moreQueued}");
+                        $"ProcessQueuedConversationSavesAsync: finished background save version={nextSave.Value.Version} elapsedMs={saveSw.ElapsedMilliseconds} newerSaveQueued={moreQueued} {ConversationTraceFingerprint(savedState)}");
                 }
                 catch (OperationCanceledException) {
                     // EmergencySave canceled us — exit immediately so the UI-thread save can proceed.
@@ -2604,7 +2594,7 @@ internal sealed class TranscriptConversationManager {
             if (skipIfStale && HasNewerConversationSaveRequest(version)) {
                 SquadDashTrace.Write(
                     "Persistence",
-                    $"SaveConversationStateSerially: skipped stale save version={version}");
+                    $"SaveConversationStateSerially: skipped stale save version={version} {ConversationTraceFingerprint(state)}");
                 return state;
             }
 

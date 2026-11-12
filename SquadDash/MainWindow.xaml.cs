@@ -1725,7 +1725,7 @@ public partial class MainWindow : Window
             getSettingsSnapshot: () => _settingsSnapshot);
 
         _promptBoxStateController = new PromptBoxStateController(
-            clearPromptTextBox: () => ClearPromptTextBoxLogicalBuffer("prompt-executed", resetUndoHistory: true),
+            clearPromptTextBox: () => ClearActiveDraftAndSynchronize("prompt-executed", resetUndoHistory: true),
             focusPromptTextBox: () => PromptTextBox.Focus(),
             getIsEnabled:       () => PromptTextBox.IsEnabled,
             getQueueCount:      () => _promptQueue.Count,
@@ -3063,7 +3063,7 @@ public partial class MainWindow : Window
         // gives the now-empty draft a fresh timeline (PROMPTUNDO-20261015-004).
         MigratePromptUndoHistory(ActiveDraftUndoKey, item.Id);
 
-        ClearPromptTextBoxLogicalBuffer("enqueue-current");
+        ClearActiveDraftAndSynchronize("enqueue-current");
         SyncQueuePanel();
         UpdateFollowUpStrip();
         PersistDraftFollowUp();
@@ -3087,7 +3087,7 @@ public partial class MainWindow : Window
         item.IsDictated |= _promptHasVoiceInput;
         item.DispatchError = null;
         _promptHasVoiceInput = false;
-        ClearPromptTextBoxLogicalBuffer("retry-failed-queued-prompt", resetUndoHistory: true);
+        ClearActiveDraftAndSynchronize("retry-failed-queued-prompt", resetUndoHistory: true);
         PersistDraftFollowUp();
         UpdateFollowUpStrip();
         SyncQueuePanel();
@@ -3162,7 +3162,7 @@ public partial class MainWindow : Window
             // the front-of-queue item; the cleared draft then gets a fresh one (PROMPTUNDO-20261015-004).
             MigratePromptUndoHistory(ActiveDraftUndoKey, item.Id);
 
-            ClearPromptTextBoxLogicalBuffer("prioritize-draft");
+            ClearActiveDraftAndSynchronize("prioritize-draft");
             UpdateFollowUpStrip();
             PersistDraftFollowUp();
             ShowPriorityFeedback(item.Id);
@@ -3828,7 +3828,7 @@ public partial class MainWindow : Window
         MarkAttachmentsSubmitted(draft.Attachments);
         if (draftIsVisible)
         {
-            ClearPromptTextBoxLogicalBuffer("steering-accepted", resetUndoHistory: true);
+            ClearActiveDraftAndSynchronize("steering-accepted", resetUndoHistory: true);
         }
         else
         {
@@ -4340,22 +4340,10 @@ public partial class MainWindow : Window
         _conversationManager.ConversationState.QueueLastChangedAt?.ToUniversalTime().ToString("O") ?? "null";
 
     private static string ShortQueueItemId(string id) =>
-        id.Length <= 8 ? id : id[..8];
+        PromptTraceMetrics.CompactId(id);
 
-    private static string StableQueueTextHash(string text) {
-        unchecked
-        {
-            const uint offset = 2166136261;
-            const uint prime = 16777619;
-            var hash = offset;
-            foreach (var ch in text)
-            {
-                hash ^= ch;
-                hash *= prime;
-            }
-            return hash.ToString("x8");
-        }
-    }
+    private static string StableQueueTextHash(string text) =>
+        PromptTraceMetrics.StableTextHash(text);
 
     // Returns true when a queued item has no text and no attachments — it should be silently discarded.
     private bool IsEmptyQueueItem(PromptQueueItem item) =>
@@ -30340,6 +30328,14 @@ public partial class MainWindow : Window
     private void ClearPromptTextBoxLogicalBuffer(string reason, bool resetUndoHistory = false) =>
         SetPromptTextBoxLogicalBuffer(string.Empty, 0, 0, 0, reason, resetUndoHistory);
 
+    private void ClearActiveDraftAndSynchronize(string reason, bool resetUndoHistory = false)
+    {
+        ClearPromptTextBoxLogicalBuffer(reason, resetUndoHistory);
+        // TextChanged schedules a background refresh. Queue persistence can run first, so update
+        // the in-memory draft synchronously before any clear-then-save path can snapshot it.
+        _conversationManager.UpdatePromptDraftState(string.Empty);
+    }
+
     private void SetPromptTextBoxLogicalBuffer(
         string text,
         int caretIndex,
@@ -30420,7 +30416,9 @@ public partial class MainWindow : Window
         }
         SquadDashTrace.Write(
             TraceCategory.UI,
-            $"PROMPT_BUFFER_LOAD reason={reason} textLen={text.Length} caret={PromptTextBox.GetCaretOffset()} selectionLen={PromptTextBox.GetSelectionLength()} undoCleared={undoWasEnabled}");
+            $"PROMPT_BUFFER_LOAD reason={reason} ws={PromptTraceMetrics.CompactId(_conversationManager.ConversationState.WorkstreamStableId)} " +
+            $"draftHash={PromptTraceMetrics.DraftHash(text)} stateDraftHash={PromptTraceMetrics.DraftHash(_conversationManager.ConversationState.PromptDraft)} " +
+            $"caret={PromptTextBox.GetCaretOffset()} selectionLen={PromptTextBox.GetSelectionLength()} undoCleared={undoWasEnabled}");
     }
 
     private void PromptTextBox_PreviewTextInput(object sender, System.Windows.Input.TextCompositionEventArgs e)
@@ -33035,7 +33033,14 @@ public partial class MainWindow : Window
             {
                 _promptDraftStateRefreshPending = false;
                 if (!_isClosing)
-                    _conversationManager.UpdatePromptDraftState();
+                {
+                    // A queue tab may have become active before this deferred callback runs. Its
+                    // visible text belongs to the queue item; the active draft remains stashed.
+                    var activeDraft = _activeTabId is null
+                        ? PromptTextBox.GetPlainText()
+                        : _queuePreEditDraft ?? _conversationManager.ConversationState.PromptDraft ?? string.Empty;
+                    _conversationManager.UpdatePromptDraftState(activeDraft);
+                }
             }
             catch (Exception ex)
             {

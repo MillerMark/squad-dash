@@ -117,6 +117,33 @@ internal sealed class QueueRecoveryHoldTests
     }
 
     [Test]
+    public void EnqueueCurrentPrompt_SynchronizesClearedDraftBeforeQueuePersistence()
+    {
+        var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        var enqueue = Slice(
+            source,
+            "private void EnqueueCurrentPrompt()",
+            "private async Task<bool> TryRetryFailedQueuedPromptFromDraftAsync(");
+
+        var clear = enqueue.IndexOf("ClearActiveDraftAndSynchronize(\"enqueue-current\")", StringComparison.Ordinal);
+        var persistQueue = enqueue.IndexOf("SyncQueuePanel();", StringComparison.Ordinal);
+        var refresh = Slice(
+            source,
+            "private void QueuePromptDraftStateRefresh()",
+            "private void AttachDispatcherDiagnostics()");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(clear, Is.GreaterThanOrEqualTo(0));
+            Assert.That(persistQueue, Is.GreaterThan(clear),
+                "The cleared draft must reach conversation state before queue persistence snapshots it.");
+            Assert.That(refresh, Does.Contain("_activeTabId is null"));
+            Assert.That(refresh, Does.Contain("_queuePreEditDraft ?? _conversationManager.ConversationState.PromptDraft"),
+                "A deferred refresh must not persist the visible queue item's text as the active draft.");
+        });
+    }
+
+    [Test]
     public void PlanContinuation_RemainsAtQueueTailWhileRepairStaysImmediatelyBeforeIt()
     {
         var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
