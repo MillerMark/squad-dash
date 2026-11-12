@@ -269,6 +269,7 @@ public partial class MainWindow
             _workstreamView.CancelRead();
             _workstreamReadPending = false;
             ActivateWorkstreamCoordinator(viewed.Coordinator, new(id));
+            SyncQueuePanel();
             return;
         }
         var token = _workstreamView.BeginRead();
@@ -283,6 +284,7 @@ public partial class MainWindow
                 return;
             ApplyWorkstreamPresentation(presentation);
             ActivateWorkstreamCoordinator(presentation.Coordinator, new(id));
+            SyncQueuePanel();
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or System.Text.Json.JsonException)
