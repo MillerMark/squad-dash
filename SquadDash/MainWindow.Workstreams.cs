@@ -38,6 +38,7 @@ public partial class MainWindow
         _promptQueueCoordinator.RunningWorkstreamChanged += RefreshQueuedWorkstreamIndicators;
         _promptQueueCoordinator.LastRunWorkstreamChanged += RefreshQueuedWorkstreamIndicators;
         _promptQueueCoordinator.QueueRestored += RefreshQueuedWorkstreamIndicators;
+        _promptQueueCoordinator.QueuedTargetChanged += RefreshQueuedWorkstreamIndicators;
         _promptQueueCoordinator.ViewedWorkstreamChanged += OnViewedWorkstreamChanged;
         _promptQueueCoordinator.RunningWorkstreamChanged += OnWorkstreamRunningChanged;
         _promptQueueCoordinator.CoordinatorActivationRequested += OnWorkstreamCoordinatorActivation;
