@@ -124,7 +124,9 @@ public partial class MainWindow
                     };
                     menu.Items.Add(item);
                 }
-            menu.Items.Add(new Separator());
+            var separator = new Separator();
+            separator.SetResourceReference(FrameworkElement.StyleProperty, "ThemedMenuSeparatorStyle");
+            menu.Items.Add(separator);
             var create = new MenuItem { Header = "New Workstream", IsEnabled = _workstreamsPanel is not null };
             create.Click += (_, args) =>
             {
