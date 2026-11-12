@@ -219,6 +219,40 @@ internal sealed class PlanGateResponseParserTests
     }
 
     [Test]
+    public void BuildUnifiedReviewInstruction_RequiresResolutionAndActionableClarification()
+    {
+        var task = new PlanTask(
+            "TASK-1", "Task", "Work", [], "high", PlanTaskStatus.HumanReviewRequired);
+        var gate = new PlanApprovalGate(
+            "GATE-1", "Review", [task.TaskId], [], PlanGateStatus.AwaitingApproval);
+        var plan = new Plan(
+            "PLAN-1", "rev", PlanSource.Manual, PlanLifecycleStatus.AwaitingApproval,
+            "Plan", "feature/plan", "Summary", [task], [gate],
+            new PlanProgress(0, 1), new PlanTimestamps(DateTimeOffset.UtcNow));
+        var token = new ApprovalClickToken(plan.PlanId, plan.Revision, 3, [gate.GateId]);
+
+        var instruction = PlanReviewResponseParser.BuildInstruction(
+            plan, gate, token, task.TaskId);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(instruction, Does.Contain(
+                "A submitted `No` answer with an actionable note is a request to resolve that issue"));
+            Assert.That(instruction, Does.Contain(
+                "do not ask the user to choose the"));
+            Assert.That(instruction, Does.Contain("orchestration mechanism"));
+            Assert.That(instruction, Does.Contain(
+                "Use `record-correction` only after the reviewed repository or artifact was actually corrected"));
+            Assert.That(instruction, Does.Contain(
+                "also append `QUICK_REPLIES_JSON` buttons"));
+            Assert.That(instruction, Does.Contain(
+                "Never end with a"));
+            Assert.That(instruction, Does.Contain(
+                "question while using `record-correction`, `request-rework`, or `add-amendment`"));
+        });
+    }
+
+    [Test]
     public void TryParse_AddAmendment_PreservesRelatedTasksTitleAndInstructions()
     {
         const string text = """

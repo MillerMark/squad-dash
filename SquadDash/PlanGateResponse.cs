@@ -319,6 +319,15 @@ internal static class PlanReviewResponseParser
             Exact correlation: planId={{plan.PlanId}}; gateId={{gate.GateId}}; revision={{plan.Revision}}; requestVersion={{token.RequestVersion}}; reviewedTask={{taskId}}.
             Choose exactly one action: `discuss`, `record-correction`, `request-rework`, `add-amendment`, `clarify`, or `unrelated`.
             The host dispatches only the explicit action; do not rely on keywords in prose.
+            A submitted `No` answer with an actionable note is a request to resolve that issue. Choose whether to
+            correct it directly, request rework, or add an amendment yourself; do not ask the user to choose the
+            orchestration mechanism. Prefer a bounded direct correction when it is safe and practical in this turn.
+            Use `record-correction` only after the reviewed repository or artifact was actually corrected in this
+            turn. Identifying, describing, or proposing a future correction is not a recorded correction.
+            If essential information is genuinely missing, ask one concise question and use `clarify`. When the
+            question has a finite set of immediately actionable answers, also append `QUICK_REPLIES_JSON` buttons
+            for those answers using the quick-reply contract already supplied in the prompt. Never end with a
+            question while using `record-correction`, `request-rework`, or `add-amendment`.
             - `discuss` and `record-correction`: include taskIds and summary.
             - `request-rework`: include taskIds and independently executable instructions.
             - `add-amendment`: include taskIds, title, and independently executable instructions.
