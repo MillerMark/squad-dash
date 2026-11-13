@@ -482,7 +482,10 @@ const bridge = new SquadBridgeService({
             agentDisplayName: subagent.agentDisplayName,
             agentDescription: subagent.agentDescription,
             text: subagent.text,
-            reasoningText: subagent.reasoningText
+            reasoningText: subagent.reasoningText,
+            phase: subagent.phase,
+            isFinal: subagent.isFinal,
+            messageId: subagent.messageId
         });
     },
     onSubagentToolStart(sessionId, subagent, tool) {
@@ -1046,6 +1049,25 @@ function buildRunHandlers(requestId: string | undefined, remoteBridge?: RemoteBr
                 remoteBridge.sendDelta(rcSessionId, "copilot", chunk);
             }
         },
+        onThinkingStarted(speaker, reasoningId) {
+            emit({
+                type: "thinking_started",
+                requestId,
+                speaker,
+                reasoningId
+            });
+            startedThinking = true;
+        },
+        onCommentary(text, speaker, messageId, isFinal) {
+            emit({
+                type: "commentary_delta",
+                requestId,
+                text,
+                speaker,
+                messageId,
+                isFinal
+            });
+        },
         onDone() {
             emit({
                 type: "done",
@@ -1293,6 +1315,19 @@ function buildNamedAgentRunHandlers(
                 agentName: agentHandle,
                 agentDisplayName,
                 chunk
+            });
+        },
+        onCommentary(text, _speaker, messageId, isFinal) {
+            emit({
+                type: "subagent_message",
+                sessionId: coordinatorSessionId,
+                parentToolCallId: toolCallId,
+                agentName: agentHandle,
+                agentDisplayName,
+                text,
+                phase: "commentary",
+                messageId,
+                isFinal
             });
         },
         onDone() {

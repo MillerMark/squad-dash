@@ -51,7 +51,11 @@ public sealed class SquadSdkEvent {
     public string? ParentToolCallId { get; set; }
     public string? Text { get; set; }
     public string? ReasoningText { get; set; }
+    public string? ReasoningId { get; set; }
     public string? Speaker { get; set; }
+    public string? MessageId { get; set; }
+    public string? Phase { get; set; }
+    public bool? IsFinal { get; set; }
     public string? Chunk { get; set; }
     public string? ToolCallId { get; set; }
     public string? ToolName { get; set; }

@@ -1383,6 +1383,7 @@ internal sealed class TranscriptConversationManager {
             var nextSequence = turn.GetThoughts().Select(item => item.Sequence ?? 0)
                 .Concat(turn.Tools.Select(item => item.ThinkingBlockSequence ?? 0))
                 .Concat(turn.GetResponseSegments().Select(item => item.Sequence ?? 0))
+                .Concat(turn.GetCommentarySegments().Select(item => item.Sequence ?? 0))
                 .Concat(turn.GetHostNotices().Select(item => item.Sequence ?? 0))
                 .DefaultIfEmpty(0)
                 .Max() + 1;
@@ -1822,10 +1823,19 @@ internal sealed class TranscriptConversationManager {
             .ToArray();
         var thoughts = turn.ThoughtEntries
             .Select(BuildTranscriptThoughtRecord)
+            .Where(thought => !string.IsNullOrWhiteSpace(thought.Text))
             .ToArray();
         var applicationRoot = _getWorkspace()?.FolderPath;
         var responseSegments = turn.ResponseEntries
             .Select(entry => BuildTranscriptResponseSegmentRecord(entry, applicationRoot))
+            .ToArray();
+        var commentarySegments = turn.CommentaryEntries
+            .Select(entry => new TranscriptCommentaryRecord(
+                entry.RawTextBuilder.ToString(),
+                entry.Sequence,
+                entry.MessageId,
+                entry.Speaker))
+            .Where(entry => !string.IsNullOrWhiteSpace(entry.Text))
             .ToArray();
         var hostNotices = turn.HostNotices
             .Select(notice => new TranscriptHostNoticeRecord(
@@ -1848,6 +1858,7 @@ internal sealed class TranscriptConversationManager {
             responseSegments,
             hostNotices) {
             AgentReports     = turn.AgentReports.Count > 0 ? turn.AgentReports.ToArray() : null,
+            CommentarySegments = commentarySegments.Length > 0 ? commentarySegments : null,
             IsSystemInjected = turn.IsSystemInjected,
             CountsTowardsContextPressure = false,
             PlanId           = turn.PlanId,

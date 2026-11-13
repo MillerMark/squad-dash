@@ -6830,9 +6830,16 @@ public partial class MainWindow : Window
                 break;
 
             case "thinking_started":
+                ReserveThinkingEntry(CoordinatorThread, evt.Speaker);
                 EnsureCurrentTurnThinkingVisible();
                 UpdateLeadAgent("Thinking", string.Empty, "Reasoning through the request.");
                 UpdateSessionState("Thinking");
+                break;
+
+            case "commentary_delta":
+                AppendCommentary(CoordinatorThread, evt.Text ?? string.Empty, evt.Speaker, evt.MessageId, evt.IsFinal == true);
+                UpdateLeadAgent("Commentary", string.Empty, evt.Text ?? string.Empty);
+                UpdateSessionState("Commentary");
                 break;
 
             case "thinking_delta":
@@ -7516,7 +7523,7 @@ public partial class MainWindow : Window
 
     private static bool IsCoordinatorDirectSteeringActivity(string? eventType) =>
         eventType is "thinking_started" or "thinking_delta" or "tool" or
-            "tool_start" or "tool_progress" or "tool_complete" or "response_delta";
+            "tool_start" or "tool_progress" or "tool_complete" or "commentary_delta" or "response_delta";
 
     private void HandleSessionReset(SquadSdkEvent evt)
     {
@@ -7862,6 +7869,19 @@ public partial class MainWindow : Window
 
         if (!string.IsNullOrWhiteSpace(evt.ReasoningText))
             ReconcileFinalThinkingText(thread, evt.ReasoningText!, thread.Title);
+
+        if (string.Equals(evt.Phase, "commentary", StringComparison.OrdinalIgnoreCase))
+        {
+            AppendCommentary(thread, evt.Text ?? string.Empty, thread.Title, evt.MessageId, evt.IsFinal == true);
+            thread.StatusText = "Commentary";
+            if (!string.IsNullOrWhiteSpace(evt.Text))
+                thread.DetailText = BuildThreadPreview(evt.Text!);
+            SyncThreadChip(thread);
+            _backgroundTaskPresenter.ObserveBackgroundAgentActivity(thread, "subagent_message");
+            UpdateAgentCardFromThread(thread, syncBuckets: true);
+            _conversationManager.SchedulePersistAgentThreadSnapshot(thread);
+            return;
+        }
 
         var hideInternalPlanProtocol = ShouldHideInternalPlanAgentProtocol(thread);
         if (!hideInternalPlanProtocol && !string.IsNullOrWhiteSpace(evt.Text))
@@ -29152,6 +29172,8 @@ public partial class MainWindow : Window
             return;
 
         CollapseCurrentTurnThoughts(thread);
+        if (thread.CurrentTurn is not null)
+            thread.CurrentTurn.ActiveThoughtEntry = null;
         thread.CurrentTurn?.ResponseTextBuilder.Append(text);
         AppendResponseSegment(thread, text);
         ScrollToEndIfAtBottom(thread);
@@ -48431,13 +48453,15 @@ public partial class MainWindow : Window
     {
         var thoughts = turn.GetThoughts().ToArray();
         var responseSegments = turn.GetResponseSegments().ToArray();
+        var commentarySegments = turn.GetCommentarySegments().ToArray();
         var hostNotices = turn.GetHostNotices().ToArray();
-        if (thoughts.Length == 0 && turn.Tools.Count == 0 && (turn.ToolsSuppressedCount ?? 0) == 0 && responseSegments.Length == 0 && hostNotices.Length == 0)
+        if (thoughts.Length == 0 && turn.Tools.Count == 0 && (turn.ToolsSuppressedCount ?? 0) == 0 && responseSegments.Length == 0 && commentarySegments.Length == 0 && hostNotices.Length == 0)
             return true;
 
         if (thoughts.Any(thought => !thought.Sequence.HasValue) ||
             turn.Tools.Any(tool => !tool.ThinkingBlockSequence.HasValue) ||
             responseSegments.Any(segment => !segment.Sequence.HasValue) ||
+            commentarySegments.Any(segment => !segment.Sequence.HasValue) ||
             hostNotices.Any(notice => !notice.Sequence.HasValue))
         {
             return false;
@@ -48501,6 +48525,10 @@ public partial class MainWindow : Window
             2,
             (Action)(() => RenderPersistedResponse(view, segment,
                 allowQuickReplies: isLastTurn && segment.Sequence!.Value == lastResponseSequence)))));
+        items.AddRange(commentarySegments.Select(segment => (
+            segment.Sequence!.Value,
+            2,
+            (Action)(() => RenderPersistedCommentary(view, segment)))));
         items.AddRange(hostNotices.Select(notice => (
             notice.Sequence!.Value,
             2,
@@ -48547,6 +48575,9 @@ public partial class MainWindow : Window
 
         foreach (var thought in turn.GetThoughts().Where(entry => entry.Placement == TranscriptThoughtPlacement.AfterTools))
             RenderPersistedThought(view, thought);
+
+        foreach (var commentary in turn.GetCommentarySegments())
+            RenderPersistedCommentary(view, commentary);
 
         if (!string.IsNullOrWhiteSpace(turn.ResponseText))
             RenderPersistedResponse(view, new TranscriptResponseSegmentRecord(turn.ResponseText)
@@ -51007,6 +51038,34 @@ public partial class MainWindow : Window
     private void AppendThinkingText(string text, string? speaker) =>
         AppendThinkingText(CoordinatorThread, text, speaker);
 
+    private void ReserveThinkingEntry(TranscriptThreadState thread, string? speaker)
+    {
+        var turn = thread.CurrentTurn;
+        if (turn is null)
+            return;
+
+        var normalizedSpeaker = string.IsNullOrWhiteSpace(speaker)
+            ? "Coordinator"
+            : AgentThreadRegistry.HumanizeAgentName(speaker);
+        var block = CreateThoughtBlock(turn);
+        block.Expander.Visibility = Visibility.Collapsed;
+
+        var textBlock = new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 4)
+        };
+        block.ContentPanel.Children.Add(textBlock);
+        var entry = new TranscriptThoughtEntry(
+            turn,
+            AllocateNarrativeSequence(turn),
+            normalizedSpeaker,
+            textBlock);
+        turn.ThoughtEntries.Add(entry);
+        block.ThoughtEntries.Add(entry);
+        turn.ActiveThoughtEntry = entry;
+    }
+
     private void AppendThinkingText(TranscriptThreadState thread, string text, string? speaker)
     {
         if (thread.CurrentTurn is null)
@@ -51015,7 +51074,8 @@ public partial class MainWindow : Window
         if (string.IsNullOrEmpty(text))
             return;
 
-        var thoughtEntry = GetOrCreateThoughtEntry(thread.CurrentTurn, speaker);
+        var thoughtEntry = thread.CurrentTurn.ActiveThoughtEntry
+            ?? GetOrCreateThoughtEntry(thread.CurrentTurn, speaker);
         var beforeLength = thoughtEntry.RawTextBuilder.Length;
         AppendThoughtChunk(thoughtEntry.RawTextBuilder, text);
         if (thoughtEntry.RawTextBuilder.Length == beforeLength)
@@ -51024,8 +51084,73 @@ public partial class MainWindow : Window
         if (thread.CurrentTurn.ThoughtBlocks.LastOrDefault() is { } thoughtBlock)
             thoughtBlock.LastUpdatedAt = DateTimeOffset.Now;
 
+        var ownerBlock = thread.CurrentTurn.ThoughtBlocks.FirstOrDefault(block =>
+            block.ThoughtEntries.Contains(thoughtEntry));
+        if (ownerBlock is not null)
+        {
+            ownerBlock.Expander.Visibility = Visibility.Visible;
+            SetExpanderOpen(ownerBlock.Expander, true);
+            ownerBlock.LastUpdatedAt = DateTimeOffset.Now;
+        }
+
         QueueThoughtEntryRender(thoughtEntry, flushImmediately: false);
         ScrollToEndIfAtBottom(thread);
+    }
+
+    private void AppendCommentary(
+        TranscriptThreadState thread,
+        string text,
+        string? speaker,
+        string? messageId,
+        bool isFinal)
+    {
+        if (thread.CurrentTurn is null || string.IsNullOrEmpty(text))
+            return;
+
+        CollapseCurrentTurnThoughts(thread);
+        var turn = thread.CurrentTurn;
+        var entry = !string.IsNullOrWhiteSpace(messageId)
+            ? turn.CommentaryEntries.LastOrDefault(candidate =>
+                string.Equals(candidate.MessageId, messageId, StringComparison.Ordinal))
+            : turn.ActiveCommentaryEntry;
+        if (entry is null)
+        {
+            var paragraph = CreateTranscriptParagraph();
+            paragraph.Margin = new Thickness(0, 2, 0, 8);
+            paragraph.SetResourceReference(TextElement.ForegroundProperty, "AntiPolarity");
+            turn.NarrativeSection.Blocks.Add(paragraph);
+            entry = new TranscriptCommentaryEntry(
+                turn,
+                AllocateNarrativeSequence(turn),
+                messageId,
+                string.IsNullOrWhiteSpace(speaker)
+                    ? "Coordinator"
+                    : AgentThreadRegistry.HumanizeAgentName(speaker),
+                paragraph);
+            turn.CommentaryEntries.Add(entry);
+            paragraph.Tag = entry;
+            turn.ActiveCommentaryEntry = entry;
+        }
+
+        var current = entry.RawTextBuilder.ToString();
+        var merged = isFinal
+            ? TranscriptTextUtilities.MergeStreamingAndFinalResponse(current, text, out _)
+            : current + text;
+        if (string.Equals(current, merged, StringComparison.Ordinal))
+        {
+            if (isFinal && ReferenceEquals(turn.ActiveCommentaryEntry, entry))
+                turn.ActiveCommentaryEntry = null;
+            return;
+        }
+
+        entry.RawTextBuilder.Clear();
+        entry.RawTextBuilder.Append(merged);
+        entry.Paragraph.Inlines.Clear();
+        _markdownRenderer.AppendInlineMarkdown(entry.Paragraph.Inlines, merged);
+        if (isFinal && ReferenceEquals(turn.ActiveCommentaryEntry, entry))
+            turn.ActiveCommentaryEntry = null;
+        ScrollToEndIfAtBottom(thread);
+        _search.InvalidateAdornerHighlights();
     }
 
     // Defense-in-depth counterpart to ReconcileFinalSubagentResponseText (below), but for
@@ -51710,7 +51835,9 @@ public partial class MainWindow : Window
         {
             var latestSeq = latestBlock.ThoughtEntries.LastOrDefault()?.Sequence
                             ?? latestBlock.Sequence;
-            if (latestSeq > Math.Max(GetLatestThinkingBlockSequence(turn), GetLatestResponseSequence(turn)))
+            if (latestSeq > Math.Max(
+                    GetLatestCommentarySequence(turn),
+                    Math.Max(GetLatestThinkingBlockSequence(turn), GetLatestResponseSequence(turn))))
                 return latestBlock;
         }
 
@@ -51779,6 +51906,24 @@ public partial class MainWindow : Window
         RenderResponseEntry(entry);
     }
 
+    private void RenderPersistedCommentary(TranscriptTurnView turn, TranscriptCommentaryRecord commentary)
+    {
+        var paragraph = CreateTranscriptParagraph();
+        paragraph.Margin = new Thickness(0, 2, 0, 8);
+        paragraph.SetResourceReference(TextElement.ForegroundProperty, "AntiPolarity");
+        turn.NarrativeSection.Blocks.Add(paragraph);
+        var entry = new TranscriptCommentaryEntry(
+            turn,
+            AllocateNarrativeSequence(turn, commentary.Sequence),
+            commentary.MessageId,
+            string.IsNullOrWhiteSpace(commentary.Speaker) ? "Coordinator" : commentary.Speaker!,
+            paragraph);
+        entry.RawTextBuilder.Append(commentary.Text);
+        turn.CommentaryEntries.Add(entry);
+        paragraph.Tag = entry;
+        _markdownRenderer.AppendInlineMarkdown(paragraph.Inlines, commentary.Text);
+    }
+
     private static TranscriptThoughtEntry? GetLatestThoughtEntry(TranscriptTurnView turn)
     {
         var latestThought = turn.ThoughtEntries.LastOrDefault();
@@ -51787,7 +51932,8 @@ public partial class MainWindow : Window
 
         return latestThought.Sequence > Math.Max(
                 GetLatestHostNoticeSequence(turn),
-                Math.Max(GetLatestThinkingBlockSequence(turn), GetLatestResponseSequence(turn)))
+                Math.Max(GetLatestCommentarySequence(turn),
+                    Math.Max(GetLatestThinkingBlockSequence(turn), GetLatestResponseSequence(turn))))
             ? latestThought
             : null;
     }
@@ -51800,7 +51946,8 @@ public partial class MainWindow : Window
 
         return latestBlock.Sequence > Math.Max(
                 GetLatestHostNoticeSequence(turn),
-                Math.Max(GetLatestThoughtSequence(turn), GetLatestResponseSequence(turn)))
+                Math.Max(GetLatestCommentarySequence(turn),
+                    Math.Max(GetLatestThoughtSequence(turn), GetLatestResponseSequence(turn))))
             ? latestBlock
             : null;
     }
@@ -51813,7 +51960,8 @@ public partial class MainWindow : Window
 
         return latestResponse.Sequence > Math.Max(
                 GetLatestHostNoticeSequence(turn),
-                Math.Max(GetLatestThoughtSequence(turn), GetLatestThinkingBlockSequence(turn)))
+                Math.Max(GetLatestCommentarySequence(turn),
+                    Math.Max(GetLatestThoughtSequence(turn), GetLatestThinkingBlockSequence(turn))))
             ? latestResponse
             : null;
     }
@@ -51831,6 +51979,11 @@ public partial class MainWindow : Window
     private static int GetLatestResponseSequence(TranscriptTurnView turn)
     {
         return turn.ResponseEntries.LastOrDefault()?.Sequence ?? 0;
+    }
+
+    private static int GetLatestCommentarySequence(TranscriptTurnView turn)
+    {
+        return turn.CommentaryEntries.LastOrDefault()?.Sequence ?? 0;
     }
 
     private static int GetLatestHostNoticeSequence(TranscriptTurnView turn)

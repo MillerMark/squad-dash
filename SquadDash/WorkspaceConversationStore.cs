@@ -1225,6 +1225,14 @@ internal sealed class WorkspaceConversationStore {
                 ProtocolJsonBlocks = segment.ProtocolJsonBlocks
             })
             .ToArray();
+        var commentarySegments = turn.GetCommentarySegments()
+            .Select(segment => new TranscriptCommentaryRecord(
+                segment.Text.TrimEnd(),
+                NormalizeSequence(segment.Sequence),
+                NormalizeSingleLine(segment.MessageId),
+                NormalizeSingleLine(segment.Speaker)))
+            .Where(segment => !string.IsNullOrWhiteSpace(segment.Text))
+            .ToArray();
         var hostNotices = turn.GetHostNotices()
             .Select(notice => new TranscriptHostNoticeRecord(
                 notice.Text.Trim(),
@@ -1316,6 +1324,7 @@ internal sealed class WorkspaceConversationStore {
             Tools = tools,
             Thoughts = thoughts,
             ResponseSegments = responseSegments,
+            CommentarySegments = commentarySegments,
             HostNotices = hostNotices,
             ToolsSuppressedCount = turn.ToolsSuppressedCount is > 0 ? turn.ToolsSuppressedCount : null,
             AgentReports        = turn.AgentReports is { Count: > 0 }
@@ -2067,6 +2076,7 @@ internal sealed record TranscriptTurnRecord(
     public string? PlanWorkItemId { get; init; }
     /// <summary>Agent reports to render as buttons immediately after this turn.</summary>
     public IReadOnlyList<AgentReportInfo>? AgentReports { get; init; }
+    public IReadOnlyList<TranscriptCommentaryRecord>? CommentarySegments { get; init; }
 
     // ── Session boundary marker ────────────────────────────────────────────────
     /// <summary>
@@ -2134,6 +2144,11 @@ internal sealed record TranscriptTurnRecord(
         HostNotices is { Count: > 0 }
             ? HostNotices
             : Array.Empty<TranscriptHostNoticeRecord>();
+
+    public IReadOnlyList<TranscriptCommentaryRecord> GetCommentarySegments() =>
+        CommentarySegments is { Count: > 0 }
+            ? CommentarySegments
+            : Array.Empty<TranscriptCommentaryRecord>();
 }
 
 internal sealed record TranscriptThoughtRecord(
@@ -2163,6 +2178,12 @@ internal sealed record TranscriptResponseSegmentRecord(
     public int? Sequence { get; init; }
     public IReadOnlyList<TranscriptProtocolJsonBlock>? ProtocolJsonBlocks { get; init; }
 }
+
+internal sealed record TranscriptCommentaryRecord(
+    string Text,
+    int? Sequence,
+    string? MessageId = null,
+    string? Speaker = null);
 
 internal sealed record TranscriptHostNoticeRecord(
     string Text,

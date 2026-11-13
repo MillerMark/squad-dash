@@ -24,6 +24,7 @@ internal sealed class TranscriptTurnView {
         ResponseTextBuilder = new StringBuilder();
         ThoughtEntries = new List<TranscriptThoughtEntry>();
         ThoughtBlocks = new List<TranscriptThoughtBlockView>();
+        CommentaryEntries = new List<TranscriptCommentaryEntry>();
         ThinkingBlocks = new List<TranscriptThinkingBlockView>();
         ResponseEntries = new List<TranscriptResponseEntry>();
         ToolEntries = new List<ToolTranscriptEntry>();
@@ -50,6 +51,7 @@ internal sealed class TranscriptTurnView {
     public StringBuilder ResponseTextBuilder { get; }
     public List<TranscriptThoughtEntry> ThoughtEntries { get; }
     public List<TranscriptThoughtBlockView> ThoughtBlocks { get; }
+    public List<TranscriptCommentaryEntry> CommentaryEntries { get; }
     public List<TranscriptThinkingBlockView> ThinkingBlocks { get; }
     public List<TranscriptResponseEntry> ResponseEntries { get; }
     public List<ToolTranscriptEntry> ToolEntries { get; }
@@ -57,6 +59,8 @@ internal sealed class TranscriptTurnView {
     public List<TranscriptHostNoticeEntry> HostNotices { get; }
     public List<AgentReportInfo> AgentReports { get; }
     public int NextNarrativeSequence { get; set; }
+    public TranscriptThoughtEntry? ActiveThoughtEntry { get; set; }
+    public TranscriptCommentaryEntry? ActiveCommentaryEntry { get; set; }
 }
 
 internal sealed record TranscriptHostNoticeEntry(
@@ -161,6 +165,31 @@ internal sealed class TranscriptThoughtBlockView : ICopyable {
         }
         return sb.ToString().TrimEnd();
     }
+}
+
+internal sealed class TranscriptCommentaryEntry : ICopyable {
+    public TranscriptCommentaryEntry(
+        TranscriptTurnView turn,
+        int sequence,
+        string? messageId,
+        string speaker,
+        Paragraph paragraph) {
+        Turn = turn;
+        Sequence = sequence;
+        MessageId = messageId;
+        Speaker = speaker;
+        Paragraph = paragraph;
+        RawTextBuilder = new StringBuilder();
+    }
+
+    public TranscriptTurnView Turn { get; }
+    public int Sequence { get; }
+    public string? MessageId { get; }
+    public string Speaker { get; }
+    public Paragraph Paragraph { get; }
+    public StringBuilder RawTextBuilder { get; }
+
+    public string GetCopyText() => RawTextBuilder.ToString().TrimEnd();
 }
 
 internal sealed class TranscriptThoughtEntry {

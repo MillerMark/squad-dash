@@ -421,6 +421,9 @@ export type SubagentTranscriptInfo = {
     agentDescription?: string;
     text?: string;
     reasoningText?: string;
+    phase?: string;
+    isFinal?: boolean;
+    messageId?: string;
 };
 
 export type WatchFleetInfo = {
@@ -455,7 +458,9 @@ export type WatchMonitorInfo = {
 
 export type SquadRunHandlers = {
     onSessionReady?: (session: SessionReadyInfo) => void;
+    onThinkingStarted?: (speaker?: string, reasoningId?: string) => void;
     onThinking?: (text: string, speaker?: string) => void;
+    onCommentary?: (text: string, speaker?: string, messageId?: string, isFinal?: boolean) => void;
     onUsage?: (usage: {
         model?: string;
         inputTokens?: number;
@@ -3490,7 +3495,10 @@ export class SquadBridgeService {
             agentDisplayName: fields.agentDisplayName ?? known?.agentDisplayName,
             agentDescription: fields.agentDescription ?? known?.agentDescription,
             text: fields.text,
-            reasoningText: fields.reasoningText
+            reasoningText: fields.reasoningText,
+            phase: fields.phase,
+            isFinal: fields.isFinal,
+            messageId: fields.messageId
         };
     }
 
@@ -3572,6 +3580,13 @@ export class SquadBridgeService {
         if (text.length === 0)
             return;
 
+        const startsReasoningBlock = reasoningId
+            ? request.activeReasoningId !== reasoningId
+            : request.activeReasoningId !== undefined ||
+                request.activeAnonymousReasoningContent.length === 0;
+        if (startsReasoningBlock)
+            request.handlers.onThinkingStarted?.(speaker, reasoningId);
+
         if (reasoningId) {
             request.activeReasoningId = reasoningId;
             const emittedForBlock = request.emittedReasoningById.get(reasoningId) ?? "";
@@ -3618,6 +3633,7 @@ export class SquadBridgeService {
             emitted = request.activeAnonymousReasoningContent;
             request.activeAnonymousReasoningContent = "";
         }
+        const hadStreamedContent = (emitted?.length ?? 0) > 0;
         const reconciliation = reconcileEmittedAndFinalReasoning(emitted, text);
         if (reasoningId)
             request.emittedReasoningById.set(reasoningId, reconciliation.mergedContent);
@@ -3635,6 +3651,8 @@ export class SquadBridgeService {
             : reconciliation.unstreamedContent;
         if (visibleContent) {
             request.hasObservableActivity = true;
+            if (!hadStreamedContent)
+                request.handlers.onThinkingStarted?.(speaker, reasoningId);
             request.handlers.onThinking?.(visibleContent, speaker);
         }
     }
@@ -3663,6 +3681,7 @@ export class SquadBridgeService {
             emitted = request.activeAnonymousReasoningContent;
             request.activeAnonymousReasoningContent = "";
         }
+        const hadStreamedContent = (emitted?.length ?? 0) > 0;
 
         const reconciliation = reconcileEmittedAndFinalReasoning(emitted, text);
         if (activeReasoningId) {
@@ -3683,6 +3702,10 @@ export class SquadBridgeService {
             : reconciliation.unstreamedContent;
         if (visibleContent) {
             request.hasObservableActivity = true;
+            if (!hadStreamedContent)
+                request.handlers.onThinkingStarted?.(
+                    speaker,
+                    activeReasoningId ?? (messageId ? `message:${messageId}` : undefined));
             request.handlers.onThinking?.(visibleContent, speaker);
         }
     }
@@ -3719,6 +3742,7 @@ export class SquadBridgeService {
         }
         if (emitted === undefined && matchesObservedMessage)
             emitted = request.lastFinalReasoningMessageContent;
+        const hadStreamedContent = (emitted?.length ?? 0) > 0;
 
         const reconciliation = reconcileEmittedAndFinalReasoning(emitted, text);
         if (activeReasoningId) {
@@ -3737,6 +3761,10 @@ export class SquadBridgeService {
             : reconciliation.unstreamedContent;
         if (visibleContent) {
             request.hasObservableActivity = true;
+            if (!hadStreamedContent)
+                request.handlers.onThinkingStarted?.(
+                    undefined,
+                    activeReasoningId ?? (messageId ? `message:${messageId}` : undefined));
             request.handlers.onThinking?.(visibleContent);
         }
     }
@@ -3749,6 +3777,14 @@ export class SquadBridgeService {
     ): void {
         if (!text)
             return;
+
+        const startsThinkingBlock = messageId
+            ? !request.emittedLocalThinkByMessageId.has(messageId)
+            : request.activeAnonymousLocalThinkContent.length === 0;
+        if (startsThinkingBlock)
+            request.handlers.onThinkingStarted?.(
+                speaker,
+                messageId ? `local-think:${messageId}` : undefined);
 
         if (messageId) {
             request.activeLocalThinkMessageId = messageId;
@@ -3787,6 +3823,7 @@ export class SquadBridgeService {
             : request.activeAnonymousLocalThinkContent;
         if (emitted === undefined && isFallback && messageId === request.lastFinalLocalThinkMessageId)
             emitted = request.lastFinalLocalThinkContent;
+        const hadStreamedContent = (emitted?.length ?? 0) > 0;
 
         const reconciliation = reconcileEmittedAndFinalReasoning(emitted, text);
         if (blockMessageId) {
@@ -3801,6 +3838,10 @@ export class SquadBridgeService {
         request.lastFinalLocalThinkContent = text;
         if (reconciliation.unstreamedContent) {
             request.hasObservableActivity = true;
+            if (!hadStreamedContent)
+                request.handlers.onThinkingStarted?.(
+                    speaker,
+                    blockMessageId ? `local-think:${blockMessageId}` : undefined);
             request.handlers.onThinking?.(reconciliation.unstreamedContent, speaker);
         }
     }
@@ -4981,6 +5022,9 @@ export class SquadBridgeService {
         state.session.on("message", (event: unknown) => {
             const content = extractAssistantMessageContent(event);
             const explicitReasoningText = extractAssistantReasoningText(event);
+            const phase = getEventStringValue(event, "phase")?.trim().toLowerCase();
+            const messageId = getEventStringValue(event, "messageId");
+            const speaker = extractThinkingSpeaker(event);
             if (content || explicitReasoningText)
                 markRequestTreeActivity();
             const parentToolCallId = extractParentToolCallId(event);
@@ -4998,7 +5042,10 @@ export class SquadBridgeService {
                     state.session.sessionId,
                     this.buildSubagentTranscriptInfo(state, parentToolCallId, {
                         text: content,
-                        reasoningText
+                        reasoningText,
+                        phase,
+                        isFinal: true,
+                        messageId
                     }));
                 return;
             }
@@ -5014,13 +5061,13 @@ export class SquadBridgeService {
             this.emitMessageFinalReasoning(
                 request,
                 explicitReasoningText,
-                extractThinkingSpeaker(event),
-                getEventStringValue(event, "messageId"));
+                speaker,
+                messageId);
             this.emitFinalLocalThink(
                 request,
                 split.thinkingText,
-                extractThinkingSpeaker(event),
-                getEventStringValue(event, "messageId"));
+                speaker,
+                messageId);
 
             if (request && (content.length > 0 || explicitReasoningText))
                 request.hasObservableActivity = true;
@@ -5028,6 +5075,14 @@ export class SquadBridgeService {
             if (content) {
                 const visibleResponseContent = stripSystemNotifications(responseContent);
                 if (visibleResponseContent.trim().length > 0) {
+                    if (phase === "commentary") {
+                        request?.handlers.onCommentary?.(
+                            visibleResponseContent,
+                            speaker,
+                            messageId,
+                            true);
+                        return;
+                    }
                     state.lastAssistantMessageContent = visibleResponseContent;
                     if (request)
                         request.lastAssistantMessageContent = visibleResponseContent;
@@ -5037,12 +5092,24 @@ export class SquadBridgeService {
 
         state.session.on("message_delta", (event: unknown) => {
             const chunk = getEventRawStringValue(event, "deltaContent") ?? "";
+            const phase = getEventStringValue(event, "phase")?.trim().toLowerCase();
             if (chunk.length > 0)
                 markRequestTreeActivity();
             const parentToolCallId = extractParentToolCallId(event);
             if (parentToolCallId) {
                 if (chunk.length === 0)
                     return;
+                if (phase === "commentary") {
+                    this.bridgeHandlers.onSubagentMessage?.(
+                        state.session.sessionId,
+                        this.buildSubagentTranscriptInfo(state, parentToolCallId, {
+                            text: chunk,
+                            phase,
+                            isFinal: false,
+                            messageId: getEventStringValue(event, "messageId")
+                        }));
+                    return;
+                }
 
                 this.bridgeHandlers.onSubagentMessageDelta?.(
                     state.session.sessionId,
@@ -5057,6 +5124,17 @@ export class SquadBridgeService {
                 return;
 
             request.hasObservableActivity = true;
+
+            // Commentary has its own transcript channel and must never enter the final-answer
+            // accumulator. Publish deltas immediately; the authoritative message reconciles it.
+            if (phase === "commentary") {
+                request.handlers.onCommentary?.(
+                    chunk,
+                    extractThinkingSpeaker(event),
+                    getEventStringValue(event, "messageId"),
+                    false);
+                return;
+            }
 
             const split = processLocalThinkDelta(request.localThinkState, chunk);
             if (split.thinkingText.length > 0)

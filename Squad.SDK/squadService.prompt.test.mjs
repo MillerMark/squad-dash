@@ -2132,6 +2132,84 @@ test("runPrompt emits only the unseen suffix from final reasoning", async () => 
     assert.deepEqual(thinkingDeltas, ["Inspecting ", "final details."]);
 });
 
+test("runPrompt keeps commentary separate while cumulative reasoning blocks are deduplicated", async () => {
+    const listeners = new Map();
+    const thinkingStarts = [];
+    const thinkingDeltas = [];
+    const commentary = [];
+    const responseDeltas = [];
+    const session = {
+        sessionId: "session-commentary-between-reasoning",
+        on(eventName, handler) {
+            listeners.set(eventName, handler);
+        },
+        getBackgroundTasks: async () => [],
+        sendAndWait: async () => {
+            listeners.get("reasoning_delta")?.({
+                reasoningId: "reasoning-1",
+                deltaContent: "ABC"
+            });
+            listeners.get("reasoning")?.({ reasoningId: "reasoning-1", content: "ABC" });
+            listeners.get("message_delta")?.({
+                messageId: "commentary-1",
+                phase: "commentary",
+                deltaContent: "I am checking "
+            });
+            listeners.get("message_delta")?.({
+                messageId: "commentary-1",
+                phase: "commentary",
+                deltaContent: "the next step."
+            });
+            listeners.get("message")?.({
+                messageId: "commentary-1",
+                phase: "commentary",
+                content: "I am checking the next step."
+            });
+            listeners.get("reasoning_delta")?.({
+                reasoningId: "reasoning-2",
+                deltaContent: "ABCDEF"
+            });
+            listeners.get("reasoning")?.({ reasoningId: "reasoning-2", content: "ABCDEF" });
+            listeners.get("reasoning_delta")?.({
+                reasoningId: "reasoning-3",
+                deltaContent: "ABCDEFGHI"
+            });
+            listeners.get("reasoning")?.({ reasoningId: "reasoning-3", content: "ABCDEFGHI" });
+            return { content: "Done." };
+        }
+    };
+    const service = new SquadBridgeService();
+    service.clientCwd = "D:\\Drive\\Source\\SquadDash-public";
+    service.client = { createSession: async () => session };
+
+    await service.runPrompt(
+        "Inspect commentary ordering.",
+        {
+            onThinkingStarted(_speaker, reasoningId) {
+                thinkingStarts.push(reasoningId);
+            },
+            onThinking(chunk) {
+                thinkingDeltas.push(chunk);
+            },
+            onCommentary(text, _speaker, messageId, isFinal) {
+                commentary.push({ text, messageId, isFinal });
+            },
+            onDelta(chunk) {
+                responseDeltas.push(chunk);
+            }
+        },
+        { cwd: "D:\\Drive\\Source\\SquadDash-public" });
+
+    assert.deepEqual(thinkingStarts, ["reasoning-1", "reasoning-2", "reasoning-3"]);
+    assert.deepEqual(thinkingDeltas, ["ABC", "DEF", "GHI"]);
+    assert.deepEqual(commentary, [
+        { text: "I am checking ", messageId: "commentary-1", isFinal: false },
+        { text: "the next step.", messageId: "commentary-1", isFinal: false },
+        { text: "I am checking the next step.", messageId: "commentary-1", isFinal: true }
+    ]);
+    assert.deepEqual(responseDeltas, ["Done."]);
+});
+
 test("runPrompt preserves a non-overlapping reasoning-only final message", async () => {
     const listeners = new Map();
     const thinkingDeltas = [];

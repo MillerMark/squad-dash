@@ -2320,7 +2320,7 @@ internal sealed class PendingBridgeRequest {
 
     public void ObservePromptActivity(string? eventType) {
         if (eventType is "thinking_started" or "thinking_delta" or
-            "response" or "response_delta" or
+            "response" or "response_delta" or "commentary_delta" or
             "tool" or "tool_start" or "tool_progress" or "tool_complete" or
             "permission_request" ||
             eventType?.StartsWith("subagent_", StringComparison.Ordinal) == true)
