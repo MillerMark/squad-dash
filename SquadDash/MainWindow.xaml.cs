@@ -5677,12 +5677,18 @@ public partial class MainWindow : Window
 
     private UIElement CreatePaperclipIcon(bool isActive)
     {
+        // Scale attachment icon to match tab text height. Tab text uses FontSizeBody (~12-14px).
+        // Query the resource to get the actual font size and scale the icon accordingly.
+        double iconSize = 12;  // Default size matching typical FontSizeBody
+        if (TryFindResource("FontSizeBody") is double fontSizeBody && fontSizeBody > 0)
+            iconSize = fontSizeBody;
+        
         var path = new System.Windows.Shapes.Path
         {
             Data             = s_paperclipGeometry,
             Stretch          = Stretch.Uniform,
-            Width            = 10,
-            Height           = 10,
+            Width            = iconSize,
+            Height           = iconSize,
             StrokeThickness  = 0,
             VerticalAlignment  = VerticalAlignment.Center,
             // Half a space-width gap between number and clip (~3px at 12px font)
