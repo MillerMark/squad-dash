@@ -134,8 +134,13 @@ public partial class MainWindow {
             IProgress<string>? progress = window;
             // Store locking and the invocation-time branch lookup must not block the UI thread.
             var result = await Task.Run(async () => await new ButtonCommandExecutionService().ExecuteAsync(saved, snapshot, progress));
-            if (result.Error is not null || result.CleanupError is not null || result.ExitCode != 0)
-                SquadDashTrace.Write("Buttons", $"Execution {result.Button.Id}: exit={result.ExitCode}; error={result.Error}; cleanup={result.CleanupError}");
+            if (result.Error is not null || result.CleanupError is not null || result.ExitCode != 0) {
+                // External termination (exit code -1) is normal; only trace without treating as error.
+                if (result.ExitCode == -1)
+                    SquadDashTrace.Write("Buttons", $"Execution {result.Button.Id}: process was externally terminated (exit code {result.ExitCode})");
+                else
+                    SquadDashTrace.Write("Buttons", $"Execution {result.Button.Id}: exit={result.ExitCode}; error={result.Error}; cleanup={result.CleanupError}");
+            }
             if (saved.Content.CommandType == ButtonCommandType.Url) {
                 window?.Close();
                 if (result.Succeeded)
@@ -150,7 +155,9 @@ public partial class MainWindow {
                 return;
             }
             if (presentation != ButtonExecutionPresentation.Monitor) {
-                if (result.Error is not null || result.CleanupError is not null || result.ExitCode != 0)
+                // External process termination (exit code -1) is normal during development and should not be reported as an error.
+                // Only report actual execution failures (failed to start, permission denied, etc.).
+                if ((result.Error is not null || result.CleanupError is not null) && result.ExitCode != -1)
                     HandleUiCallbackException("Run workspace button",
                         new InvalidOperationException($"Unable to run the button: {BuildNonMonitorFailureDetails(result)}"));
                 return;
