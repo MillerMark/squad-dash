@@ -2430,7 +2430,13 @@ internal sealed class PromptExecutionController {
             var dispatch = new LocalCommandDispatch();
             LastDispatchSucceeded = false;
             try {
-                if (queuedCommand is not null) {
+                // For busy-safe commands (e.g., /trace, /health), skip gate acquisition and
+                // execute immediately without waiting for the coordinator. These commands
+                // never touch the AI and are safe to run while a coordinator is executing.
+                var isBusySafeCommand = queuedCommand is not null &&
+                    LocalPromptSubmissionPolicy.CanSubmitWhilePromptRunning(visiblePrompt);
+                
+                if (queuedCommand is not null && !isBusySafeCommand) {
                     await _coordinatorTurnGate.WaitAsync();
                     localGateHeld = true;
                     await BeginContinuousExecutionAsync(queuedCommand.TargetWorkstreamStableId);
