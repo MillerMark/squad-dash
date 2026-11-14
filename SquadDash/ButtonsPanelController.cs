@@ -111,7 +111,7 @@ internal sealed partial class ButtonsPanelController {
             Margin = new Thickness(0, 4, 0, 0),
             Padding = new Thickness(2, 8, 2, 8),
             ClickMode = ClickMode.Release,
-            ToolTip = ToolTipHelper.MakeThemedToolTip(definition.Content.Tooltip),
+            ToolTip = string.IsNullOrEmpty(definition.Content.Tooltip) ? null : ToolTipHelper.MakeThemedToolTip(definition.Content.Tooltip),
             ContextMenu = BuildContextMenu(definition)
         };
         button.SetResourceReference(FrameworkElement.StyleProperty, "ThemedButtonStyle");
