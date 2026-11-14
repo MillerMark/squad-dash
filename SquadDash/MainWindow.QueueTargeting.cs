@@ -39,7 +39,7 @@ public partial class MainWindow
                 continue;
             var presentation = WorkstreamTargetPresentation.For(
                 item,
-                _promptQueueCoordinator.ExecutionWorkstreamId,
+                _promptQueueCoordinator.ViewedWorkstreamId,
                 workstreams);
             presentation.ApplyTo(glyph);
         }

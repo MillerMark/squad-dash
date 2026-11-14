@@ -771,7 +771,7 @@ internal sealed class WorkstreamUiHarness {
         Check(ReferenceEquals(tab.ContextMenu, menu) && content.Children.Contains(glyph),
             "Retarget notification preserves native menu and visual");
         await Select("B");
-        Check(glyph.Visibility == Visibility.Visible, "Viewing target does not hide execution-relative glyph");
+        Check(glyph.Visibility == Visibility.Collapsed, "Viewing target hides the target glyph");
         await Rename("B", "B renamed");
         Check(Equals(glyph.ToolTip, "This prompt will run in the B renamed workstream."),
             "Production rename subscription refreshes existing tooltip");

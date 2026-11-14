@@ -5821,7 +5821,7 @@ public partial class MainWindow : Window
             if (queueItem is not null && workstreams is not null)
             {
                 var target = WorkstreamTargetPresentation.For(
-                    queueItem, _promptQueueCoordinator.ExecutionWorkstreamId, workstreams);
+                    queueItem, _promptQueueCoordinator.ViewedWorkstreamId, workstreams);
                 sp.Children.Add(target.CreateGlyph(() => (FrameworkElement)FindResource("TargetIcon"), textBlock));
             }
             if (hasDispatchError)
