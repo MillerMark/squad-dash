@@ -75,6 +75,71 @@ internal sealed class PlanAggregateInvariantValidatorTests
     }
 
     [Test]
+    public void Validate_PauseRetractionAlongsideCompletedExecution_PreservesBothCorrelations()
+    {
+        var source = MakeAwaitingApprovalPlanWithCompletedSend();
+        var plan = source with
+        {
+            IsPaused = true,
+            RuntimeState = source.RuntimeState! with
+            {
+                Phase = PlanRuntimePhase.Paused,
+                Pause = new PlanRuntimePauseState(
+                    "pause-operation",
+                    PlanRuntimePauseStatus.Paused,
+                    Now,
+                    Now),
+                PendingEffects =
+                [
+                    new PlanRuntimeEffect(
+                        PlanRuntimeEffectKind.RetractQueuedPlanTurns,
+                        "pause-operation",
+                        EffectId: "pause-retract-1"),
+                ],
+            },
+        };
+
+        var reconciled = PlanAggregateInvariantValidator.ReconcileLoadedPlan(
+            plan,
+            Now.AddMinutes(1));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(PlanAggregateInvariantValidator.Validate(plan), Is.Empty);
+            Assert.That(reconciled, Is.EqualTo(plan));
+            Assert.That(reconciled.RuntimeState!.CurrentOperation!.OperationId,
+                Is.EqualTo("execute-operation"));
+            Assert.That(reconciled.RuntimeState.CurrentSend!.OperationId,
+                Is.EqualTo("execute-operation"));
+            Assert.That(reconciled.RuntimeState.PendingEffects!.Single().OperationId,
+                Is.EqualTo("pause-operation"));
+        });
+    }
+
+    [Test]
+    public void Validate_RetractionWithoutMatchingPause_RemainsInvalid()
+    {
+        var plan = MakeAwaitingApprovalPlanWithCompletedSend();
+        plan = plan with
+        {
+            RuntimeState = plan.RuntimeState! with
+            {
+                PendingEffects =
+                [
+                    new PlanRuntimeEffect(
+                        PlanRuntimeEffectKind.RetractQueuedPlanTurns,
+                        "different-operation",
+                        EffectId: "unrelated-effect-1"),
+                ],
+            },
+        };
+
+        Assert.That(
+            PlanAggregateInvariantValidator.Validate(plan).Select(item => item.Code),
+            Does.Contain("effect-operation-mismatch"));
+    }
+
+    [Test]
     public void PlanStore_Load_MigratesContradictoryAggregateAndPersistsRepair()
     {
         using var workspace = new TestWorkspace();
@@ -142,6 +207,36 @@ internal sealed class PlanAggregateInvariantValidatorTests
                         "resume-1",
                         EffectId: "preflight-1"),
                 ]),
+        };
+    }
+
+    private static Plan MakeAwaitingApprovalPlanWithCompletedSend()
+    {
+        var source = MakePlan() with
+        {
+            LifecycleStatus = PlanLifecycleStatus.AwaitingApproval,
+            InterruptionData = null,
+        };
+        return source with
+        {
+            RuntimeState = new PlanRuntimeState(
+                7,
+                PlanRuntimePhase.AwaitingApproval,
+                new PlanRuntimeOperation(
+                    "execute-operation",
+                    PlanRuntimeOperationKind.ExecuteStep,
+                    PlanRuntimeOperationStatus.Completed,
+                    Now.AddMinutes(-2),
+                    source.Tasks[0].TaskId,
+                    Now.AddMinutes(-1)),
+                new PlanRuntimeSend(
+                    "send-1",
+                    "execute-operation",
+                    1,
+                    PlanRuntimeSendStatus.Succeeded,
+                    Now.AddMinutes(-2),
+                    Now.AddMinutes(-1)),
+                PendingEffects: []),
         };
     }
 

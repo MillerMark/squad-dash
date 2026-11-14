@@ -30,7 +30,7 @@ internal static class PlanAggregateInvariantValidator
         }
 
         if (operation is not null && pending.Any(effect =>
-                !string.Equals(effect.OperationId, operation.OperationId, StringComparison.Ordinal)))
+                !IsEffectOwnedByCurrentOperationOrPause(plan, state, effect)))
         {
             violations.Add(new(
                 "effect-operation-mismatch",
@@ -111,7 +111,7 @@ internal static class PlanAggregateInvariantValidator
         if (operation is not null)
         {
             var matching = pending
-                .Where(effect => string.Equals(effect.OperationId, operation.OperationId, StringComparison.Ordinal))
+                .Where(effect => IsEffectOwnedByCurrentOperationOrPause(plan, state, effect))
                 .ToArray();
             changed |= matching.Length != pending.Count;
             pending = matching;
@@ -199,6 +199,25 @@ internal static class PlanAggregateInvariantValidator
         };
         return EnsureValid(reconciled);
     }
+
+    /// <summary>
+    /// A pause is a control-plane operation layered over the current execution operation. While a
+    /// provider send is in flight, its operation correlation must remain current so the eventual
+    /// response can still be accepted. The pause-owned queue-retraction effect is therefore the
+    /// one durable effect allowed to correlate through <see cref="PlanRuntimeState.Pause"/> rather
+    /// than <see cref="PlanRuntimeState.CurrentOperation"/>.
+    /// </summary>
+    private static bool IsEffectOwnedByCurrentOperationOrPause(
+        Plan plan,
+        PlanRuntimeState state,
+        PlanRuntimeEffect effect) =>
+        string.Equals(
+            effect.OperationId,
+            state.CurrentOperation?.OperationId,
+            StringComparison.Ordinal) ||
+        plan.IsPaused &&
+        string.Equals(effect.Kind, PlanRuntimeEffectKind.RetractQueuedPlanTurns, StringComparison.Ordinal) &&
+        string.Equals(effect.OperationId, state.Pause?.OperationId, StringComparison.Ordinal);
 }
 
 internal sealed class PlanAggregateInvariantException : InvalidOperationException

@@ -138,6 +138,74 @@ internal sealed class PlanRuntimeCoordinatorTests
     }
 
     [Test]
+    public async Task HandleAndExecuteAsync_PauseAwaitingApprovalWithCompletedSend_PersistsPause()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var source = MakePlan() with
+        {
+            LifecycleStatus = PlanLifecycleStatus.AwaitingApproval,
+            InterruptionData = null,
+        };
+        source = source with
+        {
+            RuntimeState = new PlanRuntimeState(
+                17,
+                PlanRuntimePhase.AwaitingApproval,
+                new PlanRuntimeOperation(
+                    "execute-operation",
+                    PlanRuntimeOperationKind.ExecuteStep,
+                    PlanRuntimeOperationStatus.Completed,
+                    now.AddMinutes(-2),
+                    source.Tasks[0].TaskId,
+                    now.AddMinutes(-1)),
+                new PlanRuntimeSend(
+                    "send-1",
+                    "execute-operation",
+                    1,
+                    PlanRuntimeSendStatus.Succeeded,
+                    now.AddMinutes(-2),
+                    now.AddMinutes(-1)),
+                PendingEffects: []),
+        };
+        _store.Save(source);
+        var coordinator = new PlanRuntimeCoordinator(_store);
+        const string pauseOperationId = "pause-operation";
+
+        var decision = await coordinator.HandleAndExecuteAsync(
+            new PausePlanCommand(
+                "pause-command",
+                pauseOperationId,
+                source.PlanId,
+                source.Revision,
+                now),
+            [
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.RetractQueuedPlanTurns,
+                    (current, _) => coordinator.HandleAsync(new PlanPauseAppliedEvent(
+                        "pause-applied",
+                        pauseOperationId,
+                        current.PlanId,
+                        current.Revision,
+                        now.AddSeconds(1)))),
+            ]);
+        var reloaded = _store.Load(source.PlanId)!;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Applied, Is.True, decision.RejectionReason);
+            Assert.That(reloaded.IsPaused, Is.True);
+            Assert.That(reloaded.RuntimeState!.Phase, Is.EqualTo(PlanRuntimePhase.Paused));
+            Assert.That(reloaded.RuntimeState.Pause!.Status, Is.EqualTo(PlanRuntimePauseStatus.Paused));
+            Assert.That(reloaded.RuntimeState.CurrentOperation!.OperationId,
+                Is.EqualTo("execute-operation"));
+            Assert.That(reloaded.RuntimeState.CurrentSend!.OperationId,
+                Is.EqualTo("execute-operation"));
+            Assert.That(reloaded.RuntimeState.PendingEffects, Is.Empty);
+            Assert.That(PlanAggregateInvariantValidator.Validate(reloaded), Is.Empty);
+        });
+    }
+
+    [Test]
     public async Task EffectExecutor_FeedsHandlerEventBackThroughCoordinator()
     {
         var plan = MakePlan();
