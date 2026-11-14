@@ -12180,7 +12180,8 @@ public partial class MainWindow : Window
         var pending = new PendingPlanRevisionProposalStore(_currentWorkspace!.SquadFolderPath).Save(payload);
         SuppressCheckpointApprovalCardsForPendingRevision(current.PlanId);
         AppendPlanRevisionApprovalCard(current, pending, result, ownerView);
-        _renderedPlanRevisionProposalIds.Add(pending.ProposalId);
+        if (!ShouldSuppressApprovalCardForPausedPlan(current.PlanId))
+            _renderedPlanRevisionProposalIds.Add(pending.ProposalId);
         ResetPlanRevisionRepairState(clearRecovery: true);
         SquadDashTrace.Write("PlanRevision",
             $"Staged proposal={pending.ProposalId} plan={payload.PlanId} base={payload.BaseRevision} " +
@@ -12947,7 +12948,9 @@ public partial class MainWindow : Window
         };
         card.SetResourceReference(Border.BackgroundProperty, "InputSurface");
         card.SetResourceReference(Border.BorderBrushProperty, "InputBorder");
-        blocks.Add(TranscriptQuickReplyFactory.CreateContainer(card));
+        blocks.Add(TranscriptQuickReplyFactory.CreateContainer(
+            card,
+            new PlanRevisionApprovalTag(current.PlanId, pending.ProposalId)));
 
         approve.Click += async (_, _) =>
         {
@@ -13007,7 +13010,7 @@ public partial class MainWindow : Window
         var proposalStore = new PendingPlanRevisionProposalStore(_currentWorkspace.SquadFolderPath);
         foreach (var pending in proposalStore.LoadAll())
         {
-            if (!_renderedPlanRevisionProposalIds.Add(pending.ProposalId)) continue;
+            if (_renderedPlanRevisionProposalIds.Contains(pending.ProposalId)) continue;
             var current = _planStore.Load(pending.Payload.PlanId);
             if (current is null ||
                 !string.Equals(current.Revision, pending.Payload.BaseRevision, StringComparison.Ordinal))
@@ -13038,6 +13041,10 @@ public partial class MainWindow : Window
                 AppendLine($"A saved plan revision proposal for {pending.Payload.PlanId} was no longer valid and was discarded. The plan was not changed.");
                 continue;
             }
+            if (ShouldSuppressApprovalCardForPausedPlan(current.PlanId))
+                continue;
+            if (!_renderedPlanRevisionProposalIds.Add(pending.ProposalId))
+                continue;
             RetireCompetingPlanRecoverySurfaces(
                 current.PlanId,
                 PlanRecoverySurfaceOwner.PendingRevision);
@@ -20071,6 +20078,9 @@ public partial class MainWindow : Window
         bool activate = true,
         string? status = null)
     {
+        if (ShouldSuppressApprovalCardForPausedPlan(plan.PlanId))
+            return;
+
         var activeGates = plan.ApprovalGates
             .Where(candidate => candidate.Status == PlanGateStatus.AwaitingApproval)
             .ToArray();
@@ -63981,6 +63991,8 @@ public partial class MainWindow : Window
         if (!decision.Applied && !decision.IsDuplicate)
             throw new InvalidOperationException(
                 decision.RejectionReason ?? "The plan runtime rejected the start or resume command.");
+        if (!(_planStore.Load(plan.PlanId) ?? decision.Plan).IsPaused)
+            RestorePendingPlanRevisionApprovalCards();
     }
 
     private async Task<PlanRuntimeDecision> RunWorkspacePreflightHostAsync(
@@ -64424,7 +64436,14 @@ public partial class MainWindow : Window
                     OccurredAt: DateTimeOffset.UtcNow));
             if (!decision.Applied && !decision.IsDuplicate)
                 return (false, decision.Plan, decision.RejectionReason ?? "The plan runtime rejected the pause request.");
-            return (true, decision.Plan, null);
+
+            // The runtime effect also retracts plan-owned work, but transcript cleanup must not
+            // depend on that effect having a complete live-card registry. This direct, idempotent
+            // pass removes historical and nested cards immediately after the durable pause wins.
+            var paused = _planStore.Load(plan.PlanId) ?? decision.Plan;
+            if (paused.IsPaused)
+                RemoveApprovalCardsForPausedPlan(paused.PlanId);
+            return (true, paused, null);
         }
         catch (Exception ex)
         {
@@ -64525,17 +64544,20 @@ public partial class MainWindow : Window
     /// </summary>
     private void RemoveApprovalCardsForPausedPlan(string planId)
     {
-        if (_approvalTranscriptCards.Remove(planId, out var cards))
+        _approvalTranscriptCards.Remove(planId);
+
+        var removedApprovalCards = TranscriptQuickReplyFactory.RemovePlanApprovalContainers(
+            CoordinatorThread.Document.Blocks,
+            planId);
+        if (_currentWorkspace is not null &&
+            new PendingPlanRevisionProposalStore(_currentWorkspace.SquadFolderPath).Load(planId) is { } pendingRevision)
         {
-            foreach (var card in cards)
-            {
-                if (card.Container.Parent is FlowDocument document)
-                    document.Blocks.Remove(card.Container);
-            }
+            _renderedPlanRevisionProposalIds.Remove(pendingRevision.ProposalId);
         }
 
         TranscriptQuickReplyFactory.RemoveDecomposeRecoveryContainers(
             CoordinatorThread.Document.Blocks, planId);
+        RemovePlanPreflightRecoverySurfaces(CoordinatorThread.Document.Blocks, planId);
 
         if (_openPlanApprovalReviewWindows.Remove(planId, out var reviewWindow))
             reviewWindow.Close();
@@ -64544,7 +64566,7 @@ public partial class MainWindow : Window
         _approvalAttentionCallout = null;
 
         SquadDashTrace.Write("PlanPause",
-            $"Removed approval surface while plan is paused plan={planId}.");
+            $"Removed approval surface while plan is paused plan={planId} cards={removedApprovalCards}.");
     }
 
     /// <summary>

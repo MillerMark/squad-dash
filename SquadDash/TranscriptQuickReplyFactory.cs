@@ -56,6 +56,7 @@ internal sealed class DecomposeRecoveryCardTag : ICopyable
     public string GetCopyText() => CopyTextProvider?.Invoke() ?? CopyText;
 }
 internal sealed record PlanGateApprovalTag(string PlanId, string GateId);
+internal sealed record PlanRevisionApprovalTag(string PlanId, string ProposalId);
 internal sealed record PlanPreflightRecoveryTag(string GroupId, string Revision, string? Action = null);
 internal sealed record PlanPreflightRecoveryReceiptTag(string GroupId, string Revision, DateTimeOffset ResolvedAt);
 internal sealed record TranscriptProtocolJsonIndicatorTag(string Marker);
@@ -247,7 +248,38 @@ internal static class TranscriptQuickReplyFactory
 
     internal static bool IsQuickReplyContainer(BlockUIContainer container) =>
         container.Tag is QuickReplyCopyData or PendingDecomposeApprovalTag or DecomposeRecoveryTag or DecomposeRecoveryCardTag or
-            PlanGateApprovalTag or PlanPreflightRecoveryTag or TranscriptApprovalCardTag or ContainerMarker;
+            PlanGateApprovalTag or PlanRevisionApprovalTag or PlanPreflightRecoveryTag or TranscriptApprovalCardTag or ContainerMarker;
+
+    /// <summary>
+    /// Removes every approval-card container owned by one durable plan, including historical cards
+    /// that are no longer present in the live-card registry and cards nested inside restored turns.
+    /// Cards for other plans and ordinary transcript content are preserved.
+    /// </summary>
+    internal static int RemovePlanApprovalContainers(BlockCollection blocks, string planId)
+    {
+        var removed = 0;
+        foreach (var block in blocks.ToArray())
+        {
+            var matchesPlan = block.Tag switch
+            {
+                TranscriptApprovalCardTag tag => string.Equals(tag.PlanId, planId, StringComparison.Ordinal),
+                PlanGateApprovalTag tag => string.Equals(tag.PlanId, planId, StringComparison.Ordinal),
+                PlanRevisionApprovalTag tag => string.Equals(tag.PlanId, planId, StringComparison.Ordinal),
+                _ => false,
+            };
+            if (matchesPlan)
+            {
+                blocks.Remove(block);
+                removed++;
+                continue;
+            }
+
+            if (block is Section section)
+                removed += RemovePlanApprovalContainers(section.Blocks, planId);
+        }
+
+        return removed;
+    }
 
     internal static void RemovePendingDecomposeApprovalContainers(
         BlockCollection blocks,

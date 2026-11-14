@@ -442,6 +442,44 @@ internal sealed class TranscriptQuickReplyFactoryTests
     }
 
     [Test]
+    public void RemovePlanApprovalContainers_RemovesHistoricalAndNestedCardsForOnlyThatPlan()
+    {
+        var document = new FlowDocument();
+        var historicalPlanACard = TranscriptQuickReplyFactory.CreateContainer(
+            new Border(),
+            new TranscriptApprovalCardTag("PLAN-A", "gate-old", 1));
+        var planBCard = TranscriptQuickReplyFactory.CreateContainer(
+            new Border(),
+            new TranscriptApprovalCardTag("PLAN-B", "gate-current", 2));
+        var nestedTurn = new Section();
+        var nestedPlanACard = TranscriptQuickReplyFactory.CreateContainer(
+            new Border(),
+            new PlanGateApprovalTag("PLAN-A", "gate-current"));
+        nestedTurn.Blocks.Add(nestedPlanACard);
+        var revisionPlanACard = TranscriptQuickReplyFactory.CreateContainer(
+            new Border(),
+            new PlanRevisionApprovalTag("PLAN-A", "proposal-1"));
+        var ordinaryTranscriptCard = TranscriptQuickReplyFactory.CreateContainer(new Border());
+
+        document.Blocks.Add(historicalPlanACard);
+        document.Blocks.Add(planBCard);
+        document.Blocks.Add(nestedTurn);
+        document.Blocks.Add(revisionPlanACard);
+        document.Blocks.Add(ordinaryTranscriptCard);
+
+        var removed = TranscriptQuickReplyFactory.RemovePlanApprovalContainers(
+            document.Blocks,
+            "PLAN-A");
+
+        Assert.That(removed, Is.EqualTo(3));
+        Assert.That(document.Blocks.Contains(historicalPlanACard), Is.False);
+        Assert.That(nestedTurn.Blocks.Contains(nestedPlanACard), Is.False);
+        Assert.That(document.Blocks.Contains(revisionPlanACard), Is.False);
+        Assert.That(document.Blocks.Contains(planBCard), Is.True);
+        Assert.That(document.Blocks.Contains(ordinaryTranscriptCard), Is.True);
+    }
+
+    [Test]
     public void RemoveDecomposeRecoveryActions_PreservesNarrativeAndUnrelatedPlanActions()
     {
         var document = new FlowDocument();
