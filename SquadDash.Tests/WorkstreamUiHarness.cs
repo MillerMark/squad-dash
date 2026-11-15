@@ -764,17 +764,42 @@ internal sealed class WorkstreamUiHarness {
             child.Tag?.GetType().FullName == "SquadDash.WorkstreamTargetPresentation");
         var label = content.Children.OfType<TextBlock>().Single();
         var menu = tab.ContextMenu;
+        void CheckCreatedAndRefreshedGlyphsMatch() {
+            var createdTab = (Border)Invoke(_window, "CreateQueueTab",
+                id, label.Text, null, Invoke(Queue, "GetWorkstreams"))!;
+            var createdContent = (StackPanel)createdTab.Child;
+            var createdGlyph = createdContent.Children.OfType<FrameworkElement>().Single(child =>
+                child.Tag?.GetType().FullName == "SquadDash.WorkstreamTargetPresentation");
+            var createdLabel = createdContent.Children.OfType<TextBlock>().Single();
+            Check(Equals(createdGlyph.Tag, glyph.Tag) &&
+                createdGlyph.Visibility == glyph.Visibility && Equals(createdGlyph.ToolTip, glyph.ToolTip),
+                "Creation and refresh use the same presentation, visibility and tooltip");
+            Check(Equals(Read(glyph.Tag!, "ShowGlyph"), glyph.Visibility == Visibility.Visible) &&
+                Equals(Read(glyph.Tag!, "ToolTip"), glyph.ToolTip),
+                "Refresh keeps presentation tag synchronized with the visual");
+            Check(createdContent.Children.IndexOf(createdGlyph) < createdContent.Children.IndexOf(createdLabel) &&
+                createdGlyph.Margin == new Thickness(0, 0, 5, 0) &&
+                createdGlyph.VerticalAlignment == VerticalAlignment.Center,
+                "Creation preserves glyph ordering, spacing and alignment");
+            createdLabel.FontSize = 20;
+            Check(createdGlyph.Width == 20 && createdGlyph.Height == 20,
+                "Created glyph retains live label font-size bindings");
+        }
         Check(glyph.Visibility == Visibility.Collapsed, "Target A matches initial last-run A");
+        CheckCreatedAndRefreshedGlyphsMatch();
         var targets = menu.Items.OfType<MenuItem>().Single(entry => Equals(entry.Header, "Target workstream"));
         Click(targets.Items.OfType<MenuItem>().Single(entry => Equals(entry.Tag, Id("B"))));
         Check(glyph.Visibility == Visibility.Visible, "Real target-menu click refreshes existing queue glyph");
+        CheckCreatedAndRefreshedGlyphsMatch();
         Check(ReferenceEquals(tab.ContextMenu, menu) && content.Children.Contains(glyph),
             "Retarget notification preserves native menu and visual");
         await Select("B");
         Check(glyph.Visibility == Visibility.Collapsed, "Viewing target hides the target glyph");
+        CheckCreatedAndRefreshedGlyphsMatch();
         await Rename("B", "B renamed");
         Check(Equals(glyph.ToolTip, "This prompt will run in the B renamed workstream."),
             "Production rename subscription refreshes existing tooltip");
+        CheckCreatedAndRefreshedGlyphsMatch();
         foreach (var size in new[] { 12d, 18d, 22d }) {
             label.FontSize = size;
             await Dispatcher.InvokeAsync(() => _window.UpdateLayout(), DispatcherPriority.Render);

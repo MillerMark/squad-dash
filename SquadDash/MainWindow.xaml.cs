@@ -334,7 +334,6 @@ public partial class MainWindow : Window
     // Null means no saved position; window will open at its default CenterOwner location.
     private Vector? _traceWindowOffset;
     private Vector? _screenshotHealthWindowOffset;
-    private double _cachedRosterHeightCap = -1; // Cache to prevent MaxHeight thrashing
     private double _cachedActiveAgentsMaxWidth = double.NaN;
     private bool _activeAgentsColumnWidthAutoApplied;
     private CommitApprovalPanel? _approvalPanel;
@@ -1636,7 +1635,6 @@ public partial class MainWindow : Window
             {
                 OnMainWindowMoved();
                 UpdateAgentCardImageVisibility(e.NewSize.Height);
-                UpdateRosterHeightCap();
             }
             catch (Exception ex)
             {
@@ -2174,7 +2172,6 @@ public partial class MainWindow : Window
         {
             ContentRendered -= MainWindow_ContentRendered;
             UpdateAgentPanelWidths();
-            UpdateRosterHeightCap();
             SquadDashTrace.Write(
                 "Startup",
                 $"ContentRendered: ActiveH={ActiveAgentItemsControl.ActualHeight:F0} ActiveViewport={ActiveAgentsScrollViewer.ActualHeight:F0} " +
@@ -2302,7 +2299,6 @@ public partial class MainWindow : Window
             {
                 InflateAgentScrollViewerClip(ActiveAgentsScrollViewer);
                 UpdateAgentCardGlowOverlayPosition();
-                UpdateRosterHeightCap();
             };
             InactiveAgentsScrollViewer.LayoutUpdated += (_, _) =>
             {
@@ -2310,7 +2306,6 @@ public partial class MainWindow : Window
                 {
                     InflateAgentScrollViewerClip(InactiveAgentsScrollViewer);
                     UpdateAgentCardGlowOverlayPosition();
-                    UpdateRosterHeightCap();
                 }
                 catch (Exception ex)
                 {
@@ -5820,9 +5815,7 @@ public partial class MainWindow : Window
             };
             if (queueItem is not null && workstreams is not null)
             {
-                var target = WorkstreamTargetPresentation.For(
-                    queueItem, _promptQueueCoordinator.ViewedWorkstreamId, workstreams);
-                sp.Children.Add(target.CreateGlyph(() => (FrameworkElement)FindResource("TargetIcon"), textBlock));
+                sp.Children.Add(CreateQueuedWorkstreamGlyph(queueItem, workstreams, textBlock));
             }
             if (hasDispatchError)
                 sp.Children.Add(CreateQueueTabDispatchErrorIndicator(queueItem!.DispatchError!));
@@ -40629,6 +40622,7 @@ public partial class MainWindow : Window
         _guidedTourCoordinator.RaiseFullScreenPromptPeek(this);
         if (PromptBorder is not null)
             PromptBorder.Visibility = Visibility.Visible;
+        ApplyVerticalPanelLayout();
         // Focus after layout so the caret appears inside the text box.
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, () =>
         {
@@ -40641,6 +40635,7 @@ public partial class MainWindow : Window
         _fullScreenPromptVisible = false;
         if (PromptBorder is not null)
             PromptBorder.Visibility = Visibility.Collapsed;
+        ApplyVerticalPanelLayout();
         ClearPromptTextBoxLogicalBuffer("hide-fullscreen-prompt");
     }
 
@@ -40649,20 +40644,13 @@ public partial class MainWindow : Window
         if (_promptPanelOnTop == onTop) return;
         _promptPanelOnTop = onTop;
 
-        // Row 4 is the transcript (Height="*"), Row 5 is the prompt (Height="Auto").
-        // Swap Grid.Row assignments and also swap the RowDefinition heights so that
-        // whichever panel is in the star-height slot stretches to fill available space.
+        // Row constraints follow the panels when their positions are swapped.
         if (TranscriptPanelsGrid is null || PromptBorder is null || MainGrid is null) return;
-
-        var transcriptRow = MainGrid.RowDefinitions[4];
-        var promptRow     = MainGrid.RowDefinitions[5];
 
         if (onTop)
         {
             Grid.SetRow(PromptBorder,        4);
             Grid.SetRow(TranscriptPanelsGrid, 5);
-            transcriptRow.Height = new GridLength(1, GridUnitType.Auto);
-            promptRow.Height     = new GridLength(1, GridUnitType.Star);
             PromptBorder.Margin        = new Thickness(0, 0, 0, 14);
             TranscriptPanelsGrid.Margin = new Thickness(0, 0, 0, 6);
         }
@@ -40670,12 +40658,11 @@ public partial class MainWindow : Window
         {
             Grid.SetRow(PromptBorder,        5);
             Grid.SetRow(TranscriptPanelsGrid, 4);
-            transcriptRow.Height = new GridLength(1, GridUnitType.Star);
-            promptRow.Height     = new GridLength(1, GridUnitType.Auto);
             PromptBorder.Margin        = new Thickness(0);
             TranscriptPanelsGrid.Margin = new Thickness(0, 6, 0, 6);
         }
 
+        ApplyVerticalPanelLayout();
         if (_promptFullScreenEnabled)
         {
             _prePromptFullScreenMargin = PromptBorder.Margin;
@@ -43789,14 +43776,9 @@ public partial class MainWindow : Window
         if (TranscriptPanelsGrid is not null && PromptBorder is not null && MainGrid is not null)
         {
             TranscriptPanelsGrid.Visibility = _promptFullScreenEnabled ? Visibility.Collapsed : Visibility.Visible;
-            MainGrid.RowDefinitions[Grid.GetRow(TranscriptPanelsGrid)].Height = _promptFullScreenEnabled
-                ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
-            MainGrid.RowDefinitions[Grid.GetRow(PromptBorder)].Height = _promptFullScreenEnabled
-                ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
         }
 
-        if (PromptEditorRow is not null)
-            PromptEditorRow.Height = _promptFullScreenEnabled ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+        ApplyVerticalPanelLayout();
 
         if (_promptFullScreenEnabled && PromptBorder is not null)
         {
@@ -43845,6 +43827,34 @@ public partial class MainWindow : Window
         }
 
         UpdateAgentCardVisibility();
+    }
+
+    private void ApplyVerticalPanelLayout()
+    {
+        if (MainGrid is null || StatusPanelBorder is null || TranscriptPanelsGrid is null || PromptBorder is null)
+            return; // Named elements may not exist yet during InitializeComponent.
+
+        ApplyVerticalPanelLayout(MainGrid, StatusPanelBorder, TranscriptPanelsGrid, PromptBorder, _promptFullScreenEnabled);
+    }
+
+    private static void ApplyVerticalPanelLayout(
+        Grid grid, FrameworkElement agents, FrameworkElement transcript, FrameworkElement prompt, bool promptFullScreen)
+    {
+        var agentsVisible = agents.Visibility != Visibility.Collapsed;
+        var transcriptVisible = transcript.Visibility != Visibility.Collapsed;
+        var promptVisible = prompt.Visibility != Visibility.Collapsed;
+        var agentsRow = grid.RowDefinitions[Grid.GetRow(agents)];
+        var transcriptRow = grid.RowDefinitions[Grid.GetRow(transcript)];
+        var promptRow = grid.RowDefinitions[Grid.GetRow(prompt)];
+
+        agentsRow.Height = agentsVisible ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        // Hidden fullscreen panels must release their minimum as well as their height.
+        transcriptRow.MinHeight = transcriptVisible ? 250 : 0;
+        transcriptRow.Height = !transcriptVisible ? new GridLength(0)
+            : agentsVisible ? new GridLength(250) : new GridLength(1, GridUnitType.Star);
+        promptRow.MinHeight = promptVisible ? 250 : 0;
+        promptRow.Height = !promptVisible ? new GridLength(0)
+            : promptFullScreen ? new GridLength(1, GridUnitType.Star) : new GridLength(250);
     }
 
     private void RemoveTemporaryAgents()
@@ -58355,65 +58365,6 @@ public partial class MainWindow : Window
             ActiveAgentsColumnDefinition.Width = GridLength.Auto;
             _activeAgentsColumnWidthAutoApplied = true;
         }
-    }
-
-    private void UpdateRosterHeightCap()
-    {
-        // Cap StatusPanelBorder so the top-zone row never pushes the transcript and
-        // prompt off screen. The cap is ActualHeight/3, with a measured floor so that
-        // one row of agent cards plus the horizontal scrollbar and panel chrome is
-        // visible without clipping. The matching InactiveAgentsScrollViewer cap lets
-        // the roster scroll horizontally rather than clip when the row exceeds width.
-        const double inactiveRosterPanelChrome = 80;
-        const double fallbackScrollViewerHeight = 178;
-
-        var minScrollViewerHeight = Math.Max(fallbackScrollViewerHeight, GetRosterRowMinimumScrollViewerHeight());
-        var minPanelHeight = Math.Ceiling(minScrollViewerHeight + inactiveRosterPanelChrome);
-        var cap = Math.Max(minPanelHeight, Math.Floor(ActualHeight / 3));
-
-        // Only update if cap changed significantly (threshold 1px) to avoid MaxHeight thrashing
-        // which triggers repeated SizeChanged events.
-        if (Math.Abs(cap - _cachedRosterHeightCap) < 1.0)
-            return;
-
-        var scrollViewerCap = Math.Max(minScrollViewerHeight, cap - inactiveRosterPanelChrome);
-        _cachedRosterHeightCap = cap;
-        StatusPanelBorder.MaxHeight = cap;
-        InactiveAgentsScrollViewer.MaxHeight = scrollViewerCap;
-        StatusAgentPanelsGrid.MaxHeight = double.PositiveInfinity;
-    }
-
-    private double GetRosterRowMinimumScrollViewerHeight()
-    {
-        const double horizontalScrollbarReserve = 18;
-        var rowHeight = Math.Max(
-            GetItemsControlRenderedHeight(ActiveAgentItemsControl),
-            GetItemsControlRenderedHeight(InactiveAgentItemsControl));
-
-        if (!double.IsFinite(rowHeight) || rowHeight <= 0)
-            return 0;
-
-        return Math.Ceiling(rowHeight + horizontalScrollbarReserve);
-    }
-
-    private static double GetItemsControlRenderedHeight(ItemsControl itemsControl)
-    {
-        var height = Math.Max(GetFiniteOrZero(itemsControl.ActualHeight), GetFiniteOrZero(itemsControl.DesiredSize.Height));
-        for (var i = 0; i < itemsControl.Items.Count; i++)
-        {
-            if (itemsControl.ItemContainerGenerator.ContainerFromIndex(i) is FrameworkElement container)
-            {
-                height = Math.Max(height, GetFiniteOrZero(container.ActualHeight));
-                height = Math.Max(height, GetFiniteOrZero(container.DesiredSize.Height));
-            }
-        }
-
-        return height;
-    }
-
-    private static double GetFiniteOrZero(double value)
-    {
-        return double.IsFinite(value) ? value : 0;
     }
 
     private void CaptureDockingLayoutSnapshot(string reason)

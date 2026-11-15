@@ -255,8 +255,7 @@ internal sealed class MainWindowPromptFullscreenTests
             Assert.That(setter, Does.Contain("PromptTextBox.MaxHeight = _prePromptFullScreenMaxHeight;"));
             Assert.That(setter, Does.Contain("PromptBorder.Margin = _prePromptFullScreenMargin;"));
             Assert.That(view, Does.Contain("PromptTextBox.MaxHeight = double.PositiveInfinity;"));
-            Assert.That(view, Does.Contain("PromptEditorRow.Height = _promptFullScreenEnabled ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;"));
-            Assert.That(view, Does.Contain("MainGrid.RowDefinitions[Grid.GetRow(PromptBorder)].Height = _promptFullScreenEnabled\n                ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;"));
+            Assert.That(view, Does.Contain("ApplyVerticalPanelLayout();"));
             Assert.That(view, Does.Contain("TranscriptPanelsGrid.Visibility = _promptFullScreenEnabled ? Visibility.Collapsed : Visibility.Visible;"));
             Assert.That(view, Does.Contain("(_transcriptFullScreenEnabled || _promptFullScreenEnabled || _agentsPanelFocusModeEnabled)"));
             Assert.That(view, Does.Contain("var docsVisible = _documentationModeEnabled && !_promptFullScreenEnabled;"));
@@ -279,7 +278,7 @@ internal sealed class MainWindowPromptFullscreenTests
             Assert.That(names, Does.Contain("PromptTextBox"));
             Assert.That(names, Does.Contain("PromptEditorRow"));
             Assert.That((string?)NamedElement(xaml, "PromptTextBox").Attribute("MaxHeight"), Is.EqualTo("260"));
-            Assert.That((string?)NamedElement(xaml, "PromptEditorRow").Attribute("Height"), Is.EqualTo("Auto"));
+            Assert.That((string?)NamedElement(xaml, "PromptEditorRow").Attribute("Height"), Is.EqualTo("*"));
         });
     }
 
@@ -293,12 +292,20 @@ internal sealed class MainWindowPromptFullscreenTests
         {
             Assert.That((string?)NamedElement(xaml, "TranscriptPanelsGrid").Attribute("Grid.Row"), Is.EqualTo("4"));
             Assert.That((string?)NamedElement(xaml, "PromptBorder").Attribute("Grid.Row"), Is.EqualTo("5"));
-            Assert.That(onTop, Does.Contain("MainGrid.RowDefinitions[4]"));
-            Assert.That(onTop, Does.Contain("MainGrid.RowDefinitions[5]"));
+            Assert.That(onTop, Does.Contain("Grid.SetRow(PromptBorder,        4)"));
+            Assert.That(onTop, Does.Contain("Grid.SetRow(TranscriptPanelsGrid, 5)"));
+            Assert.That(onTop, Does.Contain("ApplyVerticalPanelLayout();"));
             Assert.That(onTop, Does.Not.Contain("MainGrid.RowDefinitions[3]"));
             Assert.That(onTop, Does.Contain("if (_promptFullScreenEnabled)"));
             Assert.That(onTop, Does.Contain("ApplyViewMode();"));
         });
+    }
+
+    [TestCase("private void ShowFullScreenPrompt(")]
+    [TestCase("private void HideFullScreenPrompt(")]
+    public void PromptPeek_ReappliesRowConstraints(string marker)
+    {
+        Assert.That(Method(marker), Does.Contain("ApplyVerticalPanelLayout();"));
     }
 
     [Test]

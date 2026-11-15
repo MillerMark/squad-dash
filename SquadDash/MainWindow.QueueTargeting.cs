@@ -5,6 +5,15 @@ namespace SquadDash;
 
 public partial class MainWindow
 {
+    private WorkstreamTargetPresentation GetQueuedWorkstreamPresentation(
+        PromptQueueItem item, IReadOnlyList<WorkstreamDescriptor> workstreams) =>
+        WorkstreamTargetPresentation.For(item, _promptQueueCoordinator.ViewedWorkstreamId, workstreams);
+
+    private FrameworkElement CreateQueuedWorkstreamGlyph(
+        PromptQueueItem item, IReadOnlyList<WorkstreamDescriptor> workstreams, TextBlock label) =>
+        GetQueuedWorkstreamPresentation(item, workstreams)
+            .CreateGlyph(() => (FrameworkElement)FindResource("TargetIcon"), label);
+
     private void RefreshQueuedWorkstreamIndicators()
     {
         if (!Dispatcher.CheckAccess())
@@ -37,11 +46,7 @@ public partial class MainWindow
                 .FirstOrDefault(child => child.Tag is WorkstreamTargetPresentation);
             if (glyph is null)
                 continue;
-            var presentation = WorkstreamTargetPresentation.For(
-                item,
-                _promptQueueCoordinator.ViewedWorkstreamId,
-                workstreams);
-            presentation.ApplyTo(glyph);
+            GetQueuedWorkstreamPresentation(item, workstreams).ApplyTo(glyph);
         }
     }
 }

@@ -433,6 +433,12 @@ internal static class NativeMethods {
         int minWidthPx = (int)Math.Round(700.0 * dpi / 96.0);
         if (mmi.ptMinTrackSize.x < minWidthPx)
             mmi.ptMinTrackSize.x = minWidthPx;
+        if (System.Windows.Interop.HwndSource.FromHwnd(hwnd)?.RootVisual is Window window)
+        {
+            int minHeightPx = (int)Math.Ceiling(window.MinHeight * dpi / 96.0);
+            if (mmi.ptMinTrackSize.y < minHeightPx)
+                mmi.ptMinTrackSize.y = minHeightPx;
+        }
 
         Marshal.StructureToPtr(mmi, lParam, false);
         handled = true;

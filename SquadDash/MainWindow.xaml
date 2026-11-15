@@ -8,7 +8,7 @@
         Icon="Assets/SquadDash.ico"
         Height="820"
         Width="1320"
-        MinHeight="480"
+        MinHeight="750"
         MinWidth="700"
         WindowStyle="None"
         Background="{DynamicResource AppSurface}"
@@ -1329,10 +1329,10 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="250" MinHeight="250" />
+            <RowDefinition Height="250" MinHeight="250" />
         </Grid.RowDefinitions>
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*" MinWidth="320" />
@@ -1470,13 +1470,13 @@
             <Grid x:Name="StatusAgentPanelsGrid"
                   ClipToBounds="False">
                 <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
 
                 <Grid x:Name="TopZonePanelsGrid" Grid.Row="0"
                       ClipToBounds="False">
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
                         <!-- col 0: ActiveAgents panel -->
@@ -1538,7 +1538,7 @@
                             Grid.Column="0"
                             MinWidth="210"
                             Margin="0"
-                            VerticalAlignment="Top"
+                            VerticalAlignment="Stretch"
                             Padding="12"
                             ClipToBounds="False"
                             Background="{DynamicResource ActivePanelSurface}"
@@ -1551,7 +1551,7 @@
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
                             </Grid.RowDefinitions>
 
                             <Border x:Name="AgentCardGlowOverlay"
@@ -1586,7 +1586,7 @@
                                           Grid.Row="2"
                                           Panel.ZIndex="1"
                                           HorizontalScrollBarVisibility="Auto"
-                                          VerticalScrollBarVisibility="Disabled"
+                                          VerticalScrollBarVisibility="Auto"
                                           CanContentScroll="False"
                                           ClipToBounds="False">
                                 <ItemsControl x:Name="ActiveAgentItemsControl"
@@ -1606,7 +1606,7 @@
                             Grid.Column="1"
                             MinWidth="260"
                             Margin="4,0,0,0"
-                            VerticalAlignment="Top"
+                            VerticalAlignment="Stretch"
                             Padding="12"
                             ClipToBounds="False"
                             Background="{DynamicResource RosterPanelSurface}"
@@ -1618,7 +1618,7 @@
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
                             </Grid.RowDefinitions>
 
                             <Border x:Name="InactiveAgentCardGlowOverlay"
@@ -1653,7 +1653,7 @@
                                           Style="{StaticResource RosterScrollViewerStyle}"
                                           Background="{DynamicResource RosterPanelSurface}"
                                           HorizontalScrollBarVisibility="Auto"
-                                          VerticalScrollBarVisibility="Disabled"
+                                          VerticalScrollBarVisibility="Auto"
                                           CanContentScroll="False"
                                           ClipToBounds="False">
                                 <ItemsControl x:Name="InactiveAgentItemsControl"
@@ -3432,7 +3432,7 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions>
-                    <RowDefinition x:Name="PromptEditorRow" Height="Auto" />
+                    <RowDefinition x:Name="PromptEditorRow" Height="*" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
