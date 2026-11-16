@@ -2,7 +2,7 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Viewbox x:Key="TargetIcon" x:Shared="False">
         <Canvas Width="2819" Height="2819">
-            <Path Fill="#FFFF2525">
+            <Path Fill="{DynamicResource PriorityMid}">
                 <Path.Data>
                     <PathGeometry Figures="M-0.5,1409.5C-0.5,630.875,630.875,-0.5,1409.5,-0.5C2188.25,-0.5,2819.5,630.875,2819.5,1409.5C2819.5,2188.25,2188.25,2819.5,1409.5,2819.5C630.875,2819.5,-0.5,2188.25,-0.5,1409.5" />
                 </Path.Data>
@@ -12,7 +12,7 @@
                     <PathGeometry Figures="M439.5,1409.5C439.5,876,872,443.5,1405.5,443.5C1939.125,443.5,2371.5,876,2371.5,1409.5C2371.5,1943.125,1939.125,2375.5,1405.5,2375.5C872,2375.5,439.5,1943.125,439.5,1409.5" />
                 </Path.Data>
             </Path>
-            <Path Fill="#FFFF2525">
+            <Path Fill="{DynamicResource PriorityMid}">
                 <Path.Data>
                     <PathGeometry Figures="M880.5,1409.5C880.5,1123.4375,1112.4375,891.5,1398.5,891.5C1684.625,891.5,1916.5,1123.4375,1916.5,1409.5C1916.5,1695.625,1684.625,1927.5,1398.5,1927.5C1112.4375,1927.5,880.5,1695.625,880.5,1409.5" />
                 </Path.Data>
