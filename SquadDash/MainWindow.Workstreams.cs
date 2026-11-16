@@ -272,6 +272,7 @@ public partial class MainWindow
             _workstreamView.CancelRead();
             _workstreamReadPending = false;
             ActivateWorkstreamCoordinator(viewed.Coordinator, new(id));
+            RefreshWorkstreamPresentationLabels();
             SyncQueuePanel();
             return;
         }
@@ -563,11 +564,36 @@ public partial class MainWindow
         .FirstOrDefault(thread => thread.ThreadId == entry.TranscriptThreadId ||
             (entry.TranscriptThreadId is null && thread.ToolCallId == entry.ToolCallId));
 
-    private string WorkstreamTitle(TranscriptThreadState thread)
+    private string? CoordinatorWorkstreamTarget(TranscriptThreadState thread)
     {
+        if (thread.Kind != TranscriptThreadKind.Coordinator || _workstreamCatalog is null)
+            return null;
         var id = ReferenceEquals(thread, CoordinatorThread) ? _conversationManager.ConversationState.WorkstreamStableId
-            : _workstreamView.Viewed?.WorkstreamStableId;
-        return _workstreamCatalog?.Workstreams.FirstOrDefault(stream => stream.StableId == id)?.DisplayName
-            ?? _workstreamView.Viewed?.DisplayName ?? "Coordinator";
+            : _workstreamView.OwnsViewed(thread) ? _workstreamView.Viewed?.WorkstreamStableId : null;
+        return id is null || id == _workstreamView.Viewed?.WorkstreamStableId ? null
+            : _workstreamCatalog.Workstreams.FirstOrDefault(stream => stream.StableId == id)?.DisplayName;
+    }
+
+    private string AppendCoordinatorWorkstreamTooltip(string text, TranscriptThreadState thread) =>
+        CoordinatorWorkstreamTarget(thread) is { } target ? $"{text}\nWorkstream: {target}" : text;
+
+    private double MeasureCoordinatorWorkstreamTarget(TextBlock title, TranscriptThreadState thread, double fontSize) =>
+        CoordinatorWorkstreamTarget(thread) is { } target
+            ? TranscriptTitleSpinnerLayout.MeasureText(title, $" - {target}", fontSize) + fontSize + 5
+            : 0;
+
+    private void ApplyTranscriptTitleText(TextBlock title, string text, TranscriptThreadState thread)
+    {
+        title.Text = text;
+        if (CoordinatorWorkstreamTarget(thread) is not { } target)
+            return;
+        title.Inlines.Add(new System.Windows.Documents.Run(" - "));
+        var glyph = new WorkstreamTargetPresentation(true, $"Workstream: {target}")
+            .CreateGlyph(() => (FrameworkElement)FindResource("TargetIcon"), title);
+        title.Inlines.Add(new System.Windows.Documents.InlineUIContainer(glyph)
+        {
+            BaselineAlignment = BaselineAlignment.Center
+        });
+        title.Inlines.Add(new System.Windows.Documents.Run(target));
     }
 }

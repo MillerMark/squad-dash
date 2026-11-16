@@ -5,6 +5,7 @@ namespace SquadDash.Tests;
 [TestFixture, NonParallelizable]
 internal sealed class WorkstreamEntryPointUiTests {
     [TestCase("navigation-title-chip")]
+    [TestCase("coordinator-title-context")]
     [TestCase("navigation-appearance")]
     [TestCase("unloaded-pane-restoration")]
     [TestCase("unloaded-coordinator-focus")]
@@ -21,6 +22,7 @@ internal sealed class WorkstreamEntryPointUiTests {
     [TestCase("dropdown-new-workstream")]
     [TestCase("shared-toggle-state")]
     [TestCase("tools-panel-order")]
+    [TestCase("vertical-layout")]
     public async Task RealMainWindow(string scenario) {
         var root = Path.Combine(TestContext.CurrentContext.TestDirectory,
             "WorkstreamEntryPointFixtures", Guid.NewGuid().ToString("N"));

@@ -43835,26 +43835,55 @@ public partial class MainWindow : Window
             return; // Named elements may not exist yet during InitializeComponent.
 
         ApplyVerticalPanelLayout(MainGrid, StatusPanelBorder, TranscriptPanelsGrid, PromptBorder, _promptFullScreenEnabled);
+
+        if (PromptEditorRow is not null)
+            PromptEditorRow.Height = _promptFullScreenEnabled ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
     }
 
     private static void ApplyVerticalPanelLayout(
         Grid grid, FrameworkElement agents, FrameworkElement transcript, FrameworkElement prompt, bool promptFullScreen)
     {
-        var agentsVisible = agents.Visibility != Visibility.Collapsed;
-        var transcriptVisible = transcript.Visibility != Visibility.Collapsed;
-        var promptVisible = prompt.Visibility != Visibility.Collapsed;
+        var agentsVisible = agents.Visibility == Visibility.Visible;
+        var transcriptVisible = transcript.Visibility == Visibility.Visible;
+        var promptVisible = prompt.Visibility == Visibility.Visible;
         var agentsRow = grid.RowDefinitions[Grid.GetRow(agents)];
         var transcriptRow = grid.RowDefinitions[Grid.GetRow(transcript)];
         var promptRow = grid.RowDefinitions[Grid.GetRow(prompt)];
 
-        agentsRow.Height = agentsVisible ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
-        // Hidden fullscreen panels must release their minimum as well as their height.
-        transcriptRow.MinHeight = transcriptVisible ? 250 : 0;
+        agentsRow.Height = agentsVisible ? GridLength.Auto : new GridLength(0);
+        transcriptRow.MinHeight = 0;
         transcriptRow.Height = !transcriptVisible ? new GridLength(0)
-            : agentsVisible ? new GridLength(250) : new GridLength(1, GridUnitType.Star);
-        promptRow.MinHeight = promptVisible ? 250 : 0;
+            : new GridLength(1, GridUnitType.Star);
+        promptRow.MinHeight = 0;
         promptRow.Height = !promptVisible ? new GridLength(0)
-            : promptFullScreen ? new GridLength(1, GridUnitType.Star) : new GridLength(250);
+            : promptFullScreen ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+
+        UpdateAgentsPanelHeightCap(grid, agents, transcript, prompt);
+    }
+
+    private void MainGrid_LayoutUpdated(object? sender, EventArgs e)
+    {
+        if (MainGrid is null || StatusPanelBorder is null || TranscriptPanelsGrid is null || PromptBorder is null)
+            return; // Named elements may not exist yet during InitializeComponent.
+
+        UpdateAgentsPanelHeightCap(MainGrid, StatusPanelBorder, TranscriptPanelsGrid, PromptBorder);
+    }
+
+    private static void UpdateAgentsPanelHeightCap(
+        Grid grid, FrameworkElement agents, FrameworkElement transcript, FrameworkElement prompt)
+    {
+        // Use the arranged grid, not the window height or agents' content height.
+        // LayoutUpdated also catches banner changes that leave the grid's size unchanged.
+        var availableHeight = grid.ActualHeight;
+        for (var row = 0; row < grid.RowDefinitions.Count; row++)
+        {
+            if (row != Grid.GetRow(agents) && row != Grid.GetRow(transcript) && row != Grid.GetRow(prompt))
+                availableHeight -= grid.RowDefinitions[row].ActualHeight;
+        }
+
+        var cap = agents.Visibility == Visibility.Visible ? Math.Max(0, availableHeight / 3) : 0;
+        if (agents.MaxHeight != cap)
+            agents.MaxHeight = cap;
     }
 
     private void RemoveTemporaryAgents()
@@ -47370,7 +47399,7 @@ public partial class MainWindow : Window
     private (string BaseText, string RelativeTime) BuildSecondaryTranscriptTitleParts(AgentStatusCard agent, TranscriptThreadState thread)
     {
         if (thread.Kind == TranscriptThreadKind.Coordinator)
-            return (WorkstreamTitle(thread), string.Empty);
+            return BuildCoordinatorTranscriptTitleParts(thread, null);
         var displayName = AbbreviateAgentName(
             AgentThreadRegistry.ResolveSecondaryTranscriptDisplayName(thread, agent.Name));
         var intent = thread.LatestIntent?.Trim();
@@ -47393,10 +47422,16 @@ public partial class MainWindow : Window
     {
         if (entry.Thread.Kind == TranscriptThreadKind.Coordinator)
         {
-            entry.CachedTitleBaseText = WorkstreamTitle(entry.Thread);
-            entry.CachedTitleFullText = entry.CachedTitleBaseText;
+            var scrollViewer = entry.TranscriptBox.IsLoaded
+                ? entry.TranscriptBox.Template?.FindName("PART_ContentHost", entry.TranscriptBox) as ScrollViewer
+                : null;
+            var (coordinatorBaseText, coordinatorRelativeTime) = BuildCoordinatorTranscriptTitleParts(entry.Thread, scrollViewer);
+            entry.CachedTitleBaseText = coordinatorBaseText;
+            entry.CachedTitleFullText = string.IsNullOrWhiteSpace(coordinatorRelativeTime)
+                ? coordinatorBaseText : $"{coordinatorBaseText} - {coordinatorRelativeTime}";
             ApplyCachedSecondaryTranscriptTitleFit(entry);
-            entry.TitleBlock.ToolTip = MakeThemedToolTip(entry.CachedTitleBaseText);
+            entry.TitleBlock.ToolTip = MakeThemedToolTip(AppendCoordinatorWorkstreamTooltip(
+                BuildCoordinatorTooltipText(coordinatorBaseText, coordinatorRelativeTime), entry.Thread));
             return;
         }
         var displayName = AbbreviateAgentName(
@@ -47443,7 +47478,7 @@ public partial class MainWindow : Window
 
         if (availableWidth <= 0)
         {
-            entry.TitleBlock.Text = entry.CachedTitleBaseText;
+            ApplyTranscriptTitleText(entry.TitleBlock, entry.CachedTitleBaseText, entry.Thread);
             return;
         }
 
@@ -47451,28 +47486,31 @@ public partial class MainWindow : Window
         var decision = TranscriptTitleFitPolicy.Resolve(
             entry.CachedTitleFullText, entry.CachedTitleBaseText, nominalSize, availableWidth,
             (text, fontSize) => TranscriptTitleSpinnerLayout.MeasureText(entry.TitleBlock, text, fontSize)
+                + MeasureCoordinatorWorkstreamTarget(entry.TitleBlock, entry.Thread, fontSize)
                 + (entry.TitleSpinner.Visibility == Visibility.Visible
                     ? TranscriptTitleSpinnerLayout.GetExpandedWidth(entry.TitleBlock, fontSize) : 0));
-        entry.TitleBlock.Text = decision.DisplayText;
         entry.TitleBlock.FontSize = decision.FontSize;
         entry.TitleBlock.TextTrimming = decision.Trimming;
+        ApplyTranscriptTitleText(entry.TitleBlock, decision.DisplayText, entry.Thread);
     }
 
     private static ToolTip MakeThemedToolTip(string text) => ToolTipHelper.MakeThemedToolTip(text);
+
+    private (string BaseText, string RelativeTime) BuildCoordinatorTranscriptTitleParts(
+        TranscriptThreadState thread, ScrollViewer? scrollViewer)
+    {
+        var (intent, timestamp) = TranscriptTitleContextScanner.Scan(
+            thread, _workstreamView.IsDetached(thread) ? [] : _agentThreadRegistry.ToolEntries.Values, scrollViewer);
+        return string.IsNullOrWhiteSpace(intent)
+            ? ("Coordinator", string.Empty)
+            : ($"Coordinator - {intent}", timestamp.HasValue ? FormatRelativeTime(timestamp.Value) : string.Empty);
+    }
 
     private void ScanAndUpdateCoordinatorIntent()
     {
         var selectedThread = _selectedTranscriptThread ?? CoordinatorThread;
         if (selectedThread.Kind != TranscriptThreadKind.Coordinator)
             return;
-        if (_workstreamCatalog is not null)
-        {
-            TranscriptTitleSpinner.DataContext = WorkstreamActivitySource(selectedThread);
-            TranscriptTitleTextBlock.Text = WorkstreamTitle(selectedThread);
-            TranscriptTitleTextBlock.ToolTip = MakeThemedToolTip(TranscriptTitleTextBlock.Text);
-            return;
-        }
-
         // Belt-and-suspenders: if the user just initiated a switch to an agent view
         // (ApplyImmediatePrimaryTranscriptSelectionVisuals has fired but the deferred
         // QueueDeferredPrimaryTranscriptSelection has not yet set _selectedTranscriptThread),
@@ -47481,32 +47519,15 @@ public partial class MainWindow : Window
         if (_pendingPrimaryTranscriptVisualThread?.Kind == TranscriptThreadKind.Agent)
             return;
 
-        TranscriptTitleSpinner.DataContext = _leadAgent;
-        if (_transcriptScrollViewer is null)
-        {
-            TranscriptTitleTextBlock.Text = "Coordinator";
-            TranscriptTitleTextBlock.ToolTip = null;
-            return;
-        }
+        TranscriptTitleSpinner.DataContext = WorkstreamActivitySource(selectedThread);
 
         try
         {
-            var (displayIntent, displayTimestamp) = TranscriptTitleContextScanner.Scan(
-                CoordinatorThread, _agentThreadRegistry.ToolEntries.Values, _transcriptScrollViewer);
-            if (!string.IsNullOrWhiteSpace(displayIntent))
-            {
-                var relTime = displayTimestamp.HasValue ? FormatRelativeTime(displayTimestamp.Value) : null;
-                var title   = string.IsNullOrWhiteSpace(relTime)
-                    ? $"Coordinator - {displayIntent}"
-                    : $"Coordinator - {displayIntent} - {relTime}";
-                TranscriptTitleTextBlock.Text    = title;
-                TranscriptTitleTextBlock.ToolTip = MakeThemedToolTip(BuildCoordinatorTooltipText(displayIntent, relTime));
-            }
-            else
-            {
-                TranscriptTitleTextBlock.Text    = "Coordinator";
-                TranscriptTitleTextBlock.ToolTip = null;
-            }
+            var (baseText, relativeTime) = BuildCoordinatorTranscriptTitleParts(selectedThread, _transcriptScrollViewer);
+            var title = string.IsNullOrWhiteSpace(relativeTime) ? baseText : $"{baseText} - {relativeTime}";
+            ApplyTranscriptTitleText(TranscriptTitleTextBlock, title, selectedThread);
+            TranscriptTitleTextBlock.ToolTip = MakeThemedToolTip(AppendCoordinatorWorkstreamTooltip(
+                BuildCoordinatorTooltipText(baseText, relativeTime), selectedThread));
         }
         catch (Exception ex)
         {

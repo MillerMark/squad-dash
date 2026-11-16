@@ -71,6 +71,7 @@ internal sealed class WorkstreamUiHarness {
                 }));
             switch (_scenario) {
                 case "navigation-title-chip": await NavigationTitleChip(); break;
+                case "coordinator-title-context": await CoordinatorTitleContext(); break;
                 case "navigation-appearance": await NavigationAppearance(); break;
                 case "unloaded-pane-restoration": await UnloadedPaneRestoration(); break;
                 case "unloaded-coordinator-focus": await UnloadedCoordinatorFocus(); break;
@@ -87,6 +88,7 @@ internal sealed class WorkstreamUiHarness {
                 case "dropdown-new-workstream": await DropdownNewWorkstream(); break;
                 case "shared-toggle-state": await SharedToggleState(); break;
                 case "tools-panel-order": await ToolsPanelOrder(); break;
+                case "vertical-layout": await VerticalLayout(); break;
                 default: throw new ArgumentException("Unknown scenario: " + _scenario);
             }
             _result = 0;
@@ -358,6 +360,108 @@ internal sealed class WorkstreamUiHarness {
             "Title belongs to the actual displayed coordinator document");
     }
 
+    private async Task CoordinatorTitleContext() {
+        await ReviewAction("StartA");
+        var execution = ExecutionCoordinator;
+        var prompt = SetCoordinatorTitlePrompt(execution, "Working A", DateTimeOffset.Now.AddMinutes(-5));
+        await Arrange();
+        Invoke(_window, "ScanAndUpdateCoordinatorIntent");
+        var primary = Named<TextBlock>("TranscriptTitleTextBlock");
+        Check(primary.Text == ExpectedCoordinatorTitle(prompt), "Primary execution title includes intention and relative time");
+        CheckTitleTarget(primary, null);
+        Check(ReferenceEquals(Named<FrameworkElement>("TranscriptTitleSpinner").DataContext, Read(_window, "_leadAgent")),
+            "Execution coordinator retains lead-agent activity");
+
+        // A viewed identity change must also refresh a coordinator retained in the primary host.
+        var ownership = Read(_window, "_workstreamView")!;
+        var executionView = View;
+        var manager = Read(_window, "_conversationManager")!;
+        var read = (Task)Invoke(manager, "ReadWorkstreamPresentationAsync", Id("B"), CancellationToken.None)!;
+        await read;
+        Invoke(ownership, "Adopt", Read(read, "Result"));
+        Invoke(_window, "RefreshWorkstreamPresentationLabels");
+        Check(primary.Text.StartsWith(ExpectedCoordinatorTitle(prompt)), "Primary retains its own context while viewing B");
+        CheckTitleTarget(primary, "A");
+        Invoke(ownership, "Adopt", executionView);
+        Invoke(_window, "RefreshWorkstreamPresentationLabels");
+        CheckTitleTarget(primary, null);
+
+        await Select("B");
+        var viewedPrompt = SetCoordinatorTitlePrompt(ViewedCoordinator, "Review B", DateTimeOffset.Now.AddMinutes(-10));
+        await Arrange();
+        Invoke(_window, "RestartCoordinatorIntentDebounce");
+        await Until(() => primary.Text == ExpectedCoordinatorTitle(viewedPrompt), "Detached primary scans B, not execution A");
+        CheckTitleTarget(primary, null);
+        Check(ReferenceEquals(Named<FrameworkElement>("TranscriptTitleSpinner").DataContext, Read(ViewedCoordinator, "SpinnerActivity")),
+            "Detached coordinator owns its spinner activity");
+        var pane = Panes.Single(entry => ReferenceEquals(Thread(entry), execution));
+        var secondary = (TextBlock)Read(pane, "TitleBlock")!;
+        Check(Equals(Read(pane, "CachedTitleFullText"), ExpectedCoordinatorTitle(prompt)),
+            "Secondary coordinator includes scanned intention and relative time");
+        CheckTitleTarget(secondary, "A");
+        await Rename("A", "A renamed");
+        CheckTitleTarget(secondary, "A renamed");
+
+        Write(prompt, "Timestamp", DateTimeOffset.Now.AddHours(-2));
+        Write(viewedPrompt, "Timestamp", DateTimeOffset.Now.AddHours(-3));
+        Invoke(_window, "EnsureTranscriptTitleRefreshTimerRunning");
+        var timer = (DispatcherTimer)Read(_window, "_transcriptTitleRefreshTimer")!;
+        var interval = timer.Interval;
+        timer.Interval = TimeSpan.FromMilliseconds(20);
+        try {
+            await Until(() => primary.Text == ExpectedCoordinatorTitle(viewedPrompt) &&
+                Equals(Read(pane, "CachedTitleFullText"), ExpectedCoordinatorTitle(prompt)),
+                "Periodic refresh updates relative times in both coordinator hosts");
+        }
+        finally { timer.Interval = interval; }
+        CheckTitleTarget(secondary, "A renamed");
+
+        await Select("A");
+        CheckTitleTarget(secondary, null);
+        Check(Equals(Read(pane, "CachedTitleFullText"), ExpectedCoordinatorTitle(prompt)),
+            "Switching back retains full secondary context");
+        await Select("B");
+        CheckTitleTarget(secondary, "A renamed");
+        Check(secondary.Text.StartsWith("Coordinator - Working A"), "Repeated switches preserve execution intent");
+
+        // The pre-workstream path uses the same scanner and never shows a target.
+        var catalogField = _window.GetType().GetField("_workstreamCatalog", Members)!;
+        var catalog = catalogField.GetValue(_window);
+        catalogField.SetValue(_window, null);
+        try {
+            Invoke(_window, "ApplySecondaryTranscriptTitleFit", pane);
+            CheckTitleTarget(secondary, null);
+            Check(Equals(Read(pane, "CachedTitleFullText"), ExpectedCoordinatorTitle(prompt)),
+                "Disabled workstreams retain the same coordinator title format");
+        }
+        finally { catalogField.SetValue(_window, catalog); }
+    }
+
+    private static object SetCoordinatorTitlePrompt(object thread, string title, DateTimeOffset timestamp) {
+        var prompts = (IList)Read(thread, "PromptParagraphs")!;
+        var prompt = prompts[prompts.Count - 1]!;
+        prompts.Clear();
+        prompts.Add(prompt);
+        Write(prompt, "Title", title);
+        Write(prompt, "Timestamp", timestamp);
+        return prompt;
+    }
+
+    private string ExpectedCoordinatorTitle(object prompt) =>
+        $"Coordinator - {Read(prompt, "Title")} - {Invoke(_window, "FormatRelativeTime", Read(prompt, "Timestamp"))}";
+
+    private static void CheckTitleTarget(TextBlock title, string? target) {
+        var glyphs = title.Inlines.OfType<InlineUIContainer>().ToArray();
+        Check(glyphs.Length == (target is null ? 0 : 1), "Target glyph appears only for a different viewed workstream");
+        if (target is null) return;
+        Check(glyphs[0].Child is Viewbox { Child: Canvas canvas } &&
+            canvas.Children.OfType<System.Windows.Shapes.Path>().Count() == 3,
+            "Coordinator uses the existing three-ring TargetIcon");
+        Check(title.Inlines.LastInline is Run run && run.Text == target,
+            "Target suffix uses the owning workstream's display name");
+        Check(title.Inlines.OfType<Run>().Any(run => run.Text == " - "), "Target suffix follows a separator");
+    }
+
     private async Task NavigationAppearance() {
         var navigation = Named<Button>("WorkstreamNavigationButton");
         var branch = Named<TextBlock>("BranchNameText");
@@ -400,6 +504,73 @@ internal sealed class WorkstreamUiHarness {
 
     private async Task Arrange() =>
         await Dispatcher.InvokeAsync(() => _window.UpdateLayout(), DispatcherPriority.ApplicationIdle);
+
+    private async Task VerticalLayout() {
+        var grid = Named<Grid>("MainGrid");
+        var agents = Named<Border>("StatusPanelBorder");
+        var transcript = Named<Grid>("TranscriptPanelsGrid");
+        var prompt = Named<Border>("PromptBorder");
+        var editorRow = Named<RowDefinition>("PromptEditorRow");
+        Invoke(_window, "SetTranscriptFullScreen", false);
+        Invoke(_window, "SetPromptFullScreen", false);
+        Invoke(_window, "SetAgentsPanelFocusMode", false);
+        _window.WindowState = WindowState.Normal;
+
+        void CheckNormalLayout() {
+            var available = grid.ActualHeight - grid.RowDefinitions[0].ActualHeight
+                - grid.RowDefinitions[1].ActualHeight - grid.RowDefinitions[3].ActualHeight;
+            Check(Math.Abs(agents.MaxHeight - available / 3) < 0.01,
+                "Agents cap follows the actual shared panel budget");
+            Check(agents.ActualHeight <= agents.MaxHeight + 0.01, "Agents remain inside their cap");
+            Check(grid.RowDefinitions[Grid.GetRow(transcript)].Height.IsStar &&
+                grid.RowDefinitions[Grid.GetRow(prompt)].Height.IsAuto && editorRow.Height.IsAuto,
+                "Normal transcript and prompt retain pre-minimum sizing");
+            Check(transcript.ActualHeight > 100 && Named<RichTextBox>("PromptTextBox").ActualHeight > 30,
+                "Transcript and prompt editor remain usable");
+            var promptBottom = prompt.TranslatePoint(new Point(0, prompt.ActualHeight), grid).Y;
+            Check(promptBottom <= grid.ActualHeight - Math.Min(0, prompt.Margin.Bottom) + 0.01,
+                "Prompt stays inside the available grid plus its existing decorative margin");
+        }
+
+        foreach (var onTop in new[] { false, true }) {
+            Invoke(_window, "SetPromptPanelOnTop", onTop);
+            foreach (var height in new[] { 750.0, 1440.0, 750.0 }) {
+                _window.Height = height;
+                await Arrange();
+                CheckNormalLayout();
+            }
+            var banner = Named<Border>("CodeHealthBannerBorder");
+            banner.Visibility = Visibility.Visible;
+            await Arrange();
+            CheckNormalLayout();
+            banner.Visibility = Visibility.Collapsed;
+            await Arrange();
+            CheckNormalLayout();
+
+            Invoke(_window, "SetPromptFullScreen", true);
+            await Arrange();
+            Check(agents.Visibility == Visibility.Collapsed && transcript.Visibility == Visibility.Collapsed &&
+                editorRow.Height.IsStar && grid.RowDefinitions[Grid.GetRow(prompt)].Height.IsStar,
+                "Prompt fullscreen expands both prompt rows and hides other panels");
+            Invoke(_window, "SetPromptFullScreen", false);
+            await Arrange();
+            CheckNormalLayout();
+
+            Invoke(_window, "SetTranscriptFullScreen", true);
+            await Arrange();
+            Check(agents.Visibility == Visibility.Collapsed && prompt.Visibility == Visibility.Collapsed &&
+                grid.RowDefinitions[Grid.GetRow(prompt)].ActualHeight == 0,
+                "Transcript fullscreen releases the prompt row");
+            Invoke(_window, "ShowFullScreenPrompt");
+            await Arrange();
+            Check(prompt.IsVisible && grid.RowDefinitions[Grid.GetRow(prompt)].Height.IsAuto,
+                "Fullscreen prompt peek keeps natural sizing");
+            Invoke(_window, "HideFullScreenPrompt");
+            Invoke(_window, "SetTranscriptFullScreen", false);
+            await Arrange();
+            CheckNormalLayout();
+        }
+    }
 
     private async Task Move(string id, DockZone zone) {
         Invoke(Docking, "MovePanel", id, zone, -1, SyntheticInsertKind.None);
@@ -580,7 +751,9 @@ internal sealed class WorkstreamUiHarness {
     }
 
     private void CheckNavigationLabels(string name) {
-        Check(Named<TextBlock>("TranscriptTitleTextBlock").Text == name, "Actual transcript title: " + name);
+        Check(Named<TextBlock>("TranscriptTitleTextBlock").Text.StartsWith("Coordinator - "),
+            "Viewed coordinator title retains its prompt context after navigation/rename");
+        CheckTitleTarget(Named<TextBlock>("TranscriptTitleTextBlock"), null);
         Check(Descendants<TextBlock>(Named<Button>("WorkstreamNavigationButton")).Any(text => text.Text == name),
             "Actual navigation chip binding: " + name);
         CheckAgentChips("B");
@@ -692,7 +865,9 @@ internal sealed class WorkstreamUiHarness {
         Check(ReferenceEquals(box.Document, document) && box.IsKeyboardFocused,
             "Loaded secondary document stays attached and gets keyboard focus");
         CheckFlash(runningBorder);
-        Check(((TextBlock)Read(runningPane, "TitleBlock")!).Text == "A", "Actual running-pane title owner");
+        Check(((TextBlock)Read(runningPane, "TitleBlock")!).Text.StartsWith("Coordinator - "),
+            "Running-pane title retains coordinator context");
+        CheckTitleTarget((TextBlock)Read(runningPane, "TitleBlock")!, null);
         Check(Descendants<TextBlock>(Named<Button>("WorkstreamNavigationButton")).Any(text => text.Text == "A"),
             "Navigation chip switches to loaded running workstream");
         Check(!Panes.Any(pane => ThreadId(pane).StartsWith("review-B-agent-")),

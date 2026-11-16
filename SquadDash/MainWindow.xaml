@@ -1325,14 +1325,15 @@
 
         </Grid>  <!-- end TitlebarGrid -->
 
-        <Grid x:Name="MainGrid" Grid.Column="14" Margin="12,53,6,14" ClipToBounds="False">
+        <Grid x:Name="MainGrid" Grid.Column="14" Margin="12,53,6,14" ClipToBounds="False"
+              LayoutUpdated="MainGrid_LayoutUpdated">
         <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="250" MinHeight="250" />
-            <RowDefinition Height="250" MinHeight="250" />
         </Grid.RowDefinitions>
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*" MinWidth="320" />
@@ -1459,6 +1460,7 @@
             </Grid>
         </Border>
 
+        <!-- MaxHeight is capped to one third of the available panel space after layout. -->
         <Border x:Name="StatusPanelBorder"
                 Grid.Row="2"
                 Grid.Column="0"
@@ -1538,7 +1540,7 @@
                             Grid.Column="0"
                             MinWidth="210"
                             Margin="0"
-                            VerticalAlignment="Stretch"
+                            VerticalAlignment="Top"
                             Padding="12"
                             ClipToBounds="False"
                             Background="{DynamicResource ActivePanelSurface}"
@@ -1606,7 +1608,7 @@
                             Grid.Column="1"
                             MinWidth="260"
                             Margin="4,0,0,0"
-                            VerticalAlignment="Stretch"
+                            VerticalAlignment="Top"
                             Padding="12"
                             ClipToBounds="False"
                             Background="{DynamicResource RosterPanelSurface}"
@@ -3432,7 +3434,7 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions>
-                    <RowDefinition x:Name="PromptEditorRow" Height="*" />
+                    <RowDefinition x:Name="PromptEditorRow" Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>

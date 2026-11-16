@@ -256,6 +256,8 @@ internal sealed class MainWindowPromptFullscreenTests
             Assert.That(setter, Does.Contain("PromptBorder.Margin = _prePromptFullScreenMargin;"));
             Assert.That(view, Does.Contain("PromptTextBox.MaxHeight = double.PositiveInfinity;"));
             Assert.That(view, Does.Contain("ApplyVerticalPanelLayout();"));
+            Assert.That(Method("private void ApplyVerticalPanelLayout()"),
+                Does.Contain("PromptEditorRow.Height = _promptFullScreenEnabled ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;"));
             Assert.That(view, Does.Contain("TranscriptPanelsGrid.Visibility = _promptFullScreenEnabled ? Visibility.Collapsed : Visibility.Visible;"));
             Assert.That(view, Does.Contain("(_transcriptFullScreenEnabled || _promptFullScreenEnabled || _agentsPanelFocusModeEnabled)"));
             Assert.That(view, Does.Contain("var docsVisible = _documentationModeEnabled && !_promptFullScreenEnabled;"));
@@ -278,7 +280,7 @@ internal sealed class MainWindowPromptFullscreenTests
             Assert.That(names, Does.Contain("PromptTextBox"));
             Assert.That(names, Does.Contain("PromptEditorRow"));
             Assert.That((string?)NamedElement(xaml, "PromptTextBox").Attribute("MaxHeight"), Is.EqualTo("260"));
-            Assert.That((string?)NamedElement(xaml, "PromptEditorRow").Attribute("Height"), Is.EqualTo("*"));
+            Assert.That((string?)NamedElement(xaml, "PromptEditorRow").Attribute("Height"), Is.EqualTo("Auto"));
         });
     }
 

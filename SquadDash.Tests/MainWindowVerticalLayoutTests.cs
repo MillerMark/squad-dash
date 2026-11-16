@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shell;
@@ -76,115 +77,274 @@ internal sealed class MainWindowVerticalLayoutTests
         public System.Drawing.Point MaxTrackSize;
     }
 
-    [TestCase(750, 250)]
-    [TestCase(650, 150)]
-    [TestCase(1000, 500)]
-    public void XamlRows_ProtectLowerPanelsAndAllocateRemainderToAgents(double height, double agentsHeight)
+    [Test]
+    public void XamlRows_RestoreNaturalAgentsAndPromptWithFlexibleTranscript()
     {
         var grid = CreateGrid();
-        Arrange(grid, height);
-        AssertRows(grid, agentsHeight, 250, 250);
+        Assert.Multiple(() =>
+        {
+            Assert.That(grid.RowDefinitions[2].Height.IsAuto, Is.True);
+            Assert.That(grid.RowDefinitions[4].Height.IsStar, Is.True);
+            Assert.That(grid.RowDefinitions[5].Height.IsAuto, Is.True);
+            Assert.That(grid.RowDefinitions.All(row => row.MinHeight == 0), Is.True);
+            Assert.That((string?)NamedElement(ReadXaml(), "MainGrid").Attribute("LayoutUpdated"),
+                Is.EqualTo("MainGrid_LayoutUpdated"));
+        });
+    }
+
+    [TestCase(750)]
+    [TestCase(1440)]
+    [TestCase(650)]
+    public void AvailableHeight_CapsAgentsAndKeepsLowerPanelsUsable(double height)
+    {
+        using var layout = new LayoutFixture();
+        layout.Arrange(height);
+        Assert.Multiple(() =>
+        {
+            Assert.That(layout.Agents.MaxHeight, Is.EqualTo(height / 3).Within(0.01));
+            Assert.That(layout.Agents.ActualHeight, Is.EqualTo(height / 3).Within(0.01));
+            Assert.That(layout.Prompt.ActualHeight, Is.EqualTo(LayoutFixture.PromptHeight));
+            Assert.That(layout.Transcript.ActualHeight, Is.GreaterThan(200));
+            Assert.That(layout.Grid.RowDefinitions.Sum(row => row.ActualHeight), Is.EqualTo(height).Within(0.01));
+        });
+    }
+
+    [TestCase(750)]
+    [TestCase(1440)]
+    public void WindowMargins_AreExcludedFromAvailableHeight(double windowHeight)
+    {
+        var main = NamedElement(ReadXaml(), "MainGrid");
+        var margin = (Thickness)new ThicknessConverter().ConvertFromInvariantString(main.Attribute("Margin")!.Value)!;
+        using var layout = new LayoutFixture();
+        var availableHeight = windowHeight - margin.Top - margin.Bottom;
+        layout.Arrange(availableHeight);
+        Assert.That(layout.Agents.MaxHeight, Is.EqualTo(availableHeight / 3).Within(0.01));
+        Assert.That(layout.Transcript.ActualHeight, Is.GreaterThan(200));
     }
 
     [Test]
-    public void WindowMargins_ComeOutOfAgentsAllocation()
+    public void ShortAgentContent_UsesNaturalHeightInsteadOfFillingCap()
     {
-        var xaml = ReadXaml();
-        var main = xaml.Descendants().Single(e => (string?)e.Attribute(XamlNamespace + "Name") == "MainGrid");
-        var margin = (Thickness)new ThicknessConverter().ConvertFromInvariantString(main.Attribute("Margin")!.Value)!;
-        var grid = CreateGrid();
-        Arrange(grid, 750 - margin.Top - margin.Bottom);
-        AssertRows(grid, 250 - margin.Top - margin.Bottom, 250, 250);
+        using var layout = new LayoutFixture(contentHeight: 40);
+        layout.Arrange(1440);
+        Assert.That(layout.Agents.ActualHeight, Is.LessThan(200));
+        Assert.That(layout.Agents.ActualHeight, Is.LessThan(layout.Agents.MaxHeight));
+        Assert.That(layout.ScrollViewers.All(viewer => viewer.ScrollableHeight == 0), Is.True);
     }
 
-    [TestCase(false)]
-    [TestCase(true)]
-    public void ViewTransitions_RestoreMinimaAndFlexibleRegion(bool promptOnTop)
+    [Test]
+    public void ShrinkingAgentContent_WithHeightBoundTopPanel_ReleasesSpace()
     {
-        var grid = CreateGrid();
-        var agents = new Border();
-        var transcript = new Border();
-        var prompt = new Border();
-        Grid.SetRow(agents, 2);
-        Grid.SetRow(transcript, promptOnTop ? 5 : 4);
-        Grid.SetRow(prompt, promptOnTop ? 4 : 5);
-        grid.Children.Add(agents);
-        grid.Children.Add(transcript);
-        grid.Children.Add(prompt);
+        using var layout = new LayoutFixture();
+        layout.Arrange(1440);
+        var previousTranscriptHeight = layout.Transcript.ActualHeight;
+        foreach (var viewer in layout.ScrollViewers)
+            ((Border)viewer.Content).Height = 40;
+        layout.Arrange(1440);
+        Assert.That(layout.Agents.ActualHeight, Is.LessThan(200));
+        Assert.That(layout.Transcript.ActualHeight, Is.GreaterThan(previousTranscriptHeight));
+    }
+
+    [Test]
+    public void Resize_RecalculatesCapAndScrollsBothAgentPanelsWithoutReapplyingMode()
+    {
+        using var layout = new LayoutFixture();
+        foreach (var height in new[] { 1440.0, 750.0, 650.0, 1440.0 })
+        {
+            layout.Arrange(height);
+            Assert.That(layout.Agents.ActualHeight, Is.EqualTo(height / 3).Within(0.01));
+            Assert.That(layout.Prompt.ActualHeight, Is.EqualTo(LayoutFixture.PromptHeight));
+            foreach (var viewer in layout.ScrollViewers)
+            {
+                Assert.That(viewer.ViewportHeight, Is.GreaterThan(0));
+                Assert.That(viewer.ScrollableHeight, Is.GreaterThan(0));
+                viewer.ScrollToBottom();
+            }
+            layout.Arrange(height);
+            foreach (var viewer in layout.ScrollViewers)
+                Assert.That(viewer.VerticalOffset, Is.EqualTo(viewer.ScrollableHeight).Within(0.01));
+        }
+    }
+
+    [TestCase(0)]
+    [TestCase(1)]
+    [TestCase(3)]
+    public void BannerVisibility_RecalculatesAvailableSpaceWithoutWindowResize(int row)
+    {
+        using var layout = new LayoutFixture();
+        var banner = new Border { Height = 90, Visibility = Visibility.Collapsed };
+        Grid.SetRow(banner, row);
+        layout.Grid.Children.Add(banner);
+        layout.Arrange(750);
+        Assert.That(layout.Agents.MaxHeight, Is.EqualTo(250));
+        banner.Visibility = Visibility.Visible;
+        layout.Arrange(750);
+        Assert.That(layout.Agents.MaxHeight, Is.EqualTo(220));
+        banner.Visibility = Visibility.Collapsed;
+        layout.Arrange(750);
+        Assert.That(layout.Agents.MaxHeight, Is.EqualTo(250));
+    }
+
+    [TestCase(false, Visibility.Collapsed)]
+    [TestCase(true, Visibility.Collapsed)]
+    [TestCase(false, Visibility.Hidden)]
+    [TestCase(true, Visibility.Hidden)]
+    public void ViewTransitions_RestoreNaturalRowsAndCap(bool promptOnTop, Visibility hidden)
+    {
+        using var layout = new LayoutFixture();
+        Grid.SetRow(layout.Transcript, promptOnTop ? 5 : 4);
+        Grid.SetRow(layout.Prompt, promptOnTop ? 4 : 5);
 
         void Apply(bool fullscreen = false)
         {
-            typeof(ProductionApp::SquadDash.MainWindow)
-                .GetMethod("ApplyVerticalPanelLayout", BindingFlags.NonPublic | BindingFlags.Static)!
-                .Invoke(null, new object[] { grid, agents, transcript, prompt, fullscreen });
-            Arrange(grid, 750);
+            layout.Apply(fullscreen);
+            layout.Arrange(750);
         }
 
-        void AssertPanel(FrameworkElement panel, double height, double minimum)
+        void AssertPanel(FrameworkElement panel, double height)
         {
-            var row = grid.RowDefinitions[Grid.GetRow(panel)];
+            var row = layout.Grid.RowDefinitions[Grid.GetRow(panel)];
             Assert.That(row.ActualHeight, Is.EqualTo(height).Within(0.01));
-            Assert.That(row.MinHeight, Is.EqualTo(minimum));
+            Assert.That(row.MinHeight, Is.Zero);
         }
 
         Apply();
-        AssertPanel(agents, 250, 0);
-        AssertPanel(transcript, 250, 250);
-        AssertPanel(prompt, 250, 250);
+        Assert.That(layout.Grid.RowDefinitions[Grid.GetRow(layout.Transcript)].Height.IsStar, Is.True);
+        Assert.That(layout.Grid.RowDefinitions[Grid.GetRow(layout.Prompt)].Height.IsAuto, Is.True);
+        Assert.That(layout.Agents.MaxHeight, Is.EqualTo(250));
 
-        agents.Visibility = Visibility.Collapsed;
-        prompt.Visibility = Visibility.Collapsed;
+        layout.Agents.Visibility = hidden;
+        layout.Prompt.Visibility = hidden;
         Apply();
-        AssertPanel(agents, 0, 0);
-        AssertPanel(transcript, 750, 250);
-        AssertPanel(prompt, 0, 0);
+        AssertPanel(layout.Agents, 0);
+        AssertPanel(layout.Transcript, 750);
+        AssertPanel(layout.Prompt, 0);
+        Assert.That(layout.Agents.MaxHeight, Is.Zero);
 
-        prompt.Visibility = Visibility.Visible;
+        layout.Prompt.Visibility = Visibility.Visible;
         Apply();
-        AssertPanel(transcript, 500, 250);
-        AssertPanel(prompt, 250, 250);
+        AssertPanel(layout.Transcript, 750 - LayoutFixture.PromptHeight);
+        AssertPanel(layout.Prompt, LayoutFixture.PromptHeight);
 
-        transcript.Visibility = Visibility.Collapsed;
+        layout.Transcript.Visibility = hidden;
         Apply(fullscreen: true);
-        AssertPanel(transcript, 0, 0);
-        AssertPanel(prompt, 750, 250);
+        AssertPanel(layout.Transcript, 0);
+        AssertPanel(layout.Prompt, 750);
 
-        agents.Visibility = Visibility.Visible;
-        transcript.Visibility = Visibility.Visible;
+        layout.Agents.Visibility = Visibility.Visible;
+        layout.Transcript.Visibility = Visibility.Visible;
         Apply();
-        AssertPanel(agents, 250, 0);
-        AssertPanel(transcript, 250, 250);
-        AssertPanel(prompt, 250, 250);
-        Arrange(grid, 1000);
-        AssertPanel(agents, 500, 0);
-        AssertPanel(transcript, 250, 250);
-        AssertPanel(prompt, 250, 250);
+        Assert.That(layout.Agents.ActualHeight, Is.EqualTo(250).Within(0.01));
+        AssertPanel(layout.Prompt, LayoutFixture.PromptHeight);
+        Assert.That(layout.Grid.RowDefinitions[Grid.GetRow(layout.Prompt)].Height.IsAuto, Is.True);
     }
 
-    private static void Arrange(Grid grid, double height)
+    private sealed class LayoutFixture : IDisposable
     {
-        grid.Measure(new Size(800, height));
-        grid.Arrange(new Rect(0, 0, 800, height));
-    }
+        public const double PromptHeight = 220;
+        public Grid Grid { get; } = CreateGrid();
+        public Border Agents { get; } = new();
+        public Border Transcript { get; } = new();
+        public Border Prompt { get; } = new() { Child = new Border { Height = PromptHeight } };
+        public List<ScrollViewer> ScrollViewers { get; } = new();
 
-    private static void AssertRows(Grid grid, double agents, double transcript, double prompt)
-    {
-        Assert.Multiple(() =>
+        public LayoutFixture(double contentHeight = 1000)
         {
-            Assert.That(grid.RowDefinitions[2].Height.IsStar, Is.True);
-            Assert.That(grid.RowDefinitions[2].ActualHeight, Is.EqualTo(agents).Within(0.01));
-            Assert.That(grid.RowDefinitions[4].MinHeight, Is.EqualTo(250));
-            Assert.That(grid.RowDefinitions[4].ActualHeight, Is.EqualTo(transcript).Within(0.01));
-            Assert.That(grid.RowDefinitions[5].MinHeight, Is.EqualTo(250));
-            Assert.That(grid.RowDefinitions[5].ActualHeight, Is.EqualTo(prompt).Within(0.01));
-        });
+            var xaml = ReadXaml();
+            Agents.Margin = (Thickness)new ThicknessConverter().ConvertFromInvariantString(
+                NamedElement(xaml, "StatusPanelBorder").Attribute("Margin")!.Value)!;
+            var statusGrid = GridFromRows(NamedElement(xaml, "StatusAgentPanelsGrid"));
+            var topGrid = GridFromRows(NamedElement(xaml, "TopZonePanelsGrid"));
+            topGrid.ColumnDefinitions.Add(new ColumnDefinition());
+            topGrid.ColumnDefinitions.Add(new ColumnDefinition());
+            topGrid.ColumnDefinitions.Add(new ColumnDefinition());
+            Agents.Child = statusGrid;
+            statusGrid.Children.Add(topGrid);
+            foreach (var name in new[] { "ActiveAgentsScrollViewer", "InactiveAgentsScrollViewer" })
+            {
+                var viewerSource = NamedElement(xaml, name);
+                var innerGridSource = viewerSource.Parent!;
+                var borderSource = innerGridSource.Parent!;
+                var innerGrid = GridFromRows(innerGridSource);
+                var header = new Border { Height = 40 };
+                innerGrid.Children.Add(header);
+                var viewer = new ScrollViewer
+                {
+                    VerticalScrollBarVisibility = Enum.Parse<ScrollBarVisibility>(
+                        viewerSource.Attribute("VerticalScrollBarVisibility")!.Value),
+                    HorizontalScrollBarVisibility = Enum.Parse<ScrollBarVisibility>(
+                        viewerSource.Attribute("HorizontalScrollBarVisibility")!.Value),
+                    CanContentScroll = bool.Parse(viewerSource.Attribute("CanContentScroll")!.Value),
+                    Content = new Border { Height = contentHeight }
+                };
+                Grid.SetRow(viewer, int.Parse(viewerSource.Attribute("Grid.Row")!.Value));
+                innerGrid.Children.Add(viewer);
+                var border = new Border
+                {
+                    Padding = (Thickness)new ThicknessConverter().ConvertFromInvariantString(
+                        borderSource.Attribute("Padding")!.Value)!,
+                    VerticalAlignment = Enum.Parse<VerticalAlignment>(borderSource.Attribute("VerticalAlignment")!.Value),
+                    Child = innerGrid
+                };
+                Grid.SetColumn(border, ScrollViewers.Count);
+                topGrid.Children.Add(border);
+                ScrollViewers.Add(viewer);
+            }
+            // Top tools panels bind their height to the arranged agent borders.
+            var heightBoundPanel = new Border();
+            var heightBinding = new MultiBinding { Converter = new ProductionApp::SquadDash.MaxValueConverter() };
+            heightBinding.Bindings.Add(new Binding(nameof(FrameworkElement.ActualHeight)) { Source = topGrid.Children[0] });
+            heightBinding.Bindings.Add(new Binding(nameof(FrameworkElement.ActualHeight)) { Source = topGrid.Children[1] });
+            heightBoundPanel.SetBinding(FrameworkElement.HeightProperty, heightBinding);
+            Grid.SetColumn(heightBoundPanel, 2);
+            topGrid.Children.Add(heightBoundPanel);
+            Grid.SetRow(Agents, 2);
+            Grid.SetRow(Transcript, 4);
+            Grid.SetRow(Prompt, 5);
+            Grid.Children.Add(Agents);
+            Grid.Children.Add(Transcript);
+            Grid.Children.Add(Prompt);
+            Grid.LayoutUpdated += UpdateCap;
+            Apply();
+        }
+
+        public void Apply(bool fullscreen = false) =>
+            Invoke("ApplyVerticalPanelLayout", Grid, Agents, Transcript, Prompt, fullscreen);
+
+        private void UpdateCap(object? sender, EventArgs e) =>
+            Invoke("UpdateAgentsPanelHeightCap", Grid, Agents, Transcript, Prompt);
+
+        public void Arrange(double height)
+        {
+            for (var pass = 0; pass < 6; pass++)
+            {
+                Grid.Measure(new Size(800, height));
+                Grid.Arrange(new Rect(0, 0, 800, height));
+                Grid.UpdateLayout();
+                if (Grid.IsMeasureValid && Grid.IsArrangeValid)
+                    return;
+            }
+            Assert.Fail("Vertical layout did not converge.");
+        }
+
+        public void Dispose() => Grid.LayoutUpdated -= UpdateCap;
+
+        private static void Invoke(string method, params object[] args) =>
+            typeof(ProductionApp::SquadDash.MainWindow)
+                .GetMethod(method, BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, args);
     }
 
     private static Grid CreateGrid()
     {
-        var xaml = ReadXaml();
-        var main = xaml.Descendants().Single(e => (string?)e.Attribute(XamlNamespace + "Name") == "MainGrid");
-        var rows = main.Element(main.Name.Namespace + "Grid.RowDefinitions")!;
+        return GridFromRows(NamedElement(ReadXaml(), "MainGrid"));
+    }
+
+    private static XElement NamedElement(XDocument xaml, string name) =>
+        xaml.Descendants().Single(e => (string?)e.Attribute(XamlNamespace + "Name") == name);
+
+    private static Grid GridFromRows(XElement source)
+    {
+        var rows = source.Element(source.Name.Namespace + "Grid.RowDefinitions")!;
         var grid = new Grid();
         foreach (var row in rows.Elements())
         {

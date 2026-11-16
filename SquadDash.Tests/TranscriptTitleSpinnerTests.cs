@@ -436,7 +436,9 @@ internal sealed class TranscriptTitleSpinnerTests
         });
         var source = ReadSource("MainWindow.xaml.cs");
         Assert.That(source, Does.Contain("TranscriptTitleSpinner.DataContext = thread.SpinnerActivity;")
-            .And.Contain("TranscriptTitleSpinner.DataContext = _leadAgent;"));
+            .And.Contain("TranscriptTitleSpinner.DataContext = WorkstreamActivitySource(selectedThread);"));
+        Assert.That(ReadSource("MainWindow.Workstreams.cs"),
+            Does.Contain("ReferenceEquals(thread, CoordinatorThread) && _leadAgent is not null ? _leadAgent : thread.SpinnerActivity"));
         Assert.That(ReadSource("MainWindow.ResizePerformance.cs"),
             Does.Contain("TranscriptTitleSpinnerLayout.GetExpandedWidth(TranscriptTitleTextBlock, fontSize)"));
     }
