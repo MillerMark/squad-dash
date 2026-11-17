@@ -25,7 +25,8 @@ internal sealed class ContextPressureIndicator : Button {
         _label.SetResourceReference(TextBlock.ForegroundProperty, "BodyText");
         _label.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeBody");
         panel.Children.Add(_label);
-        _track = new Grid { Width = TrackWidth, Height = 5, VerticalAlignment = VerticalAlignment.Bottom };
+        // Position track so its bottom edge aligns with text baseline (approximately 2px from bottom of text)
+        _track = new Grid { Width = TrackWidth, Height = 5, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 2) };
         _track.SetResourceReference(BackgroundProperty, "SubtleBorder");
         _track.Children.Add(Fill);
         panel.Children.Add(_track);
