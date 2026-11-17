@@ -28,6 +28,8 @@
     <Compile Include="..\SquadDash\WorkstreamPressureMonitor.cs" Link="Source\WorkstreamPressureMonitor.cs" />
     <Compile Include="..\SquadDash\PromptQueueCoordinator.Workstreams.cs" Link="Source\PromptQueueCoordinator.Workstreams.cs" />
     <Compile Include="..\SquadDash\SystemSteeringPolicy.cs" Link="Source\SystemSteeringPolicy.cs" />
+    <Compile Include="..\SquadDash\SystemSteeringCoordinator.cs" Link="Source\SystemSteeringCoordinator.cs" />
+    <Compile Include="..\SquadDash\RepeatedShellPollSteeringPolicy.cs" Link="Source\RepeatedShellPollSteeringPolicy.cs" />
     <Compile Include="..\SquadDash\WorkMetrics.cs" Link="Source\WorkMetrics.cs" />
     <Compile Include="..\SquadDash\WorkMetricsWindow.cs" Link="Source\WorkMetricsWindow.cs" />
     <Compile Include="..\SquadDash\PlanDescriptionPresentation.cs" Link="Source\PlanDescriptionPresentation.cs" />

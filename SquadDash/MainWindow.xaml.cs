@@ -227,8 +227,8 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _responseRenderTimer;
     private readonly DispatcherTimer _uiResponsivenessTimer;
     private readonly Stopwatch _sdkDeltaTraceStopwatch = Stopwatch.StartNew();
-    private readonly Dictionary<string, SystemSteeringState> _systemSteeringStates =
-        new(StringComparer.Ordinal);
+    private readonly SystemSteeringCoordinator _systemSteeringCoordinator =
+        new(message => SquadDashTrace.Write("SystemSteering", message));
     private DateTimeOffset _lastUiResponsivenessTick = DateTimeOffset.Now;
     private PromptExecutionController _pec = null!; // initialized in constructor after all services
     private AgentRosterController _agentRosterController = null!; // initialized in constructor before _pec
@@ -260,17 +260,6 @@ public partial class MainWindow : Window
     private readonly Stopwatch _subagentViewToolTraceStopwatch = Stopwatch.StartNew();
     private SquadRoutingDocumentAssessment? _currentRoutingAssessment;
 
-    private sealed class SystemSteeringState
-    {
-        internal DateTimeOffset EpochStartedAt { get; set; }
-        internal DateTimeOffset? LastWriteAt { get; set; }
-        internal bool FirstNoticeSent { get; set; }
-        internal int NextStrongNoticeMinute { get; set; } = SystemSteeringPolicy.FirstStrongNoticeMinute;
-        internal int ToolCountAtLastNotice { get; set; } = -1;
-        internal DateTimeOffset? LastNoticeAt { get; set; }
-        internal DateTimeOffset? DescendantPauseStartedAt { get; set; }
-        internal bool DeliveryPending { get; set; }
-    }
     private WorkspaceIssuePresentation? _startupIssue;
     private WorkspaceIssuePresentation? _runtimeIssue;
     private string? _dismissedWorkspaceIssueKey;
@@ -3465,160 +3454,68 @@ public partial class MainWindow : Window
                              !string.IsNullOrWhiteSpace(thread.ProviderSessionId) &&
                              !string.IsNullOrWhiteSpace(thread.SteeringTurnId))
             .ToArray();
-        var liveKeys = liveThreads
-            .Select(thread => BuildSystemSteeringStateKey(thread, thread.CurrentTurn!))
-            .ToHashSet(StringComparer.Ordinal);
-        foreach (var stale in _systemSteeringStates.Keys.Where(key => !liveKeys.Contains(key)).ToArray())
-            _systemSteeringStates.Remove(stale);
+        var observations = liveThreads
+            .Select(thread => BuildSystemSteeringObservation(thread, liveThreads))
+            .ToArray();
+        var liveByKey = liveThreads.ToDictionary(
+            thread => SystemSteeringCoordinator.BuildTurnKey(
+                thread.ThreadId,
+                thread.CurrentTurn!.StartedAt),
+            StringComparer.Ordinal);
 
-        foreach (var thread in liveThreads)
+        foreach (var notice in _systemSteeringCoordinator.Evaluate(now, observations))
         {
-            var turn = thread.CurrentTurn!;
-            var key = BuildSystemSteeringStateKey(thread, turn);
-            if (!_systemSteeringStates.TryGetValue(key, out var state))
+            if (!liveByKey.TryGetValue(notice.TurnKey, out var thread) || thread.CurrentTurn is null)
             {
-                state = new SystemSteeringState { EpochStartedAt = turn.StartedAt };
-                _systemSteeringStates[key] = state;
-            }
-
-            var hasLiveDescendant = liveThreads.Any(candidate =>
-                !ReferenceEquals(candidate, thread) && IsDescendantOf(candidate, thread));
-            if (hasLiveDescendant)
-            {
-                if (state.DescendantPauseStartedAt is null)
-                {
-                    state.DescendantPauseStartedAt = now;
-                    SquadDashTrace.Write("SystemSteering",
-                        $"Write timer paused thread={thread.ThreadId} reason=live-descendant.");
-                }
+                _systemSteeringCoordinator.CompleteDelivery(notice.TurnKey);
                 continue;
             }
 
-            if (state.DescendantPauseStartedAt is { } pauseStartedAt)
-            {
-                state.EpochStartedAt = SystemSteeringPolicy.ResumeEpochAfterPause(
-                    state.EpochStartedAt,
-                    pauseStartedAt,
-                    now);
-                state.DescendantPauseStartedAt = null;
-                SquadDashTrace.Write("SystemSteering",
-                    $"Write timer resumed thread={thread.ThreadId} pausedMs={(long)(now - pauseStartedAt).TotalMilliseconds}.");
-            }
-
-            if (thread.ThrottleRetryAt is { } retryAt && retryAt > now)
-                continue;
-
-            var lastWrite = turn.ToolEntries
-                .Where(tool => tool.IsCompleted && tool.Success &&
-                               IsSteeringProgressWrite(tool, turn, thread))
-                .Select(tool => tool.FinishedAt ?? tool.StartedAt)
-                .DefaultIfEmpty()
-                .Max();
-            if (lastWrite != default &&
-                (state.LastWriteAt is null || lastWrite > state.LastWriteAt.Value))
-            {
-                state.LastWriteAt = lastWrite;
-                state.EpochStartedAt = lastWrite;
-                state.FirstNoticeSent = false;
-                state.NextStrongNoticeMinute = SystemSteeringPolicy.FirstStrongNoticeMinute;
-                state.ToolCountAtLastNotice = turn.ToolEntries.Count;
-                state.LastNoticeAt = null;
-                state.DeliveryPending = false;
-                SquadDashTrace.Write("SystemSteering",
-                    $"Write epoch reset thread={thread.ThreadId} at={lastWrite:O}.");
-                continue;
-            }
-
-            if (state.DeliveryPending)
-                continue;
-            var minutesSinceWrite = Math.Max(0, (int)Math.Floor((now - state.EpochStartedAt).TotalMinutes));
-            var lastToolActivityAt = turn.ToolEntries
-                .Select(tool => tool.FinishedAt ?? tool.StartedAt)
-                .DefaultIfEmpty()
-                .Max();
-            if (turn.ToolEntries.Any(tool => !tool.IsCompleted) &&
-                thread.DirectLastActivityAt is { } directActivityAt &&
-                (lastToolActivityAt == default || directActivityAt > lastToolActivityAt))
-            {
-                lastToolActivityAt = directActivityAt;
-            }
-            var hasRecentToolActivity = SystemSteeringPolicy.HasRecentToolActivity(
-                now,
-                lastToolActivityAt == default ? null : lastToolActivityAt);
-            var expectsWorkspaceWrites = string.Equals(
-                turn.PlanWorkItemKind ?? thread.PlanWorkItemKind,
-                PlanWorkItemKinds.Implementation,
-                StringComparison.Ordinal);
-            var minutesSinceLastNotice = state.LastNoticeAt is { } lastNoticeAt
-                ? Math.Max(0, (int)Math.Floor((now - lastNoticeAt).TotalMinutes))
-                : int.MaxValue;
-            var decision = SystemSteeringPolicy.Decide(
-                minutesSinceWrite,
-                state.FirstNoticeSent,
-                state.NextStrongNoticeMinute,
-                turn.ToolEntries.Count,
-                state.ToolCountAtLastNotice,
-                minutesSinceLastNotice,
-                hasRecentToolActivity,
-                expectsWorkspaceWrites);
-            if (decision == SystemSteeringDecision.Gentle)
-            {
-                _ = SendSystemSteeringNoticeAsync(thread, turn, state, minutesSinceWrite, decision);
-                continue;
-            }
-
-            if (decision != SystemSteeringDecision.Strong)
-                continue;
-
-            _ = SendSystemSteeringNoticeAsync(thread, turn, state, minutesSinceWrite, decision);
+            _ = DeliverSystemSteeringNoticeAsync(thread, thread.CurrentTurn, notice);
         }
     }
 
-    private static bool IsSteeringProgressWrite(
-        ToolTranscriptEntry tool,
-        TranscriptTurnView turn,
-        TranscriptThreadState thread)
+    private static SystemSteeringTurnObservation BuildSystemSteeringObservation(
+        TranscriptThreadState thread,
+        IReadOnlyList<TranscriptThreadState> liveThreads)
     {
-        var expectsWorkspaceWrites = string.Equals(
-            turn.PlanWorkItemKind ?? thread.PlanWorkItemKind,
-            PlanWorkItemKinds.Implementation,
-            StringComparison.Ordinal);
-        if (!expectsWorkspaceWrites)
-            return WorkToolClassifier.IsWrite(tool.Descriptor.ToolName);
-
-        var changedPaths = tool.CapturedEdits is { Count: > 0 }
-            ? tool.CapturedEdits.Select(edit => (string?)edit.Path)
-            : new[] { tool.Descriptor.Path, tool.Descriptor.DisplayText };
-        return WorkToolClassifier.IsImplementationWrite(
-            tool.Descriptor.ToolName,
-            changedPaths);
+        var turn = thread.CurrentTurn!;
+        return new SystemSteeringTurnObservation(
+            SystemSteeringCoordinator.BuildTurnKey(thread.ThreadId, turn.StartedAt),
+            thread.ThreadId,
+            turn.StartedAt,
+            liveThreads.Any(candidate =>
+                !ReferenceEquals(candidate, thread) && IsDescendantOf(candidate, thread)),
+            thread.ThrottleRetryAt,
+            thread.DirectLastActivityAt,
+            string.Equals(
+                turn.PlanWorkItemKind ?? thread.PlanWorkItemKind,
+                PlanWorkItemKinds.Implementation,
+                StringComparison.Ordinal),
+            BuildSystemSteeringToolObservations(turn));
     }
 
-    private async Task SendSystemSteeringNoticeAsync(
+    private static IReadOnlyList<SystemSteeringToolObservation> BuildSystemSteeringToolObservations(
+        TranscriptTurnView turn) =>
+        turn.ToolEntries.Select(tool => new SystemSteeringToolObservation(
+            tool.ToolCallId,
+            tool.Descriptor.ToolName,
+            tool.ArgsJson,
+            tool.OutputText,
+            tool.StartedAt,
+            tool.FinishedAt,
+            tool.IsCompleted,
+            tool.Success,
+            tool.CapturedEdits is { Count: > 0 }
+                ? tool.CapturedEdits.Select(edit => (string?)edit.Path).ToArray()
+                : [tool.Descriptor.Path, tool.Descriptor.DisplayText]))
+        .ToArray();
+
+    private async Task DeliverSystemSteeringNoticeAsync(
         TranscriptThreadState thread,
         TranscriptTurnView turn,
-        SystemSteeringState state,
-        int minutesSinceWrite,
-        SystemSteeringDecision decision)
+        SystemSteeringNotice notice)
     {
-        state.DeliveryPending = true;
-        var strong = decision == SystemSteeringDecision.Strong;
-        var expectsWorkspaceWrites = string.Equals(
-            turn.PlanWorkItemKind ?? thread.PlanWorkItemKind,
-            PlanWorkItemKinds.Implementation,
-            StringComparison.Ordinal);
-        var progressDescription = expectsWorkspaceWrites
-            ? "source or implementation-bearing file change"
-            : "workspace file-writing tool call";
-        var message = strong
-            ? $"Squad Dash still has not observed a successful {progressDescription} in the last {minutesSinceWrite} minutes. " +
-              "Please stop any repetitive exploration, identify the smallest concrete next action, and continue. " +
-              "If the task legitimately requires research only, continue that research. " +
-              "This is a progress check, not a request to create or modify a file merely to reset the timer."
-            : $"Squad Dash has not observed a successful {progressDescription} in the last {minutesSinceWrite} minutes. " +
-              "Please check whether the current reading and searching has identified a concrete next change. " +
-              "If it has, make that smallest safe change now; otherwise narrow the remaining investigation. " +
-              "This is a progress check, not a request to create or modify a file merely to reset the timer.";
         var providerSessionId = thread.ProviderSessionId;
         var steeringTurnId = thread.SteeringTurnId;
         try
@@ -3628,76 +3525,74 @@ public partial class MainWindow : Window
                 !ReferenceEquals(thread.CurrentTurn, turn))
                 return;
 
-            var result = await _bridge.SteerAsync(providerSessionId, steeringTurnId, message);
+            var result = await _bridge.SteerAsync(providerSessionId, steeringTurnId, notice.Message);
             if (!result.Accepted)
             {
                 SquadDashTrace.Write("SystemSteering",
-                    $"Notice rejected thread={thread.ThreadId} minutes={minutesSinceWrite} message={result.Message ?? "(none)"}.");
+                    $"Notice rejected thread={thread.ThreadId} kind={notice.Kind} " +
+                    $"message={result.Message ?? "(none)"}.");
                 return;
             }
 
             if (!ReferenceEquals(thread.CurrentTurn, turn))
                 return;
-            var writeArrivedDuringDelivery = turn.ToolEntries.Any(tool =>
-                tool.IsCompleted && tool.Success &&
-                WorkToolClassifier.IsWrite(tool.Descriptor.ToolName) &&
-                (tool.FinishedAt ?? tool.StartedAt) > state.EpochStartedAt);
-            if (writeArrivedDuringDelivery)
+            if (!_systemSteeringCoordinator.Accept(
+                    notice,
+                    DateTimeOffset.Now,
+                    BuildSystemSteeringToolObservations(turn)))
                 return;
-            state.FirstNoticeSent = true;
-            state.ToolCountAtLastNotice = turn.ToolEntries.Count;
-            state.LastNoticeAt = DateTimeOffset.Now;
-            if (strong)
-            {
-                state.NextStrongNoticeMinute = SystemSteeringPolicy.NextStrongMinute(
-                    state.NextStrongNoticeMinute,
-                    minutesSinceWrite);
-            }
-            var paragraph = SteeringTranscriptEntryFactory.CreateParagraph(
-                message,
-                [],
-                historicalAttachmentCount: null,
-                HandleTranscriptLinkClick,
-                openAttachments: null,
-                attachmentToolTip: null,
-                isSystem: true);
-            SteeringTranscriptEntryFactory.Append(
-                turn,
-                message,
-                paragraph,
-                DateTimeOffset.Now,
-                AllocateNarrativeSequence(turn),
-                isSystem: true);
-            // System steering is an injected prompt too; register it as a navigable stop with a
-            // null title, matching the system-injected-prompt convention at ~44897.
-            var systemSteeringInsertIndex = RegisterSteeringPromptNavStop(
-                thread, paragraph, DateTimeOffset.Now, title: null);
-            if (thread.PromptNavIndex >= systemSteeringInsertIndex)
-                thread.PromptNavIndex++;
-            if (ReferenceEquals(_selectedTranscriptThread ?? CoordinatorThread, thread))
-            {
-                SyncPromptNavButtons(allowGeometry: false);
-                SchedulePromptNavGeometryRefresh();
-            }
-            _conversationManager.PersistTranscriptTurnSnapshot(thread, turn, "system-steering-accepted");
-            ScrollToEndIfAtBottom(thread);
+
+            AppendAcceptedSystemSteeringNotice(thread, turn, notice.Message);
             SquadDashTrace.Write("SystemSteering",
-                $"Notice accepted thread={thread.ThreadId} minutes={minutesSinceWrite} strong={strong}.");
+                $"Notice accepted thread={thread.ThreadId} kind={notice.Kind} " +
+                $"minutes={notice.MinutesSinceWrite} shell={notice.ShellId ?? "(none)"} " +
+                $"polls={notice.PollCount} unchangedSeconds={(long)notice.UnchangedWait.TotalSeconds}.");
         }
         catch (Exception ex)
         {
             SquadDashTrace.Write("SystemSteering",
-                $"Notice delivery failed thread={thread.ThreadId} minutes={minutesSinceWrite}: {ex}");
+                $"Notice delivery failed thread={thread.ThreadId} kind={notice.Kind}: {ex}");
         }
         finally
         {
-            state.DeliveryPending = false;
+            _systemSteeringCoordinator.CompleteDelivery(notice.TurnKey);
         }
     }
 
-    private static string BuildSystemSteeringStateKey(
+    private void AppendAcceptedSystemSteeringNotice(
         TranscriptThreadState thread,
-        TranscriptTurnView turn) => $"{thread.ThreadId}:{turn.StartedAt.UtcTicks}";
+        TranscriptTurnView turn,
+        string message)
+    {
+        var paragraph = SteeringTranscriptEntryFactory.CreateParagraph(
+            message,
+            [],
+            historicalAttachmentCount: null,
+            HandleTranscriptLinkClick,
+            openAttachments: null,
+            attachmentToolTip: null,
+            isSystem: true);
+        SteeringTranscriptEntryFactory.Append(
+            turn,
+            message,
+            paragraph,
+            DateTimeOffset.Now,
+            AllocateNarrativeSequence(turn),
+            isSystem: true);
+        // System steering is an injected prompt too; register it as a navigable stop with a
+        // null title, matching the system-injected-prompt convention at ~44897.
+        var systemSteeringInsertIndex = RegisterSteeringPromptNavStop(
+            thread, paragraph, DateTimeOffset.Now, title: null);
+        if (thread.PromptNavIndex >= systemSteeringInsertIndex)
+            thread.PromptNavIndex++;
+        if (ReferenceEquals(_selectedTranscriptThread ?? CoordinatorThread, thread))
+        {
+            SyncPromptNavButtons(allowGeometry: false);
+            SchedulePromptNavGeometryRefresh();
+        }
+        _conversationManager.PersistTranscriptTurnSnapshot(thread, turn, "system-steering-accepted");
+        ScrollToEndIfAtBottom(thread);
+    }
 
     private void OpenWorkMetricsForThread(
         TranscriptThreadState thread,
@@ -53609,7 +53504,7 @@ public partial class MainWindow : Window
         TranscriptSnapshotImage.Source = null;
         _snapshotThread = null;
         _agentThreadRegistry.ClearAll();
-        _systemSteeringStates.Clear();
+        _systemSteeringCoordinator.Clear();
         _backgroundTaskPresenter.ClearState();
         DismissCodeHealthBanner();
         _routingIssueQuickReplyEntry = null;
