@@ -49,6 +49,10 @@ internal sealed class WorkstreamCatalogController : IDisposable {
     public bool CanRetarget(string? itemId) => itemId is null ||
         _queue.Queue.Items.Any(item => item.Id == itemId && !item.IsClaimed && !item.IsLocked && !item.IsSystemInjected);
 
+    public string? GetTargetWorkstreamId(string? itemId) => itemId is null
+        ? _queue.DraftTargetWorkstreamId
+        : _queue.Queue.Items.FirstOrDefault(item => item.Id == itemId)?.TargetWorkstreamStableId;
+
     public void Target(string? itemId, string targetId) {
         if (itemId is null)
             _queue.SelectDraftTarget(targetId);

@@ -33,8 +33,14 @@ internal static class WorkstreamTargetMenu {
         separator.SetResourceReference(FrameworkElement.StyleProperty, "ThemedMenuSeparatorStyle");
         separator.Opacity = 0.5;
         menu.Items.Add(separator);
+        var currentTargetId = controller.GetTargetWorkstreamId(itemId);
         foreach (var stream in controller.Workstreams) {
-            var target = new MenuItem { Header = new TextBlock { Text = stream.DisplayName }, Tag = stream.StableId };
+            var target = new MenuItem {
+                Header = new TextBlock { Text = stream.DisplayName },
+                Tag = stream.StableId,
+                IsCheckable = true,
+                IsChecked = stream.StableId == currentTargetId
+            };
             target.SetResourceReference(FrameworkElement.StyleProperty, "ThemedMenuItemStyle");
             target.Click += (_, _) => Execute(() => controller.Target(itemId, stream.StableId), reportError);
             menu.Items.Add(target);

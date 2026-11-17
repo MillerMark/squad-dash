@@ -159,6 +159,71 @@ internal sealed class WorkstreamTargetUiTests {
         });
     }
 
+    [Test]
+    public void NativeTargetMenu_ChecksOnlyOriginTarget_NotViewedOrExecutionWorkstream() {
+        var b = _catalog.Create("B");
+        var c = _catalog.Create("C");
+        var first = Enqueue("first");
+        var second = Enqueue("second");
+        _catalog.Target(first.Id, b.StableId);
+        _catalog.Target(second.Id, c.StableId);
+        Assert.Multiple(() => {
+            foreach (var item in new[] { first, second }) {
+                var menu = WorkstreamTargetMenu.Create(_catalog, item.Id, _ => { }, ex => Assert.Fail(ex.Message));
+                Assert.That(menu.Items.OfType<MenuItem>().Where(child => child.IsChecked).Select(child => child.Tag),
+                    Is.EqualTo(new[] { item.TargetWorkstreamStableId }));
+                Assert.That(menu.Items.OfType<MenuItem>().Skip(1).All(child => child.IsCheckable), Is.True);
+                Assert.That(((MenuItem)menu.Items[0]).IsCheckable, Is.False);
+            }
+            Assert.That(_catalog.ViewedId, Is.EqualTo(_default));
+            Assert.That(_catalog.ExecutionId, Is.EqualTo(_default));
+        });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void NativeTargetMenu_RefreshesCheckOnReopeningAfterTargetChanges(bool queued) {
+        var b = _catalog.Create("B");
+        var item = queued ? Enqueue() : null;
+        _catalog.Target(item?.Id, _default);
+        var menu = WorkstreamTargetMenu.Create(_catalog, item?.Id, _ => { }, ex => Assert.Fail(ex.Message));
+        Assert.That(menu.Items.OfType<MenuItem>().Where(child => child.IsChecked).Select(child => child.Tag),
+            Is.EqualTo(new[] { _default }));
+
+        menu.Items.OfType<MenuItem>().Single(child => Equals(child.Tag, b.StableId))
+            .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        menu.RaiseEvent(new RoutedEventArgs(MenuItem.SubmenuOpenedEvent, menu));
+        Assert.That(menu.Items.OfType<MenuItem>().Where(child => child.IsChecked).Select(child => child.Tag),
+            Is.EqualTo(new[] { b.StableId }));
+
+        _catalog.Target(item?.Id, _default);
+        menu.RaiseEvent(new RoutedEventArgs(MenuItem.SubmenuOpenedEvent, menu));
+        Assert.That(menu.Items.OfType<MenuItem>().Where(child => child.IsChecked).Select(child => child.Tag),
+            Is.EqualTo(new[] { _default }));
+    }
+
+    [TestCase(null)]
+    [TestCase("missing-workstream")]
+    public void NativeTargetMenu_UnresolvedTargetDoesNotCheckViewedWorkstream(string? targetId) {
+        var item = Enqueue();
+        item.TargetWorkstreamStableId = targetId;
+        var menu = WorkstreamTargetMenu.Create(_catalog, item.Id, _ => { }, ex => Assert.Fail(ex.Message));
+        Assert.That(menu.Items.OfType<MenuItem>().Any(child => child.IsChecked), Is.False);
+    }
+
+    [Test]
+    public void NativeTargetMenu_DeletedOriginClearsCheckAndDisablesMenuOnReopening() {
+        var item = Enqueue();
+        _catalog.Target(item.Id, _default);
+        var menu = WorkstreamTargetMenu.Create(_catalog, item.Id, _ => { }, ex => Assert.Fail(ex.Message));
+        _queue.Queue.RemoveItem(item);
+        menu.RaiseEvent(new RoutedEventArgs(MenuItem.SubmenuOpenedEvent, menu));
+        Assert.Multiple(() => {
+            Assert.That(menu.IsEnabled, Is.False);
+            Assert.That(menu.Items.OfType<MenuItem>().Any(child => child.IsChecked), Is.False);
+        });
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public void NativeNewMenu_TargetsOrigin_SelectsCreatedIdentity_RequestsInlineEditor(bool queued) {
