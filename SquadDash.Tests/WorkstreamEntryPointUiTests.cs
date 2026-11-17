@@ -23,6 +23,9 @@ internal sealed class WorkstreamEntryPointUiTests {
     [TestCase("shared-toggle-state")]
     [TestCase("tools-panel-order")]
     [TestCase("vertical-layout")]
+    [TestCase("context-production")]
+    [TestCase("context-virtualized")]
+    [TestCase("context-review-live")]
     public async Task RealMainWindow(string scenario) {
         var root = Path.Combine(TestContext.CurrentContext.TestDirectory,
             "WorkstreamEntryPointFixtures", Guid.NewGuid().ToString("N"));
@@ -37,7 +40,7 @@ internal sealed class WorkstreamEntryPointUiTests {
         foreach (var argument in new[] { typeof(WorkstreamUiHarness).Assembly.Location,
                      "--app-root", root, "--workstream-review-profile",
                      Path.Combine(root, "artifacts", "workstream-review-profiles", "ui"),
-                     "--workstream-review-scenario", "PanelLifecycle" })
+                      "--workstream-review-scenario", scenario == "context-review-live" ? "ContextBoundary" : "PanelLifecycle" })
             start.ArgumentList.Add(argument);
         using var process = Process.Start(start)!;
         var output = process.StandardOutput.ReadToEndAsync();

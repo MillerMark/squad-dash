@@ -17,7 +17,16 @@ internal enum WorkstreamReviewAction {
     ActivateCoordinator,
     QueueDraft,
     NoRecency,
-    Exit
+    Exit,
+    ContextAdvanceAge,
+    ContextAdvanceWeek,
+    ContextTelemetry,
+    ContextInvalidateTelemetry,
+    ContextProviderFailure,
+    ContextStoreFailure,
+    ContextSend,
+    ContextLightTheme,
+    ContextDarkTheme
 }
 
 internal sealed class WorkstreamReviewControls : StackPanel {
@@ -37,6 +46,18 @@ internal sealed class WorkstreamReviewControls : StackPanel {
     ];
 
     private readonly TextBlock _status;
+    internal TextBox ContextInput { get; } = new() { Text = "CONTEXT_REVIEW_AFTER", Margin = new Thickness(0, 4, 0, 4) };
+    internal static IReadOnlyList<(WorkstreamReviewAction Action, string Label)> ContextCommands { get; } = [
+        (WorkstreamReviewAction.ContextAdvanceWeek, "Advance controlled clock 7 days"),
+        (WorkstreamReviewAction.ContextAdvanceAge, "Advance controlled clock 14 days"),
+        (WorkstreamReviewAction.ContextTelemetry, "Exact token sample 85%"),
+        (WorkstreamReviewAction.ContextInvalidateTelemetry, "Invalidate token sample"),
+        (WorkstreamReviewAction.ContextProviderFailure, "Fail next provider replacement"),
+        (WorkstreamReviewAction.ContextStoreFailure, "Fail next durable commit"),
+        (WorkstreamReviewAction.ContextSend, "Send controlled input"),
+        (WorkstreamReviewAction.ContextLightTheme, "Light theme"),
+        (WorkstreamReviewAction.ContextDarkTheme, "Dark theme")
+    ];
     public event Action<WorkstreamReviewAction>? CommandRequested;
 
     public WorkstreamReviewControls(string scenario) {
@@ -60,7 +81,16 @@ internal sealed class WorkstreamReviewControls : StackPanel {
         };
         safety.SetResourceReference(TextBlock.ForegroundProperty, "LabelText");
         Children.Add(safety);
-        foreach (var (action, label) in Commands) {
+        var context = scenario.StartsWith("Context", StringComparison.Ordinal);
+        if (context) {
+            safety.Text = "CONTEXT V1: isolated workspace and persistent local provider responder; no external AI. " +
+                "Use the real Context indicator or Edit menu for Freshen/Clear. " +
+                "Failures are injected before provider preparation or durable commit, never as successful UI states. " +
+                "Save and reopen preserves actual state; Reset discards only this review profile.";
+            Children.Add(ContextInput);
+        }
+        var commands = context ? System.Linq.Enumerable.Concat(ContextCommands, Commands) : Commands;
+        foreach (var (action, label) in commands) {
             var button = new Button {
                 Content = label,
                 Tag = action,

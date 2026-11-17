@@ -25,7 +25,13 @@ internal sealed class ReviewExecutionBarrierContractTests {
     [TestCase("public async Task InitPersonalSquadAsync(")]
     [TestCase("public async Task<string> RunDocRevisionAsync(")]
     public void BridgeEntry_RejectsReviewBeforeInitializationOrDispatch(string declaration) {
-        Assert.That(MethodBodyStart("SquadSdkProcess.cs", declaration), Does.StartWith(ProviderBarrier));
+        var controlled = declaration is "public async Task RunPromptAsync(" or
+            "public async Task<string> PrepareSessionAsync(" or
+            "private async Task<PendingBridgeRequest> RunBridgeRequestOnceAsync<TRequest>(" or
+            "private async Task SendBridgeRequestWithRestartAsync<TRequest>(" or
+            "private void EnsureProcessStarted()" or "private async Task SendBridgeRequestAsync<TRequest>(";
+        Assert.That(MethodBodyStart("SquadSdkProcess.cs", declaration),
+            Does.StartWith(controlled ? "RequireProviderOrControlledContextReview(" : ProviderBarrier));
     }
 
     [TestCase("internal async Task BeginContinuousExecutionAsync(")]

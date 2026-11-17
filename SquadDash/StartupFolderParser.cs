@@ -20,7 +20,8 @@ internal static class StartupFolderParser {
     internal const string ReviewProfileEnvironmentVariable = "SQUADDASH_WORKSTREAM_REVIEW_PROFILE";
     internal static IReadOnlyList<string> ReviewScenarios { get; } =
         Array.AsReadOnly(new[] { "Panes", "Selection", "DeletionRecency", "Migration",
-            "QueuedTargets", "DraftRouting", "Navigation", "PanelLifecycle" });
+            "QueuedTargets", "DraftRouting", "Navigation", "PanelLifecycle",
+            "ContextPressure", "ContextMenus", "ContextBoundary", "ContextRestartFailure" });
     internal static string NormalizeReviewScenario(string scenario) =>
         ReviewScenarios.FirstOrDefault(value => value.Equals(scenario, StringComparison.OrdinalIgnoreCase))
         ?? throw new ArgumentException("Unknown workstream review scenario: " + scenario);

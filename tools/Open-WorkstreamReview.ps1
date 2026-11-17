@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Panes', 'Selection', 'DeletionRecency', 'Migration', 'QueuedTargets', 'DraftRouting', 'Navigation', 'PanelLifecycle')]
+    [ValidateSet('Panes', 'Selection', 'DeletionRecency', 'Migration', 'QueuedTargets', 'DraftRouting', 'Navigation', 'PanelLifecycle', 'ContextPressure', 'ContextMenus', 'ContextBoundary', 'ContextRestartFailure')]
     [string]$Scenario,
     [switch]$Reset,
     [switch]$Cleanup,
@@ -12,7 +12,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($Reset -and $Cleanup) { throw 'Reset and Cleanup are mutually exclusive.' }
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..')).TrimEnd('\')
-$output = Join-Path $root 'SquadDash\bin\Debug\net10.0-windows'
+$output = Join-Path $root $(if ($Scenario.StartsWith('Context')) { 'artifacts\context-review-build' } else { 'SquadDash\bin\Debug\net10.0-windows' })
 $exe = Join-Path $output 'SquadDash.App.exe'
 $dll = Join-Path $output 'SquadDash.App.dll'
 foreach ($path in @($exe, $dll,

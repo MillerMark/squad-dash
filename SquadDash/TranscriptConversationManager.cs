@@ -32,7 +32,20 @@ internal sealed class TranscriptConversationManager {
     private const int QuickReplyHandoffAgentContextCount = 4;
 
     // ── Owned state ────────────────────────────────────────────────────────────
-    private WorkspaceConversationState _conversationState = WorkspaceConversationState.Empty;
+    private WorkspaceConversationState _contextState = WorkspaceConversationState.Empty;
+    private WorkspaceConversationState _conversationState {
+        get => _contextState;
+        set {
+            var previous = _contextState;
+            _contextState = value;
+            if (previous.WorkstreamStableId != value.WorkstreamStableId ||
+                previous.SessionId != value.SessionId || previous.ContextBoundaryId != value.ContextBoundaryId ||
+                previous.ContextBoundaryOriginAt != value.ContextBoundaryOriginAt ||
+                previous.CompletedCoordinatorTurnCount != value.CompletedCoordinatorTurnCount)
+                ContextStateChanged?.Invoke(value);
+        }
+    }
+    internal event Action<WorkspaceConversationState>? ContextStateChanged;
     private readonly WorkspaceConversationStore _conversationStore;
     private readonly PromptHistoryStore _promptHistoryStore = new();
     private string? _currentSessionId;
@@ -977,33 +990,10 @@ internal sealed class TranscriptConversationManager {
         var previousSessionId = _currentSessionId;
         var prepared = NormalizeSessionId(preparedSessionId)
             ?? throw new InvalidOperationException("Session freshening requires a prepared provider session id.");
-        var now = DateTimeOffset.UtcNow;
-        var completedTurns = GetCompletedCoordinatorTurns(_conversationState);
-        var hasCompletedTurnsInCurrentBoundary = _conversationState.CompletedCoordinatorTurnCount > 0;
-        var workstreamStableId = _conversationState.WorkstreamStableId
-            ?? _conversationStore.GetDefaultWorkstreamStableId(workspace.FolderPath);
-        var nextBoundaryId = _conversationState.ContextBoundaryId;
-        var nextBoundaryOriginAt = _conversationState.ContextBoundaryOriginAt;
-        if (hasCompletedTurnsInCurrentBoundary) {
-            nextBoundaryId = BuildDeterministicBoundaryAnchorId(workstreamStableId, completedTurns.LastOrDefault(), now);
-            nextBoundaryOriginAt = now;
-        }
-        else if (nextBoundaryOriginAt is null) {
-            nextBoundaryOriginAt = now;
-            nextBoundaryId ??= BuildDeterministicBoundaryAnchorId(workstreamStableId, null, now);
-        }
-
-        var nextState = _conversationState with {
-            SessionId = prepared,
-            SessionUpdatedAt = now,
-            ProviderSessionIdentity = prepared,
-            CoordinatorSessionIdentity = prepared,
-            RecentSessionIds = BuildRecentSessionIds(_conversationState.GetRecentSessionIds(), prepared),
-            ContextBoundaryId = nextBoundaryId,
-            ContextBoundaryOriginAt = nextBoundaryOriginAt,
-            CompletedCoordinatorTurnCount = 0,
-            CompletedCoordinatorTurnIds = null
-        };
+        var nextState = BuildFreshContextState(_conversationState with {
+            WorkstreamStableId = _conversationState.WorkstreamStableId
+                ?? _conversationStore.GetDefaultWorkstreamStableId(workspace.FolderPath)
+        }, prepared, DateTimeOffset.UtcNow);
         if (string.Equals(_conversationState.SessionId, nextState.SessionId, StringComparison.Ordinal) &&
             _conversationState.CompletedCoordinatorTurnCount == 0 &&
             string.Equals(_conversationState.ContextBoundaryId, nextState.ContextBoundaryId, StringComparison.Ordinal) &&
@@ -1020,6 +1010,86 @@ internal sealed class TranscriptConversationManager {
         }
 
         return previousSessionId;
+    }
+
+    internal static WorkspaceConversationState BuildFreshContextState(
+        WorkspaceConversationState state, string prepared, DateTimeOffset now) {
+        var completedTurns = GetCompletedCoordinatorTurns(state);
+        var hasCompletedTurnsInCurrentBoundary = state.CompletedCoordinatorTurnCount > 0;
+        var workstreamStableId = state.WorkstreamStableId
+            ?? throw new InvalidOperationException("A persisted workstream identity is required.");
+        var nextBoundaryId = state.ContextBoundaryId;
+        var nextBoundaryOriginAt = state.ContextBoundaryOriginAt;
+        if (hasCompletedTurnsInCurrentBoundary) {
+            nextBoundaryId = BuildDeterministicBoundaryAnchorId(workstreamStableId, completedTurns.LastOrDefault(), now);
+            nextBoundaryOriginAt = now;
+        }
+        else if (nextBoundaryOriginAt is null) {
+            nextBoundaryOriginAt = now;
+            nextBoundaryId ??= BuildDeterministicBoundaryAnchorId(workstreamStableId, null, now);
+        }
+
+        return state with {
+            SessionId = prepared,
+            SessionUpdatedAt = now,
+            ProviderSessionIdentity = prepared,
+            CoordinatorSessionIdentity = prepared,
+            RecentSessionIds = BuildRecentSessionIds(state.GetRecentSessionIds(), prepared),
+            ContextBoundaryId = nextBoundaryId,
+            ContextBoundaryOriginAt = nextBoundaryOriginAt,
+            CompletedCoordinatorTurnCount = 0,
+            CompletedCoordinatorTurnIds = null
+        };
+    }
+
+    // Invoked before durable I/O, never instead of it. Review can inject a failure without
+    // substituting a successful state or bypassing the production save path.
+    internal Action? BeforeContextPersist { get; set; }
+
+    internal WorkspaceConversationState CommitViewedContextMutation(
+        ContextCommandTarget target, WorkspaceConversationState state, string prepared,
+        ContextMutation mutation, DateTimeOffset now) {
+        _dispatcher.VerifyAccess();
+        if (!string.Equals(_getWorkspace()?.FolderPath, target.WorkspaceFolder, StringComparison.OrdinalIgnoreCase) ||
+            state.WorkstreamStableId != target.WorkstreamId)
+            throw new InvalidOperationException("The workspace changed.");
+        var live = _conversationState.WorkstreamStableId == target.WorkstreamId;
+        lock (_conversationStoreSaveGate) {
+            BeforeContextPersist?.Invoke();
+            var version = live ? RegisterConversationSaveRequest() : 0;
+            var expected = mutation == ContextMutation.Freshen
+                ? BuildFreshContextState(state, prepared, now)
+                : WorkspaceConversationState.Empty with {
+                    WorkstreamStableId = target.WorkstreamId, SessionId = prepared,
+                    ContextBoundaryId = BuildDeterministicBoundaryAnchorId(target.WorkstreamId, null, now),
+                    ContextBoundaryOriginAt = now, CompletedCoordinatorTurnCount = 0
+                };
+            var saved = mutation == ContextMutation.Freshen
+                ? _conversationStore.Save(target.WorkspaceFolder, expected)
+                : _conversationStore.ClearWorkstream(target.WorkspaceFolder, target.WorkstreamId, prepared,
+                    expected.ContextBoundaryId, expected.ContextBoundaryOriginAt);
+            EnsureSessionStateCommitted(expected, saved);
+            if (live) {
+                ApplySavedConversationStateIfCurrent(version, saved);
+                _currentSessionId = saved.SessionId;
+                if (mutation == ContextMutation.Clear) {
+                    _promptHistory.Clear();
+                    ResetHistoryNavigation();
+                }
+            }
+            return saved;
+        }
+    }
+
+    internal static int FindContextBoundaryTurnIndex(WorkspaceConversationState state) {
+        if (state.WorkstreamStableId is not { } id || state.ContextBoundaryOriginAt is not { } origin ||
+            state.ContextBoundaryId is not { } boundary)
+            return -1;
+        for (var i = state.Turns.Count - 1; i >= 0; i--)
+            if (ShouldIncrementCompletedCoordinatorTurnCount(state.Turns[i]) &&
+                BuildDeterministicBoundaryAnchorId(id, state.Turns[i], origin) == boundary)
+                return i;
+        return -1;
     }
 
     internal SessionSelectionResult TryResumeSession(string sessionIdPrefix) {
@@ -1774,7 +1844,10 @@ internal sealed class TranscriptConversationManager {
         var record = BuildTranscriptTurnRecord(turn, completedAt);
         var existingRecord = existingTurns.FirstOrDefault(existing => IsSameTranscriptTurn(existing, record));
         if (existingRecord is not null)
-            record = record with { CountsTowardsContextPressure = existingRecord.CountsTowardsContextPressure };
+            record = record with {
+                CompletedAt = record.CompletedAt ?? existingRecord.CompletedAt,
+                CountsTowardsContextPressure = existingRecord.CountsTowardsContextPressure
+            };
         if (existingRecord?.AgentReports is not { Count: > 0 })
             return record;
 
@@ -2614,10 +2687,19 @@ internal sealed class TranscriptConversationManager {
     }
 
     private void ApplySavedConversationStateIfCurrent(long version, WorkspaceConversationState state) {
-        if (HasNewerConversationSaveRequest(version))
+        if (!_dispatcher.CheckAccess()) {
+            // Never wait for the dispatcher while saving: it may be waiting for the
+            // store gate. Recheck freshness on adoption, not on the worker thread.
+            _ = _dispatcher.BeginInvoke(new Action(() => ApplySavedConversationStateIfCurrent(version, state)));
             return;
+        }
 
-        _conversationState = state;
+        lock (_conversationStoreSaveGate) {
+            if (HasNewerConversationSaveRequest(version))
+                return;
+
+            _conversationState = state;
+        }
     }
 
     private static string? NormalizeSessionId(string? sessionId) {

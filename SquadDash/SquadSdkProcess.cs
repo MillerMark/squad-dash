@@ -59,6 +59,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
     }
     private readonly SemaphoreSlim _stdinWriteLock = new(1, 1);
     private readonly Func<ProcessStartInfo>? _processStartInfoFactory;
+    private WorkstreamReviewSession? _contextReviewOwner;
     private readonly object _stateLock = new();
     private readonly Queue<string> _recentErrorLines = new();
     private readonly Dictionary<string, PendingBridgeRequest> _pendingRequests = new(StringComparer.Ordinal);
@@ -136,6 +137,24 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         _bridgeHealthProbeTimeout = DefaultBridgeHealthProbeTimeout;
     }
 
+    internal static SquadSdkProcess CreateContextReviewProvider(WorkstreamReviewSession owner) {
+        ContextReviewProvider.Validate(owner);
+        return new SquadSdkProcess(() => ContextReviewProvider.CreateStartInfo(owner)) {
+            _contextReviewOwner = owner
+        };
+    }
+
+    private void RequireProviderOrControlledContextReview(string? workingDirectory = null) {
+        if (_contextReviewOwner is not { } owner) {
+            WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
+            return;
+        }
+        ContextReviewProvider.Validate(owner);
+        if (workingDirectory is not null &&
+            !string.Equals(FileSystemPaths.Normalize(workingDirectory), owner.WorkspacePath, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Controlled context requests must stay in their isolated review workspace.");
+    }
+
     internal SquadSdkProcess(
         Func<ProcessStartInfo>? processStartInfoFactory,
         SquadSdkProcessOptions? options,
@@ -159,7 +178,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         string? sessionId = null,
         string? configDirectory = null,
         SquadSdkPlanDelegationGuard? planDelegationGuard = null) {
-        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
+        RequireProviderOrControlledContextReview(workingDirectory);
         if (string.IsNullOrWhiteSpace(prompt))
             throw new ArgumentException("Prompt cannot be empty.", nameof(prompt));
         if (string.IsNullOrWhiteSpace(workingDirectory))
@@ -189,7 +208,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         string workingDirectory,
         string? sessionId = null,
         string? configDirectory = null) {
-        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
+        RequireProviderOrControlledContextReview(workingDirectory);
         if (string.IsNullOrWhiteSpace(workingDirectory))
             throw new ArgumentException("Working directory cannot be empty.", nameof(workingDirectory));
 
@@ -595,7 +614,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         string requestId,
         string? sessionId,
         bool allowRecoverableSessionReset) {
-        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
+        RequireProviderOrControlledContextReview();
         ClearRecentErrors();
 
         var completion = new TaskCompletionSource<BridgeRequestOutcome>(
@@ -655,7 +674,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
     }
 
     private async Task SendBridgeRequestWithRestartAsync<TRequest>(TRequest request, PendingBridgeRequest? pendingRequest = null) {
-        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
+        RequireProviderOrControlledContextReview();
         Task? outputReaderTask = null;
         try {
             EnsureProcessStarted();
@@ -750,7 +769,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
     }
 
     private void EnsureProcessStarted() {
-        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
+        RequireProviderOrControlledContextReview();
         Process? staleProcess = null;
 
         lock (_stateLock) {
@@ -1130,7 +1149,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
     }
 
     private async Task SendBridgeRequestAsync<TRequest>(TRequest request) {
-        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
+        RequireProviderOrControlledContextReview();
         var payload = JsonSerializer.Serialize(request);
 
         await _stdinWriteLock.WaitAsync().ConfigureAwait(false);

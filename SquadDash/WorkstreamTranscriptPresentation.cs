@@ -25,6 +25,7 @@ internal sealed class WorkstreamTranscriptPresentation {
         InactiveSecondaryPanes = state.InactiveSecondaryPanes?.OrderBy(pane => pane.Order).ToArray()
             ?? Array.Empty<InactiveSecondaryPaneState>();
         IsExecutionOwned = isExecutionOwned;
+        State = state;
     }
 
     internal string WorkspaceFolder { get; }
@@ -34,6 +35,7 @@ internal sealed class WorkstreamTranscriptPresentation {
     internal IReadOnlyList<TranscriptThreadState> Agents { get; }
     internal IReadOnlyList<InactiveSecondaryPaneState> InactiveSecondaryPanes { get; }
     internal bool IsExecutionOwned { get; }
+    internal WorkspaceConversationState State { get; set; }
 
     internal static WorkstreamTranscriptPresentation FromSavedState(
         string workspaceFolder, WorkspaceConversationState state) {

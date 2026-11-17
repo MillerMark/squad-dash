@@ -30,6 +30,8 @@ internal sealed class WorkstreamReviewSession : IDisposable {
     public WorkspaceConversationStore Store => new(StorePath);
     private string ManifestPath => Path.Combine(ProfileRoot, "review-owner.json");
     private FileStream? _lease;
+    internal bool HasLiveLease => _lease is not null;
+    internal static DateTimeOffset ContextFixtureClock => FixtureTime.AddHours(1);
     private TaskCompletionSource<string>? _execution;
     public Task<string>? ExecutionTask => _execution?.Task;
     public string? RunningWorkstreamId { get; private set; }
@@ -294,7 +296,8 @@ internal sealed class WorkstreamReviewSession : IDisposable {
             store.SaveWorkstream(WorkspacePath, WorkstreamId(name), FixtureState(name, index));
 
         if (Scenario != "Migration") {
-            var entries = Scenario is "PanelLifecycle" or "DeletionRecency" ? Array.Empty<QueuedPromptEntry>() :
+            var entries = Scenario.StartsWith("Context", StringComparison.Ordinal) ||
+                Scenario is "PanelLifecycle" or "DeletionRecency" ? Array.Empty<QueuedPromptEntry>() :
                 new[] { QueueEntry("B", 11), QueueEntry("C", 12) };
             store.SaveWorkspaceQueue(WorkspacePath, new WorkspaceQueueState(entries, RightmostHeld: true,
                 LastChangedAt: FixtureTime, DayCounter: 12, CounterDate: "2020-01-02"));
@@ -314,6 +317,21 @@ internal sealed class WorkstreamReviewSession : IDisposable {
             SourceQueueItemId: WorkstreamId("queue-" + number));
 
     private WorkspaceConversationState FixtureState(string name, int order) {
+        if (Scenario.StartsWith("Context", StringComparison.Ordinal)) {
+            var origin = FixtureTime;
+            var count = name switch { "A" => 30, "B" => 125, "C" => 150, _ => 0 };
+            var turns = Enumerable.Range(0, count).Select(index =>
+                new TranscriptTurnRecord(origin.AddSeconds(index * 2), origin.AddSeconds(index * 2 + 1),
+                    $"CONTEXT_REVIEW_{name}_{index + 1}", "",
+                    $"Retained visible selectable history {name}/{index + 1}.", true, []) {
+                    CountsTowardsContextPressure = true
+                }).ToArray();
+            return WorkspaceConversationState.Empty with {
+                WorkstreamDisplayName = name, Turns = turns,
+                ContextBoundaryId = WorkstreamId(name + "-origin"), ContextBoundaryOriginAt = origin,
+                CompletedCoordinatorTurnCount = count, PromptDraft = ""
+            };
+        }
         var turn = new TranscriptTurnRecord(FixtureTime.AddMinutes(order), FixtureTime.AddMinutes(order + 1),
             $"{Scenario} / {name}: coordinator prompt", "", $"{Scenario} / {name}: distinct coordinator response.", true, []);
         var threads = Enumerable.Range(1, 2).Select(i => {

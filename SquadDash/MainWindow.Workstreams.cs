@@ -273,6 +273,7 @@ public partial class MainWindow
             _workstreamReadPending = false;
             ActivateWorkstreamCoordinator(viewed.Coordinator, new(id));
             RefreshWorkstreamPresentationLabels();
+            RequestContextRefresh();
             SyncQueuePanel();
             return;
         }
@@ -369,7 +370,10 @@ public partial class MainWindow
             ReleaseDetachedWorkstreamUi();
             RefreshWorkstreamPresentationLabels();
         }
-        finally { _changingWorkstreamPresentation = false; }
+        finally {
+            _changingWorkstreamPresentation = false;
+            RequestContextRefresh();
+        }
     }
 
     private void ReleaseDetachedWorkstreamUi(bool all = false)

@@ -46,7 +46,7 @@ public partial class MainWindow {
             };
         }
         else {
-            foreach (var scenario in WorkstreamReviewSession.Scenarios) {
+            foreach (var scenario in WorkstreamReviewSession.Scenarios.Where(value => !value.StartsWith("Context", StringComparison.Ordinal))) {
                 var item = new MenuItem { Header = scenario };
                 item.Click += (_, _) => {
                     try { LaunchWorkstreamReview(_workspacePaths.ApplicationRoot, scenario); }
@@ -90,7 +90,8 @@ public partial class MainWindow {
             Owner = this,
             Width = 380,
             SizeToContent = SizeToContent.Height,
-            Content = _reviewControls,
+            MaxHeight = SystemParameters.WorkArea.Height - 40,
+            Content = new ScrollViewer { Content = _reviewControls, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             ShowInTaskbar = false
         };
@@ -114,6 +115,8 @@ public partial class MainWindow {
             WorkstreamReviewSession.ThrowIfWorkspaceForbidden(_currentWorkspace?.FolderPath);
             if (!_promptQueueCoordinator.IsConfigured)
                 throw new InvalidOperationException("Wait for the review workspace to finish loading.");
+            if (await RunContextReviewActionAsync(action))
+                return;
             switch (action) {
                 case WorkstreamReviewAction.StartA:
                 case WorkstreamReviewAction.StartB:
@@ -133,7 +136,8 @@ public partial class MainWindow {
                     RequireWorkstreamReviewActivity();
                     ReviewDispatcher.CompleteCoordinator(() => {
                         FinalizeCurrentTurnResponse(CoordinatorThread);
-                        _conversationManager.SaveCurrentTurnToConversation(DateTimeOffset.Now, "workstream-review");
+                        _conversationManager.SaveCurrentTurnToConversation(NextReviewTimestamp(), "workstream-review",
+                            completedProviderTurn: _contextReviewProvider is not null);
                     });
                     UpdateLeadAgent("Working", "", "Coordinator complete; review agent and finalization are still active.");
                     _leadAgent?.FireActivityPulse(SpinnerActivityKind.Thinking);
@@ -214,7 +218,7 @@ public partial class MainWindow {
             : await ReviewDispatcher.EnqueueAndDispatchSyntheticAsync(syntheticName);
         var name = _promptQueueCoordinator.GetWorkstreams()
             .Single(stream => stream.StableId == item.TargetWorkstreamStableId).DisplayName;
-        BeginTranscriptTurn(CoordinatorThread, item.Text);
+        BeginTranscriptTurn(CoordinatorThread, item.Text, NextReviewTimestamp());
         AppendText(CoordinatorThread, $"{name}: review coordinator is running. No provider is connected.");
         _reviewAgent = _agentThreadRegistry.GetOrCreateAgentThread(
             "review-live-" + Guid.NewGuid().ToString("N"), "review-agent-" + name,

@@ -14,6 +14,7 @@
     <ProjectReference Include="..\SquadDash\SquadDash.csproj" Aliases="ProductionApp"
                       AdditionalProperties="EnableRunSlotDeployment=false" />
     <Compile Include="..\SquadDash\WorkstreamReviewSession.cs" Link="Source\WorkstreamReviewSession.cs" />
+    <Compile Include="..\SquadDash\ContextReviewProvider.cs" Link="Source\ContextReviewProvider.cs" />
     <Compile Include="..\SquadDash\WorkstreamReviewDispatcher.cs" Link="Source\WorkstreamReviewDispatcher.cs" />
     <Compile Include="..\SquadDash\WorkstreamCatalogController.cs" Link="Source\WorkstreamCatalogController.cs" />
     <Compile Include="..\SquadDash\WorkstreamTargetPresentation.cs" Link="Source\WorkstreamTargetPresentation.cs" />
@@ -23,6 +24,7 @@
     <Compile Include="..\SquadDash\WorkstreamsPanel.cs" Link="Source\WorkstreamsPanel.cs" />
     <Compile Include="..\SquadDash\WorkstreamReviewControls.cs" Link="Source\WorkstreamReviewControls.cs" />
     <Compile Include="..\SquadDash\ContextPressurePolicy.cs" Link="Source\ContextPressurePolicy.cs" />
+    <Compile Include="..\SquadDash\ContextSessionCommands.cs" Link="Source\ContextSessionCommands.cs" />
     <Compile Include="..\SquadDash\WorkspaceExecutionLease.cs" Link="Source\WorkspaceExecutionLease.cs" />
     <Compile Include="..\SquadDash\WorkstreamActivityTracker.cs" Link="Source\WorkstreamActivityTracker.cs" />
     <Compile Include="..\SquadDash\WorkstreamPressureMonitor.cs" Link="Source\WorkstreamPressureMonitor.cs" />

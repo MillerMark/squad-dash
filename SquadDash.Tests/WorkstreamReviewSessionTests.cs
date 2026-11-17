@@ -11,7 +11,8 @@ namespace SquadDash.Tests;
 internal sealed partial class WorkstreamReviewSessionTests {
     private static readonly string[] ScenarioNames = [
         "Panes", "Selection", "DeletionRecency", "Migration",
-        "QueuedTargets", "DraftRouting", "Navigation", "PanelLifecycle"
+        "QueuedTargets", "DraftRouting", "Navigation", "PanelLifecycle",
+        "ContextPressure", "ContextMenus", "ContextBoundary", "ContextRestartFailure"
     ];
     private static readonly string[] EnvironmentNames = [
         WorkstreamReviewSession.ProfileEnvironmentVariable,
@@ -112,7 +113,7 @@ internal sealed partial class WorkstreamReviewSessionTests {
                 path => Convert.ToBase64String(File.ReadAllBytes(path))));
 
     [Test]
-    public void Scenarios_AreExactlyTheEightNamedFixtures_AndNormalizeCase() {
+    public void Scenarios_AreExactlyTheRegisteredFixtures_AndNormalizeCase() {
         Assert.That(WorkstreamReviewSession.Scenarios, Is.EqualTo(ScenarioNames));
         foreach (var scenario in ScenarioNames)
             Assert.That(WorkstreamReviewSession.NormalizeScenario(scenario.ToLowerInvariant()), Is.EqualTo(scenario));
@@ -155,6 +156,13 @@ internal sealed partial class WorkstreamReviewSessionTests {
             var name = descriptor.DisplayName;
             if (name != "Default")
                 Assert.That(descriptor.StableId, Is.EqualTo(WorkstreamReviewSession.WorkstreamId(name)));
+            if (scenario.StartsWith("Context", StringComparison.Ordinal)) {
+                var count = name switch { "A" => 30, "B" => 125, "C" => 150, _ => 0 };
+                Assert.That(state.CompletedCoordinatorTurnCount, Is.EqualTo(count));
+                Assert.That(state.Turns, Has.Count.EqualTo(count));
+                Assert.That(state.SessionId, Is.Null);
+                continue;
+            }
             Assert.Multiple(() => {
                 Assert.That(state.ContextBoundaryId, Is.EqualTo(WorkstreamReviewSession.WorkstreamId(name + "-boundary")));
                 Assert.That(state.CompletedCoordinatorTurnCount, Is.EqualTo(1));
@@ -189,7 +197,7 @@ internal sealed partial class WorkstreamReviewSessionTests {
             Assert.That(Json(index.Queue.Entries), Is.EqualTo(Json(original.QueuedPromptEntries!
                 .Select(entry => entry with { TargetWorkstreamStableId = index.DefaultWorkstreamId }).ToArray())));
         }
-        else if (scenario is "PanelLifecycle" or "DeletionRecency") {
+        else if (scenario.StartsWith("Context", StringComparison.Ordinal) || scenario is "PanelLifecycle" or "DeletionRecency") {
             Assert.That(index.Queue.Entries, Is.Empty);
         }
         else {

@@ -22,7 +22,7 @@ namespace SquadDash.Tests;
 
 // A separate process owns WPF Application, production statics and a disposable review profile.
 // Only fixture setup/inspection uses reflection; UI actions go through production routed events.
-internal sealed class WorkstreamUiHarness {
+internal sealed partial class WorkstreamUiHarness {
     private const BindingFlags Members = BindingFlags.Instance | BindingFlags.Static |
         BindingFlags.Public | BindingFlags.NonPublic;
     private static readonly Assembly Production = typeof(ProductionApp::SquadDash.MainWindow).Assembly;
@@ -89,6 +89,9 @@ internal sealed class WorkstreamUiHarness {
                 case "shared-toggle-state": await SharedToggleState(); break;
                 case "tools-panel-order": await ToolsPanelOrder(); break;
                 case "vertical-layout": await VerticalLayout(); break;
+                case "context-production": await ContextProduction(); break;
+                case "context-virtualized": await ContextVirtualized(); break;
+                case "context-review-live": await ContextReviewLive(); break;
                 default: throw new ArgumentException("Unknown scenario: " + _scenario);
             }
             _result = 0;

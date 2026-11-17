@@ -572,6 +572,12 @@
                               Header="_Find"
                               InputGestureText="Ctrl+F"
                               Click="EditFindMenuItem_Click" />
+                    <MenuItem x:Name="EditFreshenContextMenuItem" Header="Freshen Context"
+                              Click="FreshenContext_Click" />
+                    <MenuItem x:Name="EditClearContextMenuItem" Header="Clear Transcript"
+                              Click="ClearContext_Click" />
+                    <MenuItem x:Name="EditJumpContextBoundaryMenuItem" Header="Jump to Context Boundary"
+                              IsEnabled="False" Click="JumpContextBoundary_Click" />
                     <MenuItem x:Name="EditTranscriptNavigationMenuItem"
                               Header="Transcript _Nav"
                               ItemContainerStyle="{StaticResource ThemedMenuItemStyle}">
@@ -3965,6 +3971,10 @@
                    IsHitTestVisible="False" />
 
         <!-- SquadDash version — left of Squad version -->
+        <local:ContextPressureIndicator x:Name="ContextIndicator"
+                                        Width="142" Margin="0,0,12,0"
+                                        VerticalAlignment="Center"
+                                        shell:WindowChrome.IsHitTestVisibleInChrome="True" />
         <TextBlock x:Name="SquadDashVersionTextBlock"
                    VerticalAlignment="Center"
                    Margin="0,0,20,0"

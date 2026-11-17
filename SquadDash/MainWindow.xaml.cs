@@ -1928,6 +1928,7 @@ public partial class MainWindow : Window
         _pec.WaitForWorkspaceFullyIdleAsync = _bridge.WaitForExecutionIdleAsync;
         _promptQueueCoordinator.CoordinatorActivationRequested += _ => AutoActivateCoordinatorTranscriptOnPromptSubmit();
         InitializeWorkstreamUi();
+        InitializeContextUi();
         _pec.TryHandlePlanRuntimeFailure = HandlePlanRuntimeProviderFailureAsync;
 
         InitializeHostCommands();
@@ -47792,7 +47793,7 @@ public partial class MainWindow : Window
     private TranscriptTurnView BeginTranscriptTurn(string prompt) =>
         BeginTranscriptTurn(CoordinatorThread, prompt);
 
-    private TranscriptTurnView BeginTranscriptTurn(TranscriptThreadState thread, string? prompt)
+    private TranscriptTurnView BeginTranscriptTurn(TranscriptThreadState thread, string? prompt, DateTimeOffset? startedAt = null)
     {
         prompt ??= string.Empty;
         if (ReferenceEquals(thread, CoordinatorThread))
@@ -47821,7 +47822,7 @@ public partial class MainWindow : Window
                     : [];
             }
         }
-        var now = DateTimeOffset.Now;
+        var now = startedAt ?? DateTimeOffset.Now;
         // For tour demo threads, suppress the separator and "Starting…" header on successive
         // calls that arrive within 2 minutes of the previous turn — they are visual clutter.
         bool suppressTurnHeader = thread.IsTourDemoThread
@@ -48260,7 +48261,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void RenderPersistedTurn(TranscriptThreadState thread, TranscriptTurnRecord turn, bool isLastTurn = false)
+    private void RenderPersistedTurnCore(TranscriptThreadState thread, TranscriptTurnRecord turn, bool isLastTurn = false)
     {
         if (_workstreamView.IsDetached(thread))
             isLastTurn = false;
@@ -54166,7 +54167,7 @@ public partial class MainWindow : Window
                 : "SquadDash";
         if (WorkstreamReviewSession.Current is { } review)
         {
-            Title = $"{review.Scenario} - SquadDash";
+            Title = $"REVIEW PROFILE - {review.Scenario} - SquadDash";
             WorkspaceTitleDisplay = $"REVIEW PROFILE - {review.Scenario}";
         }
         SyncNoWorkspaceHintOverlay();
@@ -54520,8 +54521,12 @@ public partial class MainWindow : Window
         // Determine how many info items can coexist with the search box.
         // Greedy: hide highest-priority items first until the remaining info
         // fits alongside the minimum-width search box.
+        const double contextW = 154;
+        bool showContext = available >= searchMinW + gap + contextW;
         double infoNeeded = sdVersionW + squadVersionW + workspaceTitleW;
         double budgetForInfo = available - searchMinW - gap;
+        if (showContext) budgetForInfo -= contextW;
+        ContextIndicator.Visibility = showContext ? Visibility.Visible : Visibility.Collapsed;
 
         bool showSdVersion, showSquadVersion, showWorkspace;
         if (budgetForInfo >= infoNeeded)
@@ -54554,7 +54559,8 @@ public partial class MainWindow : Window
         // unless the user is actively searching (never hide an active search).
         double infoActual = (showSdVersion ? sdVersionW : 0)
                           + (showSquadVersion ? squadVersionW : 0)
-                          + (showWorkspace ? workspaceTitleW : 0);
+                          + (showWorkspace ? workspaceTitleW : 0)
+                          + (showContext ? contextW : 0);
         bool showSearch = (available - infoActual - gap) >= searchMinW;
         if (!showSearch && _search.IsSearchActive)
             showSearch = true;
@@ -58730,6 +58736,7 @@ public partial class MainWindow : Window
         }
         var previousThemeName = _activeThemeName;
         _activeThemeName = themeName;
+        RequestContextRefresh();
         if (!string.Equals(previousThemeName, themeName, StringComparison.OrdinalIgnoreCase))
             InvalidateTranscriptSnapshots("theme-changed");
 
@@ -69753,6 +69760,8 @@ public partial class MainWindow : Window
 
     private void EditMenuItem_SubmenuOpened(object sender, RoutedEventArgs e)
     {
+        if (ReferenceEquals(e.OriginalSource, EditMenuItem))
+            CaptureEditContextTarget();
         bool isPrompt   = LastFocusedIsPrompt();
         bool isMdEditor = LastFocusedIsMarkdownEditor();
         bool hasSel     = LastFocusedHasSelection();

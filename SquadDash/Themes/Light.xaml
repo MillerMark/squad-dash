@@ -1,6 +1,10 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:sys="clr-namespace:System;assembly=mscorlib">
+    <Color x:Key="ContextPressureGreen">#008A00</Color>
+    <Color x:Key="ContextPressureYellow">#BA9600</Color>
+    <Color x:Key="ContextPressureOrange">#D87500</Color>
+    <Color x:Key="ContextPressureRed">#D00000</Color>
     <!-- Explicit template avoids the stock Aero trough and highlight brushes. -->
     <Style x:Key="CommandOutputProgressBarStyle" TargetType="ProgressBar">
         <Setter Property="Template">

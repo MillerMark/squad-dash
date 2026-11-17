@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Panes', 'Selection', 'DeletionRecency', 'Migration', 'QueuedTargets', 'DraftRouting', 'Navigation', 'PanelLifecycle')]
+    [ValidateSet('Panes', 'Selection', 'DeletionRecency', 'Migration', 'QueuedTargets', 'DraftRouting', 'Navigation', 'PanelLifecycle', 'ContextPressure', 'ContextMenus', 'ContextBoundary', 'ContextRestartFailure')]
     [string]$Scenario,
     [Parameter(Mandatory)]
     [ValidateRange(1, 2147483647)]
@@ -13,7 +13,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $process = Get-Process -Id $WaitForProcessId -ErrorAction SilentlyContinue
 if ($null -ne $process) {
-    $expected = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\SquadDash\bin\Debug\net10.0-windows\SquadDash.App.exe'))
+    $relative = if ($Scenario.StartsWith('Context')) { '..\artifacts\context-review-build\SquadDash.App.exe' } else { '..\SquadDash\bin\Debug\net10.0-windows\SquadDash.App.exe' }
+    $expected = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $relative))
     if (-not [string]::Equals($process.Path, $expected, [StringComparison]::OrdinalIgnoreCase)) {
         throw 'The closing process is not the prepared review application.'
     }
