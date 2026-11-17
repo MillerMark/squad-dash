@@ -43,8 +43,8 @@ internal static class ContextReviewProvider {
                     $sessions += $id
                     [IO.File]::WriteAllText($sessionsPath, (ConvertTo-Json -InputObject $sessions -Compress))
                 }
-                @{ type=$r.type; sessionId=$id; prompt=$r.prompt } | ConvertTo-Json -Compress |
-                    Add-Content -LiteralPath (Join-Path $root 'context-requests.jsonl') -Encoding UTF8
+                $record = @{ type=$r.type; sessionId=$id; prompt=$r.prompt } | ConvertTo-Json -Compress
+                [IO.File]::AppendAllText((Join-Path $root 'context-requests.jsonl'), $record + [Environment]::NewLine)
                 @{ type='session_ready'; sessionId=$id; requestId=$r.requestId } | ConvertTo-Json -Compress
                 if ($r.type -eq 'prompt') {
                     @{ type='assistant_delta'; delta='Controlled provider response. No external AI was contacted.'; requestId=$r.requestId } | ConvertTo-Json -Compress

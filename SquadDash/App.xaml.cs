@@ -142,6 +142,7 @@ namespace SquadDash {
                 RefreshJumpList(recentFolders);
 
                 window.Show();
+                RunWorkstreamRestartTestIfRequested();
 
                 if (!string.IsNullOrWhiteSpace(startupFolder) && !Directory.Exists(startupFolder)) {
                     MessageBox.Show(

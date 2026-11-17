@@ -1,6 +1,7 @@
 extern alias ProductionApp;
 
 using System.IO;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -56,12 +57,92 @@ internal sealed partial class WorkstreamUiHarness {
         Check(window.ViewedContextState!.ContextBoundaryId == fresh.ContextBoundaryId,
             "Post-boundary completion does not move stable boundary");
         Check(await window.JumpToContextBoundaryAsync(target), "Review boundary jump reaches retained history");
-        await Action(P.WorkstreamReviewAction.ContextProviderFailure);
-        Check(!await window.ExecuteContextCommandAsync(target, P.ContextMutation.Freshen), "Provider failure is not a success");
-        await Action(P.WorkstreamReviewAction.ContextStoreFailure);
-        Check(!await window.ExecuteContextCommandAsync(target, P.ContextMutation.Clear), "Commit failure is not a success");
-        Check(errors.Count == 2 && window.ViewedContextState!.SessionId == fresh.SessionId &&
-            window.ViewedContextState.Turns.Count == 126, "Both real failure seams preserve usable session/history");
+        var review = P.WorkstreamReviewSession.Current!;
+        var successes = 0;
+        window.ContextCommands.Committed += (_, _, _) => successes++;
+        foreach (var (mutation, fault) in new[] {
+            (P.ContextMutation.Freshen, "provider"), (P.ContextMutation.Clear, "provider"),
+            (P.ContextMutation.Freshen, "store"), (P.ContextMutation.Clear, "store"),
+            (P.ContextMutation.Clear, "recovery"), (P.ContextMutation.Freshen, "index"),
+            (P.ContextMutation.Clear, "index")
+        }) {
+            await manager.WaitForPendingSavesAsync();
+            await Action(P.WorkstreamReviewAction.ContextTelemetry);
+            await Arrange();
+            var original = window.ViewedContextState!;
+            var pressure = indicator.Pressure;
+            var errorCount = errors.Count;
+            FileStream? locked = null;
+            try {
+                if (fault == "provider")
+                    await Action(P.WorkstreamReviewAction.ContextProviderFailure);
+                else if (fault == "store")
+                    await Action(P.WorkstreamReviewAction.ContextStoreFailure);
+                else {
+                    var path = fault == "index"
+                        ? Path.Combine(manager.ConversationStore.GetWorkspaceStateDirectory(target!.WorkspaceFolder),
+                            "workstreams", "index.json")
+                        : Path.Combine(manager.ConversationStore.GetWorkstreamStateDirectory(
+                            target!.WorkspaceFolder, target.WorkstreamId), "conversation.json.bak");
+                    Check(File.Exists(path), "Lock an existing durable file, not a synthetic failure");
+                    window.BeforeContextPersist = () => {
+                        window.BeforeContextPersist = null;
+                        locked = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    };
+                }
+                Check(!await window.ExecuteContextCommandAsync(target, mutation),
+                    $"{mutation}/{fault} reports failure, not success");
+            }
+            finally {
+                window.BeforeContextPersist = null;
+                locked?.Dispose();
+            }
+            await Arrange();
+            Check(errors.Count == errorCount + 1 && errors.Last().StartsWith("Context was not changed:"),
+                "Failure reaches the production error presenter without a false saved message");
+            Check(successes == 0, "Failed operation never publishes committed UI state");
+            var unchanged = window.ViewedContextState!;
+            Check(unchanged.SessionId == original.SessionId &&
+                unchanged.ContextBoundaryId == original.ContextBoundaryId &&
+                unchanged.ContextBoundaryOriginAt == original.ContextBoundaryOriginAt &&
+                unchanged.CompletedCoordinatorTurnCount == original.CompletedCoordinatorTurnCount &&
+                unchanged.Turns.SequenceEqual(original.Turns) &&
+                unchanged.PromptHistory.SequenceEqual(original.PromptHistory),
+                "Failed operation preserves live session, boundary, retained history and count");
+            Check(indicator.Pressure == pressure, "Failure preserves pressure including exact provider telemetry");
+            var reopened = new P.WorkspaceConversationStore(review.StorePath)
+                .LoadWorkstream(target!.WorkspaceFolder, target.WorkstreamId, markViewed: false);
+            Check(reopened.SessionId == original.SessionId &&
+                reopened.ContextBoundaryId == original.ContextBoundaryId &&
+                reopened.ContextBoundaryOriginAt == original.ContextBoundaryOriginAt &&
+                reopened.CompletedCoordinatorTurnCount == original.CompletedCoordinatorTurnCount &&
+                JsonSerializer.Serialize(reopened.Turns) == JsonSerializer.Serialize(original.Turns) &&
+                reopened.PromptHistory.SequenceEqual(original.PromptHistory),
+                "Reopening storage restores original authoritative context after failure");
+            Check(await window.JumpToContextBoundaryAsync(target), "Original boundary remains navigable after failure");
+            await Action(P.WorkstreamReviewAction.ContextSend);
+            using var request = JsonDocument.Parse(
+                File.ReadLines(Path.Combine(review.StateRoot, "context-requests.jsonl")).Last());
+            var outbound = request.RootElement.GetProperty("prompt").GetString()!;
+            Check(request.RootElement.GetProperty("type").GetString() == "prompt" &&
+                request.RootElement.GetProperty("sessionId").GetString() == original.SessionId &&
+                window.ViewedContextState!.SessionId == original.SessionId &&
+                manager.CurrentSessionId == original.SessionId &&
+                window.ViewedContextState.CompletedCoordinatorTurnCount == original.CompletedCoordinatorTurnCount + 1,
+                "A real provider request completes on the exact original session, never fallback/new identity");
+            var retainedResponse = original.Turns.Last(turn => !turn.IsSessionBoundary).ResponseText
+                .Replace("\r\n", "\n").Trim();
+            Check(retainedResponse.Length > 0 &&
+                outbound.Replace("\r\n", "\n").Contains(retainedResponse, StringComparison.Ordinal),
+                $"Failed {mutation}/{fault} keeps original in-boundary history in the task 002 handoff seam. " +
+                $"Expected response: {retainedResponse}. Outbound: {outbound}");
+            var anchor = P.TranscriptConversationManager.FindContextBoundaryTurnIndex(original);
+            Check(anchor >= 0 && !original.Turns.Take(anchor + 1).Any(turn =>
+                    !string.IsNullOrEmpty(turn.ResponseText) && outbound.Contains(turn.ResponseText, StringComparison.Ordinal)),
+                "Original pre-boundary records remain retained but excluded from outbound context after failure");
+            Check(window.ViewedContextState.ContextBoundaryId == original.ContextBoundaryId,
+                "Successful recovery request does not move the original boundary");
+        }
         Check(await window.ExecuteContextCommandAsync(target, P.ContextMutation.Clear), "Confirmed Clear succeeds after one-shot faults");
         Check(window.ViewedContextState!.Turns.Count == 0 && indicator.Pressure!.Score == 0,
             "Only durable success publishes empty transcript and reset");

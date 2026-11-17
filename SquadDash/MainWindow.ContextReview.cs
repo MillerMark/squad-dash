@@ -133,7 +133,7 @@ public partial class MainWindow {
         var provider = _contextReviewProvider ?? throw new InvalidOperationException("The controlled provider is unavailable.");
         await provider.PrepareSessionAsync(target.WorkspaceFolder, state.SessionId, config);
         // This is the same automatic handoff builder used by production quick replies.
-        var oldTurn = CoordinatorThread.SavedTurns.LastOrDefault();
+        var oldTurn = state.Turns.LastOrDefault(turn => !turn.IsSessionBoundary);
         var prompt = input;
         if (oldTurn is not null) {
             var section = new System.Windows.Documents.Section(

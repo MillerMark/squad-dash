@@ -28,13 +28,14 @@ internal sealed partial class WorkstreamUiHarness {
     private static readonly Assembly Production = typeof(ProductionApp::SquadDash.MainWindow).Assembly;
     private readonly string _scenario;
     private Window _window = null!;
-    private readonly ProductionApp::SquadDash.App _app = new();
+    private readonly ProductionApp::SquadDash.App _app;
     private Dispatcher Dispatcher => _app.Dispatcher;
     private int _result = 1;
     private readonly Dictionary<Border, DropShadowEffect> _navigationFlashes = new();
 
-    private WorkstreamUiHarness(string scenario) {
+    private WorkstreamUiHarness(string scenario, ProductionApp::SquadDash.App? app = null) {
         _scenario = scenario;
+        _app = app ?? new();
     }
 
     [STAThread]

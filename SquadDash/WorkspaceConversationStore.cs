@@ -17,6 +17,7 @@ internal sealed class WorkspaceConversationStore {
     private static readonly TimeSpan RecoveryCandidateStalenessTolerance = TimeSpan.FromHours(24);
     private readonly string _rootDirectory;
     internal Action<string>? MigrationCheckpoint { get; set; }
+    internal Action<string>? SaveTransactionCheckpoint { get; set; }
 
     public WorkspaceConversationStore()
         : this(Path.Combine(SquadDashPaths.AppData, "workspaces")) {
@@ -35,18 +36,19 @@ internal sealed class WorkspaceConversationStore {
         var normalizedWorkspace = NormalizeWorkspaceFolder(workspaceFolder);
         using var mutex = AcquireMutex(normalizedWorkspace);
 
-        var index = EnsureWorkstreamIndex(normalizedWorkspace);
+        var index = EnsureWorkstreamIndex(normalizedWorkspace, allowPendingTransactionRead: true);
         var loaded = LoadStateWithRecovery(normalizedWorkspace, index.DefaultWorkstreamId, repairPrimary: true)
             with {
                 WorkstreamDisplayName = index.Workstreams.Single(stream => stream.StableId == index.DefaultWorkstreamId).DisplayName,
                 LastViewedAt = DateTimeOffset.UtcNow
             };
-        TouchWorkstreamIndex(
-            normalizedWorkspace,
-            index,
-            index.DefaultWorkstreamId,
-            loaded.WorkstreamDisplayName ?? DefaultWorkstreamName,
-            loaded, viewed: true);
+        if (!File.Exists(GetSaveTransactionPath(normalizedWorkspace)))
+            TouchWorkstreamIndex(
+                normalizedWorkspace,
+                index,
+                index.DefaultWorkstreamId,
+                loaded.WorkstreamDisplayName ?? DefaultWorkstreamName,
+                loaded, viewed: true);
         return ApplyQueue(loaded, index.Queue);
     }
 
@@ -134,30 +136,61 @@ internal sealed class WorkspaceConversationStore {
         var isExplicitClear = HasClearedTranscriptMarker(normalized);
         if (isExplicitClear && normalized.ClearedAt != existing.ClearedAt)
             queue = queue with { Entries = queue.Entries.Where(entry => entry.TargetWorkstreamStableId != workstreamId).ToArray() };
-        if (!isExplicitClear && HasMeaningfulContent(existing))
-            CreateBackup(normalizedWorkspace, workstreamId, existing);
-
         var writeSw = Stopwatch.StartNew();
-        if (isExplicitClear) {
-            // Commit a durable clear before removing recovery copies; a crash cannot expose the old transcript.
-            WriteClearCheckpoint(normalizedWorkspace, workstreamId, normalized);
-            SaveWorkstreamIndex(normalizedWorkspace, index with { Queue = queue });
-            PurgeConversationRecoveryFiles(normalizedWorkspace, workstreamId);
-            PurgeMigrationCopies(normalizedWorkspace, workstreamId);
+        var result = ApplyQueue(normalized, queue);
+        var transaction = new WorkstreamSaveTransaction(
+            CurrentWorkstreamSchemaVersion, workstreamId, descriptor is null ? null : existing, index);
+        var transactionPath = GetSaveTransactionPath(normalizedWorkspace);
+        // The undo record is authoritative until its deletion commits ALL durable steps.
+        // In particular, clear.json cannot supersede it and a locked rollback destination
+        // cannot make the partially saved session visible on this or a subsequent process.
+        JsonFileStorage.AtomicWritePreservingPrevious(transactionPath, transaction);
+        try {
+            SaveTransactionCheckpoint?.Invoke("prepared");
+            if (!isExplicitClear && HasMeaningfulContent(existing)) {
+                CreateBackup(normalizedWorkspace, workstreamId, existing);
+                SaveTransactionCheckpoint?.Invoke("backup-written");
+            }
+            if (isExplicitClear) {
+                WriteClearCheckpoint(normalizedWorkspace, workstreamId, normalized);
+                SaveTransactionCheckpoint?.Invoke("clear-checkpoint-written");
+                SaveWorkstreamIndex(normalizedWorkspace, index with { Queue = queue });
+                SaveTransactionCheckpoint?.Invoke("clear-index-written");
+                PurgeConversationRecoveryFiles(normalizedWorkspace, workstreamId);
+                SaveTransactionCheckpoint?.Invoke("recovery-purged");
+                PurgeMigrationCopies(normalizedWorkspace, workstreamId);
+                SaveTransactionCheckpoint?.Invoke("migration-purged");
+            }
+            SaveCore(normalizedWorkspace, workstreamId, normalized);
+            SaveTransactionCheckpoint?.Invoke("primary-written");
+            TouchWorkstreamIndex(
+                normalizedWorkspace,
+                index with { Queue = queue },
+                workstreamId,
+                normalized.WorkstreamDisplayName ?? DefaultWorkstreamName,
+                normalized);
+            SaveTransactionCheckpoint?.Invoke("index-written");
+            if (isExplicitClear)
+                PurgeConversationRecoveryFiles(normalizedWorkspace, workstreamId);
+            DeleteOwnedFile(GetClearCheckpointPath(normalizedWorkspace, workstreamId));
+            SaveTransactionCheckpoint?.Invoke("ready-to-commit");
+            ct.ThrowIfCancellationRequested();
+            writeSw.Stop();
+            SquadDashTrace.Write(TraceCategory.Shutdown, $"ConversationStore.Save: written in {writeSw.ElapsedMilliseconds}ms.");
+            // No fallible work (including test callbacks) is permitted after this commit point.
+            DeleteOwnedFile(transactionPath);
         }
-        SaveCore(normalizedWorkspace, workstreamId, normalized);
-        TouchWorkstreamIndex(
-            normalizedWorkspace,
-            index with { Queue = queue },
-            workstreamId,
-            normalized.WorkstreamDisplayName ?? DefaultWorkstreamName,
-            normalized);
-        if (isExplicitClear)
-            PurgeConversationRecoveryFiles(normalizedWorkspace, workstreamId);
-        DeleteOwnedFile(GetClearCheckpointPath(normalizedWorkspace, workstreamId));
-        writeSw.Stop();
-        SquadDashTrace.Write(TraceCategory.Shutdown, $"ConversationStore.Save: written in {writeSw.ElapsedMilliseconds}ms.");
-        return ApplyQueue(normalized, queue);
+        catch {
+            try {
+                RecoverSaveTransaction(normalizedWorkspace, transaction);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+                SquadDashTrace.Write("Persistence",
+                    $"ConversationStore.Save: undo recovery deferred; original state retained in '{transactionPath}': {ex.Message}");
+            }
+            throw;
+        }
+        return result;
     }
 
     public WorkspaceConversationState LoadWorkstream(
@@ -166,12 +199,12 @@ internal sealed class WorkspaceConversationStore {
         bool markViewed = true) {
         var normalizedWorkspace = NormalizeWorkspaceFolder(workspaceFolder);
         using var mutex = AcquireMutex(normalizedWorkspace);
-        var index = EnsureWorkstreamIndex(normalizedWorkspace);
+        var index = EnsureWorkstreamIndex(normalizedWorkspace, allowPendingTransactionRead: true);
         EnsureWorkstreamExists(index, stableWorkstreamId);
         var loaded = LoadStateWithRecovery(normalizedWorkspace, stableWorkstreamId, repairPrimary: true) with {
             WorkstreamDisplayName = index.Workstreams.Single(stream => stream.StableId == stableWorkstreamId).DisplayName
         };
-        if (!markViewed)
+        if (!markViewed || File.Exists(GetSaveTransactionPath(normalizedWorkspace)))
             return ApplyQueue(loaded, index.Queue);
         loaded = loaded with { LastViewedAt = DateTimeOffset.UtcNow };
         TouchWorkstreamIndex(
@@ -244,7 +277,7 @@ internal sealed class WorkspaceConversationStore {
     internal string GetDefaultWorkstreamStableId(string workspaceFolder) {
         var normalizedWorkspace = NormalizeWorkspaceFolder(workspaceFolder);
         using var mutex = AcquireMutex(normalizedWorkspace);
-        return EnsureWorkstreamIndex(normalizedWorkspace).DefaultWorkstreamId;
+        return EnsureWorkstreamIndex(normalizedWorkspace, allowPendingTransactionRead: true).DefaultWorkstreamId;
     }
 
     private WorkspaceConversationState LoadCore(string normalizedWorkspace, string stableWorkstreamId) {
@@ -258,7 +291,18 @@ internal sealed class WorkspaceConversationStore {
         DateTimeOffset? StateActivityAt,
         DateTime LastWriteUtc);
 
-    private WorkstreamIndexState EnsureWorkstreamIndex(string normalizedWorkspace) {
+    private WorkstreamIndexState EnsureWorkstreamIndex(string normalizedWorkspace, bool allowPendingTransactionRead = false) {
+        var transaction = ReadSaveTransaction(normalizedWorkspace);
+        if (transaction is not null) {
+            try {
+                RecoverSaveTransaction(normalizedWorkspace, transaction);
+            }
+            catch (Exception ex) when (allowPendingTransactionRead && (ex is IOException or UnauthorizedAccessException)) {
+                SquadDashTrace.Write("Persistence",
+                    $"ConversationStore.Load: undo recovery blocked; reading durable original state: {ex.Message}");
+                return transaction.Index;
+            }
+        }
         var path = GetWorkstreamIndexPath(normalizedWorkspace);
         var markerPath = GetMigrationMarkerPath(normalizedWorkspace);
         var marker = File.Exists(markerPath) ? ReadRequired<WorkstreamMigrationMarker>(markerPath) : null;
@@ -287,7 +331,10 @@ internal sealed class WorkspaceConversationStore {
     }
 
     private static WorkstreamIndexState ReadWorkstreamIndex(string path) {
-        var index = ReadRequired<WorkstreamIndexState>(path);
+        return ValidateWorkstreamIndex(ReadRequired<WorkstreamIndexState>(path));
+    }
+
+    private static WorkstreamIndexState ValidateWorkstreamIndex(WorkstreamIndexState index) {
         ValidateSchema(index.SchemaVersion);
         if (index.Workstreams is not { Count: > 0 } || index.Queue is null || index.MigrationCompletedAt == default)
             throw new InvalidDataException("Workstream index is incomplete; originals have been retained.");
@@ -547,14 +594,14 @@ internal sealed class WorkspaceConversationStore {
     public string GetSessionConfigDirectory(string workspaceFolder) {
         var normalizedWorkspace = NormalizeWorkspaceFolder(workspaceFolder);
         using var mutex = AcquireMutex(normalizedWorkspace);
-        var index = EnsureWorkstreamIndex(normalizedWorkspace);
+        var index = EnsureWorkstreamIndex(normalizedWorkspace, allowPendingTransactionRead: true);
         return GetSessionConfigDirectoryCore(normalizedWorkspace, index.DefaultWorkstreamId);
     }
 
     public string GetSessionConfigDirectory(string workspaceFolder, string stableWorkstreamId) {
         var normalized = NormalizeWorkspaceFolder(workspaceFolder);
         using var mutex = AcquireMutex(normalized);
-        var index = EnsureWorkstreamIndex(normalized);
+        var index = EnsureWorkstreamIndex(normalized, allowPendingTransactionRead: true);
         EnsureWorkstreamExists(index, stableWorkstreamId);
         return GetSessionConfigDirectoryCore(normalized, stableWorkstreamId);
     }
@@ -571,7 +618,7 @@ internal sealed class WorkspaceConversationStore {
     public WorkstreamIndexState LoadWorkstreams(string workspaceFolder) {
         var normalized = NormalizeWorkspaceFolder(workspaceFolder);
         using var mutex = AcquireMutex(normalized);
-        return EnsureWorkstreamIndex(normalized);
+        return EnsureWorkstreamIndex(normalized, allowPendingTransactionRead: true);
     }
 
     public WorkstreamDescriptor CreateWorkstream(string workspaceFolder, string name) {
@@ -726,6 +773,69 @@ internal sealed class WorkspaceConversationStore {
     private string GetClearCheckpointPath(string workspace, string id) =>
         Path.Combine(GetWorkstreamDirectory(workspace, id), "clear.json");
 
+    private sealed record WorkstreamSaveTransaction(
+        int SchemaVersion,
+        string WorkstreamId,
+        WorkspaceConversationState? Original,
+        WorkstreamIndexState Index);
+
+    private string GetSaveTransactionPath(string workspace) =>
+        Path.Combine(GetWorkstreamsRootDirectory(workspace), "save-transaction.json");
+
+    private WorkstreamSaveTransaction? ReadSaveTransaction(string workspace) {
+        var path = GetSaveTransactionPath(workspace);
+        if (!File.Exists(path))
+            return null;
+        var transaction = ReadRequired<WorkstreamSaveTransaction>(path);
+        ValidateSchema(transaction.SchemaVersion);
+        ValidateWorkstreamId(transaction.WorkstreamId);
+        if (transaction.Index is null)
+            throw new InvalidDataException("Save transaction has no original index.");
+        ValidateWorkstreamIndex(transaction.Index);
+        var wasExisting = transaction.Index.Workstreams.Any(stream => stream.StableId == transaction.WorkstreamId);
+        if (wasExisting != (transaction.Original is not null))
+            throw new InvalidDataException("Save transaction does not match its original index.");
+        if (transaction.Original is { } original) {
+            if (original.SchemaVersion != 0)
+                ValidateSchema(original.SchemaVersion);
+            if ((original.SchemaVersion != 0 && original.WorkstreamStableId != transaction.WorkstreamId) ||
+                original.Turns is null || original.PromptHistory is null)
+                throw new InvalidDataException("Invalid original conversation in save transaction.");
+        }
+        return transaction;
+    }
+
+    private void RecoverSaveTransaction(string workspace, WorkstreamSaveTransaction transaction) {
+        SaveTransactionCheckpoint?.Invoke("rollback-started");
+        if (transaction.Original is { } original)
+            SaveCore(workspace, transaction.WorkstreamId, original);
+        else
+            DeleteOwnedFile(GetConversationPath(workspace, transaction.WorkstreamId));
+        SaveTransactionCheckpoint?.Invoke("rollback-primary-restored");
+        SaveWorkstreamIndex(workspace, transaction.Index);
+        SaveTransactionCheckpoint?.Invoke("rollback-index-restored");
+        DeleteOwnedFile(GetClearCheckpointPath(workspace, transaction.WorkstreamId));
+        // A later missing/corrupt primary can revive candidates that are not preferred now.
+        // Scan every snapshot, without ranking, age or count limits, before releasing the undo.
+        var primaryPath = GetConversationPath(workspace, transaction.WorkstreamId);
+        var restored = transaction.Original is null ? null
+            : NormalizeState(ApplyQueue(transaction.Original, WorkspaceQueueState.Empty));
+        foreach (var path in EnumerateConversationFiles(primaryPath)
+                     .Where(path => !string.Equals(path, primaryPath, StringComparison.OrdinalIgnoreCase)).ToArray()) {
+            if (restored is null || !TryLoadState(path, out var candidate) ||
+                !StatesEquivalent(restored, NormalizeState(ApplyQueue(candidate!, WorkspaceQueueState.Empty))))
+                DeleteOwnedFile(path);
+        }
+        // Clear may already have purged every backup. Keep an exact original recovery source;
+        // queue metadata is restored separately by the index. Locked scans/deletes retain undo.
+        if (transaction.Original is not null && !File.Exists(primaryPath + ".bak"))
+            JsonFileStorage.AtomicWritePreservingPrevious(primaryPath + ".bak", transaction.Original);
+        SaveTransactionCheckpoint?.Invoke("rollback-recovery-restored");
+        SaveTransactionCheckpoint?.Invoke("rollback-ready");
+        // Idempotent replay retains the journal through every interrupted restoration.
+        DeleteOwnedFile(GetSaveTransactionPath(workspace));
+    }
+
     private void WriteClearCheckpoint(string workspace, string id, WorkspaceConversationState state) {
         var path = GetClearCheckpointPath(workspace, id);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -831,6 +941,12 @@ internal sealed class WorkspaceConversationStore {
     }
 
     private WorkspaceConversationState LoadStateWithRecovery(string normalizedWorkspace, string stableWorkstreamId, bool repairPrimary) {
+        var transaction = ReadSaveTransaction(normalizedWorkspace);
+        if (transaction is not null) {
+            if (transaction.WorkstreamId == stableWorkstreamId)
+                return transaction.Original ?? throw new InvalidOperationException("Workstream creation was not committed.");
+            repairPrimary = false;
+        }
         var path = GetConversationPath(normalizedWorkspace, stableWorkstreamId);
         var clearPath = GetClearCheckpointPath(normalizedWorkspace, stableWorkstreamId);
         if (File.Exists(clearPath)) {
