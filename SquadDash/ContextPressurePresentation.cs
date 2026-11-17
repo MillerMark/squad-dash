@@ -25,9 +25,11 @@ internal sealed class ContextPressureIndicator : Button {
         _label.SetResourceReference(TextBlock.ForegroundProperty, "BodyText");
         _label.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeBody");
         panel.Children.Add(_label);
-        // Position track so its bottom edge aligns with text baseline (approximately 2px from bottom of text)
-        _track = new Grid { Width = TrackWidth, Height = 5, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 2) };
+        _track = new Grid { Width = TrackWidth, Height = 5, VerticalAlignment = VerticalAlignment.Bottom };
         _track.SetResourceReference(BackgroundProperty, "SubtleBorder");
+        // Baseline offset: scale margin with font size (approximately 20% of font size)
+        _track.Loaded += (s, e) => UpdateTrackBaseline();
+        _label.Loaded += (s, e) => UpdateTrackBaseline();
         _track.Children.Add(Fill);
         panel.Children.Add(_track);
         Content = panel;
@@ -44,6 +46,14 @@ internal sealed class ContextPressureIndicator : Button {
         border.AppendChild(presenter);
         template.VisualTree = border;
         Template = template;
+    }
+    
+    private void UpdateTrackBaseline() {
+        if (_label == null || _track == null) return;
+        // Scale the baseline offset with font size: approximately 20% of font size for typical text baseline positioning
+        double fontSize = _label.FontSize;
+        double baselineOffset = fontSize * 0.20;
+        _track.Margin = new Thickness(0, 0, 0, baselineOffset);
     }
     
     internal void UpdateLabel(double availableWidth) {
