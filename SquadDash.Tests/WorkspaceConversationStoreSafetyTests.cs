@@ -412,10 +412,13 @@ internal sealed class WorkspaceConversationStoreSafetyTests {
         });
     }
 
-    [Test]
-    public void DeleteWorkstream_CreatesTombstoneAndPreventsReload() {
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    [TestCase(true, true)]
+    public void DeleteWorkstream_CreatesTombstoneAndPreventsReload(bool prefixed, bool longPath) {
         using var workspace = new TestWorkspace();
-        var root = workspace.GetPath("state");
+        var root = GetStoreRoot(workspace, prefixed, longPath);
         var store = new WorkspaceConversationStore(root);
         var repo = workspace.GetPath("repo");
         Directory.CreateDirectory(repo);
@@ -427,17 +430,274 @@ internal sealed class WorkspaceConversationStoreSafetyTests {
             PromptDraft = "secondary draft"
         });
 
-        store.DeleteWorkstream(repo, deletedStreamId);
         var deletedDirectory = store.GetWorkstreamStateDirectory(repo, deletedStreamId);
+        Assert.That(deletedDirectory, Does.Not.StartWith(@"\\?\"));
+        if (longPath)
+            Assert.That(deletedDirectory.Length, Is.GreaterThan(260));
+        var beforeDeletion = DateTimeOffset.UtcNow;
+        store.DeleteWorkstream(repo, deletedStreamId);
+        var reopened = new WorkspaceConversationStore(root);
+        var tombstone = reopened.LoadWorkstreams(repo).Tombstones.Single(entry => entry.StableId == deletedStreamId);
 
         Assert.Multiple(() => {
             Assert.That(
-                () => store.LoadWorkstream(repo, deletedStreamId),
+                () => reopened.LoadWorkstream(repo, deletedStreamId),
                 Throws.TypeOf<InvalidOperationException>().With.Message.Contains("was deleted"));
             Assert.That(Directory.Exists(deletedDirectory), Is.False);
             Assert.That(File.Exists(Path.Combine(deletedDirectory, "conversation.json")), Is.False);
-            Assert.That(store.Load(repo).PromptDraft, Is.EqualTo("default"));
+            Assert.That(reopened.Load(repo).PromptDraft, Is.EqualTo("default"));
+            Assert.That(tombstone.DeletedAt, Is.GreaterThanOrEqualTo(beforeDeletion));
+            Assert.That(() => reopened.SaveWorkstream(repo, deletedStreamId, WorkspaceConversationState.Empty),
+                Throws.TypeOf<InvalidOperationException>().With.Message.Contains("was deleted"));
         });
+    }
+
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    [TestCase(true, true)]
+    public void DeleteWorkstream_RemovesReadOnlyTreeAndMigrationBackups(bool prefixed, bool longPath) {
+        using var workspace = new TestWorkspace();
+        var root = GetStoreRoot(workspace, prefixed, longPath);
+        var store = new WorkspaceConversationStore(root);
+        var repo = workspace.GetPath("repo");
+        var stateDirectory = store.GetWorkspaceStateDirectory(repo);
+        Directory.CreateDirectory(stateDirectory);
+        var legacy = Path.Combine(stateDirectory, "conversation.json");
+        File.WriteAllText(legacy, JsonSerializer.Serialize(CreateCrashRecoveryState("legacy", 1, 0)));
+        var id = store.Load(repo).WorkstreamStableId!;
+        var directory = store.GetWorkstreamStateDirectory(repo, id);
+        var backups = Path.Combine(stateDirectory, "workstreams", "migration-backups");
+        var backup = Path.Combine(backups, "conversation.json");
+        Assert.That(File.Exists(backup), Is.True, "Migration must create a real backup before deletion.");
+        var nested = Path.Combine(directory, "sdk-config", "nested");
+        Directory.CreateDirectory(nested);
+        var nestedFile = Path.Combine(nested, "state.json");
+        File.WriteAllText(nestedFile, "{}");
+        File.WriteAllText(legacy, "stale legacy copy");
+        using var readOnly = new ReadOnlyPaths(directory, nested, nestedFile, backups, backup, legacy);
+
+        store.DeleteWorkstream(repo, id);
+        var reopened = new WorkspaceConversationStore(root);
+        var index = reopened.LoadWorkstreams(repo);
+
+        Assert.Multiple(() => {
+            Assert.That(Directory.Exists(directory), Is.False);
+            Assert.That(Directory.Exists(backups), Is.False);
+            Assert.That(File.Exists(legacy), Is.False);
+            Assert.That(index.Tombstones.Select(entry => entry.StableId), Does.Contain(id));
+            Assert.That(index.DefaultWorkstreamId, Is.Not.EqualTo(id));
+            Assert.That(reopened.Load(repo).Turns, Is.Empty);
+        });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void LoadWorkstreams_CompletesPendingReadOnlyRemovals(bool prefixed) {
+        using var workspace = new TestWorkspace();
+        var root = GetStoreRoot(workspace, prefixed, longPath: true);
+        var store = new WorkspaceConversationStore(root);
+        var repo = workspace.GetPath("repo");
+        var id = store.Load(repo).WorkstreamStableId!;
+        var directory = store.GetWorkstreamStateDirectory(repo, id);
+        var stateDirectory = store.GetWorkspaceStateDirectory(repo);
+        store.DeleteWorkstream(repo, id);
+        var tombstone = store.LoadWorkstreams(repo).Tombstones.Single(entry => entry.StableId == id);
+
+        // A committed tombstone may outlive an interrupted physical deletion.
+        Directory.CreateDirectory(directory);
+        var stale = Path.Combine(directory, "conversation.json");
+        File.WriteAllText(stale, "must not be loaded");
+        var backups = Path.Combine(stateDirectory, "workstreams", "migration-backups");
+        Directory.CreateDirectory(backups);
+        var backup = Path.Combine(backups, "conversation.json");
+        File.WriteAllText(backup, "must not be recovered");
+        var legacy = Path.Combine(stateDirectory, "conversation.json");
+        File.WriteAllText(legacy, "must not be migrated");
+        using var readOnly = new ReadOnlyPaths(directory, stale, backups, backup, legacy);
+
+        var reopened = new WorkspaceConversationStore(root);
+        var index = reopened.LoadWorkstreams(repo);
+
+        Assert.Multiple(() => {
+            Assert.That(Directory.Exists(directory), Is.False);
+            Assert.That(Directory.Exists(backups), Is.False);
+            Assert.That(File.Exists(legacy), Is.False);
+            Assert.That(index.Tombstones.Single(entry => entry.StableId == id), Is.EqualTo(tombstone));
+            Assert.That(reopened.LoadWorkstreams(repo).Tombstones, Has.Count.EqualTo(1));
+            Assert.That(reopened.Load(repo).Turns, Is.Empty);
+        });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Load_CompletesClearCheckpointAndRemovesReadOnlyRecoveryFiles(bool prefixed) {
+        using var workspace = new TestWorkspace();
+        var root = GetStoreRoot(workspace, prefixed, longPath: true);
+        var store = new WorkspaceConversationStore(root);
+        var repo = workspace.GetPath("repo");
+        var saved = store.Save(repo, CreateCrashRecoveryState("session", 1, 0));
+        var id = saved.WorkstreamStableId!;
+        var directory = store.GetWorkstreamStateDirectory(repo, id);
+        var primary = Path.Combine(directory, "conversation.json");
+        var recoveryFiles = new[] {
+            primary + ".bak", primary + ".backup", primary + ".tmp",
+            primary + "~RF123.TMP", primary + ".write.tmp",
+            Path.Combine(directory, "conversation.rescue.json")
+        };
+        foreach (var file in recoveryFiles)
+            File.Copy(primary, file);
+        var checkpoint = Path.Combine(directory, "clear.json");
+        var cleared = WorkspaceConversationState.Empty with {
+            SchemaVersion = saved.SchemaVersion,
+            WorkstreamStableId = id,
+            ClearedAt = DateTimeOffset.UtcNow
+        };
+        File.WriteAllText(checkpoint, JsonSerializer.Serialize(cleared));
+        var stagedIndex = Path.Combine(store.GetWorkspaceStateDirectory(repo), "workstreams", "index.staged.json");
+        File.WriteAllText(stagedIndex, "abandoned index");
+        using var readOnly = new ReadOnlyPaths([.. recoveryFiles, checkpoint, stagedIndex]);
+
+        var loaded = new WorkspaceConversationStore(root).Load(repo);
+
+        Assert.Multiple(() => {
+            Assert.That(loaded.Turns, Is.Empty);
+            Assert.That(loaded.ClearedAt, Is.EqualTo(cleared.ClearedAt));
+            Assert.That(recoveryFiles.Where(File.Exists), Is.Empty);
+            Assert.That(File.Exists(checkpoint), Is.False);
+            Assert.That(File.Exists(stagedIndex), Is.False);
+            Assert.That(File.Exists(primary), Is.True);
+        });
+    }
+
+    [TestCase("state.")]
+    [TestCase("state ")]
+    public void DeleteWorkstream_ExtendedOnlyRootDoesNotTouchOrdinarySibling(string directoryName) {
+        using var workspace = new TestWorkspace();
+        var repo = workspace.GetPath("repo");
+        var ordinary = new WorkspaceConversationStore(workspace.GetPath("state"));
+        var ordinaryState = ordinary.Save(repo, WorkspaceConversationState.Empty with { PromptDraft = "keep" });
+        var literalRoot = @"\\?\" + workspace.GetPath(directoryName);
+        var literal = new WorkspaceConversationStore(literalRoot);
+        var literalState = literal.Save(repo, WorkspaceConversationState.Empty with { PromptDraft = "delete" });
+        var literalDirectory = literal.GetWorkstreamStateDirectory(repo, literalState.WorkstreamStableId!);
+
+        Assert.That(literalDirectory, Does.StartWith(literalRoot + @"\"));
+        literal.DeleteWorkstream(repo, literalState.WorkstreamStableId!);
+
+        Assert.Multiple(() => {
+            Assert.That(Directory.Exists(literalDirectory), Is.False);
+            Assert.That(ordinary.Load(repo).PromptDraft, Is.EqualTo("keep"));
+            Assert.That(ordinary.LoadWorkstreams(repo).DefaultWorkstreamId, Is.EqualTo(ordinaryState.WorkstreamStableId));
+            Assert.That(ordinary.LoadWorkstreams(repo).Tombstones, Is.Empty);
+        });
+    }
+
+    [TestCase("state.", false)]
+    [TestCase("state.", true)]
+    [TestCase("state ", false)]
+    [TestCase("state ", true)]
+    public void DeleteWorkstream_RemovesLiteralChildrenUnderOrdinaryRoot(string name, bool ordinarySibling) {
+        using var workspace = new TestWorkspace();
+        var store = new WorkspaceConversationStore(workspace.GetPath("store"));
+        var repo = workspace.GetPath("repo");
+        var id = store.Load(repo).WorkstreamStableId!;
+        var directory = store.GetWorkstreamStateDirectory(repo, id);
+        var literalChild = @"\\?\" + Path.Combine(directory, name);
+        Directory.CreateDirectory(literalChild);
+        var literalFile = literalChild + @"\file. ";
+        File.WriteAllText(literalFile, "delete");
+        if (ordinarySibling)
+            Directory.CreateDirectory(Path.Combine(directory, "state"));
+        using var readOnly = new ReadOnlyPaths(literalChild, literalFile);
+
+        store.DeleteWorkstream(repo, id);
+
+        Assert.That(Directory.Exists(directory), Is.False);
+        Assert.That(store.LoadWorkstreams(repo).Tombstones.Select(entry => entry.StableId), Does.Contain(id));
+    }
+
+    [Test]
+    public void DeleteWorkstream_LockedFileSurfacesFailureAndLeavesResumableTombstone() {
+        using var workspace = new TestWorkspace();
+        var root = GetStoreRoot(workspace, prefixed: true, longPath: false);
+        var store = new WorkspaceConversationStore(root);
+        var repo = workspace.GetPath("repo");
+        var id = store.Load(repo).WorkstreamStableId!;
+        var directory = store.GetWorkstreamStateDirectory(repo, id);
+        var lockPath = Path.Combine(directory, "locked");
+        using (var locked = new FileStream(lockPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None)) {
+            Assert.That(() => store.DeleteWorkstream(repo, id), Throws.InstanceOf<IOException>());
+            var indexPath = Path.Combine(store.GetWorkspaceStateDirectory(repo), "workstreams", "index.json");
+            var index = JsonSerializer.Deserialize<WorkstreamIndexState>(File.ReadAllText(indexPath))!;
+            Assert.That(index.Tombstones.Select(entry => entry.StableId), Does.Contain(id));
+        }
+
+        var reopened = new WorkspaceConversationStore(root);
+        Assert.Multiple(() => {
+            Assert.That(reopened.LoadWorkstreams(repo).Tombstones.Select(entry => entry.StableId), Does.Contain(id));
+            Assert.That(Directory.Exists(directory), Is.False);
+        });
+    }
+
+    [Test]
+    public void DeleteWorkstream_DoesNotChangeReadOnlyJunctionTarget() {
+        using var workspace = new TestWorkspace();
+        var store = new WorkspaceConversationStore(GetStoreRoot(workspace, prefixed: true, longPath: false));
+        var repo = workspace.GetPath("repo");
+        var id = store.Load(repo).WorkstreamStableId!;
+        var target = workspace.GetPath("outside-store");
+        Directory.CreateDirectory(target);
+        var sentinel = Path.Combine(target, "keep.txt");
+        File.WriteAllText(sentinel, "keep");
+        using var readOnly = new ReadOnlyPaths(target, sentinel);
+        var link = Path.Combine(store.GetWorkstreamStateDirectory(repo, id), "external-link");
+        var start = new System.Diagnostics.ProcessStartInfo("powershell.exe") {
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-Command",
+            $"$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path '{link.Replace("'", "''")}' -Target '{target.Replace("'", "''")}' | Out-Null" })
+            start.ArgumentList.Add(arg);
+        using var process = System.Diagnostics.Process.Start(start)!;
+        Assert.That(process.WaitForExit(15000), Is.True, "Junction creation timed out.");
+        Assert.That(process.ExitCode, Is.Zero);
+        Assert.That(File.GetAttributes(link) & FileAttributes.ReparsePoint, Is.EqualTo(FileAttributes.ReparsePoint));
+
+        store.DeleteWorkstream(repo, id);
+
+        Assert.Multiple(() => {
+            Assert.That(Directory.Exists(link), Is.False);
+            Assert.That(File.ReadAllText(sentinel), Is.EqualTo("keep"));
+            Assert.That(File.GetAttributes(target) & FileAttributes.ReadOnly, Is.EqualTo(FileAttributes.ReadOnly));
+            Assert.That(File.GetAttributes(sentinel) & FileAttributes.ReadOnly, Is.EqualTo(FileAttributes.ReadOnly));
+        });
+    }
+
+    private static string GetStoreRoot(TestWorkspace workspace, bool prefixed, bool longPath) {
+        var root = longPath
+            ? workspace.GetPath(new string('a', 80), new string('b', 80), new string('c', 80), "state")
+            : workspace.GetPath("state");
+        root = Path.GetFullPath(root);
+        // GetFullPath alone need not add the prefix, even for paths longer than MAX_PATH.
+        return Path.GetFullPath(prefixed ? @"\\?\" + root + @"\" : root);
+    }
+
+    private sealed class ReadOnlyPaths : IDisposable {
+        private readonly string[] _paths;
+
+        public ReadOnlyPaths(params string[] paths) {
+            _paths = paths;
+            foreach (var path in paths)
+                File.SetAttributes(path, File.GetAttributes(path) | FileAttributes.ReadOnly);
+        }
+
+        public void Dispose() {
+            foreach (var path in _paths) {
+                if (File.Exists(path) || Directory.Exists(path))
+                    File.SetAttributes(path, File.GetAttributes(path) & ~FileAttributes.ReadOnly);
+            }
+        }
     }
 
     [Test]

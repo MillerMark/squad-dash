@@ -33917,59 +33917,42 @@ public partial class MainWindow : Window
         overlay.Width = _agentCardGlowOverlayTarget.ActualWidth;
         overlay.Height = _agentCardGlowOverlayTarget.ActualHeight;
 
-        // Clip the glow overlay on whichever edge(s) the card is cropped by the ScrollViewer viewport.
-        // The glow may freely bleed outside the card on any un-cropped side (~100px margin).
         var owningScrollViewer = FindVisualAncestor<ScrollViewer>(_agentCardGlowOverlayTarget);
-        if (owningScrollViewer is not null && owningScrollViewer.IsLoaded)
+        if (owningScrollViewer is not null && owningScrollViewer.IsLoaded
+            && owningScrollViewer.Template?.FindName("PART_ScrollContentPresenter", owningScrollViewer)
+                is ScrollContentPresenter presenter)
         {
-            try
-            {
-                // ScrollViewer viewport bounds in overlay coordinate space
-                var scrollViewerTopLeft = owningScrollViewer.TranslatePoint(new System.Windows.Point(0, 0), overlayCoordinateRoot);
-                var viewportLeft  = scrollViewerTopLeft.X;
-                var viewportRight = scrollViewerTopLeft.X + owningScrollViewer.ViewportWidth;
-
-                var cardLeft  = topLeft.X;
-                var cardRight = topLeft.X + overlay.Width;
-
-                bool clippedOnLeft  = cardLeft  < viewportLeft;
-                bool clippedOnRight = cardRight > viewportRight;
-
-                if (clippedOnLeft || clippedOnRight)
-                {
-                    const double glowMargin = 100;
-
-                    // Clip boundaries in the overlay's local coordinate space.
-                    // When a side IS cropped: clip flush with the viewport edge (no glow bleed).
-                    // When a side is NOT cropped: allow the full glow margin.
-                    double localClipLeft  = clippedOnLeft  ? (viewportLeft  - cardLeft) : -glowMargin;
-                    double localClipRight = clippedOnRight ? (viewportRight - cardLeft) : (overlay.Width + glowMargin);
-
-                    var clipRect = new Rect(
-                        localClipLeft,
-                        -glowMargin,
-                        localClipRight - localClipLeft,
-                        overlay.Height + (2 * glowMargin));
-
-                    overlay.Clip = new System.Windows.Media.RectangleGeometry(clipRect);
-                }
-                else
-                {
-                    // Card fully within viewport — no clipping needed, glow extends freely.
-                    overlay.Clip = null;
-                }
-            }
-            catch
-            {
-                // If coordinate transform fails, clear clip to avoid hiding the glow entirely
-                overlay.Clip = null;
-            }
+            // The presenter excludes scrollbars and template padding from the visible viewport.
+            var viewportTopLeft = presenter.TranslatePoint(new System.Windows.Point(0, 0), overlayCoordinateRoot);
+            var clip = CalculateAgentCardGlowClip(
+                new Rect(topLeft, new Size(overlay.Width, overlay.Height)),
+                new Rect(viewportTopLeft, presenter.RenderSize));
+            overlay.Clip = clip.HasValue ? new RectangleGeometry(clip.Value) : null;
         }
         else
         {
-            // No ScrollViewer found or not loaded, don't clip
-            overlay.Clip = null;
+            // No arranged viewport is available yet; don't show an unbounded overlay.
+            overlay.Clip = Geometry.Empty;
         }
+    }
+
+    private static Rect? CalculateAgentCardGlowClip(Rect card, Rect viewport)
+    {
+        if (viewport.IsEmpty || viewport.Width <= 0 || viewport.Height <= 0
+            || card.Right <= viewport.Left || card.Left >= viewport.Right
+            || card.Bottom <= viewport.Top || card.Top >= viewport.Bottom)
+            return Rect.Empty;
+
+        if (viewport.Contains(card))
+            return null;
+
+        // Preserve the glow margin only on edges where the card itself is not cropped.
+        const double glowMargin = 100;
+        var left = card.Left < viewport.Left ? viewport.Left - card.Left : -glowMargin;
+        var right = card.Right > viewport.Right ? viewport.Right - card.Left : card.Width + glowMargin;
+        var top = card.Top < viewport.Top ? viewport.Top - card.Top : -glowMargin;
+        var bottom = card.Bottom > viewport.Bottom ? viewport.Bottom - card.Top : card.Height + glowMargin;
+        return new Rect(left, top, right - left, bottom - top);
     }
 
     private void HideAgentCardGlowOverlay(Border? agentCardBorder = null)

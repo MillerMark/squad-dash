@@ -26,7 +26,8 @@ internal sealed class WorkspaceConversationStore {
         if (string.IsNullOrWhiteSpace(rootDirectory))
             throw new ArgumentException("Root directory cannot be empty.", nameof(rootDirectory));
 
-        _rootDirectory = Path.GetFullPath(rootDirectory);
+        // All persisted and enumerated paths originate here, including recovery and migration copies.
+        _rootDirectory = FileSystemPaths.Normalize(rootDirectory);
         Directory.CreateDirectory(_rootDirectory);
     }
 
@@ -153,7 +154,7 @@ internal sealed class WorkspaceConversationStore {
             normalized);
         if (isExplicitClear)
             PurgeConversationRecoveryFiles(normalizedWorkspace, workstreamId);
-        File.Delete(GetClearCheckpointPath(normalizedWorkspace, workstreamId));
+        DeleteOwnedFile(GetClearCheckpointPath(normalizedWorkspace, workstreamId));
         writeSw.Stop();
         SquadDashTrace.Write(TraceCategory.Shutdown, $"ConversationStore.Save: written in {writeSw.ElapsedMilliseconds}ms.");
         return ApplyQueue(normalized, queue);
@@ -237,8 +238,7 @@ internal sealed class WorkspaceConversationStore {
 
         var directory = GetWorkstreamDirectory(normalizedWorkspace, stableWorkstreamId);
         PurgeMigrationCopies(normalizedWorkspace, stableWorkstreamId);
-        if (Directory.Exists(directory))
-            Directory.Delete(directory, recursive: true);
+        DeleteOwnedDirectory(directory);
     }
 
     internal string GetDefaultWorkstreamStableId(string workspaceFolder) {
@@ -276,7 +276,7 @@ internal sealed class WorkspaceConversationStore {
                 JsonFileStorage.AtomicWritePreservingPrevious(markerPath, marker with { Stage = "completed", CompletedAt = existing.MigrationCompletedAt });
                 PurgeLegacyConversationFiles(normalizedWorkspace);
             }
-            File.Delete(GetStagedIndexPath(normalizedWorkspace));
+            DeleteOwnedFile(GetStagedIndexPath(normalizedWorkspace));
             return CompletePendingRemovals(normalizedWorkspace, existing);
         }
         if (marker?.Stage == "completed" ||
@@ -366,7 +366,7 @@ internal sealed class WorkspaceConversationStore {
         });
 
         PurgeLegacyConversationFiles(normalizedWorkspace);
-        File.Delete(stagedIndexPath);
+        DeleteOwnedFile(stagedIndexPath);
         return index;
     }
 
@@ -540,7 +540,7 @@ internal sealed class WorkspaceConversationStore {
         var paths = EnumerateConversationFiles(legacyPrimary).ToArray();
         foreach (var path in paths) {
             if (File.Exists(path))
-                File.Delete(path);
+                DeleteOwnedFile(path);
         }
     }
 
@@ -750,8 +750,7 @@ internal sealed class WorkspaceConversationStore {
         foreach (var deleted in index.Tombstones) {
             PurgeMigrationCopies(workspace, deleted.StableId);
             var directory = GetWorkstreamDirectory(workspace, deleted.StableId);
-            if (Directory.Exists(directory))
-                Directory.Delete(directory, recursive: true);
+            DeleteOwnedDirectory(directory);
         }
         return index;
     }
@@ -767,8 +766,42 @@ internal sealed class WorkspaceConversationStore {
             return;
         PurgeLegacyConversationFiles(workspace);
         var backup = Path.Combine(GetWorkstreamsRootDirectory(workspace), "migration-backups");
-        if (Directory.Exists(backup))
-            Directory.Delete(backup, recursive: true);
+        DeleteOwnedDirectory(backup);
+    }
+
+    private static void DeleteOwnedDirectory(string path) {
+        path = FileSystemPaths.Normalize(path);
+        if (!Directory.Exists(path))
+            return;
+        // Keep literal names while walking: an unprefixed child named "state." would resolve to "state".
+        DeleteOwnedTree(FileSystemPaths.ToExtendedPath(path));
+    }
+
+    private static void DeleteOwnedFile(string path) {
+        path = FileSystemPaths.Normalize(path);
+        if (File.Exists(path))
+            ClearOwnedReadOnlyAttribute(path, File.GetAttributes(path));
+        File.Delete(path);
+    }
+
+    private static void DeleteOwnedTree(string path) {
+        var attributes = File.GetAttributes(path);
+        var isDirectory = (attributes & FileAttributes.Directory) != 0;
+        if (isDirectory && (attributes & FileAttributes.ReparsePoint) == 0) {
+            foreach (var entry in Directory.EnumerateFileSystemEntries(path))
+                DeleteOwnedTree(entry);
+        }
+        ClearOwnedReadOnlyAttribute(path, attributes);
+        // Non-recursive removal unlinks junctions without touching their targets.
+        if (isDirectory)
+            Directory.Delete(path);
+        else
+            File.Delete(path);
+    }
+
+    private static void ClearOwnedReadOnlyAttribute(string path, FileAttributes attributes) {
+        if ((attributes & (FileAttributes.ReadOnly | FileAttributes.ReparsePoint)) == FileAttributes.ReadOnly)
+            File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
     }
 
     private void SaveCore(string normalizedWorkspace, string stableWorkstreamId, WorkspaceConversationState state) {
@@ -787,7 +820,7 @@ internal sealed class WorkspaceConversationStore {
         foreach (var path in candidates) {
             try {
                 if (File.Exists(path))
-                    File.Delete(path);
+                    DeleteOwnedFile(path);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
                 SquadDashTrace.Write("Persistence",
@@ -807,7 +840,7 @@ internal sealed class WorkspaceConversationStore {
                 PurgeConversationRecoveryFiles(normalizedWorkspace, stableWorkstreamId);
                 PurgeMigrationCopies(normalizedWorkspace, stableWorkstreamId);
                 SaveCore(normalizedWorkspace, stableWorkstreamId, cleared);
-                File.Delete(clearPath);
+                DeleteOwnedFile(clearPath);
             }
             return cleared;
         }

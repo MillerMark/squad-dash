@@ -1,5 +1,23 @@
 # Agent Card Glow Clipping Fix - CORRECTED
 
+## Vertical viewport clipping update
+
+The shared overlay path now clips any cropped edge: left, right, top, and bottom.
+`CalculateAgentCardGlowClip` uses the owning `PART_ScrollContentPresenter` bounds,
+excluding scrollbars and template padding. Vertical scrolling can crop the top,
+bottom, or both at once in either Active or Roster & History. Fully scrolled-out
+cards receive an empty clip; fully visible cards retain unrestricted glow.
+Uncropped edges keep the existing 100px glow allowance.
+
+`StatusPanelBorder.ClipToBounds` also limits all descendant effects to the outer
+panel boundary, including its dynamic one-third-height cap. The historical
+right-edge-only guidance below describes the earlier fix, not this behavior.
+
+Regression coverage in `MainWindowVerticalLayoutTests` includes vertical scroll
+positions, combined horizontal/vertical cropping, fully hidden cards, viewport
+expansion, and rendered pixels above/below a cropped viewport with and without
+the hover shadow.
+
 ## Problem Summary
 
 Agent cards in the roster/history section that are partially visible (cropped on the right edge) had a visual bug where the hover glow effect extended beyond the card's visible boundary instead of being clipped at the same location. The glow extended all the way to the start of the next panel.

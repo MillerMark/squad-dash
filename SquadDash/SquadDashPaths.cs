@@ -11,7 +11,7 @@ internal static class SquadDashPaths
     public static string AppData => _reviewAppData ?? DefaultAppData;
 
     internal static void ConfigureReviewAppData(string path) {
-        path = Path.GetFullPath(path);
+        path = FileSystemPaths.Normalize(path);
         if (_reviewAppData is not null && !string.Equals(_reviewAppData, path, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Process review AppData cannot be switched.");
         _reviewAppData = path;

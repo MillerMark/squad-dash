@@ -1466,7 +1466,7 @@
                 Grid.Column="0"
                 Margin="-4,-8,0,0"
                 Padding="0"
-                ClipToBounds="False"
+                ClipToBounds="True"
                 Background="Transparent"
                 BorderThickness="0">
             <Grid x:Name="StatusAgentPanelsGrid"

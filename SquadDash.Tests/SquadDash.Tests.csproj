@@ -214,6 +214,7 @@
     <Compile Include="..\SquadDash\JsonFileStorage.cs" Link="Source\JsonFileStorage.cs" />
     <Compile Include="..\SquadDash\JsonFileStorageSafeWrite.cs" Link="Source\JsonFileStorageSafeWrite.cs" />
     <Compile Include="..\SquadDash\SquadDashPaths.cs" Link="Source\SquadDashPaths.cs" />
+    <Compile Include="..\SquadDash\FileSystemPaths.cs" Link="Source\FileSystemPaths.cs" />
     <Compile Include="..\SquadDash\MutexLease.cs" Link="Source\MutexLease.cs" />
     <Compile Include="..\SquadDash\ISquadCliResolutionService.cs" Link="Source\ISquadCliResolutionService.cs" />
     <Compile Include="..\SquadDash\ISquadCliSelectionStore.cs" Link="Source\ISquadCliSelectionStore.cs" />

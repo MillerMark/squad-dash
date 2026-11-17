@@ -47,7 +47,7 @@ internal sealed class WorkstreamReviewSession : IDisposable {
     }
 
     public static string ProfilesDirectory(string applicationRoot) =>
-        Path.Combine(Path.GetFullPath(applicationRoot), "artifacts", "workstream-review-profiles");
+        Path.Combine(FileSystemPaths.Normalize(applicationRoot), "artifacts", "workstream-review-profiles");
 
     public static string NormalizeScenario(string scenario) => StartupFolderParser.NormalizeReviewScenario(scenario);
 
@@ -76,13 +76,7 @@ internal sealed class WorkstreamReviewSession : IDisposable {
         };
     }
 
-    private static string Canonical(string path) {
-        var fullPath = Path.GetFullPath(path);
-        // Strip Windows long-path prefix that GetFullPath may add
-        if (fullPath.StartsWith(@"\\?\", StringComparison.Ordinal))
-            fullPath = fullPath.Substring(4);
-        return Path.TrimEndingDirectorySeparator(fullPath);
-    }
+    private static string Canonical(string path) => FileSystemPaths.Normalize(path);
     private static bool SamePath(string a, string b) =>
         Canonical(a).Equals(Canonical(b), StringComparison.OrdinalIgnoreCase);
 

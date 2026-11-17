@@ -9,6 +9,8 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
 using System.Windows.Shell;
 using System.Xml.Linq;
 
@@ -19,6 +21,105 @@ namespace SquadDash.Tests;
 internal sealed class MainWindowVerticalLayoutTests
 {
     private static readonly XNamespace XamlNamespace = "http://schemas.microsoft.com/winfx/2006/xaml";
+
+    [Test]
+    public void StatusPanel_ClipsBothAgentListsAtItsHeightBoundary()
+    {
+        var xaml = ReadXaml();
+        var status = NamedElement(xaml, "StatusPanelBorder");
+        Assert.That((string?)status.Attribute("ClipToBounds"), Is.EqualTo("True"));
+        foreach (var name in new[] { "AgentCardGlowOverlay", "InactiveAgentCardGlowOverlay" })
+        {
+            var overlay = NamedElement(xaml, name);
+            Assert.That(overlay.Ancestors(), Does.Contain(status));
+            Assert.That((string?)overlay.Attribute("ClipToBounds"), Is.EqualTo("False"),
+                "Clip at the viewport/panel edges, not at the card's own edges.");
+        }
+    }
+
+    [TestCase(0, -100, 150)]
+    [TestCase(75, 75, 225)]
+    [TestCase(150, 150, 400)]
+    public void ScrolledTallCard_ClipsTopBottomOrBoth(double offset, double top, double bottom)
+    {
+        var clip = GlowClip(new Rect(20, 100 - offset, 100, 300), new Rect(0, 100, 200, 150));
+        Assert.That(clip, Is.EqualTo(new Rect(-100, top, 300, bottom - top)));
+    }
+
+    [TestCase(-20, 20, 200)]
+    [TestCase(150, -100, 50)]
+    public void HorizontalClipping_PreservesUncroppedVerticalGlow(double x, double left, double right)
+    {
+        var clip = GlowClip(new Rect(x, 120, 100, 100), new Rect(0, 100, 200, 150));
+        Assert.That(clip, Is.EqualTo(new Rect(left, -100, right - left, 300)));
+    }
+
+    [Test]
+    public void CardCroppedOnEveryEdge_ClipsToViewport()
+    {
+        Assert.That(GlowClip(new Rect(-20, 25, 300, 400), new Rect(0, 100, 200, 150)),
+            Is.EqualTo(new Rect(20, 75, 200, 150)));
+    }
+
+    [TestCase(0, 0)]
+    [TestCase(0, 250)]
+    [TestCase(-100, 100)]
+    [TestCase(200, 100)]
+    public void FullyScrolledOutCard_HasEmptyClip(double x, double y)
+    {
+        Assert.That(GlowClip(new Rect(x, y, 100, 100), new Rect(0, 100, 200, 150)),
+            Is.EqualTo(Rect.Empty));
+    }
+
+    [Test]
+    public void LargerViewport_RestoresUnrestrictedGlow()
+    {
+        var card = new Rect(20, 100, 100, 300);
+        Assert.That(GlowClip(card, new Rect(0, 100, 200, 150)), Is.Not.Null);
+        Assert.That(GlowClip(card, new Rect(0, 100, 200, 400)), Is.Null);
+        Assert.That(GlowClip(card, new Rect(0, 100, 0, 0)), Is.EqualTo(Rect.Empty));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void RenderedOverlay_DoesNotBleedAboveOrBelowCroppedViewport(bool hover)
+    {
+        var card = new Rect(100, 30, 100, 140);
+        var viewport = new Rect(0, 60, 300, 80);
+        var overlay = new Border
+        {
+            Width = card.Width,
+            Height = card.Height,
+            Background = Brushes.White,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+            RenderTransform = new TranslateTransform(card.X, card.Y),
+            Clip = new RectangleGeometry(GlowClip(card, viewport)!.Value),
+            Effect = hover ? new DropShadowEffect { Color = Colors.White, BlurRadius = 28, ShadowDepth = 0 } : null
+        };
+        var root = new Grid();
+        root.Children.Add(overlay);
+        root.Measure(new Size(300, 220));
+        root.Arrange(new Rect(0, 0, 300, 220));
+        root.UpdateLayout();
+        var bitmap = new RenderTargetBitmap(300, 220, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(root);
+        var pixels = new byte[300 * 220 * 4];
+        bitmap.CopyPixels(pixels, 300 * 4, 0);
+        Assert.That(pixels[(100 * 300 + 150) * 4 + 3], Is.GreaterThan(0));
+        for (var y = 0; y < 220; y++)
+        {
+            if (y >= viewport.Top && y < viewport.Bottom)
+                continue;
+            for (var x = 0; x < 300; x++)
+                Assert.That(pixels[(y * 300 + x) * 4 + 3], Is.Zero, $"Glow escaped at ({x}, {y}).");
+        }
+    }
+
+    private static Rect? GlowClip(Rect card, Rect viewport) =>
+        (Rect?)typeof(ProductionApp::SquadDash.MainWindow)
+            .GetMethod("CalculateAgentCardGlowClip", BindingFlags.NonPublic | BindingFlags.Static)!
+            .Invoke(null, new object[] { card, viewport });
 
     [Test]
     public void Window_RejectsHeightBelowXamlMinimum()
