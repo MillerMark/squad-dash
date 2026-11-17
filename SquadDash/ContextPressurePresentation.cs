@@ -10,23 +10,49 @@ namespace SquadDash;
 
 internal sealed class ContextPressureIndicator : Button {
     internal const double TrackWidth = 72;
-    internal Border Fill { get; } = new() { HorizontalAlignment = HorizontalAlignment.Left, Height = 8 };
+    internal Border Fill { get; } = new() { HorizontalAlignment = HorizontalAlignment.Left, Height = 5 };
     internal ContextPressureResult? Pressure { get; private set; }
+    private TextBlock? _label;
+    private Grid? _track;
 
     public ContextPressureIndicator() {
-        Padding = new Thickness(4, 2, 4, 2);
+        Padding = new Thickness(0);
         BorderThickness = new Thickness(0);
         Background = Brushes.Transparent;
+        Foreground = Brushes.Transparent;
         var panel = new StackPanel { Orientation = Orientation.Horizontal };
-        var label = new TextBlock { Text = "Context:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 5, 0) };
-        label.SetResourceReference(TextBlock.ForegroundProperty, "BodyText");
-        panel.Children.Add(label);
-        var track = new Grid { Width = TrackWidth, Height = 8, VerticalAlignment = VerticalAlignment.Center };
-        track.SetResourceReference(BackgroundProperty, "SubtleBorder");
-        track.Children.Add(Fill);
-        panel.Children.Add(track);
+        _label = new TextBlock { Text = "Context:", Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Bottom };
+        _label.SetResourceReference(TextBlock.ForegroundProperty, "BodyText");
+        _label.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeBody");
+        panel.Children.Add(_label);
+        _track = new Grid { Width = TrackWidth, Height = 5, VerticalAlignment = VerticalAlignment.Bottom };
+        _track.SetResourceReference(BackgroundProperty, "SubtleBorder");
+        _track.Children.Add(Fill);
+        panel.Children.Add(_track);
         Content = panel;
         AutomationProperties.SetAutomationId(this, "ContextPressureIndicator");
+        
+        // Override button template to remove hover background color
+        var template = new ControlTemplate(typeof(ContextPressureIndicator));
+        var border = new FrameworkElementFactory(typeof(Border));
+        border.SetValue(Border.BackgroundProperty, Brushes.Transparent);
+        border.SetValue(Border.BorderThicknessProperty, new Thickness(0));
+        var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
+        presenter.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Left);
+        presenter.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
+        border.AppendChild(presenter);
+        template.VisualTree = border;
+        Template = template;
+    }
+    
+    internal void UpdateLabel(double availableWidth) {
+        if (_label == null) return;
+        // If space is tight (less than 142 pixels), abbreviate
+        if (availableWidth < 95) {
+            _label.Text = "CTX:";
+        } else {
+            _label.Text = "Context:";
+        }
     }
 
     internal void Update(WorkspaceConversationState state, ContextPressureResult result, DateTimeOffset now) {
