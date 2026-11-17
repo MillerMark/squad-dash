@@ -191,6 +191,7 @@
     <SquadDashLauncherBuildInput Include="$(MSBuildProjectDirectory)\Assets\SquadDash.ico" />
     <SquadDashLauncherBuildInput Include="$(MSBuildProjectDirectory)\MutexLease.cs" />
     <SquadDashLauncherBuildInput Include="$(MSBuildProjectDirectory)\JsonFileStorage.cs" />
+    <SquadDashLauncherBuildInput Include="$(MSBuildProjectDirectory)\FileSystemPaths.cs" />
     <SquadDashLauncherBuildInput Include="$(MSBuildProjectDirectory)\SquadDashPaths.cs" />
     <SquadDashLauncherBuildInput Include="$(MSBuildProjectDirectory)\StartupFolderParser.cs" />
     <SquadDashLauncherBuildInput Include="$(MSBuildProjectDirectory)\IWorkspacePaths.cs" />
