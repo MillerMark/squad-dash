@@ -111,8 +111,12 @@ internal sealed class WorkstreamsPanel : DockPanel, INotifyPropertyChanged, IDis
             };
             controls.Select.FontWeight = stream.StableId == _catalog.ViewedId ? FontWeights.Bold : FontWeights.Normal;
             controls.Row.ToolTip = stream.StableId == _catalog.ViewedId ? "Viewed workstream" : "View workstream";
-            controls.Spinner.DataContext = stream.StableId == _runningId ? _activity : null;
         }
+        // Always reapply current activity state to all spinners after refresh, ensuring
+        // any newly created spinners get the correct DataContext binding (fixes spinner
+        // visibility inconsistency in single-workstream scenarios due to timing races).
+        foreach (var (id, controls) in _controls)
+            controls.Spinner.DataContext = id == _runningId ? _activity : null;
         PropertyChanged?.Invoke(this, new(nameof(ViewedName)));
     }
 
