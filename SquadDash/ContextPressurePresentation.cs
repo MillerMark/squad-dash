@@ -27,7 +27,7 @@ internal sealed class ContextPressureIndicator : Button {
         var panel = new StackPanel { 
             Orientation = Orientation.Horizontal, 
             VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Center
+            HorizontalAlignment = HorizontalAlignment.Stretch
         };
         _track = new Grid { Width = TrackWidth, VerticalAlignment = VerticalAlignment.Center };
         _track.SetResourceReference(BackgroundProperty, "SubtleBorder");
@@ -53,7 +53,7 @@ internal sealed class ContextPressureIndicator : Button {
         border.SetValue(VerticalAlignmentProperty, VerticalAlignment.Stretch);
         border.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Stretch);
         var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
-        presenter.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+        presenter.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Stretch);
         presenter.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
         border.AppendChild(presenter);
         template.VisualTree = border;
