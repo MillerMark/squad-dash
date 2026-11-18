@@ -255,11 +255,11 @@ internal sealed class ContextBoundaryScrollAdorner(UIElement host) : Adorner(hos
         var height = AdornedElement.RenderSize.Height;
         var inset = SystemParameters.VerticalScrollBarButtonHeight;
         var y = inset + Math.Clamp(Fraction, 0, 1) * Math.Max(0, height - 2 * inset - MarkerHeight);
-        // Create gradient from transparent to MarkerBrush color for fade effect
+        // Create gradient from transparent to 50% opacity green for smooth fade effect
         var solidBrush = MarkerBrush as SolidColorBrush ?? new SolidColorBrush(Color.FromRgb(80, 186, 85));
         var gradientBrush = new LinearGradientBrush(
             Color.FromArgb(0, solidBrush.Color.R, solidBrush.Color.G, solidBrush.Color.B),
-            Color.FromArgb(100, solidBrush.Color.R, solidBrush.Color.G, solidBrush.Color.B),
+            Color.FromArgb(128, solidBrush.Color.R, solidBrush.Color.G, solidBrush.Color.B),
             90);
         drawingContext.DrawRectangle(gradientBrush, null,
             new Rect(Math.Max(0, AdornedElement.RenderSize.Width - SystemParameters.VerticalScrollBarWidth),
