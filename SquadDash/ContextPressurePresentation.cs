@@ -128,7 +128,10 @@ internal sealed class ContextPressureIndicator : Button {
         guidanceText.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
         tooltipPanel.Children.Add(guidanceText);
         
-        ToolTip = new ToolTip { Content = tooltipPanel, Padding = new Thickness(12), Background = Brushes.Transparent };
+        var tooltip = new ToolTip { Content = tooltipPanel, Padding = new Thickness(12), BorderThickness = new Thickness(1) };
+        tooltip.SetResourceReference(Control.BackgroundProperty, "InputSurface");
+        tooltip.SetResourceReference(Control.BorderBrushProperty, "InputBorder");
+        ToolTip = tooltip;
         
         // Plain text for accessibility
         var plainText = $"Context Pressure. Workstream: {state.WorkstreamDisplayName ?? state.WorkstreamStableId}. " +
