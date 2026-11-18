@@ -49,6 +49,14 @@ internal sealed class ContextPressureIndicator : Button {
         border.AppendChild(presenter);
         template.VisualTree = border;
         Template = template;
+        
+        // Configure context menu with themed styling
+        var menu = new ContextMenu();
+        menu.SetResourceReference(StyleProperty, "ThemedContextMenuStyle");
+        var refreshItem = new MenuItem { Header = "Refresh context" };
+        refreshItem.SetResourceReference(StyleProperty, "ThemedMenuItemStyle");
+        menu.Items.Add(refreshItem);
+        ContextMenu = menu;
     }
     
     private void UpdateTrackBaseline() {

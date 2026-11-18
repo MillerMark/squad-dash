@@ -34,6 +34,7 @@ internal sealed class WorkstreamsPanel : DockPanel, INotifyPropertyChanged, IDis
         LastChildFill = true;
         var create = new Button { Name = "NewWorkstreamButton", Content = "New workstream…", Margin = new Thickness(0, 6, 0, 8) };
         create.SetResourceReference(StyleProperty, "ThemedButtonStyle");
+        create.SetResourceReference(Control.FontSizeProperty, "FontSizeBody");
         create.Click += (_, _) => CreateWorkstream();
         SetDock(create, Dock.Top);
         Children.Add(create);
@@ -63,10 +64,12 @@ internal sealed class WorkstreamsPanel : DockPanel, INotifyPropertyChanged, IDis
                 var id = stream.StableId;
                 var select = new Button { HorizontalContentAlignment = HorizontalAlignment.Left };
                 select.SetResourceReference(StyleProperty, "ThemedButtonStyle");
+                select.SetResourceReference(Control.FontSizeProperty, "FontSizeBody");
                 select.Click += (_, _) => SelectWorkstream(id);
                 var editor = new TextBox { Name = "WorkstreamNameEditor", Visibility = Visibility.Collapsed, MinWidth = 150 };
                 editor.SetResourceReference(Control.ForegroundProperty, "LabelText");
                 editor.SetResourceReference(Control.BackgroundProperty, "InputSurface");
+                editor.SetResourceReference(Control.FontSizeProperty, "FontSizeBody");
                 editor.KeyDown += (_, e) => {
                     if (e.Key == Key.Enter) { CommitRename(id); e.Handled = true; }
                     if (e.Key == Key.Escape) { EndRename(); e.Handled = true; }
