@@ -33,6 +33,8 @@ internal sealed class ContextPressureIndicator : Button {
         _track.SetResourceReference(BackgroundProperty, "SubtleBorder");
         // Subscribe to initial load and font size changes to update track height and width
         _track.Loaded += (s, e) => UpdateTrackBaseline();
+        // Subscribe to size changes to recalculate fill width when layout is measured
+        _track.SizeChanged += (s, e) => UpdateTrackBaseline();
         // Subscribe to FontSize property changes to respond to system font scaling
         var fontSizeDescriptor = DependencyPropertyDescriptor.FromProperty(TextBlock.FontSizeProperty, typeof(TextBlock));
         // Create a temporary reference TextBlock to track system font size changes
