@@ -10,7 +10,7 @@ namespace SquadDash;
 
 internal sealed class ContextPressureIndicator : Button {
     internal const double TrackWidth = 72;
-    internal Border Fill { get; } = new() { HorizontalAlignment = HorizontalAlignment.Left, Height = 5 };
+    internal Border Fill { get; } = new() { HorizontalAlignment = HorizontalAlignment.Left };
     internal ContextPressureResult? Pressure { get; private set; }
     private TextBlock? _label;
     private Grid? _track;
@@ -25,7 +25,7 @@ internal sealed class ContextPressureIndicator : Button {
         _label.SetResourceReference(TextBlock.ForegroundProperty, "BodyText");
         _label.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeBody");
         panel.Children.Add(_label);
-        _track = new Grid { Width = TrackWidth, Height = 5, VerticalAlignment = VerticalAlignment.Center };
+        _track = new Grid { Width = TrackWidth, VerticalAlignment = VerticalAlignment.Center };
         _track.SetResourceReference(BackgroundProperty, "SubtleBorder");
         // Baseline offset: scale margin to position gauge at label baseline
         _track.Loaded += (s, e) => UpdateTrackBaseline();
@@ -50,9 +50,14 @@ internal sealed class ContextPressureIndicator : Button {
     
     private void UpdateTrackBaseline() {
         if (_label == null || _track == null) return;
+        // Scale both height and baseline offset with font size
+        double fontSize = _label.FontSize;
+        // Height scales to approximately 35% of font size to remain proportional
+        double trackHeight = fontSize * 0.35;
+        _track.Height = trackHeight;
+        Fill.Height = trackHeight;
         // Gauge is centered vertically like the label; offset it down from center to sit at the label's baseline
         // Baseline is typically around 25-30% from the bottom of the font height
-        double fontSize = _label.FontSize;
         double baselineOffset = fontSize * -0.15;  // Negative margin to move gauge down from center
         _track.Margin = new Thickness(0, baselineOffset, 0, 0);
     }
