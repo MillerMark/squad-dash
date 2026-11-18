@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Threading;
@@ -32,6 +33,8 @@ internal sealed class JsonFileCommitRetrySettings {
 }
 
 internal static partial class JsonFileStorage {
+    private const long SlowAtomicWriteTraceMilliseconds = 1_000;
+
     // Windows ReplaceFile/MoveFile can transiently fail with IOException
     // ("Unable to remove the file to be replaced") or UnauthorizedAccessException when the
     // destination is briefly locked by another process (antivirus, Search indexer, Explorer,
@@ -48,13 +51,44 @@ internal static partial class JsonFileStorage {
         JsonFileCommitRetrySettings? retrySettings = null) {
         retrySettings ??= JsonFileCommitRetrySettings.Default;
         var temporaryPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        var totalSw = Stopwatch.StartNew();
+        var phaseSw = Stopwatch.StartNew();
+        var gc0Before = GC.CollectionCount(0);
+        var gc1Before = GC.CollectionCount(1);
+        var gc2Before = GC.CollectionCount(2);
+        long serializedBytes = 0;
+        long serializeMs = 0;
+        long durableFlushMs = 0;
+        long commitMs = 0;
+        JsonFileCommitDiagnostics commitDiagnostics = default;
         try {
             using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
                 JsonSerializer.Serialize(stream, payload, PrettyPrint);
+                serializedBytes = stream.Position;
+                serializeMs = phaseSw.ElapsedMilliseconds;
+                phaseSw.Restart();
                 stream.Flush(flushToDisk: true);
+                durableFlushMs = phaseSw.ElapsedMilliseconds;
             }
 
-            CommitReplacingPrevious(temporaryPath, path, retrySettings);
+            phaseSw.Restart();
+            commitDiagnostics = CommitReplacingPreviousWithDiagnostics(temporaryPath, path, retrySettings);
+            commitMs = phaseSw.ElapsedMilliseconds;
+            totalSw.Stop();
+            if (totalSw.ElapsedMilliseconds >= SlowAtomicWriteTraceMilliseconds) {
+                try {
+                    SquadDashTrace.Write(
+                        TraceCategory.Performance,
+                        $"JSON_ATOMIC_WRITE_SLOW totalMs={totalSw.ElapsedMilliseconds} serializeMs={serializeMs} " +
+                        $"durableFlushMs={durableFlushMs} commitMs={commitMs} commitAttempts={commitDiagnostics.Attempts} " +
+                        $"retryDelayMs={commitDiagnostics.RetryDelayMilliseconds} bytes={serializedBytes} " +
+                        $"gc0Delta={GC.CollectionCount(0) - gc0Before} gc1Delta={GC.CollectionCount(1) - gc1Before} " +
+                        $"gc2Delta={GC.CollectionCount(2) - gc2Before} managedThreadId={Environment.CurrentManagedThreadId} path={path}");
+                }
+                catch {
+                    // Diagnostics must never turn a durable write into an apparent failure.
+                }
+            }
         }
         finally {
             try {
@@ -73,20 +107,31 @@ internal static partial class JsonFileStorage {
     private static void CommitReplacingPrevious(
         string temporaryPath,
         string path,
+        JsonFileCommitRetrySettings retrySettings) =>
+        _ = CommitReplacingPreviousWithDiagnostics(temporaryPath, path, retrySettings);
+
+    private static JsonFileCommitDiagnostics CommitReplacingPreviousWithDiagnostics(
+        string temporaryPath,
+        string path,
         JsonFileCommitRetrySettings retrySettings) {
+        long retryDelayMilliseconds = 0;
         for (var attempt = 1; ; attempt++) {
             try {
                 if (File.Exists(path))
                     File.Replace(temporaryPath, path, destinationBackupFileName: null);
                 else
                     File.Move(temporaryPath, path);
-                return;
+                return new JsonFileCommitDiagnostics(attempt, retryDelayMilliseconds);
             }
             catch (Exception ex) when (attempt < retrySettings.MaxAttempts && IsTransientCommitLock(ex)) {
-                Thread.Sleep(retrySettings.GetDelayMilliseconds(attempt));
+                var delayMilliseconds = retrySettings.GetDelayMilliseconds(attempt);
+                retryDelayMilliseconds += delayMilliseconds;
+                Thread.Sleep(delayMilliseconds);
             }
         }
     }
+
+    private readonly record struct JsonFileCommitDiagnostics(int Attempts, long RetryDelayMilliseconds);
 
     // FileNotFoundException/DirectoryNotFoundException indicate the temp file or directory is
     // genuinely gone, not a transient lock, so they are not retried.

@@ -230,6 +230,9 @@ public partial class MainWindow : Window
     private readonly SystemSteeringCoordinator _systemSteeringCoordinator =
         new(message => SquadDashTrace.Write("SystemSteering", message));
     private DateTimeOffset _lastUiResponsivenessTick = DateTimeOffset.Now;
+    private int _lastUiResponsivenessGc0 = GC.CollectionCount(0);
+    private int _lastUiResponsivenessGc1 = GC.CollectionCount(1);
+    private int _lastUiResponsivenessGc2 = GC.CollectionCount(2);
     private PromptExecutionController _pec = null!; // initialized in constructor after all services
     private AgentRosterController _agentRosterController = null!; // initialized in constructor before _pec
     private WorkspaceContextController _workspaceContextController = null!; // initialized in constructor before _pec
@@ -1547,6 +1550,15 @@ public partial class MainWindow : Window
             var now = DateTimeOffset.Now;
             var elapsedMs = (now - _lastUiResponsivenessTick).TotalMilliseconds;
             _lastUiResponsivenessTick = now;
+            var gc0 = GC.CollectionCount(0);
+            var gc1 = GC.CollectionCount(1);
+            var gc2 = GC.CollectionCount(2);
+            var gc0Delta = gc0 - _lastUiResponsivenessGc0;
+            var gc1Delta = gc1 - _lastUiResponsivenessGc1;
+            var gc2Delta = gc2 - _lastUiResponsivenessGc2;
+            _lastUiResponsivenessGc0 = gc0;
+            _lastUiResponsivenessGc1 = gc1;
+            _lastUiResponsivenessGc2 = gc2;
             if (elapsedMs >= UiResponsivenessLagTraceMs)
             {
                 SquadDashTrace.Write(
@@ -1555,6 +1567,7 @@ public partial class MainWindow : Window
                     $"textLen={PromptTextBox?.GetPlainText().Length ?? 0} postedPending={_postedUiActionTracker.PendingCount} " +
                     $"promptRenderPendingMs={GetPromptRenderPendingMs()} uiNativeThreadId={NativeMethods.GetCurrentNativeThreadId()} " +
                     $"pttState={_pttState} pttDraining={_pttDraining} pttVolumeQueued={_pttVolumeUpdateQueued} " +
+                    BuildUiLagRuntimeDiagnostics(gc0Delta, gc1Delta, gc2Delta) + " " +
                     $"lastLongDispatcherOp={_lastLongDispatcherOperationSummary}");
             }
         };
@@ -32974,6 +32987,22 @@ public partial class MainWindow : Window
                 HandleUiCallbackException(nameof(QueuePromptDraftStateRefresh), ex);
             }
         });
+    }
+
+    private string BuildUiLagRuntimeDiagnostics(int gc0Delta, int gc1Delta, int gc2Delta)
+    {
+        try
+        {
+            return $"workingSetMb={Environment.WorkingSet / (1024 * 1024)} " +
+                   $"gc0Delta={gc0Delta} gc1Delta={gc1Delta} gc2Delta={gc2Delta} " +
+                   $"threadPoolThreads={ThreadPool.ThreadCount} threadPoolPending={ThreadPool.PendingWorkItemCount} " +
+                   $"wpfRenderTier={RenderCapability.Tier >> 16} windowActive={IsActive}";
+        }
+        catch
+        {
+            // Diagnostics must never introduce another dispatcher failure while the UI is recovering.
+            return "runtimeDiagnostics=unavailable";
+        }
     }
 
     private void AttachDispatcherDiagnostics()

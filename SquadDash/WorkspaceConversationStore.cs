@@ -13,6 +13,7 @@ namespace SquadDash;
 
 internal sealed class WorkspaceConversationStore {
     private const int CurrentWorkstreamSchemaVersion = 1;
+    private const long SlowConversationSaveTraceMilliseconds = 2_000;
     private const string DefaultWorkstreamName = "Default";
     private static readonly TimeSpan RecoveryCandidateStalenessTolerance = TimeSpan.FromHours(24);
     private readonly string _rootDirectory;
@@ -137,6 +138,16 @@ internal sealed class WorkspaceConversationStore {
         if (isExplicitClear && normalized.ClearedAt != existing.ClearedAt)
             queue = queue with { Entries = queue.Entries.Where(entry => entry.TargetWorkstreamStableId != workstreamId).ToArray() };
         var writeSw = Stopwatch.StartNew();
+        var phaseSw = Stopwatch.StartNew();
+        var gc0Before = GC.CollectionCount(0);
+        var gc1Before = GC.CollectionCount(1);
+        var gc2Before = GC.CollectionCount(2);
+        long transactionMs;
+        long backupMs = 0;
+        long clearPreparationMs = 0;
+        long primaryMs;
+        long indexMs;
+        long cleanupMs;
         var result = ApplyQueue(normalized, queue);
         var transaction = new WorkstreamSaveTransaction(
             CurrentWorkstreamSchemaVersion, workstreamId, descriptor is null ? null : existing, index);
@@ -145,12 +156,16 @@ internal sealed class WorkspaceConversationStore {
         // In particular, clear.json cannot supersede it and a locked rollback destination
         // cannot make the partially saved session visible on this or a subsequent process.
         JsonFileStorage.AtomicWritePreservingPrevious(transactionPath, transaction);
+        transactionMs = phaseSw.ElapsedMilliseconds;
         try {
             SaveTransactionCheckpoint?.Invoke("prepared");
             if (!isExplicitClear && HasMeaningfulContent(existing)) {
+                phaseSw.Restart();
                 CreateBackup(normalizedWorkspace, workstreamId, existing);
+                backupMs = phaseSw.ElapsedMilliseconds;
                 SaveTransactionCheckpoint?.Invoke("backup-written");
             }
+            phaseSw.Restart();
             if (isExplicitClear) {
                 WriteClearCheckpoint(normalizedWorkspace, workstreamId, normalized);
                 SaveTransactionCheckpoint?.Invoke("clear-checkpoint-written");
@@ -161,22 +176,46 @@ internal sealed class WorkspaceConversationStore {
                 PurgeMigrationCopies(normalizedWorkspace, workstreamId);
                 SaveTransactionCheckpoint?.Invoke("migration-purged");
             }
+            clearPreparationMs = phaseSw.ElapsedMilliseconds;
+            phaseSw.Restart();
             SaveCore(normalizedWorkspace, workstreamId, normalized);
+            primaryMs = phaseSw.ElapsedMilliseconds;
             SaveTransactionCheckpoint?.Invoke("primary-written");
+            phaseSw.Restart();
             TouchWorkstreamIndex(
                 normalizedWorkspace,
                 index with { Queue = queue },
                 workstreamId,
                 normalized.WorkstreamDisplayName ?? DefaultWorkstreamName,
                 normalized);
+            indexMs = phaseSw.ElapsedMilliseconds;
             SaveTransactionCheckpoint?.Invoke("index-written");
+            phaseSw.Restart();
             if (isExplicitClear)
                 PurgeConversationRecoveryFiles(normalizedWorkspace, workstreamId);
             DeleteOwnedFile(GetClearCheckpointPath(normalizedWorkspace, workstreamId));
             SaveTransactionCheckpoint?.Invoke("ready-to-commit");
             ct.ThrowIfCancellationRequested();
+            cleanupMs = phaseSw.ElapsedMilliseconds;
             writeSw.Stop();
             SquadDashTrace.Write(TraceCategory.Shutdown, $"ConversationStore.Save: written in {writeSw.ElapsedMilliseconds}ms.");
+            if (writeSw.ElapsedMilliseconds >= SlowConversationSaveTraceMilliseconds) {
+                try {
+                    var conversationPath = GetConversationPath(normalizedWorkspace, workstreamId);
+                    var persistedBytes = File.Exists(conversationPath) ? new FileInfo(conversationPath).Length : -1;
+                    SquadDashTrace.Write(
+                        TraceCategory.Performance,
+                        $"CONVERSATION_SAVE_SLOW totalMs={writeSw.ElapsedMilliseconds} transactionMs={transactionMs} " +
+                        $"backupMs={backupMs} clearPreparationMs={clearPreparationMs} primaryMs={primaryMs} " +
+                        $"indexMs={indexMs} cleanupMs={cleanupMs} bytes={persistedBytes} turns={normalized.Turns.Count} " +
+                        $"threads={normalized.GetThreads().Count} gc0Delta={GC.CollectionCount(0) - gc0Before} " +
+                        $"gc1Delta={GC.CollectionCount(1) - gc1Before} gc2Delta={GC.CollectionCount(2) - gc2Before} " +
+                        $"managedThreadId={Environment.CurrentManagedThreadId} workstream={workstreamId}");
+                }
+                catch {
+                    // Diagnostics must never make a completed transaction roll back.
+                }
+            }
             // No fallible work (including test callbacks) is permitted after this commit point.
             DeleteOwnedFile(transactionPath);
         }
