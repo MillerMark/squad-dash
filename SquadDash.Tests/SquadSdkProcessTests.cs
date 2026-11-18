@@ -1628,6 +1628,115 @@ internal sealed class SquadSdkProcessTests {
     }
 
     [Test]
+    public async Task RunPromptAsync_ResumedSessionRejectedBeforeReadyOrActivity_RetriesOnceWithFreshSession() {
+        var events = new List<SquadSdkEvent>();
+        var scriptQueue = new Queue<string>(new[] {
+            """
+            echo {"type":"error","message":"Request session.send failed with message: Session not found: stale-session"}
+            """,
+            """
+            echo {"type":"session_ready","sessionId":"fresh-session","sessionResumed":false}
+            echo {"type":"response","message":"hello back"}
+            echo {"type":"done","message":""}
+            """
+        });
+        var processStarts = 0;
+
+        ProcessStartInfo Factory() {
+            processStarts++;
+            return BuildScriptStartInfo(scriptQueue.Dequeue());
+        }
+
+        await using var sut = new SquadSdkProcess(Factory);
+        sut.EventReceived += (_, e) => events.Add(e);
+
+        await sut.RunPromptAsync(
+            "hello",
+            _workspace.RootPath,
+            sessionId: "stale-session",
+            configDirectory: Path.Combine(_workspace.RootPath, "sdk-config"));
+
+        Assert.Multiple(() => {
+            Assert.That(processStarts, Is.EqualTo(2));
+            Assert.That(events.Any(e => string.Equals(e.Type, "error", StringComparison.Ordinal)), Is.False);
+            Assert.That(events.Count(e => string.Equals(e.Type, "session_reset", StringComparison.Ordinal)), Is.EqualTo(1));
+            Assert.That(
+                events.Single(e => string.Equals(e.Type, "session_reset", StringComparison.Ordinal)).Message,
+                Does.Contain("retried once in a fresh session"));
+            Assert.That(events.Last(e => string.Equals(e.Type, "session_ready", StringComparison.Ordinal)).SessionId,
+                Is.EqualTo("fresh-session"));
+            Assert.That(events.Any(e => e.Message?.Contains("hello back", StringComparison.Ordinal) == true),
+                Is.True);
+        });
+    }
+
+    [Test]
+    public async Task RunPromptAsync_ResumedSessionRejectedAfterActivityWithoutReady_DoesNotReplayPrompt() {
+        var events = new List<SquadSdkEvent>();
+        var processStarts = 0;
+        await using var sut = new SquadSdkProcess(() => {
+            processStarts++;
+            return BuildScriptStartInfo(
+                """
+                echo {"type":"response","message":"partial response"}
+                echo {"type":"error","message":"Request session.send failed with message: Session not found: stale-session"}
+                """);
+        });
+        sut.EventReceived += (_, e) => events.Add(e);
+
+        var ex = Assert.ThrowsAsync<InvalidOperationException>(() => sut.RunPromptAsync(
+            "do not replay me",
+            _workspace.RootPath,
+            sessionId: "stale-session",
+            configDirectory: Path.Combine(_workspace.RootPath, "sdk-config")));
+
+        Assert.Multiple(() => {
+            Assert.That(processStarts, Is.EqualTo(1));
+            Assert.That(ex!.Message, Does.Contain("automatic fresh-session fallback is disabled"));
+            Assert.That(events.Count(e => string.Equals(e.Type, "response", StringComparison.Ordinal)), Is.EqualTo(1));
+            Assert.That(events.Count(e => string.Equals(e.Type, "session_reset", StringComparison.Ordinal)), Is.EqualTo(1));
+            Assert.That(
+                events.Single(e => string.Equals(e.Type, "session_reset", StringComparison.Ordinal)).Message,
+                Does.Contain("not retried automatically"));
+        });
+    }
+
+    [Test]
+    public async Task RunPromptAsync_FreshSessionRetryIsAttemptedOnlyOnce() {
+        var events = new List<SquadSdkEvent>();
+        var scriptQueue = new Queue<string>(new[] {
+            """
+            echo {"type":"error","message":"Request session.send failed with message: Session not found: stale-session"}
+            """,
+            """
+            echo {"type":"error","message":"Request session.send failed with message: Session not found: rejected-fresh-session"}
+            """
+        });
+        var processStarts = 0;
+
+        ProcessStartInfo Factory() {
+            processStarts++;
+            return BuildScriptStartInfo(scriptQueue.Dequeue());
+        }
+
+        await using var sut = new SquadSdkProcess(Factory);
+        sut.EventReceived += (_, e) => events.Add(e);
+
+        var ex = Assert.ThrowsAsync<InvalidOperationException>(() => sut.RunPromptAsync(
+            "retry me once",
+            _workspace.RootPath,
+            sessionId: "stale-session",
+            configDirectory: Path.Combine(_workspace.RootPath, "sdk-config")));
+
+        Assert.Multiple(() => {
+            Assert.That(processStarts, Is.EqualTo(2));
+            Assert.That(ex!.Message, Does.Contain("Session not found: rejected-fresh-session"));
+            Assert.That(events.Count(e => string.Equals(e.Type, "session_reset", StringComparison.Ordinal)), Is.EqualTo(1));
+            Assert.That(events.Count(e => string.Equals(e.Type, "error", StringComparison.Ordinal)), Is.EqualTo(1));
+        });
+    }
+
+    [Test]
     public async Task RunPromptAsync_ResumedSessionNotFound_DoesNotRetryWithFreshSession() {
         var events = new List<SquadSdkEvent>();
         var scriptQueue = new Queue<string>(new[] {

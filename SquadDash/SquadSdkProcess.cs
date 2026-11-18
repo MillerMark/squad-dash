@@ -493,17 +493,25 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         catch (RecoverableSessionResetException ex) when (!string.IsNullOrWhiteSpace(effectiveSessionId)) {
             var retryUnavailableAutomaticModel =
                 IsAutomaticCopilotModelSelected() && IsModelUnavailableError(ex.Message);
+            var retryRejectedSessionBeforePromptAcceptance =
+                !retryUnavailableAutomaticModel && ex.CanRetryPromptWithFreshSession;
+            var retryWithFreshSession =
+                retryUnavailableAutomaticModel || retryRejectedSessionBeforePromptAcceptance;
             SquadDashTrace.Write(
                 "Bridge",
                 retryUnavailableAutomaticModel
                     ? $"Session {effectiveSessionId} uses an unavailable model selected by Copilot auto; resetting the bridge and retrying once with a fresh automatic session. {ex.Message}"
-                    : $"Session {effectiveSessionId} was rejected by provider; resetting bridge process without automatic fresh-session retry. {ex.Message}");
+                    : retryRejectedSessionBeforePromptAcceptance
+                        ? $"Session {effectiveSessionId} was rejected before session_ready or prompt activity; resetting the bridge and retrying once with a fresh session. {ex.Message}"
+                        : $"Session {effectiveSessionId} was rejected after session_ready or prompt activity; resetting bridge process without automatic fresh-session retry. {ex.Message}");
             ResetProcess();
 
-            if (retryUnavailableAutomaticModel) {
+            if (retryWithFreshSession) {
                 EventReceived?.Invoke(this, new SquadSdkEvent {
                     Type = SessionResetEventType,
-                    Message = "Squad detected that the model pinned to this automatic session is no longer available. The transcript is being preserved while the prompt is retried once in a fresh automatic session."
+                    Message = retryUnavailableAutomaticModel
+                        ? "Squad detected that the model pinned to this automatic session is no longer available. The transcript is being preserved while the prompt is retried once in a fresh automatic session."
+                        : "Squad detected that the owned provider session was rejected before the prompt was accepted. The transcript is being preserved while the prompt is retried once in a fresh session."
                 });
 
                 await RunPromptOnceAsync(
@@ -518,7 +526,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
 
             EventReceived?.Invoke(this, new SquadSdkEvent {
                 Type = SessionResetEventType,
-                Message = "Squad reset the rejected provider session context. The prompt was not retried automatically; rerun with a fresh session if you want to continue."
+                Message = "Squad reset the rejected provider session context. Because session_ready or prompt activity had already occurred, the prompt was not retried automatically; rerun with a fresh session if you want to continue."
             });
 
             throw new InvalidOperationException(
@@ -1286,7 +1294,10 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
             case "error":
                 if (isRecoverableSessionReset) {
                     pendingRequest.Completion.TrySetException(
-                        new RecoverableSessionResetException(evt.Message ?? "Unknown error"));
+                        new RecoverableSessionResetException(
+                            evt.Message ?? "Unknown error",
+                            pendingRequest.HasSessionReady,
+                            pendingRequest.HasObservablePromptActivity));
                 }
                 else {
                     pendingRequest.Completion.TrySetException(
@@ -2314,6 +2325,7 @@ internal sealed class PendingBridgeRequest {
     public long ContextRevision { get; set; }
     private long _lastActivityAtUtcTicks;
     private string? _preparedSessionId;
+    private int _sessionReadyObserved;
 
     public PendingBridgeRequest(
         TaskCompletionSource<BridgeRequestOutcome> completion,
@@ -2331,6 +2343,7 @@ internal sealed class PendingBridgeRequest {
     public string? SessionId { get; }
     public bool AllowRecoverableSessionReset { get; }
     public bool HasObservablePromptActivity { get; private set; }
+    public bool HasSessionReady => Volatile.Read(ref _sessionReadyObserved) != 0;
     public bool SuppressSessionReadyPublication { get; }
     public string? PreparedSessionId => Volatile.Read(ref _preparedSessionId);
 
@@ -2353,6 +2366,7 @@ internal sealed class PendingBridgeRequest {
         now - GetLastActivityAt();
 
     public void ObserveSessionReady(string? sessionId) {
+        Volatile.Write(ref _sessionReadyObserved, 1);
         var normalized = string.IsNullOrWhiteSpace(sessionId) ? null : sessionId.Trim();
         if (!string.IsNullOrWhiteSpace(normalized))
             Volatile.Write(ref _preparedSessionId, normalized);
@@ -2584,7 +2598,17 @@ internal sealed record SquadSdkPersonalInitRequest(
     [property: JsonPropertyName("type")] string Type = "personal_init");
 
 internal sealed class RecoverableSessionResetException : InvalidOperationException {
-    public RecoverableSessionResetException(string message)
+    public RecoverableSessionResetException(
+        string message,
+        bool sessionReadyObserved,
+        bool observablePromptActivityObserved)
         : base(message) {
+        SessionReadyObserved = sessionReadyObserved;
+        ObservablePromptActivityObserved = observablePromptActivityObserved;
     }
+
+    public bool SessionReadyObserved { get; }
+    public bool ObservablePromptActivityObserved { get; }
+    public bool CanRetryPromptWithFreshSession =>
+        !SessionReadyObserved && !ObservablePromptActivityObserved;
 }
