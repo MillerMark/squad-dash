@@ -132,12 +132,12 @@ public partial class MainWindow
             - TranscriptTitleTextBlock.Margin.Right;
         if (availableWidth <= 0)
         {
-            TranscriptTitleTextBlock.Text = _cachedMainTitleBaseText;
+            ApplyTranscriptTitleText(TranscriptTitleTextBlock, _cachedMainTitleBaseText, activeThread);
             TranscriptTitleTextBlock.TextTrimming = System.Windows.TextTrimming.None;
             return true;
         }
 
-        ApplyMainTranscriptTitleFit(fullText, _cachedMainTitleBaseText, availableWidth);
+        ApplyMainTranscriptTitleFit(fullText, _cachedMainTitleBaseText, availableWidth, activeThread);
         return true;
     }
 
@@ -154,7 +154,8 @@ public partial class MainWindow
     private void ApplyMainTranscriptTitleFit(
         string fullText,
         string baseText,
-        double availableWidth)
+        double availableWidth,
+        TranscriptThreadState thread)
     {
         var nominalSize = TranscriptTitleTextBlock.TryFindResource("FontSizeSubtitle") is double d ? d : 13.0;
         var decision = TranscriptTitleFitPolicy.Resolve(
@@ -165,9 +166,10 @@ public partial class MainWindow
             // Budget the candidate font's final spinner slot, not its currently animated
             // width. Otherwise font-fit changes resize the spinner and feed back into fit.
             (text, fontSize) => TranscriptTitleSpinnerLayout.MeasureText(TranscriptTitleTextBlock, text, fontSize)
+                + MeasureTranscriptWorkstreamTarget(TranscriptTitleTextBlock, thread, fontSize)
                 + (TranscriptTitleSpinner.Visibility == Visibility.Visible
                     ? TranscriptTitleSpinnerLayout.GetExpandedWidth(TranscriptTitleTextBlock, fontSize) : 0));
-        TranscriptTitleTextBlock.Text = decision.DisplayText;
+        ApplyTranscriptTitleText(TranscriptTitleTextBlock, decision.DisplayText, thread);
         TranscriptTitleTextBlock.FontSize = decision.FontSize;
         TranscriptTitleTextBlock.TextTrimming = decision.Trimming;
     }

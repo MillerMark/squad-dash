@@ -163,14 +163,15 @@ internal sealed class WorkstreamViewUiTests {
     }
 
     [Test]
-    public void PaneCaptureExcludesRunningAndForeignOwnersAndKeepsOrder() {
+    public void PaneCaptureIncludesRunningButExcludesForeignOwnersAndKeepsOrder() {
         var first = new TranscriptThreadState("first", TranscriptThreadKind.Agent, "Worker", DateTimeOffset.Now);
         var running = new TranscriptThreadState("running", TranscriptThreadKind.Agent, "Worker", DateTimeOffset.Now);
         var second = new TranscriptThreadState("second", TranscriptThreadKind.Agent, "Worker", DateTimeOffset.Now);
         var foreign = new TranscriptThreadState("first", TranscriptThreadKind.Agent, "Worker", DateTimeOffset.Now);
         var panes = WorkstreamViewOwnership.CapturePanes([second, running, foreign, first],
-            thread => !ReferenceEquals(thread, foreign), thread => ReferenceEquals(thread, running));
-        Assert.That(panes.Select(pane => (pane.ThreadId, pane.Order)), Is.EqualTo(new[] { ("second", 0), ("first", 1) }));
+            thread => !ReferenceEquals(thread, foreign));
+        Assert.That(panes.Select(pane => (pane.ThreadId, pane.Order)),
+            Is.EqualTo(new[] { ("second", 0), ("running", 1), ("first", 2) }));
     }
 
     [Test]

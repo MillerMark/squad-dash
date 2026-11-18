@@ -73,11 +73,14 @@ internal sealed partial class WorkstreamUiHarness {
             switch (_scenario) {
                 case "navigation-title-chip": await NavigationTitleChip(); break;
                 case "coordinator-title-context": await CoordinatorTitleContext(); break;
+                case "agent-title-target": await AgentTitleTarget(); break;
                 case "navigation-appearance": await NavigationAppearance(); break;
                 case "unloaded-pane-restoration": await UnloadedPaneRestoration(); break;
                 case "unloaded-coordinator-focus": await UnloadedCoordinatorFocus(); break;
                 case "same-view-selection": await SameViewSelection(); break;
                 case "loaded-running-selection": await LoadedRunningSelection(); break;
+                case "transcript-order-roundtrip": await TranscriptOrderRoundtrip(); break;
+                case "transcript-order-primary-agent": await TranscriptOrderPrimaryAgent(); break;
                 case "inline-rename-focus": await InlineRenameFocus(); break;
                 case "queued-glyph-notifications": await QueuedGlyphNotifications(); break;
                 case "queued-review-dispatch": await QueuedReviewDispatch(); break;
@@ -441,6 +444,71 @@ internal sealed partial class WorkstreamUiHarness {
         finally { catalogField.SetValue(_window, catalog); }
     }
 
+    private async Task AgentTitleTarget() {
+        await ReviewAction("StartA");
+        var agent = Read(_window, "_reviewAgent")!;
+        var document = Document(agent);
+        var pane = Panes.Single(entry => ReferenceEquals(Thread(entry), agent));
+        var secondary = (TextBlock)Read(pane, "TitleBlock")!;
+        CheckTitleTarget(secondary, null);
+
+        await Select("B");
+        Check(ReferenceEquals(Panes.Single(entry => ReferenceEquals(Thread(entry), agent)), pane),
+            "Switching workstreams preserves the running agent pane");
+        CheckTitleTarget(secondary, "A");
+        foreach (var entry in Panes.Where(entry => ThreadId(entry).StartsWith("review-B-agent-")))
+            CheckTitleTarget((TextBlock)Read(entry, "TitleBlock")!, null);
+        var coordinator = Panes.Single(entry => ReferenceEquals(Thread(entry), ExecutionCoordinator));
+        CheckTitleTarget((TextBlock)Read(coordinator, "TitleBlock")!, "A");
+
+        await Rename("A", "A renamed");
+        CheckTitleTarget(secondary, "A renamed");
+        Check(((ToolTip)secondary.ToolTip).Content is TextBlock secondaryTip &&
+            secondaryTip.Text.Contains("Workstream: A renamed"), "Agent tooltip names the owning workstream");
+        Invoke(_window, "ApplyCachedSecondaryTranscriptTitleFit", pane);
+        CheckTitleTarget(secondary, "A renamed");
+
+        await Select("A");
+        CheckTitleTarget(secondary, null);
+        await Select("B");
+        CheckTitleTarget(secondary, "A renamed");
+
+        Invoke(_window, "SelectTranscriptThreadCore", agent, false, false, null);
+        await Arrange();
+        var primary = Named<TextBlock>("TranscriptTitleTextBlock");
+        CheckTitleTarget(primary, "A renamed");
+        Check(((ToolTip)primary.ToolTip).Content is TextBlock primaryTip &&
+            primaryTip.Text.Contains("Workstream: A renamed"), "Primary agent tooltip retains the target");
+        Check(Invoke(_window, "TryApplyCachedMainTranscriptTitleFit") is true,
+            "Primary agent resize uses cached title inputs");
+        CheckTitleTarget(primary, "A renamed");
+
+        await Select("A");
+        Check(ReferenceEquals(Read(_window, "_selectedTranscriptThread"), agent),
+            "Selecting the already-open coordinator leaves the active primary agent in place");
+        CheckTitleTarget(primary, null);
+        Check(((ToolTip)primary.ToolTip).Content is TextBlock sameViewTip &&
+            !sameViewTip.Text.Contains("Workstream:"), "Returning home clears the tooltip target");
+        await Select("B");
+        pane = Panes.Single(entry => ReferenceEquals(Thread(entry), agent));
+        secondary = (TextBlock)Read(pane, "TitleBlock")!;
+        CheckTitleTarget(secondary, "A renamed");
+        Check(ReferenceEquals(Document(agent), document), "Target updates preserve the agent document");
+
+        await ReviewAction("CompleteCoordinator");
+        await ReviewAction("CompleteAgent");
+        CheckTitleTarget(secondary, "A renamed");
+
+        var catalogField = _window.GetType().GetField("_workstreamCatalog", Members)!;
+        var catalog = catalogField.GetValue(_window);
+        catalogField.SetValue(_window, null);
+        try {
+            Invoke(_window, "ApplySecondaryTranscriptTitleFit", pane);
+            CheckTitleTarget(secondary, null);
+        }
+        finally { catalogField.SetValue(_window, catalog); }
+    }
+
     private static object SetCoordinatorTitlePrompt(object thread, string title, DateTimeOffset timestamp) {
         var prompts = (IList)Read(thread, "PromptParagraphs")!;
         var prompt = prompts[prompts.Count - 1]!;
@@ -460,7 +528,7 @@ internal sealed partial class WorkstreamUiHarness {
         if (target is null) return;
         Check(glyphs[0].Child is Viewbox { Child: Canvas canvas } &&
             canvas.Children.OfType<System.Windows.Shapes.Path>().Count() == 3,
-            "Coordinator uses the existing three-ring TargetIcon");
+            "Transcript uses the existing three-ring TargetIcon");
         Check(title.Inlines.LastInline is Run run && run.Text == target,
             "Target suffix uses the owning workstream's display name");
         Check(title.Inlines.OfType<Run>().Any(run => run.Text == " - "), "Target suffix follows a separator");

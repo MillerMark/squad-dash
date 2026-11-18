@@ -70,9 +70,8 @@ internal sealed class WorkstreamViewOwnership : IDisposable {
         viewedId is null || string.Equals(viewedId, executionId, StringComparison.Ordinal);
 
     internal static IReadOnlyList<InactiveSecondaryPaneState> CapturePanes(
-        IEnumerable<TranscriptThreadState> panes, Func<TranscriptThreadState, bool> belongsToView,
-        Func<TranscriptThreadState, bool> running) =>
-        panes.Where(thread => belongsToView(thread) && !running(thread))
+        IEnumerable<TranscriptThreadState> panes, Func<TranscriptThreadState, bool> belongsToView) =>
+        panes.Where(belongsToView)
             .Select((thread, order) => new InactiveSecondaryPaneState(
                 thread.ThreadId, order, ThreadId: thread.ThreadId)).ToArray();
 

@@ -238,17 +238,16 @@ public partial class MainWindow
             !_workstreamCatalog.Workstreams.Any(stream => stream.StableId == view.WorkstreamStableId))
             return;
         var panes = WorkstreamViewOwnership.CapturePanes(
-            _secondaryTranscripts.Select(entry => entry.Thread), IsViewedWorkstreamThread, IsRunningWorkstreamThread);
+            _secondaryTranscripts.Select(entry => entry.Thread), IsViewedWorkstreamThread);
         _workstreamPanes!.Save(view.WorkstreamStableId, panes.Select(pane =>
         {
             var entry = _secondaryTranscripts.First(candidate => candidate.Thread.ThreadId == pane.ThreadId &&
                 IsViewedWorkstreamThread(candidate.Thread));
             var column = Grid.GetColumn(entry.PanelBorder);
             string? layout = null;
-            if (column < TranscriptPanelsGrid.ColumnDefinitions.Count)
+            if (column < TranscriptPanelsGrid.ColumnDefinitions.Count && GetWorkstreamPaneReferenceColumn() is { } mainColumn)
             {
                 var paneColumn = TranscriptPanelsGrid.ColumnDefinitions[column];
-                var mainColumn = TranscriptPanelsGrid.ColumnDefinitions[Grid.GetColumn(MainTranscriptBorder)];
                 var ratio = paneColumn.Width.IsStar && mainColumn.Width.IsStar
                     ? paneColumn.Width.Value / mainColumn.Width.Value
                     : paneColumn.ActualWidth / mainColumn.ActualWidth;
@@ -333,6 +332,7 @@ public partial class MainWindow
             foreach (var entry in _secondaryTranscripts.ToArray())
                 if (!ReferenceEquals(entry, loadedCoordinator) && !IsRunningWorkstreamThread(entry.Thread))
                     CloseSecondaryPanel(entry);
+            var retainedThreads = _secondaryTranscripts.Select(entry => entry.Thread).ToHashSet();
             RenderDetachedWorkstreamThread(presentation.Coordinator);
             if (loadedCoordinator is null)
             {
@@ -358,11 +358,22 @@ public partial class MainWindow
                 if (FindAgentCardForThread(thread) is { } card)
                     OpenSecondaryPanel(card, thread, false);
             }
+            // Restore viewed agents into their own slots, leaving foreign panes and live hosts intact.
+            var paneOrder = WorkstreamViewOwnership.ResolvePanes(presentation, panes)
+                .Select((thread, order) => (thread, order)).ToDictionary(item => item.thread, item => item.order);
+            var orderedAgents = new Queue<SecondaryTranscriptEntry>(_secondaryTranscripts
+                .Where(entry => IsViewedWorkstreamThread(entry.Thread) && entry.Thread.Kind != TranscriptThreadKind.Coordinator)
+                .OrderBy(entry => paneOrder.GetValueOrDefault(entry.Thread, int.MaxValue)));
+            for (var index = 0; index < _secondaryTranscripts.Count; index++)
+                if (IsViewedWorkstreamThread(_secondaryTranscripts[index].Thread) &&
+                    _secondaryTranscripts[index].Thread.Kind != TranscriptThreadKind.Coordinator)
+                    _secondaryTranscripts[index] = orderedAgents.Dequeue();
             foreach (var pane in panes)
             {
                 var entry = _secondaryTranscripts.FirstOrDefault(entry =>
                     IsViewedWorkstreamThread(entry.Thread) && entry.Thread.ThreadId == (pane.ThreadId ?? pane.PaneId));
-                if (entry is not null && double.TryParse(pane.Layout, NumberStyles.Float, CultureInfo.InvariantCulture, out var width)
+                if (entry is not null && !retainedThreads.Contains(entry.Thread) &&
+                    double.TryParse(pane.Layout, NumberStyles.Float, CultureInfo.InvariantCulture, out var width)
                     && double.IsFinite(width) && width > 0)
                     _pendingWorkstreamPaneWidths[entry.Thread] = width;
             }
@@ -421,11 +432,20 @@ public partial class MainWindow
                 EnsureRunningPanel(card, thread);
     }
 
+    private ColumnDefinition? GetWorkstreamPaneReferenceColumn()
+    {
+        var border = _mainTranscriptVisible ? MainTranscriptBorder
+            : _secondaryTranscripts.FirstOrDefault(entry => ReferenceEquals(entry.Thread, ViewedCoordinator))?.PanelBorder
+                ?? _secondaryTranscripts.FirstOrDefault()?.PanelBorder;
+        return border is not null && TranscriptPanelsGrid.Children.Contains(border) &&
+            Grid.GetColumn(border) < TranscriptPanelsGrid.ColumnDefinitions.Count
+                ? TranscriptPanelsGrid.ColumnDefinitions[Grid.GetColumn(border)] : null;
+    }
+
     private void ApplyPendingWorkstreamPaneWidths()
     {
-        if (_pendingWorkstreamPaneWidths.Count == 0)
+        if (_pendingWorkstreamPaneWidths.Count == 0 || GetWorkstreamPaneReferenceColumn() is not { } mainColumn)
             return;
-        var mainColumn = TranscriptPanelsGrid.ColumnDefinitions[Grid.GetColumn(MainTranscriptBorder)];
         var mainWidth = mainColumn.Width.Value > 0 ? mainColumn.Width.Value : 1;
         mainColumn.Width = new GridLength(mainWidth, GridUnitType.Star);
         foreach (var entry in _secondaryTranscripts)
@@ -568,28 +588,29 @@ public partial class MainWindow
         .FirstOrDefault(thread => thread.ThreadId == entry.TranscriptThreadId ||
             (entry.TranscriptThreadId is null && thread.ToolCallId == entry.ToolCallId));
 
-    private string? CoordinatorWorkstreamTarget(TranscriptThreadState thread)
+    private string? TranscriptWorkstreamTarget(TranscriptThreadState thread)
     {
-        if (thread.Kind != TranscriptThreadKind.Coordinator || _workstreamCatalog is null)
+        if (_workstreamCatalog is null)
             return null;
-        var id = ReferenceEquals(thread, CoordinatorThread) ? _conversationManager.ConversationState.WorkstreamStableId
+        var id = ReferenceEquals(thread, CoordinatorThread) || _agentThreadRegistry.ThreadOrder.Contains(thread)
+            ? _conversationManager.ConversationState.WorkstreamStableId
             : _workstreamView.OwnsViewed(thread) ? _workstreamView.Viewed?.WorkstreamStableId : null;
         return id is null || id == _workstreamView.Viewed?.WorkstreamStableId ? null
             : _workstreamCatalog.Workstreams.FirstOrDefault(stream => stream.StableId == id)?.DisplayName;
     }
 
-    private string AppendCoordinatorWorkstreamTooltip(string text, TranscriptThreadState thread) =>
-        CoordinatorWorkstreamTarget(thread) is { } target ? $"{text}\nWorkstream: {target}" : text;
+    private string AppendTranscriptWorkstreamTooltip(string text, TranscriptThreadState thread) =>
+        TranscriptWorkstreamTarget(thread) is { } target ? $"{text}\nWorkstream: {target}" : text;
 
-    private double MeasureCoordinatorWorkstreamTarget(TextBlock title, TranscriptThreadState thread, double fontSize) =>
-        CoordinatorWorkstreamTarget(thread) is { } target
+    private double MeasureTranscriptWorkstreamTarget(TextBlock title, TranscriptThreadState thread, double fontSize) =>
+        TranscriptWorkstreamTarget(thread) is { } target
             ? TranscriptTitleSpinnerLayout.MeasureText(title, $" - {target}", fontSize) + fontSize + 5
             : 0;
 
     private void ApplyTranscriptTitleText(TextBlock title, string text, TranscriptThreadState thread)
     {
         title.Text = text;
-        if (CoordinatorWorkstreamTarget(thread) is not { } target)
+        if (TranscriptWorkstreamTarget(thread) is not { } target)
             return;
         title.Inlines.Add(new System.Windows.Documents.Run(" - "));
         var glyph = new WorkstreamTargetPresentation(true, $"Workstream: {target}")

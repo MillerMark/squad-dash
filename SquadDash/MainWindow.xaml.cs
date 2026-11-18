@@ -45736,7 +45736,11 @@ public partial class MainWindow : Window
             && !ReferenceEquals(previousThread, thread)
             && TryShowTranscriptSnapshot(thread);
 
+        var previousMainKind = (_selectedTranscriptThread ?? CoordinatorThread).Kind;
         _selectedTranscriptThread = thread;
+        if (_mainTranscriptVisible && previousMainKind != thread.Kind &&
+            _secondaryTranscripts.Any(entry => entry.Thread.Kind == TranscriptThreadKind.Coordinator))
+            ScheduleGridRebuild();
 
         if (useSnapshotFastPath)
         {
@@ -46001,12 +46005,12 @@ public partial class MainWindow : Window
 
         if (availableWidth <= 0)
         {
-            TranscriptTitleTextBlock.Text = baseText;
+            ApplyTranscriptTitleText(TranscriptTitleTextBlock, baseText, thread);
             TranscriptTitleTextBlock.ToolTip = BuildSecondaryTranscriptInfoTooltip(
                 FindAgentCardForThread(thread), thread, baseText, relativeTime);
             return;
         }
-        ApplyMainTranscriptTitleFit(fullText, baseText, availableWidth);
+        ApplyMainTranscriptTitleFit(fullText, baseText, availableWidth, thread);
 
         TranscriptTitleTextBlock.ToolTip = BuildSecondaryTranscriptInfoTooltip(
             FindAgentCardForThread(thread), thread, baseText, relativeTime);
@@ -46326,7 +46330,11 @@ public partial class MainWindow : Window
         SquadDashTrace.Write(TraceCategory.Performance, $"PANEL_OPEN CreatePanel={sw.ElapsedMilliseconds}ms thread={thread.ThreadId} turns={thread.SavedTurns.Count}");
         sw.Restart();
         entry.IsAutoOpenedInMultiMode = isAutoOpenedInMultiMode;
-        _secondaryTranscripts.Add(entry);
+        if (thread.Kind == TranscriptThreadKind.Coordinator)
+            _secondaryTranscripts.Insert(
+                _secondaryTranscripts.TakeWhile(pane => pane.Thread.Kind == TranscriptThreadKind.Coordinator).Count(), entry);
+        else
+            _secondaryTranscripts.Add(entry);
         _ownershipMap.RegisterSecondaryPanel(entry.PanelBorder, entry.Agent);
         SquadDashTrace.Write(TraceCategory.TranscriptPanels,
             $"[glow-link] ownership-map registered panel={entry.PanelBorder.GetHashCode():x} agent={entry.Agent.Name} thread={thread.ThreadId}");
@@ -46569,9 +46577,14 @@ public partial class MainWindow : Window
         // Main is included only when _mainTranscriptVisible; its Visibility property
         // was already set by ShowMainTranscript / HideMainTranscript — do NOT touch it here.
         var panels = new List<UIElement>();
-        if (_mainTranscriptVisible)
+        var mainIsCoordinator = (_selectedTranscriptThread ?? CoordinatorThread).Kind == TranscriptThreadKind.Coordinator;
+        if (_mainTranscriptVisible && mainIsCoordinator)
             panels.Add(MainTranscriptBorder);
-        foreach (var entry in _secondaryTranscripts)
+        foreach (var entry in _secondaryTranscripts.Where(entry => entry.Thread.Kind == TranscriptThreadKind.Coordinator))
+            panels.Add(entry.PanelBorder);
+        if (_mainTranscriptVisible && !mainIsCoordinator)
+            panels.Add(MainTranscriptBorder);
+        foreach (var entry in _secondaryTranscripts.Where(entry => entry.Thread.Kind != TranscriptThreadKind.Coordinator))
             panels.Add(entry.PanelBorder);
 
         // Column layout: panel(1*), splitter(8px), panel(1*), splitter(8px), ...
@@ -47151,7 +47164,7 @@ public partial class MainWindow : Window
             lines.Add(hasOverride ? $"Using: {alias} (override)" : $"Using: {alias}");
         }
 
-        return string.Join(Environment.NewLine, lines);
+        return AppendTranscriptWorkstreamTooltip(string.Join(Environment.NewLine, lines), thread);
     }
 
     private string BuildCoordinatorTooltipText(string baseText, string? relativeTime)
@@ -47338,7 +47351,7 @@ public partial class MainWindow : Window
             entry.CachedTitleFullText = string.IsNullOrWhiteSpace(coordinatorRelativeTime)
                 ? coordinatorBaseText : $"{coordinatorBaseText} - {coordinatorRelativeTime}";
             ApplyCachedSecondaryTranscriptTitleFit(entry);
-            entry.TitleBlock.ToolTip = MakeThemedToolTip(AppendCoordinatorWorkstreamTooltip(
+            entry.TitleBlock.ToolTip = MakeThemedToolTip(AppendTranscriptWorkstreamTooltip(
                 BuildCoordinatorTooltipText(coordinatorBaseText, coordinatorRelativeTime), entry.Thread));
             return;
         }
@@ -47394,7 +47407,7 @@ public partial class MainWindow : Window
         var decision = TranscriptTitleFitPolicy.Resolve(
             entry.CachedTitleFullText, entry.CachedTitleBaseText, nominalSize, availableWidth,
             (text, fontSize) => TranscriptTitleSpinnerLayout.MeasureText(entry.TitleBlock, text, fontSize)
-                + MeasureCoordinatorWorkstreamTarget(entry.TitleBlock, entry.Thread, fontSize)
+                + MeasureTranscriptWorkstreamTarget(entry.TitleBlock, entry.Thread, fontSize)
                 + (entry.TitleSpinner.Visibility == Visibility.Visible
                     ? TranscriptTitleSpinnerLayout.GetExpandedWidth(entry.TitleBlock, fontSize) : 0));
         entry.TitleBlock.FontSize = decision.FontSize;
@@ -47434,7 +47447,7 @@ public partial class MainWindow : Window
             var (baseText, relativeTime) = BuildCoordinatorTranscriptTitleParts(selectedThread, _transcriptScrollViewer);
             var title = string.IsNullOrWhiteSpace(relativeTime) ? baseText : $"{baseText} - {relativeTime}";
             ApplyTranscriptTitleText(TranscriptTitleTextBlock, title, selectedThread);
-            TranscriptTitleTextBlock.ToolTip = MakeThemedToolTip(AppendCoordinatorWorkstreamTooltip(
+            TranscriptTitleTextBlock.ToolTip = MakeThemedToolTip(AppendTranscriptWorkstreamTooltip(
                 BuildCoordinatorTooltipText(baseText, relativeTime), selectedThread));
         }
         catch (Exception ex)
