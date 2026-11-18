@@ -20,14 +20,14 @@ internal sealed class ContextPressureIndicator : Button {
         BorderThickness = new Thickness(0);
         Background = Brushes.Transparent;
         Foreground = Brushes.Transparent;
-        var panel = new StackPanel { Orientation = Orientation.Horizontal };
-        _label = new TextBlock { Text = "Context:", Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Bottom };
+        var panel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        _label = new TextBlock { Text = "Context:", Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center };
         _label.SetResourceReference(TextBlock.ForegroundProperty, "BodyText");
         _label.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeBody");
         panel.Children.Add(_label);
-        _track = new Grid { Width = TrackWidth, Height = 5, VerticalAlignment = VerticalAlignment.Bottom };
+        _track = new Grid { Width = TrackWidth, Height = 5, VerticalAlignment = VerticalAlignment.Center };
         _track.SetResourceReference(BackgroundProperty, "SubtleBorder");
-        // Baseline offset: scale margin with font size (approximately 20% of font size)
+        // Baseline offset: scale margin to position gauge at label baseline
         _track.Loaded += (s, e) => UpdateTrackBaseline();
         _label.Loaded += (s, e) => UpdateTrackBaseline();
         _track.Children.Add(Fill);
@@ -50,10 +50,11 @@ internal sealed class ContextPressureIndicator : Button {
     
     private void UpdateTrackBaseline() {
         if (_label == null || _track == null) return;
-        // Scale the baseline offset with font size: approximately 20% of font size for typical text baseline positioning
+        // Gauge is centered vertically like the label; offset it down from center to sit at the label's baseline
+        // Baseline is typically around 25-30% from the bottom of the font height
         double fontSize = _label.FontSize;
-        double baselineOffset = fontSize * 0.20;
-        _track.Margin = new Thickness(0, 0, 0, baselineOffset);
+        double baselineOffset = fontSize * -0.15;  // Negative margin to move gauge down from center
+        _track.Margin = new Thickness(0, baselineOffset, 0, 0);
     }
     
     internal void UpdateLabel(double availableWidth) {
