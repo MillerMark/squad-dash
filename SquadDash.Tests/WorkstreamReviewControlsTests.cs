@@ -17,6 +17,19 @@ internal sealed class WorkstreamReviewControlsTests {
         foreach (var button in controls.Children.OfType<Button>())
             button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Assert.That(commands, Is.EqualTo(WorkstreamReviewControls.Commands.Select(command => command.Action)));
+    }
+
+    [Test]
+    public void ContextControlsDispatchEveryContextAndGeneralActionExactlyOnce() {
+        var controls = new WorkstreamReviewControls("ContextBoundary");
+        var commands = new List<WorkstreamReviewAction>();
+        controls.CommandRequested += commands.Add;
+        Assert.That(commands, Is.Empty);
+        foreach (var button in controls.Children.OfType<Button>())
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var expected = WorkstreamReviewControls.ContextCommands.Concat(WorkstreamReviewControls.Commands)
+            .Select(command => command.Action).ToArray();
+        Assert.That(commands, Is.EqualTo(expected));
         Assert.That(commands.Distinct().Count(), Is.EqualTo(Enum.GetValues<WorkstreamReviewAction>().Length));
     }
 

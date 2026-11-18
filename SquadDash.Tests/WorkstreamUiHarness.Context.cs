@@ -261,7 +261,8 @@ internal sealed partial class WorkstreamUiHarness {
         await Select("B");
         window.RefreshContextPresentation();
         var indicator = Named<P.ContextPressureIndicator>("ContextIndicator");
-        Check(AutomationProperties.GetName(indicator).Contains(Id("B")), "Indicator uses viewed coordinator B");
+        Check(AutomationProperties.GetName(indicator).Contains("Workstream: B."),
+            "Indicator names viewed coordinator B without exposing its stable ID");
         Check(AutomationProperties.GetHelpText(indicator).Contains(P.ContextPressurePolicy.UnavailableTelemetrySentence),
             "Exact absent telemetry guidance reaches native UIA");
         var execution = Read(_window, "_conversationManager")!;

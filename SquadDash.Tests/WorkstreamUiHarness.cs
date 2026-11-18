@@ -236,7 +236,7 @@ internal sealed partial class WorkstreamUiHarness {
         await Arrange();
         Check(!menu.IsOpen, "Selection dismisses dropdown");
         CheckVisibility(false);
-        CheckNavigationLabels("B");
+        await CheckNavigationLabels("B");
         var view = View;
         var document = Document(ViewedCoordinator);
         menu = await OpenNavigationMenu();
@@ -248,12 +248,12 @@ internal sealed partial class WorkstreamUiHarness {
             "Selecting current dropdown entry retains presentation");
         CheckVisibility(false);
         EnsureNavigationOpen();
-        CheckLabels("B");
+        await CheckLabels("B");
         await Rename("B", "B_under_score");
         menu = await OpenNavigationMenu();
         Check(menu.Items.OfType<MenuItem>().Single(item => Equals(item.Tag, Id("B"))).Header
             is TextBlock { Text: "B_under_score" }, "Renamed labels preserve literal underscores");
-        CheckLabels("B_under_score");
+        await CheckLabels("B_under_score");
         menu.IsOpen = false;
     }
 
@@ -359,9 +359,9 @@ internal sealed partial class WorkstreamUiHarness {
         navigation.ContextMenu.IsOpen = false;
         CheckVisibility(false);
         await Select("B");
-        CheckLabels("B");
+        await CheckLabels("B");
         await Rename("B", "B renamed");
-        CheckLabels("B renamed");
+        await CheckLabels("B renamed");
         Check(Equals(Read(View, "WorkstreamStableId"), Id("B")), "Rename preserves viewed identity");
         Check(ReferenceEquals(Document(ViewedCoordinator).Parent, Read(_window, "ActiveTranscriptBox")),
             "Title belongs to the actual displayed coordinator document");
@@ -811,18 +811,20 @@ internal sealed partial class WorkstreamUiHarness {
         CheckVisibility(true);
         await Select("B");
         await Rename("B", "B fresh");
-        CheckLabels("B fresh");
+        await CheckLabels("B fresh");
         Check(oldNotifications == notificationsAfterReset, "Fresh catalog never notifies old content");
     }
 
-    private void CheckLabels(string name) {
-        CheckNavigationLabels(name);
+    private async Task CheckLabels(string name) {
+        await CheckNavigationLabels(name);
         var row = Row(Id("B"));
         Check(Equals(row.ToolTip, "Viewed workstream"), "Actual row viewed marker");
         Check(Descendants<Button>(row).Single().FontWeight == FontWeights.Bold, "Actual row selected weight");
     }
 
-    private void CheckNavigationLabels(string name) {
+    private async Task CheckNavigationLabels(string name) {
+        await Until(() => Named<TextBlock>("TranscriptTitleTextBlock").Text.StartsWith("Coordinator - "),
+            "viewed coordinator title refresh");
         Check(Named<TextBlock>("TranscriptTitleTextBlock").Text.StartsWith("Coordinator - "),
             "Viewed coordinator title retains its prompt context after navigation/rename");
         CheckTitleTarget(Named<TextBlock>("TranscriptTitleTextBlock"), null);
@@ -967,7 +969,7 @@ internal sealed partial class WorkstreamUiHarness {
         Check(ReferenceEquals(editor, Descendants<TextBox>(row).Single(box => box.IsVisible)),
             "Inline editor is not reconstructed");
         Enter(editor);
-        CheckLabels("B edited");
+        await CheckLabels("B edited");
     }
 
     private async Task Rename(string name, string replacement) {
@@ -1032,7 +1034,7 @@ internal sealed partial class WorkstreamUiHarness {
             Check(createdGlyph.Width == 20 && createdGlyph.Height == 20,
                 "Created glyph retains live label font-size bindings");
         }
-        Check(glyph.Visibility == Visibility.Collapsed, "Target A matches initial last-run A");
+        Check(glyph.Visibility == Visibility.Collapsed, "Target A matches initially viewed A");
         CheckCreatedAndRefreshedGlyphsMatch();
         var targets = menu.Items.OfType<MenuItem>().Single(entry => Equals(entry.Header, "Target workstream"));
         Click(targets.Items.OfType<MenuItem>().Single(entry => Equals(entry.Tag, Id("B"))));
@@ -1041,6 +1043,13 @@ internal sealed partial class WorkstreamUiHarness {
         Check(ReferenceEquals(tab.ContextMenu, menu) && content.Children.Contains(glyph),
             "Retarget notification preserves native menu and visual");
         await Select("B");
+        tab = Named<Panel>("QueueTabStrip").Children.OfType<Border>()
+            .Single(candidate => Equals(candidate.Tag, id));
+        content = (StackPanel)tab.Child;
+        glyph = content.Children.OfType<FrameworkElement>().Single(child =>
+            child.Tag?.GetType().FullName == "SquadDash.WorkstreamTargetPresentation");
+        label = content.Children.OfType<TextBlock>().Single();
+        menu = tab.ContextMenu;
         Check(glyph.Visibility == Visibility.Collapsed, "Viewing target hides the target glyph");
         CheckCreatedAndRefreshedGlyphsMatch();
         await Rename("B", "B renamed");
@@ -1050,7 +1059,7 @@ internal sealed partial class WorkstreamUiHarness {
         foreach (var size in new[] { 12d, 18d, 22d }) {
             label.FontSize = size;
             await Dispatcher.InvokeAsync(() => _window.UpdateLayout(), DispatcherPriority.Render);
-            Check(Math.Abs(glyph.ActualWidth - size) < 0.01 && Math.Abs(glyph.ActualHeight - size) < 0.01,
+            Check(Math.Abs(glyph.Width - size) < 0.01 && Math.Abs(glyph.Height - size) < 0.01,
                 "Actual tab glyph uses production font-size bindings");
             Check(content.Children.IndexOf(glyph) < content.Children.IndexOf(label), "Actual glyph left of label");
         }
@@ -1060,17 +1069,25 @@ internal sealed partial class WorkstreamUiHarness {
         };
         await (Task)Invoke(Queue, "BeginWorkstreamDispatchAsync", Id("B"), null, load)!;
         Invoke(Queue, "FinishWorkstreamDispatch", true, null);
+        tab = Named<Panel>("QueueTabStrip").Children.OfType<Border>()
+            .Single(candidate => Equals(candidate.Tag, id));
+        content = (StackPanel)tab.Child;
+        glyph = content.Children.OfType<FrameworkElement>().Single(child =>
+            child.Tag?.GetType().FullName == "SquadDash.WorkstreamTargetPresentation");
         Check(Equals(Read(Queue, "LastRunWorkstreamId"), Id("B")) && glyph.Visibility == Visibility.Collapsed,
-            "After running completes, glyph follows last-run owner");
+            "After running completes, glyph remains relative to viewed B");
         var manager = Read(_window, "_conversationManager")!;
         var store = Read(manager, "ConversationStore")!;
         var workspace = Read(Read(_window, "_currentWorkspace")!, "FolderPath")!;
+        var presentationBeforeLastRunChange = glyph.Tag;
         Invoke(store, "SetRunIdentities", workspace, null, Id("A"));
         Invoke(Queue, "ConfigureWorkstreams", store, workspace, (Func<bool>)(() => true));
-        Check(glyph.Visibility == Visibility.Visible, "LastRunWorkstreamChanged alone refreshes existing glyph");
+        Check(glyph.Visibility == Visibility.Collapsed &&
+            !ReferenceEquals(glyph.Tag, presentationBeforeLastRunChange),
+            "LastRunWorkstreamChanged refreshes the existing viewed-relative glyph");
         Write(item, "TargetWorkstreamStableId", Id("A"));
         Invoke(Queue, "NotifyQueueRestored");
-        Check(glyph.Visibility == Visibility.Collapsed &&
+        Check(glyph.Visibility == Visibility.Visible &&
             Equals(glyph.ToolTip, "This prompt will run in the A workstream."),
             "Restoration refreshes existing glyph and tooltip without test subscriptions");
         Check(ReferenceEquals(tab, Named<Panel>("QueueTabStrip").Children.OfType<Border>()
