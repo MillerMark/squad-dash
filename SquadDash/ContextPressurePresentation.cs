@@ -73,10 +73,12 @@ internal sealed class ContextPressureIndicator : Button {
         // Scale height and width with font size to remain proportional
         double fontSize = _label.FontSize;
         double trackHeight = fontSize * 0.35;
-        double trackWidth = fontSize * 1.44;  // 72 / 50 ≈ 1.44 (scales with height)
+        double trackWidth = fontSize * 2.0;  // ~100px at 50pt font size for wider indicator
         _track.Height = trackHeight;
         _track.Width = trackWidth;
         Fill.Height = trackHeight;
+        // Update fill width proportionally when track width changes
+        Fill.Width = trackWidth * (Pressure?.Score ?? 0) / 100;
         // Gauge is vertically centered in the title bar, no baseline offset needed
         _track.Margin = new Thickness(0);
     }
@@ -84,7 +86,10 @@ internal sealed class ContextPressureIndicator : Button {
 
     internal void Update(WorkspaceConversationState state, ContextPressureResult result, DateTimeOffset now) {
         Pressure = result;
-        Fill.Width = TrackWidth * result.Score / 100;
+        // Calculate fill width based on actual track width (which scales with font size)
+        if (_track != null) {
+            Fill.Width = _track.Width * result.Score / 100;
+        }
         Fill.Background = new SolidColorBrush(ContextPressurePolicy.FillColor(result.Score, key =>
             TryFindResource(key) switch { SolidColorBrush brush => brush.Color, Color color => color, _ => null }));
         
