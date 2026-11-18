@@ -231,17 +231,10 @@ internal sealed class ContextBoundaryPresentation {
 
 internal sealed class ContextBoundaryScrollAdorner(UIElement host) : Adorner(host) {
     internal double Fraction { get; private set; }
-    internal Brush MarkerBrush { get; set; } = GetPriorityLowBrush();
+    // Use the fresh green color (#50BA55) for consistency with context boundary visual
+    internal Brush MarkerBrush { get; set; } = new SolidColorBrush(Color.FromRgb(80, 186, 85));
     internal const double MarkerHeight = 3;
     private Brush? _renderedBrush;
-    
-    private static Brush GetPriorityLowBrush() {
-        var app = Application.Current;
-        if (app?.FindResource("PriorityLow") is Brush brush)
-            return brush;
-        // Fallback to green if resource not found
-        return new SolidColorBrush(Color.FromRgb(80, 186, 85));
-    }
     
     internal void UpdatePosition(double fraction) {
         fraction = Math.Clamp(fraction, 0, 1);
