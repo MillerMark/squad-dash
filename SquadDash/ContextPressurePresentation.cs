@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -21,15 +22,17 @@ internal sealed class ContextPressureIndicator : Button {
         Background = Brushes.Transparent;
         Foreground = Brushes.Transparent;
         var panel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        _label = new TextBlock { Text = "Context:", Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center };
-        _label.SetResourceReference(TextBlock.ForegroundProperty, "BodyText");
-        _label.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeBody");
-        panel.Children.Add(_label);
         _track = new Grid { Width = TrackWidth, VerticalAlignment = VerticalAlignment.Center };
         _track.SetResourceReference(BackgroundProperty, "SubtleBorder");
-        // Baseline offset: scale margin to position gauge at label baseline
+        // Subscribe to initial load and font size changes to update track height and baseline
         _track.Loaded += (s, e) => UpdateTrackBaseline();
-        _label.Loaded += (s, e) => UpdateTrackBaseline();
+        // Subscribe to FontSize property changes to respond to system font scaling
+        var fontSizeDescriptor = DependencyPropertyDescriptor.FromProperty(TextBlock.FontSizeProperty, typeof(TextBlock));
+        // Create a temporary reference TextBlock to track system font size changes
+        _label = new TextBlock { Visibility = Visibility.Collapsed };
+        _label.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeBody");
+        fontSizeDescriptor?.AddValueChanged(_label, (s, e) => UpdateTrackBaseline());
+        panel.Children.Add(_label);
         _track.Children.Add(Fill);
         panel.Children.Add(_track);
         Content = panel;
@@ -41,7 +44,7 @@ internal sealed class ContextPressureIndicator : Button {
         border.SetValue(Border.BackgroundProperty, Brushes.Transparent);
         border.SetValue(Border.BorderThicknessProperty, new Thickness(0));
         var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
-        presenter.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Left);
+        presenter.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
         presenter.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
         border.AppendChild(presenter);
         template.VisualTree = border;
@@ -49,43 +52,94 @@ internal sealed class ContextPressureIndicator : Button {
     }
     
     private void UpdateTrackBaseline() {
-        if (_label == null || _track == null) return;
-        // Scale both height and baseline offset with font size
+        if (_track == null || _label == null) return;
+        // Scale height with font size to remain proportional
         double fontSize = _label.FontSize;
-        // Height scales to approximately 35% of font size to remain proportional
         double trackHeight = fontSize * 0.35;
         _track.Height = trackHeight;
         Fill.Height = trackHeight;
-        // Gauge is centered vertically like the label; offset it down from center to sit at the label's baseline
-        // Baseline is typically around 25-30% from the bottom of the font height
-        double baselineOffset = fontSize * -0.15;  // Negative margin to move gauge down from center
-        _track.Margin = new Thickness(0, baselineOffset, 0, 0);
+        // Gauge is vertically centered in the title bar, no baseline offset needed
+        _track.Margin = new Thickness(0);
     }
     
-    internal void UpdateLabel(double availableWidth) {
-        if (_label == null) return;
-        // If space is tight (less than 142 pixels), abbreviate
-        if (availableWidth < 95) {
-            _label.Text = "CTX:";
-        } else {
-            _label.Text = "Context:";
-        }
-    }
 
     internal void Update(WorkspaceConversationState state, ContextPressureResult result, DateTimeOffset now) {
         Pressure = result;
         Fill.Width = TrackWidth * result.Score / 100;
         Fill.Background = new SolidColorBrush(ContextPressurePolicy.FillColor(result.Score, key =>
             TryFindResource(key) switch { SolidColorBrush brush => brush.Color, Color color => color, _ => null }));
-        var text = $"Workstream: {state.WorkstreamDisplayName ?? state.WorkstreamStableId} ({state.WorkstreamStableId}). " +
-            $"Context pressure: {result.Band}, {result.Score:F1}%. " +
-            $"Basis: {state.CompletedCoordinatorTurnCount ?? 0} completed coordinator turns; " +
-            $"{Math.Max(0, (now - state.ContextBoundaryOriginAt!.Value).TotalDays):F1} days since context origin. " +
-            "Advisory, not a context limit breach. " + result.Guidance;
-        ToolTip = text;
-        AutomationProperties.SetName(this, text);
-        AutomationProperties.SetHelpText(this, text);
+        
+        // Build structured tooltip with title and formatted content
+        var tooltipPanel = new StackPanel { Orientation = Orientation.Vertical };
+        
+        // Title: "Context Pressure"
+        var title = new TextBlock { Text = "Context Pressure", FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 8) };
+        title.SetResourceReference(TextBlock.ForegroundProperty, "BodyText");
+        title.FontSize = title.FontSize * 1.2;
+        tooltipPanel.Children.Add(title);
+        
+        // Workstream
+        var wsPanel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
+        var wsLabel = new TextBlock { Text = "Workstream:", Margin = new Thickness(0, 0, 8, 0) };
+        wsLabel.SetResourceReference(TextBlock.ForegroundProperty, "LabelText");
+        var wsData = new TextBlock { Text = state.WorkstreamDisplayName ?? state.WorkstreamStableId };
+        wsData.SetResourceReference(TextBlock.ForegroundProperty, "ImportantText");
+        wsPanel.Children.Add(wsLabel);
+        wsPanel.Children.Add(wsData);
+        tooltipPanel.Children.Add(wsPanel);
+        
+        // Context Pressure Band and Score
+        var pressurePanel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
+        var pressureLabel = new TextBlock { Text = "Pressure:", Margin = new Thickness(0, 0, 8, 0) };
+        pressureLabel.SetResourceReference(TextBlock.ForegroundProperty, "LabelText");
+        var pressureData = new TextBlock { Text = $"{result.Band}, {result.Score:F1}%" };
+        pressureData.SetResourceReference(TextBlock.ForegroundProperty, "ImportantText");
+        pressurePanel.Children.Add(pressureLabel);
+        pressurePanel.Children.Add(pressureData);
+        tooltipPanel.Children.Add(pressurePanel);
+        
+        // Basis: Completed coordinator turns
+        var turnsPanel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
+        var turnsLabel = new TextBlock { Text = "Completed Turns:", Margin = new Thickness(0, 0, 8, 0) };
+        turnsLabel.SetResourceReference(TextBlock.ForegroundProperty, "LabelText");
+        var turnsData = new TextBlock { Text = $"{state.CompletedCoordinatorTurnCount ?? 0}" };
+        turnsData.SetResourceReference(TextBlock.ForegroundProperty, "ImportantText");
+        turnsPanel.Children.Add(turnsLabel);
+        turnsPanel.Children.Add(turnsData);
+        tooltipPanel.Children.Add(turnsPanel);
+        
+        // Days since context origin
+        var daysPanel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
+        var daysLabel = new TextBlock { Text = "Days Since Origin:", Margin = new Thickness(0, 0, 8, 0) };
+        daysLabel.SetResourceReference(TextBlock.ForegroundProperty, "LabelText");
+        var daysData = new TextBlock { Text = $"{Math.Max(0, (now - state.ContextBoundaryOriginAt!.Value).TotalDays):F1}" };
+        daysData.SetResourceReference(TextBlock.ForegroundProperty, "ImportantText");
+        daysPanel.Children.Add(daysLabel);
+        daysPanel.Children.Add(daysData);
+        tooltipPanel.Children.Add(daysPanel);
+        
+        // Advisory text
+        var advisoryText = new TextBlock { Text = "Advisory, not a context limit breach.", Margin = new Thickness(0, 8, 0, 0), TextWrapping = TextWrapping.Wrap, MaxWidth = 300 };
+        advisoryText.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
+        tooltipPanel.Children.Add(advisoryText);
+        
+        // Guidance
+        var guidanceText = new TextBlock { Text = result.Guidance, Margin = new Thickness(0, 4, 0, 0), TextWrapping = TextWrapping.Wrap, MaxWidth = 300 };
+        guidanceText.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
+        tooltipPanel.Children.Add(guidanceText);
+        
+        ToolTip = new ToolTip { Content = tooltipPanel, Padding = new Thickness(12), Background = Brushes.Transparent };
+        
+        // Plain text for accessibility
+        var plainText = $"Context Pressure. Workstream: {state.WorkstreamDisplayName ?? state.WorkstreamStableId}. " +
+            $"Pressure: {result.Band}, {result.Score:F1}%. " +
+            $"Completed turns: {state.CompletedCoordinatorTurnCount ?? 0}. " +
+            $"Days since origin: {Math.Max(0, (now - state.ContextBoundaryOriginAt!.Value).TotalDays):F1}. " +
+            $"Advisory, not a context limit breach. {result.Guidance}";
+        AutomationProperties.SetName(this, plainText);
+        AutomationProperties.SetHelpText(this, plainText);
     }
+
 }
 
 internal sealed class ContextBoundaryVisual : Border {
