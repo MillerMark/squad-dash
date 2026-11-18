@@ -17,10 +17,13 @@ internal sealed class ContextPressureIndicator : Button {
     private Grid? _track;
 
     public ContextPressureIndicator() {
-        Padding = new Thickness(0);
+        // Add padding to expand hit test area: 10px left/right, stretch vertically
+        Padding = new Thickness(10, 0, 10, 0);
         BorderThickness = new Thickness(0);
         Background = Brushes.Transparent;
         Foreground = Brushes.Transparent;
+        // Allow button to stretch vertically to fill parent (title bar)
+        VerticalAlignment = VerticalAlignment.Stretch;
         var panel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         _track = new Grid { Width = TrackWidth, VerticalAlignment = VerticalAlignment.Center };
         _track.SetResourceReference(BackgroundProperty, "SubtleBorder");
@@ -38,11 +41,13 @@ internal sealed class ContextPressureIndicator : Button {
         Content = panel;
         AutomationProperties.SetAutomationId(this, "ContextPressureIndicator");
         
-        // Override button template to remove hover background color
+        // Override button template to remove hover background color and stretch to fill available space
         var template = new ControlTemplate(typeof(ContextPressureIndicator));
         var border = new FrameworkElementFactory(typeof(Border));
         border.SetValue(Border.BackgroundProperty, Brushes.Transparent);
         border.SetValue(Border.BorderThicknessProperty, new Thickness(0));
+        border.SetValue(VerticalAlignmentProperty, VerticalAlignment.Stretch);
+        border.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Stretch);
         var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
         presenter.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
         presenter.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
