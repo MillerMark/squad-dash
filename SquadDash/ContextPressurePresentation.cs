@@ -173,12 +173,10 @@ internal sealed class ContextBoundaryVisual : Border {
     internal ContextBoundaryVisual() {
         Height = 18;
         var grid = new Grid();
-        var fade = new Border {
-            Background = new LinearGradientBrush(Colors.Transparent, Color.FromArgb(100, 128, 128, 128), 90),
-            Margin = new Thickness(0, 0, 0, 2)
-        };
+        var fade = new Border { Margin = new Thickness(0, 0, 0, 2) };
+        fade.SetResourceReference(BackgroundProperty, "FreshContextGradient");
         var line = new Border { Height = 2, VerticalAlignment = VerticalAlignment.Bottom };
-        line.SetResourceReference(BackgroundProperty, "BodyText");
+        line.SetResourceReference(BackgroundProperty, "PriorityLow");
         grid.Children.Add(fade);
         grid.Children.Add(line);
         Child = grid;
@@ -228,9 +226,18 @@ internal sealed class ContextBoundaryPresentation {
 
 internal sealed class ContextBoundaryScrollAdorner(UIElement host) : Adorner(host) {
     internal double Fraction { get; private set; }
-    internal Brush MarkerBrush { get; set; } = Brushes.White;
+    internal Brush MarkerBrush { get; set; } = GetPriorityLowBrush();
     internal const double MarkerHeight = 3;
     private Brush? _renderedBrush;
+    
+    private static Brush GetPriorityLowBrush() {
+        var app = Application.Current;
+        if (app?.FindResource("PriorityLow") is Brush brush)
+            return brush;
+        // Fallback to green if resource not found
+        return new SolidColorBrush(Color.FromRgb(80, 186, 85));
+    }
+    
     internal void UpdatePosition(double fraction) {
         fraction = Math.Clamp(fraction, 0, 1);
         if (Math.Abs(Fraction - fraction) < 0.00001 && ReferenceEquals(_renderedBrush, MarkerBrush))
@@ -243,7 +250,13 @@ internal sealed class ContextBoundaryScrollAdorner(UIElement host) : Adorner(hos
         var height = AdornedElement.RenderSize.Height;
         var inset = SystemParameters.VerticalScrollBarButtonHeight;
         var y = inset + Math.Clamp(Fraction, 0, 1) * Math.Max(0, height - 2 * inset - MarkerHeight);
-        drawingContext.DrawRectangle(MarkerBrush, null,
+        // Create gradient from transparent to MarkerBrush color for fade effect
+        var solidBrush = MarkerBrush as SolidColorBrush ?? new SolidColorBrush(Color.FromRgb(80, 186, 85));
+        var gradientBrush = new LinearGradientBrush(
+            Color.FromArgb(0, solidBrush.Color.R, solidBrush.Color.G, solidBrush.Color.B),
+            Color.FromArgb(100, solidBrush.Color.R, solidBrush.Color.G, solidBrush.Color.B),
+            90);
+        drawingContext.DrawRectangle(gradientBrush, null,
             new Rect(Math.Max(0, AdornedElement.RenderSize.Width - SystemParameters.VerticalScrollBarWidth),
                 y, SystemParameters.VerticalScrollBarWidth, MarkerHeight));
     }

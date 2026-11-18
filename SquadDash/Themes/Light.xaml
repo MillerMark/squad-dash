@@ -91,6 +91,11 @@
     <!-- Unified priority colors -->
     <SolidColorBrush x:Key="PriorityLow"      Color="#50BA55"/>
     <SolidColorBrush x:Key="PriorityMid"      Color="#2586E5"/>
+    <!-- Fresh context gradient: fades from transparent to green (PriorityLow) -->
+    <LinearGradientBrush x:Key="FreshContextGradient" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Color="#00FFFFFF" Offset="0"/>
+        <GradientStop Color="#6450BA55" Offset="1"/>
+    </LinearGradientBrush>
     <SolidColorBrush x:Key="AntiPolarity" Color="#000000"/>
     <SolidColorBrush x:Key="StopSignFill" Color="#FF2525"/>
     <SolidColorBrush x:Key="PlanApprovalResolved" Color="#1359A0"/>
