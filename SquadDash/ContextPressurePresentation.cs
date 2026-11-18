@@ -29,7 +29,7 @@ internal sealed class ContextPressureIndicator : Button {
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
-        _track = new Grid { Width = TrackWidth, VerticalAlignment = VerticalAlignment.Center };
+        _track = new Grid { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Stretch };
         _track.SetResourceReference(BackgroundProperty, "SubtleBorder");
         // Subscribe to initial load and font size changes to update track height and width
         _track.Loaded += (s, e) => UpdateTrackBaseline();
@@ -70,15 +70,15 @@ internal sealed class ContextPressureIndicator : Button {
     
     private void UpdateTrackBaseline() {
         if (_track == null || _label == null) return;
-        // Scale height and width with font size to remain proportional
+        // Scale height with font size to remain proportional; width stretches to fill available space
         double fontSize = _label.FontSize;
         double trackHeight = fontSize * 0.35;
-        double trackWidth = fontSize * 2.0;  // ~100px at 50pt font size for wider indicator
         _track.Height = trackHeight;
-        _track.Width = trackWidth;
         Fill.Height = trackHeight;
-        // Update fill width proportionally when track width changes
-        Fill.Width = trackWidth * (Pressure?.Score ?? 0) / 100;
+        // Update fill width based on actual track width (which stretches with parent container)
+        if (_track.Width > 0) {
+            Fill.Width = _track.Width * (Pressure?.Score ?? 0) / 100;
+        }
         // Gauge is vertically centered in the title bar, no baseline offset needed
         _track.Margin = new Thickness(0);
     }
