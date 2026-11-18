@@ -6,12 +6,41 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using P = ProductionApp::SquadDash;
 
 namespace SquadDash.Tests;
 
 internal sealed partial class WorkstreamUiHarness {
+    private void CheckContextIndicatorRendering(string stage) {
+        _window.UpdateLayout();
+        var indicator = Named<P.ContextPressureIndicator>("ContextIndicator");
+        var track = (Grid)indicator.Fill.Parent;
+        Check(indicator.IsVisible && indicator.IsAncestorOf(indicator.Fill),
+            "Actual titlebar contains the visible indicator fill");
+        Check(Math.Abs(track.ActualWidth - (indicator.ActualWidth - indicator.Padding.Left - indicator.Padding.Right)) < 1 &&
+            track.ActualWidth > 100 && track.ActualHeight > 0,
+            "Actual titlebar track uses its allocated width and has nonzero height");
+        var score = indicator.Pressure!.Score;
+        Check(Math.Abs(indicator.Fill.ActualWidth - track.ActualWidth * score / 100) < 1,
+            "Actual titlebar fill follows pressure after layout and updates");
+        var bitmap = ContextPressureRenderingTests.Render(_window, 96);
+        var origin = track.TranslatePoint(new Point(), _window);
+        var y = (int)(origin.Y + track.ActualHeight / 2);
+        if (score < 100)
+            ContextPressureRenderingTests.AssertPixel(bitmap,
+                (int)(origin.X + track.ActualWidth * (1 + score / 100) / 2), y,
+                ((SolidColorBrush)track.Background).Color);
+        if (score > 0)
+            ContextPressureRenderingTests.AssertPixel(bitmap,
+                (int)(origin.X + indicator.Fill.ActualWidth / 2), y,
+                ((SolidColorBrush)indicator.Fill.Background).Color);
+        ContextPressureRenderingTests.Save(new CroppedBitmap(bitmap,
+            new Int32Rect(0, 0, bitmap.PixelWidth, Math.Min(bitmap.PixelHeight, 100))), $"main-window-{stage}");
+    }
+
     private async Task ContextReviewLive() {
         var window = (P.MainWindow)_window;
         Check(window.Title.Contains("REVIEW PROFILE - ContextBoundary"),
@@ -24,6 +53,8 @@ internal sealed partial class WorkstreamUiHarness {
         var indicator = Named<P.ContextPressureIndicator>("ContextIndicator");
         Check(indicator.Pressure!.Score == 87.5 && indicator.Pressure.Band == P.ContextPressureBand.Orange,
             "Context review uses actual continuous policy, not color-band score approximation");
+        await Arrange();
+        CheckContextIndicatorRendering("initial");
         var before = window.ViewedContextState!;
         Check(before.Turns.Count == 125, "Context fixture spans virtualized history");
         Invoke(_window, "ShowWorkstreamReviewControls");
@@ -38,6 +69,7 @@ internal sealed partial class WorkstreamUiHarness {
         await Action(P.WorkstreamReviewAction.ContextTelemetry);
         await Arrange();
         Check(indicator.Pressure!.Band == P.ContextPressureBand.Red, "Exact controlled telemetry reaches actual indicator");
+        CheckContextIndicatorRendering("full");
         await Action(P.WorkstreamReviewAction.ContextInvalidateTelemetry);
         await Action(P.WorkstreamReviewAction.ContextSend);
         await Arrange();
@@ -146,12 +178,16 @@ internal sealed partial class WorkstreamUiHarness {
         Check(await window.ExecuteContextCommandAsync(target, P.ContextMutation.Clear), "Confirmed Clear succeeds after one-shot faults");
         Check(window.ViewedContextState!.Turns.Count == 0 && indicator.Pressure!.Score == 0,
             "Only durable success publishes empty transcript and reset");
+        await Arrange();
+        CheckContextIndicatorRendering("empty");
         await Action(P.WorkstreamReviewAction.ContextAdvanceWeek);
         Check(indicator.Pressure!.Score == 25 && indicator.Pressure.Band == P.ContextPressureBand.Green,
             "Seven-day review input exposes the exact 25-percent color stop without approximating policy");
         await Action(P.WorkstreamReviewAction.ContextAdvanceWeek);
         Check(indicator.Pressure!.Score == 50 && indicator.Pressure.Band == P.ContextPressureBand.Yellow,
             "Fourteen-day review input exposes the exact 50-percent stop");
+        await Arrange();
+        CheckContextIndicatorRendering("half");
         await Action(P.WorkstreamReviewAction.ContextAdvanceAge);
         Check(indicator.Pressure!.Score == 75 && indicator.Pressure.Band == P.ContextPressureBand.Orange,
             "Twenty-eight-day review input exposes the exact 75-percent stop");

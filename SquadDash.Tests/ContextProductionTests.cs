@@ -55,9 +55,7 @@ internal sealed class ContextProductionTests {
         Assert.Multiple(() => {
             Assert.That(indicator.Pressure, Is.SameAs(result));
             Assert.That(result.Band, Is.EqualTo(P.ContextPressureBand.Orange));
-            // Fill.Width may be NaN if track hasn't been measured yet; check that it's either NaN or the expected value
-            var fillWidth = indicator.Fill.Width;
-            Assert.That(double.IsNaN(fillWidth) || fillWidth == P.ContextPressureIndicator.TrackWidth * result.Score / 100, Is.True);
+            Assert.That(indicator.Fill.Width, Is.Zero, "An unmeasured track has no fill width, never NaN.");
             Assert.That(((SolidColorBrush)indicator.Fill.Background).Color,
                 Is.EqualTo(P.ContextPressurePolicy.FillColor(result.Score, key => (Color?)indicator.Resources[key])));
             Assert.That(peer.GetName(), Does.Contain("Viewed B"));

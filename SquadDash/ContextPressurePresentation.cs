@@ -1,5 +1,4 @@
 using System;
-using System.ComponentModel;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -10,40 +9,41 @@ using System.Windows.Media;
 namespace SquadDash;
 
 internal sealed class ContextPressureIndicator : Button {
-    internal const double TrackWidth = 72;
     internal Border Fill { get; } = new() { 
+        Name = "ContextPressureFill",
+        Width = 0,
         HorizontalAlignment = HorizontalAlignment.Left,
         VerticalAlignment = VerticalAlignment.Stretch
     };
     internal ContextPressureResult? Pressure { get; private set; }
-    private TextBlock? _label;
-    private Grid? _track;
+    private readonly TextBlock _label;
+    private readonly Grid _track;
 
     public ContextPressureIndicator() {
-        // Add padding to expand hit test area: 10px left/right, stretch vertically
         Padding = new Thickness(10, 0, 10, 0);
         BorderThickness = new Thickness(0);
         Background = Brushes.Transparent;
         Foreground = Brushes.Transparent;
-        // Allow button to stretch vertically to fill parent (title bar)
         VerticalAlignment = VerticalAlignment.Stretch;
-        var panel = new StackPanel { 
-            Orientation = Orientation.Horizontal, 
+        // A horizontal StackPanel measures the auto-width track with infinity,
+        // leaving it at zero width; a Grid gives it the presenter's finite width.
+        var panel = new Grid {
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
-        _track = new Grid { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Stretch };
-        _track.SetResourceReference(BackgroundProperty, "SubtleBorder");
-        // Subscribe to initial load and font size changes to update track height and width
-        _track.Loaded += (s, e) => UpdateTrackBaseline();
-        // Subscribe to size changes to recalculate fill width when layout is measured
-        _track.SizeChanged += (s, e) => UpdateTrackBaseline();
-        // Subscribe to FontSize property changes to respond to system font scaling
-        var fontSizeDescriptor = DependencyPropertyDescriptor.FromProperty(TextBlock.FontSizeProperty, typeof(TextBlock));
-        // Create a temporary reference TextBlock to track system font size changes
-        _label = new TextBlock { Visibility = Visibility.Collapsed };
+        _track = new Grid {
+            Name = "ContextPressureTrack",
+            VerticalAlignment = VerticalAlignment.Top,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        _track.SetResourceReference(Panel.BackgroundProperty, "SubtleBorder");
+        _track.SizeChanged += (_, _) => UpdateFillWidth();
+        // Hidden (not Collapsed) preserves the title text's line metrics without
+        // drawing a label. The bottom of the gauge sits on that text baseline.
+        _label = new TextBlock { Text = "Ag", Visibility = Visibility.Hidden };
         _label.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeBody");
-        fontSizeDescriptor?.AddValueChanged(_label, (s, e) => UpdateTrackBaseline());
+        _label.SizeChanged += (_, _) => UpdateTrackBaseline();
+        _label.Loaded += (_, _) => UpdateTrackBaseline();
         panel.Children.Add(_label);
         _track.Children.Add(Fill);
         panel.Children.Add(_track);
@@ -55,6 +55,7 @@ internal sealed class ContextPressureIndicator : Button {
         var border = new FrameworkElementFactory(typeof(Border));
         border.SetValue(Border.BackgroundProperty, Brushes.Transparent);
         border.SetValue(Border.BorderThicknessProperty, new Thickness(0));
+        border.SetValue(Border.PaddingProperty, new TemplateBindingExtension(PaddingProperty));
         border.SetValue(VerticalAlignmentProperty, VerticalAlignment.Stretch);
         border.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Stretch);
         var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
@@ -74,29 +75,17 @@ internal sealed class ContextPressureIndicator : Button {
     }
     
     private void UpdateTrackBaseline() {
-        if (_track == null || _label == null) return;
-        // Scale height with font size to remain proportional; width stretches to fill available space
-        double fontSize = _label.FontSize;
-        double trackHeight = fontSize * 0.35;
+        double trackHeight = _label.FontSize * 0.35;
         _track.Height = trackHeight;
-        Fill.Height = trackHeight;
-        // Update fill width based on actual track width (which stretches with parent container)
-        // Use ActualWidth if available to handle layout calculations
-        double trackWidth = _track.ActualWidth > 0 ? _track.ActualWidth : _track.Width;
-        if (trackWidth > 0) {
-            Fill.Width = trackWidth * (Pressure?.Score ?? 0) / 100;
-        }
-        // Gauge is vertically centered in the title bar, no baseline offset needed
-        _track.Margin = new Thickness(0);
+        _track.Margin = new Thickness(0, Math.Max(0, _label.BaselineOffset - trackHeight), 0, 0);
     }
-    
+
+    private void UpdateFillWidth() =>
+        Fill.Width = _track.ActualWidth * (Pressure?.Score ?? 0) / 100;
 
     internal void Update(WorkspaceConversationState state, ContextPressureResult result, DateTimeOffset now) {
         Pressure = result;
-        // Calculate fill width based on actual track width (which scales with font size)
-        if (_track != null) {
-            Fill.Width = _track.Width * result.Score / 100;
-        }
+        UpdateFillWidth();
         Fill.Background = new SolidColorBrush(ContextPressurePolicy.FillColor(result.Score, key =>
             TryFindResource(key) switch { SolidColorBrush brush => brush.Color, Color color => color, _ => null }));
         
