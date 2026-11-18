@@ -11,7 +11,10 @@ namespace SquadDash;
 
 internal sealed class ContextPressureIndicator : Button {
     internal const double TrackWidth = 72;
-    internal Border Fill { get; } = new() { HorizontalAlignment = HorizontalAlignment.Left };
+    internal Border Fill { get; } = new() { 
+        HorizontalAlignment = HorizontalAlignment.Left,
+        VerticalAlignment = VerticalAlignment.Stretch
+    };
     internal ContextPressureResult? Pressure { get; private set; }
     private TextBlock? _label;
     private Grid? _track;
@@ -78,8 +81,10 @@ internal sealed class ContextPressureIndicator : Button {
         _track.Height = trackHeight;
         Fill.Height = trackHeight;
         // Update fill width based on actual track width (which stretches with parent container)
-        if (_track.Width > 0) {
-            Fill.Width = _track.Width * (Pressure?.Score ?? 0) / 100;
+        // Use ActualWidth if available to handle layout calculations
+        double trackWidth = _track.ActualWidth > 0 ? _track.ActualWidth : _track.Width;
+        if (trackWidth > 0) {
+            Fill.Width = trackWidth * (Pressure?.Score ?? 0) / 100;
         }
         // Gauge is vertically centered in the title bar, no baseline offset needed
         _track.Margin = new Thickness(0);
