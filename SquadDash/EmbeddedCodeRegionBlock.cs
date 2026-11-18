@@ -568,24 +568,40 @@ public sealed class EmbeddedCodeRegionBlock : Border
         };
         border.PreviewKeyDown += (_, e) =>
         {
-            if (e.Key == Key.Escape)
-            {
-                popup.IsOpen = false;
-                _languageButton.Focus();
+            if (TryHandleLanguagePickerKey(e.Key, Keyboard.Modifiers,
+                e.OriginalSource as DependencyObject))
                 e.Handled = true;
-            }
-            else if (e.Key is Key.Enter or Key.Space && Keyboard.Modifiers == ModifierKeys.None)
-            {
-                var button = items.Children.Cast<Button>().FirstOrDefault(
-                    item => IsVisualAncestorOrSelf(e.OriginalSource as DependencyObject, item));
-                if (button is not null)
-                {
-                    e.Handled = true;
-                    button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                }
-            }
         };
         return popup;
+    }
+
+    internal bool TryHandleLanguagePickerKey(
+        Key key, ModifierKeys modifiers, DependencyObject? originalSource)
+    {
+        if (key == Key.Escape)
+        {
+            _languagePopup.IsOpen = false;
+            _languageButton.Focus();
+            return true;
+        }
+
+        if (key is not (Key.Enter or Key.Space) || modifiers != ModifierKeys.None)
+            return false;
+
+        var button = originalSource as Button;
+        while (button is null && originalSource is not null)
+        {
+            originalSource = originalSource is Visual or Visual3D
+                ? VisualTreeHelper.GetParent(originalSource)
+                : LogicalTreeHelper.GetParent(originalSource);
+            button = originalSource as Button;
+        }
+        if (button?.Tag is not RegionLanguageOption ||
+            !ReferenceEquals(FindContainingRegion(button), this))
+            return false;
+
+        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        return true;
     }
 
     internal void AttachHost(RichTextBox hostRichTextBox)

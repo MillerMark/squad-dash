@@ -351,30 +351,36 @@ internal sealed class EmbeddedCodeRegionTests
         var region = EmbeddedCodeRegionBlock.Build("hello", "python");
         var button = LanguageOptions(region)[1];
         var popup = LanguagePopup(region);
-        var args = new KeyEventArgs(Keyboard.PrimaryDevice, new PickerPresentationSource(), 0, key)
-        {
-            RoutedEvent = Keyboard.PreviewKeyDownEvent,
-        };
         try
         {
             popup.IsOpen = true;
             Assert.That(popup.IsOpen, Is.True);
-            button.RaiseEvent(args);
+            Assert.That(region.TryHandleLanguagePickerKey(key, ModifierKeys.None, button), Is.True);
             Assert.That(popup.IsOpen, Is.False);
         }
         finally
         {
             popup.IsOpen = false;
         }
-        Assert.That(args.Handled, Is.True);
         Assert.That(region.Language, Is.EqualTo(key == Key.Escape ? "python" : "text"));
     }
 
-    private sealed class PickerPresentationSource : PresentationSource
+    [TestCase(Key.Enter, ModifierKeys.Control), TestCase(Key.Space, ModifierKeys.Shift), Apartment(ApartmentState.STA)]
+    public void LanguagePicker_ModifiedActivationKey_IsNotHandled(Key key, ModifierKeys modifiers)
     {
-        public override System.Windows.Media.Visual? RootVisual { get; set; }
-        public override bool IsDisposed => false;
-        protected override System.Windows.Media.CompositionTarget? GetCompositionTargetCore() => null;
+        var region = EmbeddedCodeRegionBlock.Build("hello", "python");
+        var popup = LanguagePopup(region);
+        try
+        {
+            popup.IsOpen = true;
+            Assert.That(region.TryHandleLanguagePickerKey(key, modifiers, LanguageOptions(region)[1]), Is.False);
+            Assert.That(popup.IsOpen, Is.True);
+        }
+        finally
+        {
+            popup.IsOpen = false;
+        }
+        Assert.That(region.Language, Is.EqualTo("python"));
     }
 
     private static System.Collections.Generic.IEnumerable<TestCaseData> PickerRoundTripCases()
