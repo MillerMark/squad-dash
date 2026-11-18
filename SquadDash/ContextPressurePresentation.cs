@@ -24,10 +24,14 @@ internal sealed class ContextPressureIndicator : Button {
         Foreground = Brushes.Transparent;
         // Allow button to stretch vertically to fill parent (title bar)
         VerticalAlignment = VerticalAlignment.Stretch;
-        var panel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var panel = new StackPanel { 
+            Orientation = Orientation.Horizontal, 
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
         _track = new Grid { Width = TrackWidth, VerticalAlignment = VerticalAlignment.Center };
         _track.SetResourceReference(BackgroundProperty, "SubtleBorder");
-        // Subscribe to initial load and font size changes to update track height and baseline
+        // Subscribe to initial load and font size changes to update track height and width
         _track.Loaded += (s, e) => UpdateTrackBaseline();
         // Subscribe to FontSize property changes to respond to system font scaling
         var fontSizeDescriptor = DependencyPropertyDescriptor.FromProperty(TextBlock.FontSizeProperty, typeof(TextBlock));
@@ -66,10 +70,12 @@ internal sealed class ContextPressureIndicator : Button {
     
     private void UpdateTrackBaseline() {
         if (_track == null || _label == null) return;
-        // Scale height with font size to remain proportional
+        // Scale height and width with font size to remain proportional
         double fontSize = _label.FontSize;
         double trackHeight = fontSize * 0.35;
+        double trackWidth = fontSize * 1.44;  // 72 / 50 ≈ 1.44 (scales with height)
         _track.Height = trackHeight;
+        _track.Width = trackWidth;
         Fill.Height = trackHeight;
         // Gauge is vertically centered in the title bar, no baseline offset needed
         _track.Margin = new Thickness(0);
