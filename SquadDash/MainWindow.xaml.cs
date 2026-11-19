@@ -46649,7 +46649,10 @@ public partial class MainWindow : Window
     /// their blocks are replaced. Registrations belonging to the mutable live tail are
     /// retained because those blocks are detached and reattached intact.
     /// </summary>
-    private void PrepareCoordinatorMaterializationReset(TranscriptThreadState thread)
+    private void PrepareCoordinatorMaterializationReset(
+        TranscriptThreadState thread,
+        bool preserveExternalTail,
+        IReadOnlySet<Block> externalTailBlocks)
     {
         var liveTurn = thread.CurrentTurn;
 
@@ -46663,7 +46666,9 @@ public partial class MainWindow : Window
         foreach (var planId in _approvalTranscriptCards.Keys.ToArray())
         {
             var retained = _approvalTranscriptCards[planId]
-                .Where(card => liveTurn?.TopLevelBlocks.Contains(card.Container) == true)
+                .Where(card =>
+                    (preserveExternalTail && externalTailBlocks.Contains(card.Container)) ||
+                    liveTurn?.TopLevelBlocks.Contains(card.Container) == true)
                 .ToList();
             if (retained.Count == 0)
                 _approvalTranscriptCards.Remove(planId);
@@ -46671,14 +46676,43 @@ public partial class MainWindow : Window
                 _approvalTranscriptCards[planId] = retained;
         }
 
-        if (_lastQuickReplyEntry is { } quickReply && !ReferenceEquals(quickReply.Turn, liveTurn))
+        // Width-only rewindowing preserves standalone system entries. Keep their
+        // quick-reply identity objects as well so preserved buttons retain their
+        // specialized routing behavior. A newly rendered managed tail replaces the
+        // generic quick-reply pointer synchronously during this reset.
+        bool IsPreservedExternalEntry(TranscriptResponseEntry entry) =>
+            FindTopLevelDocumentBlock(entry.Section) is { } block && externalTailBlocks.Contains(block);
+
+        if (_lastQuickReplyEntry is { } quickReply &&
+            !ReferenceEquals(quickReply.Turn, liveTurn) &&
+            (!preserveExternalTail || !IsPreservedExternalEntry(quickReply)))
             ClearActiveQuickReplyState(quickReply);
-        if (_routingIssueQuickReplyEntry is { } routing && !ReferenceEquals(routing.Turn, liveTurn))
+        if (_routingIssueQuickReplyEntry is { } routing &&
+            !ReferenceEquals(routing.Turn, liveTurn) &&
+            (!preserveExternalTail || !IsPreservedExternalEntry(routing)))
             _routingIssueQuickReplyEntry = null;
-        if (_teamRootPollutionQuickReplyEntry is { } pollution && !ReferenceEquals(pollution.Turn, liveTurn))
+        if (_teamRootPollutionQuickReplyEntry is { } pollution &&
+            !ReferenceEquals(pollution.Turn, liveTurn) &&
+            (!preserveExternalTail || !IsPreservedExternalEntry(pollution)))
             _teamRootPollutionQuickReplyEntry = null;
         ClearQuestionHighlightRuns();
 
+        static Block? FindTopLevelDocumentBlock(TextElement element)
+        {
+            DependencyObject? current = element;
+            while (current is not null)
+            {
+                if (current is Block block && block.Parent is FlowDocument)
+                    return block;
+                current = (current as FrameworkContentElement)?.Parent;
+            }
+            return null;
+        }
+
+        if (thread.TransientFooterParagraph is { } transientFooter)
+            thread.Document.Blocks.Remove(transientFooter);
+        if (thread.CompletedTimeParagraph is { } completedFooter)
+            thread.Document.Blocks.Remove(completedFooter);
         thread.TransientFooterParagraph = null;
         thread.CompletedTimeParagraph = null;
         _contextTurnEnds.Remove(thread);

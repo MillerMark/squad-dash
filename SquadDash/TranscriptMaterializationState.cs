@@ -51,14 +51,34 @@ internal sealed class TranscriptMaterializationState
     internal bool IsFullyMaterialized => _slots.All(slot => slot.IsMaterialized);
     internal bool HasVisibleFill => _visibleFill.Count > 0;
 
+    internal IReadOnlySet<Block> GetExternalTailBlocks(TranscriptThreadState thread)
+    {
+        var managedBlocks = new HashSet<Block>(_slots.SelectMany(slot =>
+            slot.MaterializedBlocks.Append<Block>(slot.Placeholder)));
+        return thread.Document.Blocks
+            .Where(block =>
+                !managedBlocks.Contains(block) &&
+                !ReferenceEquals(block, thread.TransientFooterParagraph) &&
+                !ReferenceEquals(block, thread.CompletedTimeParagraph))
+            .ToHashSet();
+    }
+
     internal void Reset(
         TranscriptThreadState thread,
         IReadOnlyList<TranscriptTurnRecord> records,
         int anchorIndex,
-        double viewportHeight)
+        double viewportHeight,
+        bool preserveExternalTail = true,
+        IReadOnlySet<Block>? externalTailSnapshot = null)
     {
         _generation++;
         _thread = thread;
+
+        var externalTailBlocks = preserveExternalTail
+            ? (externalTailSnapshot ?? GetExternalTailBlocks(thread))
+                .Where(block => ReferenceEquals(block.Parent, thread.Document))
+                .ToArray()
+            : [];
         _slots.Clear();
         _slotsByKey.Clear();
         _visibleFill.Clear();
@@ -66,12 +86,16 @@ internal sealed class TranscriptMaterializationState
         var liveBlocks = thread.CurrentTurn?.TopLevelBlocks
             .Where(block => ReferenceEquals(block.Parent, thread.Document))
             .ToArray() ?? [];
+        var preservedTailBlocks = externalTailBlocks
+            .Concat(liveBlocks)
+            .Distinct()
+            .ToArray();
         var liveBlockSet = new HashSet<Block>(liveBlocks);
         var livePrompts = thread.PromptParagraphs
             .Where(entry => FindTopLevelBlock(entry.Paragraph) is { } block && liveBlockSet.Contains(block))
             .ToArray();
 
-        foreach (var block in liveBlocks)
+        foreach (var block in preservedTailBlocks)
             thread.Document.Blocks.Remove(block);
         thread.Document.Blocks.Clear();
         thread.PromptParagraphs.Clear();
@@ -89,7 +113,7 @@ internal sealed class TranscriptMaterializationState
             thread.Document.Blocks.Add(placeholder);
         }
 
-        foreach (var block in liveBlocks)
+        foreach (var block in preservedTailBlocks)
             thread.Document.Blocks.Add(block);
         thread.PromptParagraphs.AddRange(livePrompts);
 
@@ -133,13 +157,20 @@ internal sealed class TranscriptMaterializationState
         if (_slots.Count == 0)
             return [];
 
-        var indices = new HashSet<int>();
-        if (AnchorIndex >= 0)
-            indices.Add(AnchorIndex);
+        var indices = new List<int>();
+        void Add(int index)
+        {
+            if (index >= 0 && !indices.Contains(index))
+                indices.Add(index);
+        }
+
+        // The newest actionable persisted turn is first so a new live turn can be
+        // appended safely and tail controls are available before viewport history.
         if (LastInteractiveIndex >= 0)
-            indices.Add(LastInteractiveIndex);
-        indices.Add(_slots.Count - 1); // preserve a trailing session boundary immediately
-        return indices.OrderBy(index => index).ToArray();
+            Add(LastInteractiveIndex);
+        Add(_slots.Count - 1); // preserve a trailing session boundary immediately
+        Add(AnchorIndex);
+        return indices;
     }
 
     internal bool TryTakeVisibleFill(out int index)

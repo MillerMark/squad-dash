@@ -1856,8 +1856,50 @@ internal sealed class TranscriptConversationManagerTests {
 
         Assert.Multiple(() => {
             Assert.That(rendered,
-                Is.EqualTo(new[] { "response-2", "response-5", "response-4", "response-3", "response-1", "response-0" }));
+                Is.EqualTo(new[] { "response-5", "response-2", "response-4", "response-3", "response-1", "response-0" }));
             Assert.That(manager.IsCoordinatorFullyRendered, Is.True);
+        });
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void LoadWorkstreamForExecution_EmptyReplacementClearsPreviousDocumentAndLiveTail()
+    {
+        using var workspace = new TestWorkspace();
+        var store = new WorkspaceConversationStore(workspace.GetPath("private"));
+        var execution = store.Load(workspace.RootPath);
+        store.SaveWorkstream(workspace.RootPath, execution.WorkstreamStableId!, execution with
+        {
+            Turns = [MakeTurn("old execution content")]
+        });
+        var empty = store.CreateWorkstream(workspace.RootPath, "Empty");
+        var coordinator = new TranscriptThreadState(
+            "coordinator", TranscriptThreadKind.Coordinator, "Squad", DateTimeOffset.UtcNow);
+        var manager = MakeManager(
+            workspace: SessionWorkspace.Create(workspace.RootPath),
+            conversationStore: store,
+            coordinatorThread: coordinator,
+            renderPersistedTurn: (thread, turn, _) =>
+            {
+                var paragraph = new Paragraph(new Run(turn.ResponseText));
+                thread.Document.Blocks.Add(paragraph);
+                thread.PromptParagraphs.Add(new PromptEntry(paragraph, turn.StartedAt));
+            });
+
+        CompleteDispatcherTask(manager.LoadWorkspaceConversationAsync(execution.WorkstreamStableId));
+        Assert.That(coordinator.Document.Blocks.Count, Is.GreaterThan(0));
+        var liveSection = new Section(new Paragraph(new Run("stale live tail")));
+        coordinator.Document.Blocks.Add(liveSection);
+        coordinator.CurrentTurn = new TranscriptTurnView(
+            coordinator, "stale", DateTimeOffset.UtcNow, liveSection, [liveSection]);
+
+        CompleteDispatcherTask(manager.LoadWorkstreamForExecutionAsync(empty.StableId));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(manager.CoordinatorTurnCount, Is.Zero);
+            Assert.That(coordinator.Document.Blocks, Is.Empty);
+            Assert.That(coordinator.PromptParagraphs, Is.Empty);
+            Assert.That(coordinator.CurrentTurn, Is.Null);
         });
     }
 

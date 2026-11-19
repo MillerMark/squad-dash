@@ -163,7 +163,7 @@ internal sealed class TranscriptConversationManager {
     private readonly Action<double>                                                   _scrollToAbsoluteOffset;
     private readonly Action                                                           _updateScrollLayout;
     private readonly Action<TranscriptThreadState>                                    _onVirtualWindowChanged;
-    private readonly Action<TranscriptThreadState>                                    _prepareMaterializationReset;
+    private readonly Action<TranscriptThreadState, bool, IReadOnlySet<Block>>          _prepareMaterializationReset;
     private readonly Func<bool>                                                       _isCoordinatorViewportOwned;
     // Attachment callbacks for prompt history navigation.
     // _getDraftAttachments reads the current live-draft attachments (key "").
@@ -200,7 +200,7 @@ internal sealed class TranscriptConversationManager {
         Action<bool>? setPromptIsDictated = null,
         Func<double>? getViewportHeight = null,
         Action<TranscriptThreadState>? onVirtualWindowChanged = null,
-        Action<TranscriptThreadState>? prepareMaterializationReset = null,
+        Action<TranscriptThreadState, bool, IReadOnlySet<Block>>? prepareMaterializationReset = null,
         Func<bool>? isCoordinatorViewportOwned = null,
         WorkspaceConversationStore? conversationStore = null) {
         _conversationStore = conversationStore ?? new WorkspaceConversationStore();
@@ -228,7 +228,7 @@ internal sealed class TranscriptConversationManager {
         _scrollToAbsoluteOffset    = scrollToAbsoluteOffset;
         _updateScrollLayout        = updateScrollLayout;
         _onVirtualWindowChanged    = onVirtualWindowChanged ?? (_ => { });
-        _prepareMaterializationReset = prepareMaterializationReset ?? (_ => { });
+        _prepareMaterializationReset = prepareMaterializationReset ?? ((_, _, _) => { });
         _isCoordinatorViewportOwned = isCoordinatorViewportOwned ?? (() => true);
         _getDraftAttachments       = getDraftAttachments ?? (() => Array.Empty<FollowUpAttachment>());
         _applyDraftAttachments     = applyDraftAttachments ?? (_ => { });
@@ -805,21 +805,20 @@ internal sealed class TranscriptConversationManager {
         // Build an ordered placeholder document and materialize only the newest tail.
         // This gives the scrollbar its full logical extent immediately while keeping
         // the expensive WPF visuals out of the initial layout pass.
+        var anchorIndex = FindLastInteractiveTurnIndex(coordinatorTurns);
+        if (anchorIndex < 0 && coordinatorTurns.Count > 0)
+            anchorIndex = coordinatorTurns.Count - 1;
+        await ResetCoordinatorMaterializationAsync(
+            coordinatorTurns,
+            anchorIndex,
+            dataLoadMs,
+            scrollToEnd: true);
         if (coordinatorTurns.Count > 0) {
-            var anchorIndex = FindLastInteractiveTurnIndex(coordinatorTurns);
-            if (anchorIndex < 0)
-                anchorIndex = coordinatorTurns.Count - 1;
-            await ResetCoordinatorMaterializationAsync(coordinatorTurns, anchorIndex, dataLoadMs, scrollToEnd: true);
             StartCoordinatorIdleBackfill();
         }
         else {
             SquadDashTrace.Write("PERF", $"LOAD DATA: turns=0 data={dataLoadMs}ms (no turns to render)");
             _maybePublishRoutingIssue("workspace-loaded");
-            // Dispatch _scrollOutputToEnd even when there are no turns to render so that
-            // TranscriptScrollController.EndLoad() is always called — clearing the
-            // IsLoadingTranscript flag and issuing the one post-load scroll.
-            _ = _dispatcher.InvokeAsync(() => _scrollOutputToEnd(_coordinatorThread()),
-                System.Windows.Threading.DispatcherPriority.Loaded);
         }
     }
 
@@ -841,11 +840,16 @@ internal sealed class TranscriptConversationManager {
             // unlike a width-only rewindow it must not be preserved as the new live tail.
             thread.CurrentTurn = null;
             _setCurrentTurnNull();
-            _prepareMaterializationReset(thread);
+            _prepareMaterializationReset(thread, false, new HashSet<Block>());
             _beginBulkDocumentLoad(thread);
             try
             {
-                _coordinatorMaterialization.Reset(thread, turns, anchorIndex, _getViewportHeight());
+                _coordinatorMaterialization.Reset(
+                    thread,
+                    turns,
+                    anchorIndex,
+                    _getViewportHeight(),
+                    preserveExternalTail: false);
                 var allowActionableTail = thread.CurrentTurn is null;
                 foreach (var index in _coordinatorMaterialization.GetImmediateIndices())
                     _coordinatorMaterialization.Materialize(index, _renderPersistedTurn, allowActionableTail);
@@ -1099,11 +1103,18 @@ internal sealed class TranscriptConversationManager {
         if (turns.Count > 0 && (index < 0 || index >= turns.Count))
             index = Math.Max(0, FindLastInteractiveTurnIndex(turns));
         var thread = _coordinatorThread();
-        _prepareMaterializationReset(thread);
+        var externalTailBlocks = _coordinatorMaterialization.GetExternalTailBlocks(thread);
+        _prepareMaterializationReset(thread, true, externalTailBlocks);
         _beginBulkDocumentLoad(thread);
         try
         {
-            _coordinatorMaterialization.Reset(thread, turns, index, _getViewportHeight());
+            _coordinatorMaterialization.Reset(
+                thread,
+                turns,
+                index,
+                _getViewportHeight(),
+                preserveExternalTail: true,
+                externalTailSnapshot: externalTailBlocks);
             var allowActionableTail = thread.CurrentTurn is null;
             foreach (var immediate in _coordinatorMaterialization.GetImmediateIndices())
                 _coordinatorMaterialization.Materialize(immediate, _renderPersistedTurn, allowActionableTail);

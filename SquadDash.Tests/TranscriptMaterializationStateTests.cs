@@ -21,8 +21,14 @@ internal sealed class TranscriptMaterializationStateTests
         var thread = MakeThreadWithLiveTail(started.AddMinutes(8), out var liveSection);
         var state = new TranscriptMaterializationState();
         var actionableTailRenders = 0;
+        var transcriptBox = new RichTextBox(thread.Document)
+        {
+            Width = 640,
+            Height = 400,
+        };
 
         state.Reset(thread, records, anchorIndex: 2, viewportHeight: 160);
+        Layout(transcriptBox);
 
         Assert.Multiple(() =>
         {
@@ -41,6 +47,7 @@ internal sealed class TranscriptMaterializationStateTests
             state.Materialize(visibleIndex, RenderRecord, allowActionableTail: true);
         foreach (var index in state.EnumerateIdlePriority().ToArray())
             state.Materialize(index, RenderRecord, allowActionableTail: true);
+        Layout(transcriptBox);
 
         var materializedMarkers = thread.Document.Blocks
             .OfType<Section>()
@@ -55,6 +62,8 @@ internal sealed class TranscriptMaterializationStateTests
         Assert.Multiple(() =>
         {
             Assert.That(state.IsFullyMaterialized, Is.True);
+            Assert.That(transcriptBox.IsMeasureValid, Is.True);
+            Assert.That(transcriptBox.IsArrangeValid, Is.True);
             Assert.That(materializedMarkers, Is.EqualTo(Enumerable.Range(0, 7)));
             Assert.That(thread.Document.Blocks.LastBlock, Is.SameAs(liveSection));
             Assert.That(new TextRange(liveSection.ContentStart, liveSection.ContentEnd).Text,
@@ -101,6 +110,42 @@ internal sealed class TranscriptMaterializationStateTests
                 controls.Children.Add(new Button { Tag = "quick-reply" });
                 owner.Document.Blocks.Add(new BlockUIContainer(controls));
             }
+        }
+    }
+
+    [Test]
+    public void WidthRewindow_PreservesStandaloneActionableTailControls()
+    {
+        var started = DateTimeOffset.UtcNow.AddMinutes(-2);
+        var records = new[] { MakeRecord(started, 0), MakeRecord(started.AddMinutes(1), 1) };
+        var thread = new TranscriptThreadState(
+            "coordinator", TranscriptThreadKind.Coordinator, "Squad", started);
+        var state = new TranscriptMaterializationState();
+        state.Reset(thread, records, anchorIndex: 1, viewportHeight: 100, preserveExternalTail: false);
+        foreach (var index in state.EnumerateIdlePriority().Concat(state.GetImmediateIndices()).Distinct().ToArray())
+            state.Materialize(index, Render, allowActionableTail: true);
+
+        var approvalCard = new BlockUIContainer(new Button { Tag = "approval-card" });
+        var planActions = new BlockUIContainer(new Button { Tag = "pending-plan-actions" });
+        var recoveryActions = new BlockUIContainer(new Button { Tag = "recovery-actions" });
+        thread.Document.Blocks.Add(approvalCard);
+        thread.Document.Blocks.Add(planActions);
+        thread.Document.Blocks.Add(recoveryActions);
+
+        state.Reset(thread, records, anchorIndex: 0, viewportHeight: 100, preserveExternalTail: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(approvalCard.Parent, Is.SameAs(thread.Document));
+            Assert.That(planActions.Parent, Is.SameAs(thread.Document));
+            Assert.That(recoveryActions.Parent, Is.SameAs(thread.Document));
+            Assert.That(thread.Document.Blocks.TakeLast(3),
+                Is.EqualTo(new Block[] { approvalCard, planActions, recoveryActions }));
+        });
+
+        void Render(TranscriptThreadState owner, TranscriptTurnRecord record, bool _)
+        {
+            owner.Document.Blocks.Add(new Paragraph(new Run(record.ResponseText)));
         }
     }
 
@@ -181,4 +226,11 @@ internal sealed class TranscriptMaterializationStateTests
             MaterializationId = Guid.NewGuid(),
             IsSessionBoundary = boundary,
         };
+
+    private static void Layout(RichTextBox box)
+    {
+        box.Measure(new Size(box.Width, box.Height));
+        box.Arrange(new Rect(0, 0, box.Width, box.Height));
+        box.UpdateLayout();
+    }
 }

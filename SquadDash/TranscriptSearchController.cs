@@ -508,13 +508,20 @@ internal sealed class TranscriptSearchController
         catch (OperationCanceledException)
         {
             // Expected when superseded by a newer search — safe to ignore.
-            if (ReferenceEquals(_searchCts, cts) &&
-                !_conversationManager.IsCoordinatorFullyRendered)
-                _conversationManager.StartCoordinatorIdleBackfill();
         }
         catch (Exception ex)
         {
             SquadDashTrace.Write("Search", $"ExecuteSearchAsync failed: {ex.Message}");
+        }
+        finally
+        {
+            // EnsureAllCoordinatorTurnsRenderedAsync supersedes idle backfill while a
+            // matching search is active. The newest search always owns the restart,
+            // including when it has no coordinator matches or an earlier search was
+            // canceled while materializing.
+            if (ReferenceEquals(_searchCts, cts) &&
+                !_conversationManager.IsCoordinatorFullyRendered)
+                _conversationManager.StartCoordinatorIdleBackfill();
         }
     }
 
