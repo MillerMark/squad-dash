@@ -3,6 +3,27 @@ namespace SquadDash.Tests;
 [TestFixture]
 internal sealed class PromptInteractionLogicTests {
     [Test]
+    public void PromptSubmissionGate_ManualSendCancelsPendingPttAutoSend() {
+        var gate = new PromptSubmissionGate();
+        var pendingPttVersion = gate.Capture();
+
+        gate.RecordSubmission();
+
+        Assert.That(gate.TryClaim(pendingPttVersion), Is.False);
+    }
+
+    [Test]
+    public void PromptSubmissionGate_AllowsExactlyOnePendingAutoSendToClaimDraft() {
+        var gate = new PromptSubmissionGate();
+        var pendingPttVersion = gate.Capture();
+
+        Assert.Multiple(() => {
+            Assert.That(gate.TryClaim(pendingPttVersion), Is.True);
+            Assert.That(gate.TryClaim(pendingPttVersion), Is.False);
+        });
+    }
+
+    [Test]
     public void ResolveAction_UsesEnterToSubmitWhenRunIsEnabled() {
         var action = PromptInputBehavior.ResolveAction(
             PromptInputKey.Enter,

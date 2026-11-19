@@ -872,6 +872,7 @@ public partial class MainWindow : Window
     // Push-to-talk state
     private enum PttState { Idle, TapDown, TapReleased, Active }
     private PttState _pttState = PttState.Idle;
+    private readonly PromptSubmissionGate _promptSubmissionGate = new();
     private bool _pttDraining; // true while speech service is draining after PTT release
     private bool _promptHasVoiceInput;
     private bool _suppressPromptNextTextInput;
@@ -2844,6 +2845,10 @@ public partial class MainWindow : Window
                     MessageBoxImage.Information);
                 return;
             }
+
+            // PTT auto-send waits briefly for the final recognition callback. A click or
+            // Enter press during that window owns the draft and cancels the delayed send.
+            _promptSubmissionGate.RecordSubmission();
 
             // Editing a queued tab while the queue is running or paused → return
             // keyboard focus to the main draft instead of dispatching the item.
@@ -32367,6 +32372,7 @@ public partial class MainWindow : Window
     private async Task StopPushToTalkAsync(bool send, bool sendAsQuickReply = false)
     {
         var stoppingSessionId = _pttSessionId;
+        var submissionVersion = _promptSubmissionGate.Capture();
         SquadDashTrace.Write("UI", $"PTT_STOP begin send={send} sendAsQuickReply={sendAsQuickReply} state={_pttState}");
         SquadDashTrace.Write(
             TraceCategory.Avalon,
@@ -32451,6 +32457,11 @@ public partial class MainWindow : Window
                 var quickReplyEntry = _lastQuickReplyEntry;
                 if (!string.IsNullOrWhiteSpace(text) && quickReplyEntry?.AllowQuickReplies == true)
                 {
+                    if (!_promptSubmissionGate.TryClaim(submissionVersion))
+                    {
+                        SquadDashTrace.Write("UI", "PTT send suppressed: prompt was already submitted during settle delay.");
+                        return;
+                    }
                     if (_activeTabId != null)
                     {
                         var idToRemove = _activeTabId;
@@ -32472,6 +32483,11 @@ public partial class MainWindow : Window
                 }
                 else if (!string.IsNullOrWhiteSpace(text))
                 {
+                    if (!_promptSubmissionGate.TryClaim(submissionVersion))
+                    {
+                        SquadDashTrace.Write("UI", "PTT send suppressed: prompt was already submitted during settle delay.");
+                        return;
+                    }
                     // No quick reply entry to attach to — fall back to queue.
                     EnqueueCurrentPrompt();
                     _ = DrainQueueIfNeededAsync();
@@ -32486,6 +32502,11 @@ public partial class MainWindow : Window
             {
                 if (_activeTabId is not null)
                 {
+                    if (!_promptSubmissionGate.TryClaim(submissionVersion))
+                    {
+                        SquadDashTrace.Write("UI", "PTT send suppressed: prompt was already submitted during settle delay.");
+                        return;
+                    }
                     // PTT completed while the user was editing a queued tab — dispatch
                     // that tab directly rather than enqueuing a duplicate new item.
                     _ = DispatchQueuedTabAsync(_activeTabId);
@@ -32493,6 +32514,11 @@ public partial class MainWindow : Window
                 else if (!string.IsNullOrWhiteSpace(PromptTextBox.GetPlainText()) ||
                          (_followUpAttachments.TryGetValue("", out var pttAttachCheck) && pttAttachCheck.Count > 0))
                 {
+                    if (!_promptSubmissionGate.TryClaim(submissionVersion))
+                    {
+                        SquadDashTrace.Write("UI", "PTT send suppressed: prompt was already submitted during settle delay.");
+                        return;
+                    }
                     EnqueueCurrentPrompt();
                     _ = DrainQueueIfNeededAsync();
                 }
