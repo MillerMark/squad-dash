@@ -35,6 +35,7 @@ internal sealed class TranscriptInactiveSelectionAdorner : Adorner
         _rtb.IsInactiveSelectionHighlightEnabled = false;
         _rtb.Loaded += OnLoaded;
         _rtb.Unloaded += OnUnloaded;
+        _rtb.IsVisibleChanged += OnIsVisibleChanged;
         _rtb.SizeChanged += (_, _) => InvalidateHighlight();
         _rtb.SelectionChanged += (_, _) => InvalidateHighlight();
         _rtb.IsKeyboardFocusWithinChanged += (_, _) => InvalidateHighlight();
@@ -86,17 +87,25 @@ internal sealed class TranscriptInactiveSelectionAdorner : Adorner
         _scrollViewer = null;
         _scrollChangedHandler = null;
 
-        if (_layer is not null)
+        DetachFromLayer();
+    }
+
+    private void OnIsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (!_rtb.IsVisible)
         {
-            try { _layer.Remove(this); }
-            catch { }
-            _layer = null;
+            DetachFromLayer();
+            return;
         }
+
+        TryAttachToLayer();
+        RefreshScrollViewerSubscription();
+        InvalidateHighlight();
     }
 
     private void TryAttachToLayer()
     {
-        if (_layer is not null)
+        if (_layer is not null || !_rtb.IsVisible)
             return;
 
         var layer = AdornerLayer.GetAdornerLayer(_rtb);
@@ -105,6 +114,16 @@ internal sealed class TranscriptInactiveSelectionAdorner : Adorner
 
         layer.Add(this);
         _layer = layer;
+    }
+
+    private void DetachFromLayer()
+    {
+        if (_layer is null)
+            return;
+
+        try { _layer.Remove(this); }
+        catch { }
+        _layer = null;
     }
 
     protected override void OnRender(DrawingContext dc)
