@@ -445,7 +445,7 @@ internal sealed class ContextProductionTests {
                 () => (0, 0, 0), () => false, (_, _, _) => { }, () => thread, () => null,
                 _ => { }, () => { }, Dispatcher.CurrentDispatcher, _ => { }, registry,
                 () => new Dictionary<string, P.ToolTranscriptEntry>(), () => null, () => { },
-                _ => { }, _ => { }, (_, _) => { }, () => 0, () => 0, _ => { }, () => { },
+                _ => { }, _ => { }, () => 0, () => 0, _ => { }, () => { },
                 conversationStore: Store);
             Manager.ConversationState = execution;
             var sequence = 0;

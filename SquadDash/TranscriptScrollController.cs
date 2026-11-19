@@ -195,6 +195,8 @@ internal sealed class TranscriptScrollController
     /// coalescing keeps the expensive FlowDocument prepend out of that burst.
     /// </summary>
     private bool _prependRequestQueued;
+    private bool _viewportMaterializationQueued;
+    private double _pendingViewportMaterializationDirection;
 
     // -------------------------------------------------------------------------
     // Constructor
@@ -599,9 +601,15 @@ internal sealed class TranscriptScrollController
     /// transcript and there may be older turns to prepend.  Set by <c>MainWindow</c>
     /// after both the scroll controller and the conversation manager are constructed.
     /// The callback is fire-and-forget safe — it is responsible for its own re-entrancy
-    /// guard (<c>_prependInProgress</c> in <c>TranscriptConversationManager</c>).
+    /// guard in <c>TranscriptConversationManager</c>.
     /// </summary>
     public Action? RequestPrependOlderTurns { get; set; }
+
+    /// <summary>
+    /// Optional callback used by a virtualized transcript to replace placeholders at
+    /// the current reading position before ordinary idle backfill reaches them.
+    /// </summary>
+    public Action<TextPointer?, double>? RequestMaterializeViewport { get; set; }
 
     /// <summary>
     /// Returns the current <c>ScrollableHeight</c> of the inner <see cref="ScrollViewer"/>,
@@ -614,6 +622,16 @@ internal sealed class TranscriptScrollController
         var sv = EnsureScrollViewer();
         return sv?.ScrollableHeight ?? 0;
     }
+
+    /// <summary>Returns the current viewport height, or 0 before the content host exists.</summary>
+    public double GetViewportHeight()
+    {
+        var sv = EnsureScrollViewer();
+        return sv?.ViewportHeight ?? 0;
+    }
+
+    /// <summary>Invalidates transcript overlays whose geometry follows document layout.</summary>
+    public void InvalidateAdornmentGeometry() => _inactiveSelectionAdorner.InvalidateHighlight();
 
     /// <summary>
     /// Returns the current <c>VerticalOffset</c> of the inner <see cref="ScrollViewer"/>,
@@ -1205,6 +1223,7 @@ internal sealed class TranscriptScrollController
         _pendingLockedViewportReanchor = false;
 
         ScrollTrace("USER SCROLL", $"VerticalChange={e.VerticalChange:+0.#;-0.#}px, distFromBottom={distanceFromBottom:0.#}px, locked={IsUserScrolledAway}");
+        QueueViewportMaterialization(e.VerticalChange);
 
         // Log the first 10 genuine user-scroll events and all lock-state transitions
         // to the persistent file so scroll-button issues can be diagnosed on VM/remote
@@ -1245,6 +1264,33 @@ internal sealed class TranscriptScrollController
         {
             QueuePrependOlderTurns(prepend, sv.VerticalOffset);
         }
+    }
+
+    private void QueueViewportMaterialization(double verticalChange)
+    {
+        if (RequestMaterializeViewport is null)
+            return;
+        _pendingViewportMaterializationDirection = verticalChange;
+        if (_viewportMaterializationQueued)
+            return;
+
+        _viewportMaterializationQueued = true;
+        _ = _dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            _viewportMaterializationQueued = false;
+            TextPointer? pointer = null;
+            try
+            {
+                pointer = _outputTextBox.GetPositionFromPoint(
+                    new Point(Math.Max(1, _outputTextBox.ActualWidth * 0.5), 8),
+                    snapToText: true);
+            }
+            catch (InvalidOperationException)
+            {
+                // Layout was invalidated again; a later scroll or idle slice retries.
+            }
+            RequestMaterializeViewport?.Invoke(pointer, _pendingViewportMaterializationDirection);
+        });
     }
 
     private void QueuePrependOlderTurns(Action prepend, double verticalOffset)

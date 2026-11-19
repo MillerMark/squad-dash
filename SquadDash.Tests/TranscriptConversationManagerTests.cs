@@ -1745,6 +1745,7 @@ internal sealed class TranscriptConversationManagerTests {
             setPromptText: (text, _, _, _) => { promptText = text; promptAssignments++; },
             renderPersistedTurn: (_, _, _) => renders++);
         CompleteDispatcherTask(manager.LoadWorkspaceConversationAsync(execution.WorkstreamStableId));
+        CompleteDispatcherTask(manager.EnsureAllCoordinatorTurnsRenderedAsync());
         promptText = "typed workspace draft";
         manager.HistoryIndex = 0;
         manager.HistoryDraft = "history navigation draft";
@@ -1774,7 +1775,7 @@ internal sealed class TranscriptConversationManagerTests {
             Assert.That(manager.HistoryIndex, Is.Zero);
             Assert.That(manager.HistoryDraft, Is.EqualTo("history navigation draft"));
             Assert.That(manager.PendingConversationSave?.State, Is.SameAs(originalState));
-            Assert.That(manager.HasMoreTurnsAbove, Is.True);
+            Assert.That(manager.CoordinatorTurnCount, Is.EqualTo(9));
             Assert.That(manager.HasPendingRender(liveAgent), Is.True);
             Assert.That(manager.HasPendingRender(foreignAgent), Is.False);
             Assert.That(registry.ThreadOrder.Single(), Is.SameAs(liveAgent));
@@ -1802,6 +1803,113 @@ internal sealed class TranscriptConversationManagerTests {
         });
         CompleteDispatcherTask(manager.EnsureAgentThreadRenderedAsync(liveAgent));
         Assert.That(renders, Is.EqualTo(initialRenders + 1));
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void VirtualWindow_PrependsSavedTurnsNewestToOldestAndRefreshesGeometry() {
+        var origin = new DateTimeOffset(2026, 11, 19, 12, 0, 0, TimeSpan.Zero);
+        var turns = Enumerable.Range(0, 5)
+            .Select(index => MakeTurn($"response-{index}") with {
+                StartedAt = origin.AddMinutes(index),
+                CompletedAt = origin.AddMinutes(index).AddSeconds(30)
+            })
+            .ToArray();
+        var rendered = new List<string>();
+        var geometryRefreshes = 0;
+        var manager = MakeManager(
+            renderPersistedTurn: (_, turn, _) => rendered.Add(turn.ResponseText),
+            onVirtualWindowChanged: _ => geometryRefreshes++);
+        manager.ConversationState = manager.ConversationState with { Turns = turns };
+
+        manager.ResetCoordinatorWindowAroundAnchor(turns[^1].StartedAt);
+        while (manager.HasMoreTurnsAbove)
+            CompleteDispatcherTask(manager.PrependOlderTurnsAsync(maxTurns: 1));
+
+        Assert.Multiple(() => {
+            Assert.That(rendered,
+                Is.EqualTo(new[] { "response-4", "response-3", "response-2", "response-1", "response-0" }));
+            Assert.That(geometryRefreshes, Is.EqualTo(5));
+            Assert.That(manager.IsCoordinatorFullyRendered, Is.True);
+            Assert.That(manager.CoordinatorTurnCount, Is.EqualTo(5));
+        });
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void VirtualWindow_MiddleAnchorExpandsForwardBeforeBackfillingOlderTurns() {
+        var origin = new DateTimeOffset(2026, 11, 19, 12, 0, 0, TimeSpan.Zero);
+        var turns = Enumerable.Range(0, 6)
+            .Select(index => MakeTurn($"response-{index}") with { StartedAt = origin.AddMinutes(index) })
+            .ToArray();
+        var rendered = new List<string>();
+        var manager = MakeManager(
+            renderPersistedTurn: (_, turn, _) => rendered.Add(turn.ResponseText));
+        manager.ConversationState = manager.ConversationState with { Turns = turns };
+
+        manager.ResetCoordinatorWindowAroundAnchor(turns[2].StartedAt);
+        Assert.Multiple(() => {
+            Assert.That(manager.IsTurnRendered(2), Is.True);
+            Assert.That(manager.IsTurnRendered(1), Is.False);
+            Assert.That(manager.IsTurnRendered(3), Is.False);
+        });
+
+        CompleteDispatcherTask(manager.EnsureAllCoordinatorTurnsRenderedAsync());
+
+        Assert.Multiple(() => {
+            Assert.That(rendered,
+                Is.EqualTo(new[] { "response-2", "response-5", "response-4", "response-3", "response-1", "response-0" }));
+            Assert.That(manager.IsCoordinatorFullyRendered, Is.True);
+        });
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void VirtualWindow_LiveUnsavedTailStillBackfillsEverySavedTurn() {
+        var origin = new DateTimeOffset(2026, 11, 19, 12, 0, 0, TimeSpan.Zero);
+        var turns = Enumerable.Range(0, 3)
+            .Select(index => MakeTurn($"saved-{index}") with { StartedAt = origin.AddMinutes(index) })
+            .ToArray();
+        var materialized = new List<string>();
+        var coordinator = new TranscriptThreadState("coordinator", TranscriptThreadKind.Coordinator, "Squad", origin);
+        var liveSection = new Section(new Paragraph(new Run("live")));
+        coordinator.Document.Blocks.Add(liveSection);
+        var liveTurn = new TranscriptTurnView(coordinator, "live", origin.AddHours(1), liveSection, [liveSection]);
+        coordinator.CurrentTurn = liveTurn;
+        var manager = MakeManager(
+            coordinatorThread: coordinator,
+            currentTurn: liveTurn,
+            renderPersistedTurn: (_, turn, _) => materialized.Add(turn.ResponseText));
+        manager.ConversationState = manager.ConversationState with { Turns = turns };
+
+        manager.ResetCoordinatorWindowAroundAnchor(origin.AddHours(1));
+        CompleteDispatcherTask(manager.EnsureAllCoordinatorTurnsRenderedAsync());
+
+        Assert.Multiple(() => {
+            Assert.That(materialized, Is.EqualTo(new[] { "saved-2", "saved-1", "saved-0" }));
+            Assert.That(coordinator.Document.Blocks.LastBlock, Is.SameAs(liveSection));
+            Assert.That(manager.IsCoordinatorFullyRendered, Is.True);
+        });
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void VirtualWindow_QueuedBatchIsDiscardedAfterStateReset() {
+        var origin = new DateTimeOffset(2026, 11, 19, 12, 0, 0, TimeSpan.Zero);
+        var turns = Enumerable.Range(0, 3)
+            .Select(index => MakeTurn($"stale-{index}") with { StartedAt = origin.AddMinutes(index) })
+            .ToArray();
+        var materialized = new List<string>();
+        var manager = MakeManager(renderPersistedTurn: (_, turn, _) => materialized.Add(turn.ResponseText));
+        manager.ConversationState = manager.ConversationState with { Turns = turns };
+        manager.ResetCoordinatorWindowAroundAnchor(turns[^1].StartedAt);
+        var materializedBeforeQueuedWork = materialized.ToArray();
+
+        var queued = manager.PrependOlderTurnsAsync(maxTurns: 1, priority: DispatcherPriority.ContextIdle);
+        manager.ResetVirtualWindow();
+        CompleteDispatcherTask(queued);
+
+        Assert.Multiple(() => {
+            Assert.That(queued.Result, Is.False);
+            Assert.That(materialized, Is.EqualTo(materializedBeforeQueuedWork));
+            Assert.That(manager.CoordinatorTurnCount, Is.Zero);
+        });
     }
 
     [Test, Apartment(ApartmentState.STA)]
@@ -2138,7 +2246,8 @@ internal sealed class TranscriptConversationManagerTests {
         Action<TranscriptThreadState, TranscriptTurnRecord, bool>? renderPersistedTurn = null,
         WorkspaceConversationStore? conversationStore = null,
         AgentThreadRegistry? registry = null,
-        Func<SessionWorkspace?>? workspaceSource = null) {
+        Func<SessionWorkspace?>? workspaceSource = null,
+        Action<TranscriptThreadState>? onVirtualWindowChanged = null) {
         var promptText = string.Empty;
         getPromptText ??= () => promptText;
         setPromptText ??= (t, _, _, _) => promptText = t;
@@ -2167,11 +2276,11 @@ internal sealed class TranscriptConversationManagerTests {
             setCurrentTurnNull:       () => { },
             beginBulkDocumentLoad:    _ => { },
             endBulkDocumentLoad:      _ => { },
-            prependTurnsBatch:        (_, _) => { },
             getScrollableHeight:      () => 0.0,
             getVerticalOffset:        () => 0.0,
             scrollToAbsoluteOffset:   _ => { },
             updateScrollLayout:       () => { },
+            onVirtualWindowChanged:   onVirtualWindowChanged,
             conversationStore:        conversationStore);
     }
 }

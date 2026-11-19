@@ -81,6 +81,12 @@ internal sealed class AgentThreadRegistry {
     internal void SetToolEntry(string key, ToolTranscriptEntry entry)
         => _toolEntries[key] = entry;
 
+    internal void RemoveToolEntries(Func<ToolTranscriptEntry, bool> predicate)
+    {
+        foreach (var key in _toolEntries.Where(pair => predicate(pair.Value)).Select(pair => pair.Key).ToArray())
+            _toolEntries.Remove(key);
+    }
+
     // ── Constructor delegates ────────────────────────────────────────────────
 
     private readonly Action<TranscriptThreadState, string?> _beginTranscriptTurn;

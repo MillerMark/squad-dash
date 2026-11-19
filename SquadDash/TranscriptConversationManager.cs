@@ -8,6 +8,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Documents;
 using System.Windows.Threading;
 
 namespace SquadDash;
@@ -80,15 +81,18 @@ internal sealed class TranscriptConversationManager {
     private readonly Dictionary<TranscriptThreadState, Task> _agentRenderTasks = [];
 
     // ── Virtual window — coordinator transcript ─────────────────────────────────
-    // At startup only the last InitialTurnWindow turns are rendered.  Older turns
-    // live here and are prepended in batches of PrependBatchSize as the user scrolls
-    // toward the top.  Never used for agent threads (they are lazy-rendered separately).
-    private IReadOnlyList<TranscriptTurnRecord> _allCoordinatorTurns = [];
-    private int _coordinatorRenderedFromIndex;            // index of the first currently-rendered turn
-    private const int InitialTurnWindow = 6;
-    private const int PrependBatchSize  = 20;
+    // At startup only the newest turn is rendered. After a transcript-width change,
+    // the turn at the top of the viewport becomes the anchor. Newer turns are appended
+    // below it first, then older turns are prepended at ContextIdle so input/rendering
+    // always win. Near-top scrolling and search accelerate the same pipeline.
+    private readonly TranscriptMaterializationState _coordinatorMaterialization = new();
+    private const int PrependBatchSize  = 8;
     private static readonly TimeSpan AgentThreadSnapshotPersistDebounce = TimeSpan.FromMilliseconds(1000);
-    private bool _prependInProgress;
+    private readonly SemaphoreSlim _prependGate = new(1, 1);
+    private int _idleBackfillGeneration;
+    private int _virtualWindowGeneration;
+    private int _conversationGeneration;
+    private int _conversationLoadGeneration;
     private readonly HashSet<RestoredToolLocator> _restoredIncompleteTools = [];
 
     // Pending session-gap boundary to inject at the end of the loaded conversation turns.
@@ -152,15 +156,15 @@ internal sealed class TranscriptConversationManager {
     // Blocks.Add call — instead it fires exactly one layout pass when EndChange() is called.
     private readonly Action<TranscriptThreadState>                                     _beginBulkDocumentLoad;
     private readonly Action<TranscriptThreadState>                                     _endBulkDocumentLoad;
-    // Virtual-window prepend support (coordinator transcript only).
-    // _prependTurnsBatch inserts a batch of turns at the FRONT of the FlowDocument.
-    // _getScrollableHeight / _getVerticalOffset / _scrollToAbsoluteOffset / _updateScrollLayout
-    // are used to compensate the viewport after a prepend so the visible content does not jump.
-    private readonly Action<TranscriptThreadState, IReadOnlyList<TranscriptTurnRecord>> _prependTurnsBatch;
+    // Scroll measurements compensate the viewport when placeholders above it are replaced.
     private readonly Func<double>                                                     _getScrollableHeight;
+    private readonly Func<double>                                                     _getViewportHeight;
     private readonly Func<double>                                                     _getVerticalOffset;
     private readonly Action<double>                                                   _scrollToAbsoluteOffset;
     private readonly Action                                                           _updateScrollLayout;
+    private readonly Action<TranscriptThreadState>                                    _onVirtualWindowChanged;
+    private readonly Action<TranscriptThreadState>                                    _prepareMaterializationReset;
+    private readonly Func<bool>                                                       _isCoordinatorViewportOwned;
     // Attachment callbacks for prompt history navigation.
     // _getDraftAttachments reads the current live-draft attachments (key "").
     // _applyDraftAttachments writes attachments back to the live-draft slot and refreshes the UI.
@@ -187,7 +191,6 @@ internal sealed class TranscriptConversationManager {
         Action setCurrentTurnNull,
         Action<TranscriptThreadState> beginBulkDocumentLoad,
         Action<TranscriptThreadState> endBulkDocumentLoad,
-        Action<TranscriptThreadState, IReadOnlyList<TranscriptTurnRecord>> prependTurnsBatch,
         Func<double> getScrollableHeight,
         Func<double> getVerticalOffset,
         Action<double> scrollToAbsoluteOffset,
@@ -195,6 +198,10 @@ internal sealed class TranscriptConversationManager {
         Func<IReadOnlyList<FollowUpAttachment>>? getDraftAttachments = null,
         Action<IReadOnlyList<FollowUpAttachment>>? applyDraftAttachments = null,
         Action<bool>? setPromptIsDictated = null,
+        Func<double>? getViewportHeight = null,
+        Action<TranscriptThreadState>? onVirtualWindowChanged = null,
+        Action<TranscriptThreadState>? prepareMaterializationReset = null,
+        Func<bool>? isCoordinatorViewportOwned = null,
         WorkspaceConversationStore? conversationStore = null) {
         _conversationStore = conversationStore ?? new WorkspaceConversationStore();
         _getWorkspace              = getWorkspace;
@@ -215,11 +222,14 @@ internal sealed class TranscriptConversationManager {
         _setCurrentTurnNull        = setCurrentTurnNull;
         _beginBulkDocumentLoad     = beginBulkDocumentLoad;
         _endBulkDocumentLoad       = endBulkDocumentLoad;
-        _prependTurnsBatch         = prependTurnsBatch;
         _getScrollableHeight       = getScrollableHeight;
+        _getViewportHeight         = getViewportHeight ?? (() => 0);
         _getVerticalOffset         = getVerticalOffset;
         _scrollToAbsoluteOffset    = scrollToAbsoluteOffset;
         _updateScrollLayout        = updateScrollLayout;
+        _onVirtualWindowChanged    = onVirtualWindowChanged ?? (_ => { });
+        _prepareMaterializationReset = prepareMaterializationReset ?? (_ => { });
+        _isCoordinatorViewportOwned = isCoordinatorViewportOwned ?? (() => true);
         _getDraftAttachments       = getDraftAttachments ?? (() => Array.Empty<FollowUpAttachment>());
         _applyDraftAttachments     = applyDraftAttachments ?? (_ => { });
         _setPromptIsDictated       = setPromptIsDictated;
@@ -305,6 +315,7 @@ internal sealed class TranscriptConversationManager {
         string? workstreamStableId = null, bool restorePromptDraft = true) {
         var workspace = _getWorkspace();
         if (workspace is null) {
+            InvalidateConversationMaterialization();
             CancelScheduledAgentThreadSnapshotPersist();
             _pendingAgentRenders.Clear();
             _agentRenderTasks.Clear();
@@ -315,6 +326,12 @@ internal sealed class TranscriptConversationManager {
                 ApplyPromptText(string.Empty);
             return;
         }
+
+        // Invalidate queued UI mutations before disk I/O begins. A rapid workstream
+        // switch must not leave the old coordinator or an old agent render eligible
+        // to run while the replacement state is being read.
+        var loadGeneration = ++_conversationLoadGeneration;
+        CancelScheduledAgentThreadSnapshotPersist();
 
         // T0 → T1: measure deserialization of the saved conversation JSON.
         // Run the file I/O + JSON parse off the UI thread to avoid blocking Loaded/OpenWorkspace.
@@ -328,7 +345,10 @@ internal sealed class TranscriptConversationManager {
             }
             return _conversationStore.LoadWorkstream(folderPath, id, markViewed: workstreamStableId is null);
         }).ConfigureAwait(true);
-        CancelScheduledAgentThreadSnapshotPersist();
+        if (_isClosing() || loadGeneration != _conversationLoadGeneration ||
+            !string.Equals(_getWorkspace()?.FolderPath, folderPath, StringComparison.OrdinalIgnoreCase))
+            throw new OperationCanceledException("The workspace or workstream changed while its transcript was loading.");
+        InvalidateConversationMaterialization();
         _pendingAgentRenders.Clear();
         _agentRenderTasks.Clear();
         _conversationState = loadedState;
@@ -373,8 +393,7 @@ internal sealed class TranscriptConversationManager {
         PrepareRestoredIncompleteToolReconciliation();
 
         // Reset virtual window so stale state from a previous workspace never leaks in.
-        _allCoordinatorTurns        = [];
-        _coordinatorRenderedFromIndex = 0;
+        _coordinatorMaterialization.Clear();
 
         _currentSessionId = _conversationState.SessionId;
         _promptHistory.Clear();
@@ -478,7 +497,8 @@ internal sealed class TranscriptConversationManager {
             return reconciliations;
 
         _conversationState = _conversationState with { Turns = turns, Threads = threads };
-        _allCoordinatorTurns = turns;
+        foreach (var turn in turns)
+            _coordinatorMaterialization.UpdateRecord(turn);
         foreach (var thread in threads)
             if (_agentThreadRegistry.ThreadsByKey.TryGetValue(thread.ThreadId, out var owner) &&
                 _pendingAgentRenders.ContainsKey(owner))
@@ -782,21 +802,15 @@ internal sealed class TranscriptConversationManager {
             SquadDashTrace.Write(TraceCategory.Performance,
                 $"LAZY_DEFERRED: {agentRenders.Count} agent thread(s) queued for on-demand render");
 
-        // Render the coordinator thread immediately — this is what the user sees first.
-        // If there are more turns than InitialTurnWindow, only render the last window
-        // and store the full list for virtual prepend as the user scrolls up.
+        // Build an ordered placeholder document and materialize only the newest tail.
+        // This gives the scrollbar its full logical extent immediately while keeping
+        // the expensive WPF visuals out of the initial layout pass.
         if (coordinatorTurns.Count > 0) {
-            _allCoordinatorTurns = coordinatorTurns;
-            if (coordinatorTurns.Count > InitialTurnWindow) {
-                var startIndex = coordinatorTurns.Count - InitialTurnWindow;
-                _coordinatorRenderedFromIndex = startIndex;
-                SquadDashTrace.Write(TraceCategory.Performance,
-                    $"VIRTUAL_INITIAL: rendering turns {startIndex}–{coordinatorTurns.Count - 1} of {coordinatorTurns.Count} total");
-                await RenderConversationHistoryAsync(_coordinatorThread(), coordinatorTurns.Skip(startIndex).ToList(), dataLoadMs);
-            } else {
-                _coordinatorRenderedFromIndex = 0;
-                await RenderConversationHistoryAsync(_coordinatorThread(), coordinatorTurns, dataLoadMs);
-            }
+            var anchorIndex = FindLastInteractiveTurnIndex(coordinatorTurns);
+            if (anchorIndex < 0)
+                anchorIndex = coordinatorTurns.Count - 1;
+            await ResetCoordinatorMaterializationAsync(coordinatorTurns, anchorIndex, dataLoadMs, scrollToEnd: true);
+            StartCoordinatorIdleBackfill();
         }
         else {
             SquadDashTrace.Write("PERF", $"LOAD DATA: turns=0 data={dataLoadMs}ms (no turns to render)");
@@ -807,6 +821,50 @@ internal sealed class TranscriptConversationManager {
             _ = _dispatcher.InvokeAsync(() => _scrollOutputToEnd(_coordinatorThread()),
                 System.Windows.Threading.DispatcherPriority.Loaded);
         }
+    }
+
+    private async Task ResetCoordinatorMaterializationAsync(
+        IReadOnlyList<TranscriptTurnRecord> turns,
+        int anchorIndex,
+        long dataLoadMs,
+        bool scrollToEnd)
+    {
+        var thread = _coordinatorThread();
+        var queuedAt = Stopwatch.StartNew();
+        await _dispatcher.InvokeAsync(() =>
+        {
+            if (_isClosing())
+                return;
+
+            // This path installs a newly loaded execution workstream. Any CurrentTurn
+            // left by the previous owner is stale even if its blocks are still attached;
+            // unlike a width-only rewindow it must not be preserved as the new live tail.
+            thread.CurrentTurn = null;
+            _setCurrentTurnNull();
+            _prepareMaterializationReset(thread);
+            _beginBulkDocumentLoad(thread);
+            try
+            {
+                _coordinatorMaterialization.Reset(thread, turns, anchorIndex, _getViewportHeight());
+                var allowActionableTail = thread.CurrentTurn is null;
+                foreach (var index in _coordinatorMaterialization.GetImmediateIndices())
+                    _coordinatorMaterialization.Materialize(index, _renderPersistedTurn, allowActionableTail);
+            }
+            finally
+            {
+                _endBulkDocumentLoad(thread);
+            }
+            if (_isCoordinatorViewportOwned())
+                _updateScrollLayout();
+            _onVirtualWindowChanged(thread);
+        }, DispatcherPriority.Send);
+
+        SquadDashTrace.Write(TraceCategory.Performance,
+            $"VIRTUAL_RESET turns={turns.Count} anchor={anchorIndex} queue={queuedAt.ElapsedMilliseconds}ms data={dataLoadMs}ms");
+
+        if (scrollToEnd && ReferenceEquals(_selectedThread() ?? thread, thread))
+            _ = _dispatcher.InvokeAsync(() => _scrollOutputToEnd(thread), DispatcherPriority.ContextIdle);
+        _maybePublishRoutingIssue("history-restored");
     }
 
     /// <summary>Returns <c>true</c> if the thread has turns that have not yet been
@@ -834,18 +892,23 @@ internal sealed class TranscriptConversationManager {
         // queue a second render while the first is still running.
         _pendingAgentRenders.Remove(thread);
 
-        var renderTask = RenderAgentThreadHistoryAsync(thread, turns);
+        var renderTask = RenderAgentThreadHistoryAsync(thread, turns, _conversationGeneration);
         _agentRenderTasks[thread] = renderTask;
         return renderTask;
     }
 
     private async Task RenderAgentThreadHistoryAsync(
         TranscriptThreadState thread,
-        IReadOnlyList<TranscriptTurnRecord> turns)
+        IReadOnlyList<TranscriptTurnRecord> turns,
+        int conversationGeneration)
     {
         SquadDashTrace.Write(TraceCategory.Performance,
             $"LAZY_RENDER_START: thread={thread.ThreadId} turns={turns.Count}");
-        await RenderConversationHistoryAsync(thread, turns, 0);
+        await RenderConversationHistoryAsync(
+            thread,
+            turns,
+            0,
+            () => conversationGeneration == _conversationGeneration);
         SquadDashTrace.Write(TraceCategory.Performance,
             $"LAZY_RENDER_END: thread={thread.ThreadId}");
     }
@@ -855,8 +918,9 @@ internal sealed class TranscriptConversationManager {
     /// prepended to the FlowDocument (i.e. the user has not yet scrolled far enough
     /// up to trigger loading all of them).
     /// </summary>
-    internal bool HasMoreTurnsAbove => _coordinatorRenderedFromIndex > 0;
-    internal bool IsTurnRendered(int turnIndex) => turnIndex >= _coordinatorRenderedFromIndex;
+    internal bool HasMoreTurnsAbove => _coordinatorMaterialization.GetOlderIndices(1).Count > 0;
+    internal bool HasMoreTurnsBelow => _coordinatorMaterialization.GetNewerIndices(1).Count > 0;
+    internal bool IsTurnRendered(int turnIndex) => _coordinatorMaterialization.IsMaterialized(turnIndex);
 
     /// <summary>
     /// Prepends the next batch of older coordinator turns to the top of the
@@ -865,56 +929,209 @@ internal sealed class TranscriptConversationManager {
     /// </summary>
     /// <returns>
     /// <c>true</c> if turns were prepended; <c>false</c> if already at the beginning
-    /// or if a prepend is already in progress.
+    /// or if the materialization window was invalidated while this request was queued.
     /// </returns>
-    internal async Task<bool> PrependOlderTurnsAsync() {
-        if (_prependInProgress)             return false;
-        if (_coordinatorRenderedFromIndex <= 0) return false;
+    internal async Task<bool> PrependOlderTurnsAsync(
+        int maxTurns = PrependBatchSize,
+        DispatcherPriority priority = DispatcherPriority.Background,
+        CancellationToken cancellationToken = default) {
+        var indices = _coordinatorMaterialization.GetOlderIndices(maxTurns);
+        return await MaterializeCoordinatorIndicesAsync(indices, priority, preserveViewport: true, cancellationToken);
+    }
 
-        _prependInProgress = true;
-        try {
-            var endIndex   = _coordinatorRenderedFromIndex;
-            var startIndex = Math.Max(0, endIndex - PrependBatchSize);
-            var batch      = _allCoordinatorTurns.Skip(startIndex).Take(endIndex - startIndex).ToList();
+    /// <summary>Appends newer persisted turns below the current anchor window.</summary>
+    internal async Task<bool> AppendNewerTurnsAsync(
+        int maxTurns = PrependBatchSize,
+        DispatcherPriority priority = DispatcherPriority.Background,
+        CancellationToken cancellationToken = default) {
+        var indices = _coordinatorMaterialization.GetNewerIndices(maxTurns);
+        return await MaterializeCoordinatorIndicesAsync(indices, priority, preserveViewport: false, cancellationToken);
+    }
 
-            // Update the index BEFORE the await so that a rapid second call
-            // (which clears _prependInProgress and checks the index) sees the
-            // already-committed boundary and does not double-render.
-            _coordinatorRenderedFromIndex = startIndex;
+    /// <summary>Promotes placeholders reached by an active scroll gesture ahead of idle work.</summary>
+    internal async Task<bool> MaterializeCoordinatorViewportAsync(
+        TextPointer? pointer,
+        double verticalChange,
+        CancellationToken cancellationToken = default)
+    {
+        if (pointer is null)
+            return false;
+        var index = _coordinatorMaterialization.FindIndex(pointer);
+        if (index < 0)
+            return false;
 
-            await _dispatcher.InvokeAsync(() => {
-                // Capture scroll state before the prepend so we can restore it
-                // after the FlowDocument grows upward.
-                double scrollableHeightBefore = _getScrollableHeight();
-                double verticalOffsetBefore   = _getVerticalOffset();
+        var direction = verticalChange < 0 ? -1 : 1;
+        var applied = false;
+        if (!_coordinatorMaterialization.IsMaterialized(index))
+            applied = await MaterializeCoordinatorIndicesAsync(
+                [index], DispatcherPriority.Background, preserveViewport: false, cancellationToken);
 
-                _beginBulkDocumentLoad(_coordinatorThread());
-                try {
-                    _prependTurnsBatch(_coordinatorThread(), batch);
+        var adjacentIndices = Enumerable.Range(1, 2)
+            .Select(distance => index + distance * direction)
+            .Where(candidate => candidate >= 0 && candidate < _coordinatorMaterialization.Count)
+            .Where(candidate => !_coordinatorMaterialization.IsMaterialized(candidate))
+            .ToArray();
+        if (adjacentIndices.Length > 0)
+            applied |= await MaterializeCoordinatorIndicesAsync(
+                adjacentIndices,
+                DispatcherPriority.Background,
+                preserveViewport: direction < 0,
+                cancellationToken);
+        return applied;
+    }
+
+    private async Task<bool> MaterializeCoordinatorIndicesAsync(
+        IReadOnlyList<int> indices,
+        DispatcherPriority priority,
+        bool preserveViewport,
+        CancellationToken cancellationToken)
+    {
+        if (indices.Count == 0)
+            return false;
+        var virtualWindowGeneration = _virtualWindowGeneration;
+        var stateGeneration = _coordinatorMaterialization.Generation;
+        await _prependGate.WaitAsync(cancellationToken);
+        try
+        {
+            if (_isClosing() || virtualWindowGeneration != _virtualWindowGeneration ||
+                stateGeneration != _coordinatorMaterialization.Generation)
+                return false;
+            var applied = false;
+            await _dispatcher.InvokeAsync(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_isClosing() || virtualWindowGeneration != _virtualWindowGeneration ||
+                    stateGeneration != _coordinatorMaterialization.Generation)
+                    return;
+
+                var ownsViewport = _isCoordinatorViewportOwned();
+                var scrollableBefore = ownsViewport ? _getScrollableHeight() : 0;
+                var offsetBefore = ownsViewport ? _getVerticalOffset() : 0;
+                var thread = _coordinatorThread();
+                _beginBulkDocumentLoad(thread);
+                try
+                {
+                    var allowActionableTail = thread.CurrentTurn is null;
+                    foreach (var index in indices)
+                        applied |= _coordinatorMaterialization.Materialize(index, _renderPersistedTurn, allowActionableTail);
                 }
-                finally {
-                    _endBulkDocumentLoad(_coordinatorThread());
+                finally
+                {
+                    _endBulkDocumentLoad(thread);
                 }
-
-                // Force the deferred layout pass to complete so ScrollableHeight
-                // reflects the newly prepended blocks before we compute the delta.
-                _updateScrollLayout();
-
-                double heightAdded = _getScrollableHeight() - scrollableHeightBefore;
-                if (heightAdded > 0) {
-                    // Set an absolute target rather than a delta so the result is
-                    // correct whether or not the extent-grow re-anchor in
-                    // TranscriptScrollController already fired.
-                    _scrollToAbsoluteOffset(verticalOffsetBefore + heightAdded);
+                if (!applied)
+                    return;
+                if (ownsViewport)
+                    _updateScrollLayout();
+                if (ownsViewport && preserveViewport)
+                {
+                    var extentDelta = _getScrollableHeight() - scrollableBefore;
+                    if (Math.Abs(extentDelta) >= 0.5)
+                        _scrollToAbsoluteOffset(Math.Max(0, offsetBefore + extentDelta));
                 }
-            }, System.Windows.Threading.DispatcherPriority.Normal);
-
-            SquadDashTrace.Write(TraceCategory.Performance,
-                $"VIRTUAL_PREPEND: prepended turns {startIndex}–{endIndex - 1}, remaining_above={startIndex}");
-            return true;
+                _onVirtualWindowChanged(thread);
+            }, priority, cancellationToken);
+            return applied;
         }
-        finally {
-            _prependInProgress = false;
+        finally
+        {
+            _prependGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Restarts anchor-outward materialization after startup or a width-changing
+    /// transcript-panel operation. One turn is inserted per dispatcher idle slice so
+    /// keyboard/mouse input and WPF rendering remain responsive between slices.
+    /// </summary>
+    internal void StartCoordinatorIdleBackfill() {
+        var generation = ++_idleBackfillGeneration;
+        _ = BackfillCoordinatorAtIdleAsync(generation);
+    }
+
+    private async Task BackfillCoordinatorAtIdleAsync(int generation) {
+        try {
+            while (!_isClosing() && generation == _idleBackfillGeneration &&
+                   _coordinatorMaterialization.TryTakeVisibleFill(out var visibleIndex)) {
+                if (!await MaterializeCoordinatorIndicesAsync([visibleIndex], DispatcherPriority.Background,
+                        preserveViewport: false, CancellationToken.None) &&
+                    !_coordinatorMaterialization.IsMaterialized(visibleIndex))
+                    break;
+                await Task.Yield();
+            }
+
+            foreach (var index in _coordinatorMaterialization.EnumerateIdlePriority().ToArray()) {
+                if (_isClosing() || generation != _idleBackfillGeneration)
+                    break;
+                if (!await MaterializeCoordinatorIndicesAsync([index], DispatcherPriority.ContextIdle,
+                        preserveViewport: index < _coordinatorMaterialization.AnchorIndex, CancellationToken.None) &&
+                    !_coordinatorMaterialization.IsMaterialized(index))
+                    break;
+                await Task.Yield();
+            }
+        }
+        catch (OperationCanceledException) {
+            // Workspace/search replacement cancels this best-effort backfill.
+        }
+        catch (Exception ex) {
+            SquadDashTrace.Write(TraceCategory.Performance,
+                $"VIRTUAL_IDLE_BACKFILL_FAILED error={ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Records that the live document was reduced to the turn beginning at
+    /// <paramref name="firstVisibleTurnStartedAt"/>. The durable turn list remains
+    /// authoritative; idle backfill can safely reconstruct every older turn.
+    /// </summary>
+    internal void ResetCoordinatorWindowAroundAnchor(DateTimeOffset firstVisibleTurnStartedAt) {
+        InvalidateCoordinatorMaterialization();
+        var turns = _conversationState.Turns.Count >= _coordinatorMaterialization.Count
+            ? _conversationState.Turns
+            : _coordinatorMaterialization.Records;
+        var index = -1;
+        for (var turnIndex = 0; turnIndex < turns.Count; turnIndex++)
+            if (turns[turnIndex].StartedAt == firstVisibleTurnStartedAt)
+            {
+                index = turnIndex;
+                break;
+            }
+        if (turns.Count > 0 && (index < 0 || index >= turns.Count))
+            index = Math.Max(0, FindLastInteractiveTurnIndex(turns));
+        var thread = _coordinatorThread();
+        _prepareMaterializationReset(thread);
+        _beginBulkDocumentLoad(thread);
+        try
+        {
+            _coordinatorMaterialization.Reset(thread, turns, index, _getViewportHeight());
+            var allowActionableTail = thread.CurrentTurn is null;
+            foreach (var immediate in _coordinatorMaterialization.GetImmediateIndices())
+                _coordinatorMaterialization.Materialize(immediate, _renderPersistedTurn, allowActionableTail);
+        }
+        finally
+        {
+            _endBulkDocumentLoad(thread);
+        }
+        if (_isCoordinatorViewportOwned())
+            _updateScrollLayout();
+        _onVirtualWindowChanged(thread);
+        SquadDashTrace.Write(TraceCategory.Performance,
+            $"VIRTUAL_REWINDOW firstVisible={firstVisibleTurnStartedAt:O} anchor={index} total={turns.Count}");
+    }
+
+    internal int CoordinatorTurnCount => _coordinatorMaterialization.Count;
+    internal bool IsCoordinatorFullyRendered => _coordinatorMaterialization.IsFullyMaterialized;
+
+    /// <summary>Materializes the complete coordinator transcript before search adorners
+    /// and match navigation are rebuilt.</summary>
+    internal async Task EnsureAllCoordinatorTurnsRenderedAsync(CancellationToken cancellationToken = default) {
+        _idleBackfillGeneration++;
+        foreach (var index in _coordinatorMaterialization.EnumerateIdlePriority().ToArray()) {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!await MaterializeCoordinatorIndicesAsync([index], DispatcherPriority.Background,
+                    preserveViewport: index < _coordinatorMaterialization.AnchorIndex, cancellationToken) &&
+                !_coordinatorMaterialization.IsMaterialized(index))
+                break;
         }
     }
 
@@ -1118,7 +1335,8 @@ internal sealed class TranscriptConversationManager {
     internal async Task RenderConversationHistoryAsync(
         TranscriptThreadState thread,
         IReadOnlyList<TranscriptTurnRecord> turns,
-        long dataLoadMs = 0) {
+        long dataLoadMs = 0,
+        Func<bool>? isMaterializationCurrent = null) {
         // T1 → T2: insert all turns into the FlowDocument.
         //
         // Previous implementation: one await _dispatcher.InvokeAsync(..., Background) per turn.
@@ -1142,6 +1360,12 @@ internal sealed class TranscriptConversationManager {
         // from actual render time — useful for diagnosing future stacking regressions.
         var queuedAt = Stopwatch.StartNew();
         await _dispatcher.InvokeAsync(() => {
+            var isStale = isMaterializationCurrent?.Invoke() == false;
+            if (_isClosing() || isStale) {
+                SquadDashTrace.Write(TraceCategory.Performance,
+                    $"RENDER_HISTORY_SKIPPED thread={thread.ThreadId} closing={_isClosing()} stale={isStale}");
+                return;
+            }
             dispatchWaitMs = queuedAt.ElapsedMilliseconds;
             SquadDashTrace.Write(TraceCategory.Performance, $"DISPATCH_WAIT: {dispatchWaitMs}ms turns={turns.Count}");
             var phaseSw = Stopwatch.StartNew();
@@ -1269,6 +1493,8 @@ internal sealed class TranscriptConversationManager {
             .ToList();
 
         turns.Add(turnRecord);
+        if (turn.OwnerThread.Kind == TranscriptThreadKind.Coordinator)
+            _coordinatorMaterialization.AdoptLiveTurn(turnRecord, turn);
         SquadDashTrace.Write(
             "Persistence",
             $"SaveTranscriptTurnToConversation: reason={reason} beforeTurns={_conversationState.Turns.Count} afterTurns={turns.Count} " +
@@ -1550,13 +1776,7 @@ internal sealed class TranscriptConversationManager {
         };
         turns[targetIndex] = updated;
 
-        var allTurns = _allCoordinatorTurns.ToList();
-        var allIndex = allTurns.FindLastIndex(turn =>
-            turn.StartedAt == original.StartedAt &&
-            string.Equals(turn.Prompt, original.Prompt, StringComparison.Ordinal));
-        if (allIndex >= 0)
-            allTurns[allIndex] = updated;
-        _allCoordinatorTurns = allTurns;
+        _coordinatorMaterialization.UpdateRecord(updated);
 
         PersistConversationState(_conversationState with { Turns = turns },
             "ReplaceLatestCoordinatorResponse");
@@ -1930,6 +2150,7 @@ internal sealed class TranscriptConversationManager {
             thoughts,
             responseSegments,
             hostNotices) {
+            MaterializationId = turn.CompletionId,
             AgentReports     = turn.AgentReports.Count > 0 ? turn.AgentReports.ToArray() : null,
             CommentarySegments = commentarySegments.Length > 0 ? commentarySegments : null,
             IsSystemInjected = turn.IsSystemInjected,
@@ -2351,10 +2572,23 @@ internal sealed class TranscriptConversationManager {
     /// </summary>
     internal void ResetVirtualWindow()
     {
-        _allCoordinatorTurns          = [];
-        _coordinatorRenderedFromIndex = 0;
+        InvalidateConversationMaterialization();
+        _coordinatorMaterialization.Clear();
         _pendingAgentRenders.Clear();
         _agentRenderTasks.Clear();
+    }
+
+    private void InvalidateCoordinatorMaterialization()
+    {
+        _idleBackfillGeneration++;
+        _virtualWindowGeneration++;
+    }
+
+    private void InvalidateConversationMaterialization()
+    {
+        _conversationLoadGeneration++;
+        _conversationGeneration++;
+        InvalidateCoordinatorMaterialization();
     }
 
     internal void ApplyPromptText(string text, int? caretIndex = null, int selectionStart = 0, int selectionLength = 0) {
@@ -2699,6 +2933,8 @@ internal sealed class TranscriptConversationManager {
                 return;
 
             _conversationState = state;
+            foreach (var turn in state.Turns)
+                _coordinatorMaterialization.UpdateRecord(turn);
         }
     }
 
@@ -2800,9 +3036,7 @@ internal sealed class TranscriptConversationManager {
     /// batches in non-chronological render order.
     /// </summary>
     internal DateTimeOffset? GetCoordinatorTurnStartedAt(int turnIndex) {
-        if (turnIndex < 0 || turnIndex >= _allCoordinatorTurns.Count)
-            return null;
-        return _allCoordinatorTurns[turnIndex].StartedAt;
+        return _coordinatorMaterialization.GetStartedAt(turnIndex);
     }
 
     /// <summary>
@@ -2810,21 +3044,20 @@ internal sealed class TranscriptConversationManager {
     /// matches <paramref name="timestamp"/>, or -1 if no such turn exists.
     /// </summary>
     internal int FindCoordinatorTurnIndexByTimestamp(DateTimeOffset timestamp) {
-        var turns = _allCoordinatorTurns;
-        for (var i = 0; i < turns.Count; i++) {
-            if (turns[i].StartedAt == timestamp)
-                return i;
-        }
-        return -1;
+        return _coordinatorMaterialization.FindIndex(timestamp);
     }
 
-    internal string GetTurnText(int turnIndex) {
-        if (turnIndex < 0 || turnIndex >= _allCoordinatorTurns.Count)
-            throw new ArgumentOutOfRangeException(nameof(turnIndex),
-                $"Turn index {turnIndex} is out of range [0, {_allCoordinatorTurns.Count}).");
+    internal DateTimeOffset? FindCoordinatorTurnStartedAt(TextPointer pointer)
+    {
+        var index = _coordinatorMaterialization.FindIndex(pointer);
+        return _coordinatorMaterialization.GetStartedAt(index);
+    }
 
-        var turn = _allCoordinatorTurns[turnIndex];
-        return string.Concat(turn.Prompt ?? string.Empty, "\n\n", turn.ResponseText ?? string.Empty);
+    internal TextPointer? GetCoordinatorTurnPointer(DateTimeOffset timestamp) =>
+        _coordinatorMaterialization.GetPointer(timestamp);
+
+    internal string GetTurnText(int turnIndex) {
+        return _coordinatorMaterialization.GetTurnText(turnIndex);
     }
 
     /// <summary>
@@ -2857,7 +3090,7 @@ internal sealed class TranscriptConversationManager {
 
         // Snapshot the reference before going off-thread.
         // _allCoordinatorTurns is replaced atomically; we read a stable snapshot.
-        var turns = _allCoordinatorTurns;
+        var turns = _coordinatorMaterialization.Records;
 
         return await Task.Run(() => {
             var results = new List<TurnSearchMatch>();
@@ -2929,11 +3162,9 @@ internal sealed class TranscriptConversationManager {
     /// </para>
     ///
     /// <para>
-    /// If the turn is already rendered (<c>turnIndex &gt;= _coordinatorRenderedFromIndex</c>)
-    /// this returns immediately.  Otherwise it calls <see cref="PrependOlderTurnsAsync"/>
-    /// in a loop — each call prepends up to <c>PrependBatchSize</c> turns and
-    /// updates <c>_coordinatorRenderedFromIndex</c> — until the target turn is
-    /// within the rendered window.
+    /// If the turn is already inside the rendered range this returns immediately.
+    /// Otherwise it expands the range toward the target, using the same serialized
+    /// materialization gate as idle loading.
     /// </para>
     /// </summary>
     /// <param name="turnIndex">
@@ -2941,38 +3172,20 @@ internal sealed class TranscriptConversationManager {
     ///   visible after this call returns.
     /// </param>
     internal async Task EnsureTurnRenderedAsync(int turnIndex) {
-        if (turnIndex < 0 || turnIndex >= _allCoordinatorTurns.Count)
+        if (turnIndex < 0 || turnIndex >= _coordinatorMaterialization.Count)
             return;
 
         // Fast path: already rendered.
-        if (turnIndex >= _coordinatorRenderedFromIndex)
+        if (IsTurnRendered(turnIndex))
             return;
 
         SquadDashTrace.Write(TraceCategory.Performance,
-            $"SEARCH_ENSURE_RENDER: target={turnIndex} current_from={_coordinatorRenderedFromIndex}");
-
-        // Prepend batches until the target turn is in the rendered window.
-        // PrependOlderTurnsAsync guards against re-entrancy via _prependInProgress,
-        // so we loop and retry until we reach the target.
-        while (_coordinatorRenderedFromIndex > turnIndex) {
-            var before = _coordinatorRenderedFromIndex;
-            var didPrepend = await PrependOlderTurnsAsync();
-            if (!didPrepend) {
-                // Either already at start or a prepend is in progress —
-                // yield to let any in-flight prepend complete, then try again.
-                await _dispatcher.InvokeAsync(
-                    () => { /* no-op — just yields to the dispatcher queue */ },
-                    DispatcherPriority.Background);
-
-                // If nothing moved after the yield, bail out to avoid an infinite
-                // loop (e.g. _allCoordinatorTurns changed underneath us).
-                if (_coordinatorRenderedFromIndex >= before)
-                    break;
-            }
-        }
+            $"SEARCH_ENSURE_RENDER: target={turnIndex}");
+        await MaterializeCoordinatorIndicesAsync([turnIndex], DispatcherPriority.Background,
+            preserveViewport: turnIndex < _coordinatorMaterialization.AnchorIndex, CancellationToken.None);
 
         SquadDashTrace.Write(TraceCategory.Performance,
-            $"SEARCH_ENSURE_RENDER_DONE: target={turnIndex} final_from={_coordinatorRenderedFromIndex}");
+            $"SEARCH_ENSURE_RENDER_DONE: target={turnIndex} rendered={IsTurnRendered(turnIndex)}");
     }
 }
 

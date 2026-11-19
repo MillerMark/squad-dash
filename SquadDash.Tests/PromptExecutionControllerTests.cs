@@ -1118,7 +1118,6 @@ internal sealed class PromptExecutionControllerTests {
             setCurrentTurnNull: () => coordinatorThread.CurrentTurn = null,
             beginBulkDocumentLoad: _ => { },
             endBulkDocumentLoad: _ => { },
-            prependTurnsBatch: (_, _) => { },
             getScrollableHeight: () => 0d,
             getVerticalOffset: () => 0d,
             scrollToAbsoluteOffset: _ => { },

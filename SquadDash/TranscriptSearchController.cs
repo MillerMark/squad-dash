@@ -64,10 +64,13 @@ internal sealed class TranscriptSearchController
     // TextBlocks inside table cells that currently carry a search-highlight background.
     private readonly HashSet<TextBlock> _bucHighlightedCells = [];
     private ScrollBar? _transcriptScrollBar;
+    private DispatcherOperation? _materializationRefreshOperation;
 
     /// <summary>Disposes search resources. Call on window close.</summary>
     internal void Dispose()
     {
+        _materializationRefreshOperation?.Abort();
+        _materializationRefreshOperation = null;
         _searchAdorner?.Dispose();
         _questionAdorner?.Dispose();
     }
@@ -393,6 +396,30 @@ internal sealed class TranscriptSearchController
         _scrollbarAdorner.SetPositions(positions);
     }
 
+    /// <summary>
+    /// Invalidates TextPointers and proportional scrollbar positions after older
+    /// transcript turns are inserted. Rebuild work is coalesced at ContextIdle so
+    /// a search-driven batch load does not recalculate geometry after every turn.
+    /// </summary>
+    internal void NotifyTranscriptMaterializationChanged()
+    {
+        _cachedSearchPointers = null;
+        _materializationRefreshOperation?.Abort();
+        _materializationRefreshOperation = _dispatcher.BeginInvoke(
+            DispatcherPriority.ContextIdle,
+            new Action(() =>
+            {
+                _materializationRefreshOperation = null;
+                if (_searchMatches.Count == 0 || _searchBox.Text.Length < 3)
+                {
+                    _scrollbarAdorner?.Clear();
+                    return;
+                }
+
+                RefreshAdornerHighlights();
+            }));
+    }
+
     // ── Private search methods ────────────────────────────────────────────────
 
     /// <summary>
@@ -416,6 +443,8 @@ internal sealed class TranscriptSearchController
             _cachedSearchPointers = null;
             ClearBucCellHighlights();
             UpdateSearchUi();
+            if (!_conversationManager.IsCoordinatorFullyRendered)
+                _conversationManager.StartCoordinatorIdleBackfill();
             return;
         }
 
@@ -430,6 +459,16 @@ internal sealed class TranscriptSearchController
                 ? await _conversationManager.SearchTurnsAsync(query, cts.Token)
                 : SearchAgentThread(viewed.Coordinator, query, viewed.Coordinator);
             if (cts.IsCancellationRequested) return;
+
+            // Search is allowed to run against the durable turn records while the
+            // FlowDocument is still tail-only. Before exposing coordinator results,
+            // materialize the complete document so every result has a visual target
+            // and every scrollbar marker can use its final relative position.
+            if (viewed is null && coordinatorMatches.Count > 0)
+            {
+                await _conversationManager.EnsureAllCoordinatorTurnsRenderedAsync(cts.Token);
+                if (cts.IsCancellationRequested) return;
+            }
 
             _searchMatches = coordinatorMatches;
             _searchMatchCursor = coordinatorMatches.Count > 0 ? 0 : -1;
@@ -469,6 +508,9 @@ internal sealed class TranscriptSearchController
         catch (OperationCanceledException)
         {
             // Expected when superseded by a newer search — safe to ignore.
+            if (ReferenceEquals(_searchCts, cts) &&
+                !_conversationManager.IsCoordinatorFullyRendered)
+                _conversationManager.StartCoordinatorIdleBackfill();
         }
         catch (Exception ex)
         {

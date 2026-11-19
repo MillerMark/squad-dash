@@ -2257,6 +2257,10 @@ internal sealed record TranscriptTurnRecord(
     IReadOnlyList<TranscriptResponseSegmentRecord>? ResponseSegments = null,
     IReadOnlyList<TranscriptHostNoticeRecord>? HostNotices = null) {
 
+    /// <summary>Stable identity used by transcript materialization. Legacy records may
+    /// omit it and are assigned a deterministic per-load key.</summary>
+    public Guid? MaterializationId { get; init; }
+
     public DateTimeOffset Timestamp => CompletedAt ?? StartedAt;
     public int? ToolsSuppressedCount { get; init; }
     public string? PlanId { get; init; }

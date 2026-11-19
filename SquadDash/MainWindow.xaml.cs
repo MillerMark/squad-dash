@@ -850,6 +850,7 @@ public partial class MainWindow : Window
     private sealed record TranscriptViewportAnchor(
         TranscriptThreadState Thread,
         TextPointer Pointer,
+        DateTimeOffset? TurnStartedAt,
         double ViewportY,
         double PreviousVerticalOffset,
         double PreviousViewportHeight,
@@ -1300,11 +1301,17 @@ public partial class MainWindow : Window
             // called, collapsing N layout invalidations into one.
             beginBulkDocumentLoad: thread => BeginBulkTranscriptDocumentLoad(thread),
             endBulkDocumentLoad: thread => EndBulkTranscriptDocumentLoad(thread),
-            prependTurnsBatch: (thread, turns) => PrependPersistedTurnsBatch(thread, turns),
             getScrollableHeight: () => _coordinatorScrollController.GetScrollableHeight(),
+            getViewportHeight: () => _coordinatorScrollController.GetViewportHeight(),
             getVerticalOffset: () => _coordinatorScrollController.GetVerticalOffset(),
             scrollToAbsoluteOffset: target => _coordinatorScrollController.ScrollToAbsoluteOffset(target),
             updateScrollLayout: () => OutputTextBox.UpdateLayout(),
+            onVirtualWindowChanged: OnTranscriptVirtualWindowChanged,
+            prepareMaterializationReset: PrepareCoordinatorMaterializationReset,
+            isCoordinatorViewportOwned: () =>
+                _mainTranscriptVisible &&
+                ReferenceEquals(_selectedTranscriptThread ?? CoordinatorThread, CoordinatorThread) &&
+                ReferenceEquals(OutputTextBox.Document, CoordinatorThread.Document),
             getDraftAttachments: () => _followUpAttachments.TryGetValue("", out var list)
                 ? list.AsReadOnly()
                 : (IReadOnlyList<FollowUpAttachment>)Array.Empty<FollowUpAttachment>(),
@@ -1323,6 +1330,12 @@ public partial class MainWindow : Window
         _coordinatorScrollController.RequestPrependOlderTurns =
             () => { if (ReferenceEquals(_selectedTranscriptThread, CoordinatorThread))
                 _ = _conversationManager.PrependOlderTurnsAsync(); };
+        _coordinatorScrollController.RequestMaterializeViewport =
+            (pointer, verticalChange) =>
+            {
+                if (ReferenceEquals(_selectedTranscriptThread ?? CoordinatorThread, CoordinatorThread))
+                    MaterializeCoordinatorViewportFromScroll(pointer, verticalChange);
+            };
         _instanceActivationChannel = new InstanceActivationChannel(
             _workspacePaths.ApplicationRoot,
             Environment.ProcessId,
@@ -45189,16 +45202,19 @@ public partial class MainWindow : Window
         if (sv is null || sv.ViewportWidth <= 0 || sv.ViewportHeight <= 0)
             return null;
 
+        // Anchor the first readable line rather than the viewport midpoint. During
+        // a width change this identifies the turn the user is actively reading and
+        // lets the virtual window materialize outward from that turn.
         var viewportX = Math.Max(1, sv.ViewportWidth * 0.5);
-        var viewportY = Math.Max(1, sv.ViewportHeight * 0.5);
-        var capturePoint = new Point(box.ActualWidth * 0.5, box.ActualHeight * 0.5);
+        var viewportY = Math.Min(8, Math.Max(1, sv.ViewportHeight - 1));
+        var capturePoint = new Point(box.ActualWidth * 0.5, viewportY);
         try
         {
             capturePoint = sv.TransformToAncestor(box).Transform(new Point(viewportX, viewportY));
         }
         catch
         {
-            viewportY = Math.Max(1, box.ActualHeight * 0.5);
+            viewportY = Math.Min(8, Math.Max(1, box.ActualHeight - 1));
         }
 
         capturePoint.X = Math.Clamp(capturePoint.X, 1, Math.Max(1, box.ActualWidth - 1));
@@ -45226,6 +45242,9 @@ public partial class MainWindow : Window
         return new TranscriptViewportAnchor(
             thread,
             pointer,
+            ReferenceEquals(thread, CoordinatorThread)
+                ? _conversationManager.FindCoordinatorTurnStartedAt(pointer)
+                : FindTurnStartedAtForPointer(thread, pointer),
             viewportY,
             sv.VerticalOffset,
             sv.ViewportHeight,
@@ -45258,7 +45277,14 @@ public partial class MainWindow : Window
         var sw = Stopwatch.StartNew();
         try
         {
-            var rect = anchor.Pointer.GetCharacterRect(LogicalDirection.Forward);
+            var restorePointer = anchor.TurnStartedAt is { } startedAt
+                ? ReferenceEquals(anchor.Thread, CoordinatorThread)
+                    ? _conversationManager.GetCoordinatorTurnPointer(startedAt)
+                    : anchor.Thread.PromptParagraphs
+                        .FirstOrDefault(entry => entry.Timestamp == startedAt)?.Paragraph.ContentStart
+                : null;
+            restorePointer ??= anchor.Pointer;
+            var rect = restorePointer.GetCharacterRect(LogicalDirection.Forward);
             if (rect.IsEmpty || double.IsNaN(rect.Top) || double.IsInfinity(rect.Top))
                 return;
 
@@ -45286,6 +45312,26 @@ public partial class MainWindow : Window
             SquadDashTrace.Write(TraceCategory.Performance,
                 $"TRANSCRIPT_VIEWPORT_ANCHOR_RESTORE_SKIP thread={anchor.Thread.ThreadId} error={ex.GetType().Name}");
         }
+    }
+
+    private static DateTimeOffset? FindTurnStartedAtForPointer(
+        TranscriptThreadState thread,
+        TextPointer pointer)
+    {
+        PromptEntry? match = null;
+        foreach (var entry in thread.PromptParagraphs)
+        {
+            try
+            {
+                if (entry.Paragraph.ContentStart.CompareTo(pointer) <= 0)
+                    match = entry;
+            }
+            catch (InvalidOperationException)
+            {
+                // The entry was detached during a concurrent document transition.
+            }
+        }
+        return match?.Timestamp;
     }
 
     private bool TryCaptureTranscriptSnapshot(TranscriptThreadState? thread, string reason = "refresh")
@@ -46376,7 +46422,9 @@ public partial class MainWindow : Window
         SquadDashTrace.Write(TraceCategory.Performance, $"PANEL_OPEN SyncState={sw.ElapsedMilliseconds}ms");
         sw.Restart();
         ClearAllTranscriptSelections();
-        ScheduleGridRebuild();
+        var viewportAnchor = TryCaptureMainTranscriptViewportAnchor("panel-open");
+        RewindowCoordinatorForTranscriptWidthChange("panel-open", viewportAnchor);
+        ScheduleGridRebuild(viewportAnchor);
         SquadDashTrace.Write(TraceCategory.Performance, $"PANEL_OPEN RebuildGrid=scheduled");
         FlashGlowHighlight(entry.PanelBorder, ColorFromHex(agent.AccentColorHex));
         _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
@@ -46416,7 +46464,9 @@ public partial class MainWindow : Window
         sw.Restart();
         ClearAllTranscriptSelections();
         try { entry.TranscriptBox?.Selection.Select(entry.TranscriptBox.Document?.ContentStart, entry.TranscriptBox.Document?.ContentStart); } catch { }
-        ScheduleGridRebuild();
+        var viewportAnchor = TryCaptureMainTranscriptViewportAnchor("panel-close");
+        RewindowCoordinatorForTranscriptWidthChange("panel-close", viewportAnchor);
+        ScheduleGridRebuild(viewportAnchor);
         SquadDashTrace.Write(TraceCategory.Performance, $"PANEL_CLOSE RebuildGrid=scheduled");
     }
 
@@ -46545,9 +46595,10 @@ public partial class MainWindow : Window
             TryClear(entry.TranscriptBox);
     }
 
-    private void ScheduleGridRebuild()
+    private void ScheduleGridRebuild(TranscriptViewportAnchor? capturedAnchor = null)
     {
-        _pendingGridRebuildViewportAnchor ??= TryCaptureMainTranscriptViewportAnchor("grid-rebuild");
+        _pendingGridRebuildViewportAnchor ??=
+            capturedAnchor ?? TryCaptureMainTranscriptViewportAnchor("grid-rebuild");
         if (_gridRebuildPending) return;
         _gridRebuildPending = true;
         _ = Dispatcher.BeginInvoke(DispatcherPriority.Normal, () =>
@@ -46560,7 +46611,109 @@ public partial class MainWindow : Window
             SquadDashTrace.Write(TraceCategory.Performance, $"REBUILD_GRID (coalesced): {sw.ElapsedMilliseconds}ms panels={_secondaryTranscripts.Count}");
             if (anchor is not null)
                 QueueRestoreMainTranscriptViewportAnchor(anchor);
+            _conversationManager.StartCoordinatorIdleBackfill();
         });
+    }
+
+    /// <summary>
+    /// Reduces the live coordinator document to the turn at the top of the viewport
+    /// before a panel operation changes transcript width. WPF can then format the
+    /// immediately-visible reading locus instead of the complete history. The anchor is
+    /// expanded forward first, then older persisted turns are reconstructed at idle.
+    /// </summary>
+    private void RewindowCoordinatorForTranscriptWidthChange(
+        string reason,
+        TranscriptViewportAnchor? viewportAnchor)
+    {
+        if (!_mainTranscriptVisible || !ReferenceEquals(_selectedTranscriptThread ?? CoordinatorThread, CoordinatorThread))
+            return;
+
+        var thread = CoordinatorThread;
+        var anchorTimestamp = viewportAnchor is { Thread: var anchorThread, TurnStartedAt: { } startedAt }
+            && ReferenceEquals(anchorThread, thread)
+                ? startedAt
+                : thread.PromptParagraphs.LastOrDefault()?.Timestamp;
+        if (anchorTimestamp is null)
+            return;
+
+        var sw = Stopwatch.StartNew();
+        _conversationManager.ResetCoordinatorWindowAroundAnchor(anchorTimestamp.Value);
+        InvalidateTranscriptSnapshots($"virtual-rewindow:{reason}");
+        UpdateCompletedTimeFooters();
+        SquadDashTrace.Write(TraceCategory.Performance,
+            $"VIRTUAL_REWINDOW_UI reason={reason} elapsedMs={sw.ElapsedMilliseconds} blocks={thread.Document.Blocks.Count} prompts={thread.PromptParagraphs.Count}");
+    }
+
+    /// <summary>
+    /// Removes transient UI registrations owned by persisted coordinator turns before
+    /// their blocks are replaced. Registrations belonging to the mutable live tail are
+    /// retained because those blocks are detached and reattached intact.
+    /// </summary>
+    private void PrepareCoordinatorMaterializationReset(TranscriptThreadState thread)
+    {
+        var liveTurn = thread.CurrentTurn;
+
+        _pendingResponseEntryRenders.RemoveWhere(entry =>
+            ReferenceEquals(entry.Turn.OwnerThread, thread) && !ReferenceEquals(entry.Turn, liveTurn));
+        _pendingThoughtEntryRenders.RemoveWhere(entry =>
+            ReferenceEquals(entry.Turn.OwnerThread, thread) && !ReferenceEquals(entry.Turn, liveTurn));
+        _agentThreadRegistry.RemoveToolEntries(entry =>
+            ReferenceEquals(entry.Turn.OwnerThread, thread) && !ReferenceEquals(entry.Turn, liveTurn));
+
+        foreach (var planId in _approvalTranscriptCards.Keys.ToArray())
+        {
+            var retained = _approvalTranscriptCards[planId]
+                .Where(card => liveTurn?.TopLevelBlocks.Contains(card.Container) == true)
+                .ToList();
+            if (retained.Count == 0)
+                _approvalTranscriptCards.Remove(planId);
+            else
+                _approvalTranscriptCards[planId] = retained;
+        }
+
+        if (_lastQuickReplyEntry is { } quickReply && !ReferenceEquals(quickReply.Turn, liveTurn))
+            ClearActiveQuickReplyState(quickReply);
+        if (_routingIssueQuickReplyEntry is { } routing && !ReferenceEquals(routing.Turn, liveTurn))
+            _routingIssueQuickReplyEntry = null;
+        if (_teamRootPollutionQuickReplyEntry is { } pollution && !ReferenceEquals(pollution.Turn, liveTurn))
+            _teamRootPollutionQuickReplyEntry = null;
+        ClearQuestionHighlightRuns();
+
+        thread.TransientFooterParagraph = null;
+        thread.CompletedTimeParagraph = null;
+        _contextTurnEnds.Remove(thread);
+        _promptNavGeometryCaches.Remove(thread);
+    }
+
+    private void OnTranscriptVirtualWindowChanged(TranscriptThreadState thread)
+    {
+        _promptNavGeometryCaches.Remove(thread);
+        if (ReferenceEquals(_selectedTranscriptThread ?? CoordinatorThread, thread))
+        {
+            SyncPromptNavButtons(allowGeometry: false, refreshGeometry: false);
+            SchedulePromptNavGeometryRefresh();
+            _search?.NotifyTranscriptMaterializationChanged();
+            _coordinatorScrollController.InvalidateAdornmentGeometry();
+        }
+        RequestContextRefresh();
+    }
+
+    private async void MaterializeCoordinatorViewportFromScroll(
+        TextPointer? pointer,
+        double verticalChange)
+    {
+        try
+        {
+            await _conversationManager.MaterializeCoordinatorViewportAsync(pointer, verticalChange);
+        }
+        catch (OperationCanceledException)
+        {
+            // A workstream replacement or shutdown superseded this scroll request.
+        }
+        catch (Exception ex)
+        {
+            HandleUiCallbackException(nameof(MaterializeCoordinatorViewportFromScroll), ex);
+        }
     }
 
     private void RebuildTranscriptPanelsGrid()
@@ -48258,75 +48411,6 @@ public partial class MainWindow : Window
             attachments,
             CanShowOwnedWindow() ? this : null,
             messageId => OpenOrFocusInboxMessage(messageId));
-    }
-
-    /// <summary>
-    /// Inserts a batch of older coordinator turns at the TOP (beginning) of
-    /// <paramref name="thread"/>'s <see cref="FlowDocument"/>, preserving document
-    /// order so that the oldest turn in <paramref name="turns"/> ends up first.
-    ///
-    /// <para>
-    /// Because <see cref="RenderPersistedTurn"/> always <em>appends</em> to the
-    /// document, we first let it append all batch turns to the end, collect the
-    /// newly added blocks, remove them, then insert them before the original first
-    /// block in document order.  Inserting before the same anchor in forward order
-    /// (a, b, c) correctly produces [a, b, c, anchor, …] because each successive
-    /// call to <c>InsertBefore(anchor, x)</c> places <c>x</c> immediately in front
-    /// of the (stationary) anchor, accumulating content in the right sequence.
-    /// </para>
-    /// </summary>
-    private void PrependPersistedTurnsBatch(
-        TranscriptThreadState thread,
-        IReadOnlyList<TranscriptTurnRecord> turns)
-    {
-        if (turns.Count == 0) return;
-
-        var anchor = thread.Document.Blocks.FirstBlock;
-
-        if (anchor is null)
-        {
-            // Document is empty — just render normally.
-            for (var i = 0; i < turns.Count; i++)
-                RenderPersistedTurn(thread, turns[i], i == turns.Count - 1);
-            return;
-        }
-
-        // Snapshot how many blocks and prompt paragraphs exist before the batch render.
-        var blocksBefore   = thread.Document.Blocks.Count;
-        var promptsBefore  = thread.PromptParagraphs.Count;
-
-        // Render each turn — they append to the END of the document and PromptParagraphs.
-        for (var i = 0; i < turns.Count; i++)
-            RenderPersistedTurn(thread, turns[i], isLastTurn: false);
-
-        // Collect only the newly appended blocks (everything after blocksBefore).
-        var newBlocks = thread.Document.Blocks.Skip(blocksBefore).ToList();
-        if (newBlocks.Count == 0) return;
-
-        // Detach them from the end of the document.
-        foreach (var b in newBlocks)
-            thread.Document.Blocks.Remove(b);
-
-        // Re-insert before the original first block in forward order.
-        // InsertBefore(anchor, x) always places x immediately before anchor,
-        // so inserting a, b, c in sequence gives [a, b, c, anchor, …].
-        foreach (var b in newBlocks)
-            thread.Document.Blocks.InsertBefore(anchor, b);
-
-        // Fix PromptParagraphs ordering: RenderPersistedTurn appended the new entries to
-        // the end of the list, but their paragraphs are now at the beginning of the document.
-        // Move them to the front so PromptParagraphs stays in document (chronological) order.
-        var newPromptCount = thread.PromptParagraphs.Count - promptsBefore;
-        if (newPromptCount > 0)
-        {
-            var prepended = thread.PromptParagraphs.GetRange(promptsBefore, newPromptCount);
-            thread.PromptParagraphs.RemoveRange(promptsBefore, newPromptCount);
-            thread.PromptParagraphs.InsertRange(0, prepended);
-
-            // Shift PromptNavIndex to account for the inserted items.
-            if (thread.PromptNavIndex >= 0)
-                thread.PromptNavIndex += newPromptCount;
-        }
     }
 
     private void RenderPersistedTurnCore(TranscriptThreadState thread, TranscriptTurnRecord turn, bool isLastTurn = false)
@@ -51634,11 +51718,12 @@ public partial class MainWindow : Window
         || Keyboard.IsKeyDown(Key.LeftAlt)
         || Keyboard.IsKeyDown(Key.RightAlt);
 
-    private void PromptNavUpButton_Click(object sender, RoutedEventArgs e)
+    private async void PromptNavUpButton_Click(object sender, RoutedEventArgs e)
     {
         try
         {
             var thread = _selectedTranscriptThread ?? CoordinatorThread;
+            await EnsureCoordinatorNavigationMaterializedAsync(thread);
             if (thread.PromptParagraphs.Count == 0) return;
 
             // Shift+click jumps to the very first prompt.
@@ -51712,11 +51797,12 @@ public partial class MainWindow : Window
         }
     }
 
-    private void PromptNavDownButton_Click(object sender, RoutedEventArgs e)
+    private async void PromptNavDownButton_Click(object sender, RoutedEventArgs e)
     {
         try
         {
             var thread = _selectedTranscriptThread ?? CoordinatorThread;
+            await EnsureCoordinatorNavigationMaterializedAsync(thread);
             if (thread.PromptParagraphs.Count == 0) return;
 
             // Shift+click jumps to the very last prompt.
@@ -51779,6 +51865,12 @@ public partial class MainWindow : Window
         {
             HandleUiCallbackException(nameof(PromptNavDownButton_Click), ex);
         }
+    }
+
+    private async Task EnsureCoordinatorNavigationMaterializedAsync(TranscriptThreadState thread)
+    {
+        if (ReferenceEquals(thread, CoordinatorThread) && !_conversationManager.IsCoordinatorFullyRendered)
+            await _conversationManager.EnsureAllCoordinatorTurnsRenderedAsync();
     }
 
     private TranscriptThoughtEntry GetOrCreateThoughtEntry(
@@ -69893,11 +69985,12 @@ public partial class MainWindow : Window
     private void EditTranscriptLatestPromptMenuItem_Click(object sender, RoutedEventArgs e) =>
         NavigateToLatestTranscriptPrompt();
 
-    private void EditTranscriptPrevQuestionMenuItem_Click(object sender, RoutedEventArgs e)
+    private async void EditTranscriptPrevQuestionMenuItem_Click(object sender, RoutedEventArgs e)
     {
         try
         {
             var thread = _selectedTranscriptThread ?? CoordinatorThread;
+            await EnsureCoordinatorNavigationMaterializedAsync(thread);
             if (thread.PromptParagraphs.Count == 0) return;
             GetScrollBasedNavState(out _, out _, out int nearestAboveIdx, out _);
             // Fall back to one before the last-navigated question when nothing is
@@ -69930,11 +70023,12 @@ public partial class MainWindow : Window
         catch (Exception ex) { HandleUiCallbackException(nameof(EditTranscriptPrevQuestionMenuItem_Click), ex); }
     }
 
-    private void EditTranscriptNextQuestionMenuItem_Click(object sender, RoutedEventArgs e)
+    private async void EditTranscriptNextQuestionMenuItem_Click(object sender, RoutedEventArgs e)
     {
         try
         {
             var thread = _selectedTranscriptThread ?? CoordinatorThread;
+            await EnsureCoordinatorNavigationMaterializedAsync(thread);
             if (thread.PromptParagraphs.Count == 0) return;
             GetScrollBasedNavState(out _, out _, out _, out int nearestBelowIdx);
             // Fall back to one after the last-navigated question when nothing is

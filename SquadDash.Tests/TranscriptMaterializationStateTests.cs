@@ -1,0 +1,184 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Documents;
+
+namespace SquadDash.Tests;
+
+[TestFixture, Apartment(ApartmentState.STA), NonParallelizable]
+internal sealed class TranscriptMaterializationStateTests
+{
+    [Test]
+    public void RealFlowDocument_MiddleAnchorLiveTailAndIdleBackfill_PreserveOrderAndRegistrations()
+    {
+        var started = DateTimeOffset.UtcNow.AddMinutes(-10);
+        var records = Enumerable.Range(0, 7)
+            .Select(index => MakeRecord(started.AddMinutes(index), index, boundary: index == 4 || index == 6))
+            .ToArray();
+        var thread = MakeThreadWithLiveTail(started.AddMinutes(8), out var liveSection);
+        var state = new TranscriptMaterializationState();
+        var actionableTailRenders = 0;
+
+        state.Reset(thread, records, anchorIndex: 2, viewportHeight: 160);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(thread.Document.Blocks.OfType<BlockUIContainer>().Count(), Is.EqualTo(records.Length));
+            Assert.That(thread.Document.Blocks.LastBlock, Is.SameAs(liveSection));
+            Assert.That(state.FindIndex(state.Slots[1].Placeholder.ContentStart), Is.EqualTo(1));
+        });
+
+        foreach (var index in state.GetImmediateIndices())
+            state.Materialize(index, RenderRecord, allowActionableTail: true);
+
+        // Simulate streaming while history is still represented by placeholders.
+        liveSection.Blocks.Add(new Paragraph(new Run("live continuation")));
+
+        while (state.TryTakeVisibleFill(out var visibleIndex))
+            state.Materialize(visibleIndex, RenderRecord, allowActionableTail: true);
+        foreach (var index in state.EnumerateIdlePriority().ToArray())
+            state.Materialize(index, RenderRecord, allowActionableTail: true);
+
+        var materializedMarkers = thread.Document.Blocks
+            .OfType<Section>()
+            .Where(section => section.Tag is int)
+            .Select(section => (int)section.Tag)
+            .ToArray();
+        var steeringTitles = thread.PromptParagraphs
+            .Where(entry => entry.Title is not null)
+            .Select(entry => entry.Title)
+            .ToArray();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(state.IsFullyMaterialized, Is.True);
+            Assert.That(materializedMarkers, Is.EqualTo(Enumerable.Range(0, 7)));
+            Assert.That(thread.Document.Blocks.LastBlock, Is.SameAs(liveSection));
+            Assert.That(new TextRange(liveSection.ContentStart, liveSection.ContentEnd).Text,
+                Does.Contain("live continuation"));
+            Assert.That(steeringTitles, Is.EqualTo(new[] { "question-1", "question-3", "question-5" }));
+            Assert.That(thread.PromptParagraphs.Select(entry => entry.Timestamp), Is.Ordered);
+            Assert.That(actionableTailRenders, Is.EqualTo(1),
+                "Only the latest persisted interactive turn may recreate actionable controls.");
+            Assert.That(thread.Document.Blocks.OfType<BlockUIContainer>()
+                .Select(block => block.Child).OfType<StackPanel>()
+                .SelectMany(panel => panel.Children.OfType<FrameworkElement>())
+                .Select(element => element.Tag),
+                Is.EquivalentTo(new[] { "tool-entry", "approval-card", "quick-reply" }));
+        });
+
+        void RenderRecord(TranscriptThreadState owner, TranscriptTurnRecord record, bool isActionableTail)
+        {
+            var index = (int)(record.StartedAt - started).TotalMinutes;
+            var section = new Section { Tag = index };
+            owner.Document.Blocks.Add(section);
+            if (record.IsSessionBoundary)
+            {
+                section.Blocks.Add(new Paragraph(new Run($"boundary-{index}")));
+                return;
+            }
+
+            var prompt = new Paragraph(new Run($"prompt-{index}"));
+            section.Blocks.Add(prompt);
+            owner.PromptParagraphs.Add(new PromptEntry(prompt, record.StartedAt));
+
+            if (!record.IsSessionBoundary && index % 2 == 1)
+            {
+                var steering = new Paragraph(new Run($"question-{index}?"));
+                section.Blocks.Add(steering);
+                owner.PromptParagraphs.Add(new PromptEntry(steering, record.StartedAt.AddTicks(1), $"question-{index}"));
+            }
+
+            if (isActionableTail)
+            {
+                actionableTailRenders++;
+                var controls = new StackPanel();
+                controls.Children.Add(new Expander { Tag = "tool-entry" });
+                controls.Children.Add(new Border { Tag = "approval-card" });
+                controls.Children.Add(new Button { Tag = "quick-reply" });
+                owner.Document.Blocks.Add(new BlockUIContainer(controls));
+            }
+        }
+    }
+
+    [Test]
+    public void Reset_WhenPersistedRecordIsStillLive_AdoptsMutableBlocksWithoutDuplicateRender()
+    {
+        var started = DateTimeOffset.UtcNow;
+        var thread = MakeThreadWithLiveTail(started, out var liveSection);
+        var liveTurn = thread.CurrentTurn!;
+        var record = MakeRecord(started, 0) with { MaterializationId = liveTurn.CompletionId };
+        var state = new TranscriptMaterializationState();
+        var renders = 0;
+
+        state.Reset(thread, [record], anchorIndex: 0, viewportHeight: 100);
+        foreach (var index in state.GetImmediateIndices())
+            state.Materialize(index, (_, _, _) => renders++, allowActionableTail: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(renders, Is.Zero);
+            Assert.That(state.IsFullyMaterialized, Is.True);
+            Assert.That(thread.Document.Blocks.OfType<Section>().Single(), Is.SameAs(liveSection));
+            Assert.That(thread.Document.Blocks.OfType<BlockUIContainer>(), Is.Empty);
+        });
+    }
+
+    [Test]
+    public void Reset_InvalidatesOldPlaceholders_AndKeepsReplacementWorkstreamIsolated()
+    {
+        var started = DateTimeOffset.UtcNow.AddMinutes(-5);
+        var firstThread = new TranscriptThreadState("first", TranscriptThreadKind.Coordinator, "First", started);
+        var secondThread = new TranscriptThreadState("second", TranscriptThreadKind.Coordinator, "Second", started);
+        var state = new TranscriptMaterializationState();
+        var firstRecords = new[] { MakeRecord(started, 0), MakeRecord(started.AddMinutes(1), 1) };
+        var secondRecords = new[] { MakeRecord(started.AddMinutes(2), 2) };
+
+        state.Reset(firstThread, firstRecords, anchorIndex: 0, viewportHeight: 10);
+        var stalePointer = state.Slots[1].Placeholder.ContentStart;
+        var previousGeneration = state.Generation;
+        state.Reset(secondThread, secondRecords, anchorIndex: 0, viewportHeight: 10);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(state.Generation, Is.GreaterThan(previousGeneration));
+            Assert.That(state.FindIndex(stalePointer), Is.EqualTo(-1));
+            Assert.That(firstThread.Document.Blocks.Count, Is.EqualTo(2),
+                "Replacing materialization ownership must not mutate the previous workstream document.");
+            Assert.That(secondThread.Document.Blocks.Count, Is.EqualTo(1));
+        });
+    }
+
+    private static TranscriptThreadState MakeThreadWithLiveTail(
+        DateTimeOffset startedAt,
+        out Section liveSection)
+    {
+        var thread = new TranscriptThreadState("coordinator", TranscriptThreadKind.Coordinator, "Squad", startedAt);
+        liveSection = new Section(new Paragraph(new Run("live prompt"))) { Tag = "live" };
+        thread.Document.Blocks.Add(liveSection);
+        var livePrompt = liveSection.Blocks.OfType<Paragraph>().Single();
+        thread.PromptParagraphs.Add(new PromptEntry(livePrompt, startedAt));
+        thread.CurrentTurn = new TranscriptTurnView(thread, "live prompt", startedAt, liveSection, [liveSection]);
+        return thread;
+    }
+
+    private static TranscriptTurnRecord MakeRecord(
+        DateTimeOffset startedAt,
+        int index,
+        bool boundary = false) =>
+        new(
+            startedAt,
+            startedAt.AddSeconds(1),
+            boundary ? string.Empty : $"prompt-{index}",
+            string.Empty,
+            boundary ? string.Empty : $"response-{index}",
+            true,
+            Array.Empty<TranscriptToolRecord>())
+        {
+            MaterializationId = Guid.NewGuid(),
+            IsSessionBoundary = boundary,
+        };
+}
