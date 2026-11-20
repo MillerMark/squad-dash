@@ -212,6 +212,38 @@ internal sealed class PlanExecutionBoundaryPolicyTests
             Is.False);
     }
 
+    [Test]
+    public void AcceptedRevision_WithDurableAwaitingGate_RestoresApprovalWithoutReactivatingBoundary()
+    {
+        var plan = MakePlan(PlanValidationStatus.Passed, includeApprovalGate: true) with
+        {
+            LifecycleStatus = PlanLifecycleStatus.AwaitingApproval,
+            ApprovalGates =
+            [
+                new PlanApprovalGate(
+                    "GATE-1", "Approve A", ["A"], ["B"],
+                    PlanGateStatus.AwaitingApproval),
+            ],
+        };
+
+        Assert.That(
+            PlanExecutionBoundaryPolicy.ResolveAfterAcceptedRevision(plan),
+            Is.EqualTo(PlanRevisionContinuationAction.RestoreApproval));
+    }
+
+    [Test]
+    public void AcceptedRevision_WithNonDurableAwaitingBoundary_DoesNotResumeExecution()
+    {
+        var plan = MakePlan(PlanValidationStatus.Passed, includeApprovalGate: true) with
+        {
+            LifecycleStatus = PlanLifecycleStatus.AwaitingApproval,
+        };
+
+        Assert.That(
+            PlanExecutionBoundaryPolicy.ResolveAfterAcceptedRevision(plan),
+            Is.EqualTo(PlanRevisionContinuationAction.InvalidApprovalBoundary));
+    }
+
     private static Plan MakePlan(string validationStatus, bool includeApprovalGate = false)
     {
         var tasks = new[]

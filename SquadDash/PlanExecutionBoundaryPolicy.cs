@@ -81,6 +81,24 @@ internal static class PlanExecutionBoundaryPolicy
                    !string.IsNullOrWhiteSpace(task.AmendmentGateId));
     }
 
+    /// <summary>
+    /// Returns true when a revision has removed the gate that owned an AwaitingApproval stop or
+    /// moved that gate to a later, not-yet-ready boundary.
+    /// </summary>
+    internal static bool ShouldReleaseApprovalBoundaryAfterRevision(Plan plan)
+    {
+        if (plan.LifecycleStatus != PlanLifecycleStatus.AwaitingApproval ||
+            plan.ApprovalGates.Any(gate => gate.Status == PlanGateStatus.AwaitingApproval))
+            return false;
+
+        var readyGateIds = ApprovalGateReadinessEvaluator.EvaluateGates(plan)
+            .Where(state => state.IsReady)
+            .Select(state => state.GateId)
+            .ToHashSet(StringComparer.Ordinal);
+        return !plan.ApprovalGates.Any(gate =>
+            gate.Status == PlanGateStatus.Pending && readyGateIds.Contains(gate.GateId));
+    }
+
     internal static bool HasFailedValidation(Plan plan) =>
         (plan.Validations ?? []).Any(validation =>
             validation.Status == PlanValidationStatus.Failed);
@@ -114,6 +132,28 @@ internal static class PlanExecutionBoundaryPolicy
         SelectValidation(plan) is null &&
         plan.ApprovalGates.Any(gate => gate.Status == PlanGateStatus.Pending) &&
         ApprovalGateReadinessEvaluator.ShouldStopForApproval(plan);
+
+    /// <summary>
+    /// Classifies the next effect after an accepted plan revision. Revision application already
+    /// activates a ready approval gate durably; presentation code must never recreate that state
+    /// transition after the proposal has been deleted.
+    /// </summary>
+    internal static PlanRevisionContinuationAction ResolveAfterAcceptedRevision(Plan plan)
+    {
+        if (PlanLifecycleStatus.IsTerminal(plan.LifecycleStatus) || plan.IsPaused)
+            return PlanRevisionContinuationAction.None;
+        if (IsReadyToComplete(plan))
+            return PlanRevisionContinuationAction.Complete;
+        if (plan.LifecycleStatus == PlanLifecycleStatus.AwaitingApproval)
+        {
+            return plan.ApprovalGates.Any(gate => gate.Status == PlanGateStatus.AwaitingApproval)
+                ? PlanRevisionContinuationAction.RestoreApproval
+                : PlanRevisionContinuationAction.InvalidApprovalBoundary;
+        }
+        return plan.LifecycleStatus is PlanLifecycleStatus.Interrupted or PlanLifecycleStatus.Executing
+            ? PlanRevisionContinuationAction.ResumeExecution
+            : PlanRevisionContinuationAction.None;
+    }
 }
 
 internal enum PlanPreIterationBoundaryAction
@@ -121,4 +161,13 @@ internal enum PlanPreIterationBoundaryAction
     Continue,
     ActivateApproval,
     Stop,
+}
+
+internal enum PlanRevisionContinuationAction
+{
+    None,
+    Complete,
+    RestoreApproval,
+    ResumeExecution,
+    InvalidApprovalBoundary,
 }

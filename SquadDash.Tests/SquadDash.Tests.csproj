@@ -654,6 +654,8 @@
     <Compile Include="..\SquadDash\PlanRevisionHistoryStore.cs" Link="Source\PlanRevisionHistoryStore.cs" />
     <Compile Include="..\SquadDash\PlanRevisionPromptContext.cs" Link="Source\PlanRevisionPromptContext.cs" />
     <Compile Include="..\SquadDash\PlanRevisionProposal.cs" Link="Source\PlanRevisionProposal.cs" />
+    <Compile Include="..\SquadDash\PlanRevisionRepairSession.cs" Link="Source\PlanRevisionRepairSession.cs" />
+    <Compile Include="..\SquadDash\PlanReviewCorrectionPromptBuilder.cs" Link="Source\PlanReviewCorrectionPromptBuilder.cs" />
     <Compile Include="..\SquadDash\StagedPlanRevisionProposal.cs" Link="Source\StagedPlanRevisionProposal.cs" />
     <Compile Include="..\SquadDash\StagedPlanRevisionHostCollection.cs" Link="Source\StagedPlanRevisionHostCollection.cs" />
     <Compile Include="..\SquadDash\TaskPlanHostCollection.cs" Link="Source\TaskPlanHostCollection.cs" />
@@ -674,6 +676,7 @@
     <Compile Include="..\SquadDash\ApprovalCardNotificationCoordinator.cs" Link="Source\ApprovalCardNotificationCoordinator.cs" />
     <Compile Include="..\SquadDash\ApprovalActionCoordinator.cs" Link="Source\ApprovalActionCoordinator.cs" />
     <Compile Include="..\SquadDash\PlanApprovalRuntime.cs" Link="Source\PlanApprovalRuntime.cs" />
+    <Compile Include="..\SquadDash\PlanRevisionApprovalRuntimeCoordinator.cs" Link="Source\PlanRevisionApprovalRuntimeCoordinator.cs" />
     <Compile Include="..\SquadDash\DeveloperApprovalSimulator.cs" Link="Source\DeveloperApprovalSimulator.cs" />
     <Compile Include="..\SquadDash\PlansPanelViewModel.cs" Link="Source\PlansPanelViewModel.cs" />
     <Compile Include="..\SquadDash\PlansPanelController.cs" Link="Source\PlansPanelController.cs" />

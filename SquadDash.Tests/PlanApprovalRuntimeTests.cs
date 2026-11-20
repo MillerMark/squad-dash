@@ -114,6 +114,35 @@ public sealed class PlanApprovalRuntimeTests
     }
 
     [Test]
+    public async Task RefreshGuidance_AdvancesRequestVersionAndInvalidatesPriorToken()
+    {
+        var advanced = await _runtime.AdvanceAsync(MakePlan(taskBStatus: PlanTaskStatus.Complete));
+        var priorToken = advanced.ClickToken!;
+        var gate = advanced.UpdatedPlan.ApprovalGates.Single(candidate =>
+            candidate.Status == PlanGateStatus.AwaitingApproval);
+        var edited = PlanGateManager.UpdateReviewContract(
+            advanced.UpdatedPlan,
+            gate.GateId,
+            "Clarified checkpoint message",
+            "Does the clarified behavior pass?",
+            gate.ProofRequirements);
+
+        var refreshedToken = await _runtime.RefreshGuidanceAsync(edited);
+        var durable = _requests.GetState(edited.PlanId);
+        var message = _inbox.GetById(DurableApprovalRequestManager.BuildMessageId(edited.PlanId));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refreshedToken, Is.Not.Null);
+            Assert.That(refreshedToken!.RequestVersion, Is.GreaterThan(priorToken.RequestVersion));
+            Assert.That(priorToken.Matches(refreshedToken), Is.False);
+            Assert.That(durable!.Version, Is.EqualTo(refreshedToken.RequestVersion));
+            Assert.That(message!.Body, Does.Contain("Clarified checkpoint message"));
+            Assert.That(message.Body, Does.Contain("Does the clarified behavior pass?"));
+        });
+    }
+
+    [Test]
     public async Task Advance_WhenIndependentWorkFinishes_StopsAtExistingApproval()
     {
         var first = await _runtime.AdvanceAsync(MakePlan(taskBStatus: PlanTaskStatus.Pending));
@@ -729,6 +758,31 @@ public sealed class PlanApprovalRuntimeTests
         Assert.That(
             (await _runtime.ApproveAsync(freshToken!, revised, null, _ => true)).Result,
             Is.EqualTo(ApprovalClickResult.Approved));
+    }
+
+    [Test]
+    public async Task Restore_RemovedActiveGateResolvesDurableRequestAndUnregistersToken()
+    {
+        var first = await _runtime.AdvanceAsync(MakePlan(taskBStatus: PlanTaskStatus.Pending));
+        var revised = first.UpdatedPlan with
+        {
+            Revision = "rev-without-gate",
+            ApprovalGates = [],
+            LifecycleStatus = PlanLifecycleStatus.Executing,
+        };
+
+        await _runtime.RestoreAsync([revised]);
+
+        var state = _requests.GetState(revised.PlanId);
+        var message = _inbox.GetById(DurableApprovalRequestManager.BuildMessageId(revised.PlanId));
+        Assert.Multiple(() =>
+        {
+            Assert.That(_runtime.Actions.GetCurrentToken(revised.PlanId), Is.Null);
+            Assert.That(state?.ActiveGateIds ?? [], Is.Empty);
+            Assert.That(state?.Archived, Is.True);
+            Assert.That(message?.Actions ?? [], Is.Empty);
+            Assert.That(message?.Read, Is.True);
+        });
     }
 
     [Test]

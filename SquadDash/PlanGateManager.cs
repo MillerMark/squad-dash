@@ -89,6 +89,56 @@ internal static class PlanGateManager
     internal static bool CanEditReviewContract(PlanApprovalGate? gate) =>
         gate?.Status is PlanGateStatus.Pending or PlanGateStatus.AwaitingApproval;
 
+    internal static bool ReviewContractDeltaWasApplied(
+        PlanApprovalGate? baseline,
+        PlanApprovalGate? requested,
+        PlanApprovalGate? actual)
+    {
+        if (baseline is null || requested is null || actual is null)
+            return false;
+        if (!string.Equals(baseline.Message, requested.Message, StringComparison.Ordinal) &&
+            !string.Equals(actual.Message, requested.Message, StringComparison.Ordinal))
+            return false;
+        if (!string.Equals(baseline.Question, requested.Question, StringComparison.Ordinal) &&
+            !string.Equals(actual.Question, requested.Question, StringComparison.Ordinal))
+            return false;
+
+        var baselineById = (baseline.ProofRequirements ?? [])
+            .ToDictionary(item => item.RequirementId, StringComparer.Ordinal);
+        var requestedById = (requested.ProofRequirements ?? [])
+            .ToDictionary(item => item.RequirementId, StringComparer.Ordinal);
+        var actualById = (actual.ProofRequirements ?? [])
+            .ToDictionary(item => item.RequirementId, StringComparer.Ordinal);
+        foreach (var baselineItem in baselineById.Values)
+        {
+            if (!requestedById.TryGetValue(baselineItem.RequirementId, out var requestedItem))
+            {
+                if (actualById.ContainsKey(baselineItem.RequirementId))
+                    return false;
+                continue;
+            }
+            if (!actualById.TryGetValue(baselineItem.RequirementId, out var actualItem))
+                return false;
+            if (!string.Equals(baselineItem.Title, requestedItem.Title, StringComparison.Ordinal) &&
+                !string.Equals(actualItem.Title, requestedItem.Title, StringComparison.Ordinal))
+                return false;
+            if (!string.Equals(baselineItem.Description, requestedItem.Description, StringComparison.Ordinal) &&
+                !string.Equals(actualItem.Description, requestedItem.Description, StringComparison.Ordinal))
+                return false;
+            if (!string.Equals(baselineItem.Question, requestedItem.Question, StringComparison.Ordinal) &&
+                !string.Equals(actualItem.Question, requestedItem.Question, StringComparison.Ordinal))
+                return false;
+        }
+        foreach (var requestedItem in requestedById.Values.Where(item =>
+                     !baselineById.ContainsKey(item.RequirementId)))
+        {
+            if (!actualById.TryGetValue(requestedItem.RequirementId, out var actualItem) ||
+                !actualItem.Equals(requestedItem))
+                return false;
+        }
+        return true;
+    }
+
     /// <summary>
     /// Returns true when an approved gate can still be reverted. Reversibility is scoped to the
     /// gate boundary rather than the whole plan: unrelated same-stage work may be executing, but
@@ -179,8 +229,130 @@ internal static class PlanGateManager
                 ProofRequirements = proofs,
             };
         }).ToArray();
-        return changed ? plan with { ApprovalGates = gates } : plan;
+        if (!changed)
+            return plan;
+
+        var edited = plan with { ApprovalGates = gates };
+        // Re-seal first so clarification dispositions superseded by this direct edit become
+        // historical before response migration compares the presented questions. Otherwise an
+        // active Reword/Remove overlay can conceal the edit and carry an answer onto new wording.
+        var resealed = PlanStoreUpdater.RefreshDefinitionRevision(edited, plan);
+        var originalGate = plan.ApprovalGates.First(gate =>
+            string.Equals(gate.GateId, gateId, StringComparison.Ordinal));
+        var editedGate = resealed.ApprovalGates.First(gate =>
+            string.Equals(gate.GateId, gateId, StringComparison.Ordinal));
+        var reconciledGate = ReconcileReviewResponsesAfterGuidanceEdit(
+            plan,
+            resealed,
+            originalGate,
+            editedGate);
+        return resealed with
+        {
+            ApprovalGates = resealed.ApprovalGates.Select(gate =>
+                string.Equals(gate.GateId, gateId, StringComparison.Ordinal)
+                    ? reconciledGate
+                    : gate).ToArray(),
+        };
     }
+
+    /// <summary>
+    /// A gate-wide review fingerprint changes when any guidance changes. Carry the current
+    /// response forward only for items whose stable ID and presented question are unchanged.
+    /// Changed questions receive an explicit empty response at the new fingerprint so older
+    /// answers remain audit history without appearing as a current or uncertain selection.
+    /// </summary>
+    private static PlanApprovalGate ReconcileReviewResponsesAfterGuidanceEdit(
+        Plan originalPlan,
+        Plan editedPlan,
+        PlanApprovalGate originalGate,
+        PlanApprovalGate editedGate)
+    {
+        var originalItems = PlanHumanReviewChecklist.Build(originalPlan, [originalGate])
+            .ToDictionary(item => item.ItemId, StringComparer.Ordinal);
+        var editedItems = PlanHumanReviewChecklist.Build(editedPlan, [editedGate]);
+        var migrated = new List<PlanHumanReviewSelection>();
+        var replacedCurrentSelections = new HashSet<PlanHumanReviewSelection>();
+
+        foreach (var editedItem in editedItems)
+        {
+            if (!originalItems.TryGetValue(editedItem.ItemId, out var originalItem))
+            {
+                // A retired Remove/Automate disposition can make an authored item visible again.
+                // If any old same-ID response exists, pin an explicit unanswered response to the
+                // new review target so a legacy selection cannot silently become current.
+                var relatedSelections = (editedGate.HumanReviewSelections ?? [])
+                    .Where(selection => string.Equals(
+                        selection.ItemId,
+                        editedItem.ItemId,
+                        StringComparison.Ordinal))
+                    .ToArray();
+                if (relatedSelections.Length > 0)
+                {
+                    var relatedCurrent = PlanHumanReviewChecklist.FindCurrentSelection(
+                        editedPlan,
+                        editedGate,
+                        editedItem.ItemId,
+                        editedItem.CandidateCommit,
+                        editedItem.ReviewTarget);
+                    if (relatedCurrent is not null)
+                        replacedCurrentSelections.Add(relatedCurrent);
+                    migrated.Add(new PlanHumanReviewSelection(
+                        editedItem.ItemId,
+                        IsChecked: false,
+                        editedItem.CandidateCommit,
+                        DateTimeOffset.UtcNow,
+                        editedItem.ReviewTarget));
+                }
+                continue;
+            }
+
+            var questionUnchanged = string.Equals(
+                NormalizePresentedQuestion(originalItem.Text),
+                NormalizePresentedQuestion(editedItem.Text),
+                StringComparison.Ordinal);
+            var current = PlanHumanReviewChecklist.FindCurrentSelection(
+                originalPlan,
+                originalGate,
+                originalItem.ItemId,
+                originalItem.CandidateCommit,
+                originalItem.ReviewTarget);
+            if (questionUnchanged)
+            {
+                if (current is null)
+                    continue;
+                replacedCurrentSelections.Add(current);
+                migrated.Add(current with
+                {
+                    CandidateCommit = editedItem.CandidateCommit,
+                    ReviewTarget = editedItem.ReviewTarget,
+                });
+            }
+            else
+            {
+                migrated.Add(new PlanHumanReviewSelection(
+                    editedItem.ItemId,
+                    IsChecked: false,
+                    editedItem.CandidateCommit,
+                    DateTimeOffset.UtcNow,
+                    editedItem.ReviewTarget));
+            }
+        }
+
+        if (migrated.Count == 0)
+            return editedGate;
+        return editedGate with
+        {
+            HumanReviewSelections = (editedGate.HumanReviewSelections ?? [])
+                .Where(selection => !replacedCurrentSelections.Contains(selection))
+                .Concat(migrated)
+                .ToArray(),
+        };
+    }
+
+    private static string NormalizePresentedQuestion(string value) =>
+        string.Join(' ', value.Split(
+            (char[]?)null,
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
 
     /// <summary>Returns true when <paramref name="taskId"/> has no DependsOn (root task).</summary>
     internal static bool IsRootTask(Plan plan, string taskId)
@@ -554,8 +726,33 @@ internal static class PlanGateManager
     /// preserving every gate that has already entered execution history. This is the final
     /// defense against a stale open viewer replacing an approved gate with an older snapshot.
     /// </summary>
-    internal static Plan ApplyEditableGateChanges(Plan current, Plan proposed)
+    internal static Plan ApplyEditableGateChanges(Plan current, Plan proposed) =>
+        ApplyEditableGateChangesCore(current, proposed, applyAwaitingGuidance: true);
+
+    private static Plan ApplyEditableGateChangesCore(
+        Plan current,
+        Plan proposed,
+        bool applyAwaitingGuidance)
     {
+        // Rebase awaiting-gate guidance onto the latest plan first. This both blocks structural
+        // mutation and preserves responses for unchanged item IDs/questions even when the viewer
+        // was open while another surface recorded a newer answer.
+        foreach (var currentGate in current.ApprovalGates.Where(gate =>
+                     applyAwaitingGuidance &&
+                     !CanEditGate(gate) && CanEditReviewContract(gate)))
+        {
+            if (proposed.ApprovalGates.FirstOrDefault(gate =>
+                    string.Equals(gate.GateId, currentGate.GateId, StringComparison.Ordinal)) is not
+                { } proposedGuidance)
+                continue;
+            current = UpdateReviewContract(
+                current,
+                currentGate.GateId,
+                proposedGuidance.Message,
+                proposedGuidance.Question ?? string.Empty,
+                proposedGuidance.ProofRequirements);
+        }
+
         var currentById = current.ApprovalGates.ToDictionary(gate => gate.GateId, StringComparer.Ordinal);
         var proposedById = proposed.ApprovalGates.ToDictionary(gate => gate.GateId, StringComparer.Ordinal);
         var merged = new List<PlanApprovalGate>();
@@ -564,20 +761,7 @@ internal static class PlanGateManager
         {
             if (!CanEditGate(currentGate))
             {
-                if (CanEditReviewContract(currentGate) &&
-                    proposedById.TryGetValue(currentGate.GateId, out var proposedGuidanceGate))
-                {
-                    merged.Add(currentGate with
-                    {
-                        Message = proposedGuidanceGate.Message,
-                        Question = proposedGuidanceGate.Question,
-                        ProofRequirements = proposedGuidanceGate.ProofRequirements,
-                    });
-                }
-                else
-                {
-                    merged.Add(currentGate);
-                }
+                merged.Add(currentGate);
                 continue;
             }
 
@@ -611,11 +795,122 @@ internal static class PlanGateManager
         if (current.ApprovalGates.SequenceEqual(merged) &&
             currentSuppressed.SequenceEqual(mergedSuppressed))
             return current;
-        return current with
+        var updated = current with
         {
             ApprovalGates = merged,
             SuppressedApprovalGates = mergedSuppressed.Length == 0 ? null : mergedSuppressed,
         };
+        return PlanStoreUpdater.RefreshDefinitionRevision(updated, current);
+    }
+
+    /// <summary>
+    /// Applies a viewer edit against the latest durable plan using the viewer's prior snapshot as
+    /// a field-level baseline. Active checkpoint guidance is merged as a delta so an edit to one
+    /// question cannot restore stale guidance from another checkpoint (or overwrite a concurrently
+    /// changed field on the same checkpoint).
+    /// </summary>
+    internal static Plan ApplyEditableGateChanges(Plan current, Plan proposed, Plan viewerBaseline)
+    {
+        var proposedById = proposed.ApprovalGates.ToDictionary(gate => gate.GateId, StringComparer.Ordinal);
+        var currentById = current.ApprovalGates.ToDictionary(gate => gate.GateId, StringComparer.Ordinal);
+        var appliedReviewDelta = false;
+
+        foreach (var baselineGate in viewerBaseline.ApprovalGates.Where(gate =>
+                     gate.Status == PlanGateStatus.AwaitingApproval))
+        {
+            if (!proposedById.TryGetValue(baselineGate.GateId, out var proposedGate) ||
+                !currentById.TryGetValue(baselineGate.GateId, out var currentGate) ||
+                currentGate.Status != PlanGateStatus.AwaitingApproval)
+                continue;
+
+            var messageChanged = !string.Equals(
+                baselineGate.Message,
+                proposedGate.Message,
+                StringComparison.Ordinal);
+            var questionChanged = !string.Equals(
+                baselineGate.Question ?? string.Empty,
+                proposedGate.Question ?? string.Empty,
+                StringComparison.Ordinal);
+            var proofsChanged = !(baselineGate.ProofRequirements ?? [])
+                .SequenceEqual(proposedGate.ProofRequirements ?? []);
+            if (!messageChanged && !questionChanged && !proofsChanged)
+                continue;
+
+            current = UpdateReviewContract(
+                current,
+                currentGate.GateId,
+                messageChanged ? proposedGate.Message : currentGate.Message,
+                questionChanged ? proposedGate.Question ?? string.Empty : currentGate.Question ?? string.Empty,
+                proofsChanged
+                    ? MergeProofRequirementDelta(
+                        currentGate.ProofRequirements,
+                        proposedGate.ProofRequirements,
+                        baselineGate.ProofRequirements)
+                    : currentGate.ProofRequirements);
+            currentById = current.ApprovalGates.ToDictionary(gate => gate.GateId, StringComparer.Ordinal);
+            appliedReviewDelta = true;
+        }
+
+        // The active-checkpoint editor exposes only review guidance. Returning here deliberately
+        // ignores every unrelated stale structural field in the viewer snapshot.
+        return appliedReviewDelta
+            ? current
+            : ApplyEditableGateChangesCore(current, proposed, applyAwaitingGuidance: false);
+    }
+
+    private static IReadOnlyList<PlanTaskProofRequirement>? MergeProofRequirementDelta(
+        IReadOnlyList<PlanTaskProofRequirement>? current,
+        IReadOnlyList<PlanTaskProofRequirement>? proposed,
+        IReadOnlyList<PlanTaskProofRequirement>? baseline)
+    {
+        var currentItems = current ?? [];
+        var proposedItems = proposed ?? [];
+        var baselineItems = baseline ?? [];
+        var currentById = currentItems.ToDictionary(item => item.RequirementId, StringComparer.Ordinal);
+        var proposedById = proposedItems.ToDictionary(item => item.RequirementId, StringComparer.Ordinal);
+        var baselineById = baselineItems.ToDictionary(item => item.RequirementId, StringComparer.Ordinal);
+        var merged = new List<PlanTaskProofRequirement>();
+
+        foreach (var currentItem in currentItems)
+        {
+            if (!baselineById.TryGetValue(currentItem.RequirementId, out var baselineItem))
+            {
+                // Added concurrently by another editor.
+                merged.Add(currentItem);
+                continue;
+            }
+            if (!proposedById.TryGetValue(currentItem.RequirementId, out var proposedItem))
+            {
+                // A blank description is an explicit removal in this editor. As with deleting a
+                // pending gate, the later explicit structural action wins over field edits.
+                continue;
+            }
+
+            merged.Add(currentItem with
+            {
+                Title = !string.Equals(proposedItem.Title, baselineItem.Title, StringComparison.Ordinal)
+                    ? proposedItem.Title
+                    : currentItem.Title,
+                Description = !string.Equals(
+                    proposedItem.Description,
+                    baselineItem.Description,
+                    StringComparison.Ordinal)
+                    ? proposedItem.Description
+                    : currentItem.Description,
+                Question = !string.Equals(proposedItem.Question, baselineItem.Question, StringComparison.Ordinal)
+                    ? proposedItem.Question
+                    : currentItem.Question,
+            });
+        }
+
+        foreach (var proposedItem in proposedItems)
+        {
+            if (!baselineById.ContainsKey(proposedItem.RequirementId) &&
+                !currentById.ContainsKey(proposedItem.RequirementId))
+                merged.Add(proposedItem);
+        }
+
+        return merged.Count == 0 ? null : merged;
     }
 
     /// <summary>

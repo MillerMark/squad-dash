@@ -107,6 +107,8 @@ internal sealed class PlanRevisionWorkflowTests
             Assert.That(attachment, Does.Contain("CURRENT_PLAN_JSON:"));
             Assert.That(attachment, Does.Contain("delta operations only"));
             Assert.That(attachment, Does.Contain("reference input only"));
+            Assert.That(attachment, Does.Contain("approval gate"));
+            Assert.That(attachment, Does.Contain("never leave the rejected question unchanged"));
         });
     }
 
@@ -194,7 +196,25 @@ internal sealed class PlanRevisionWorkflowTests
             PlanGateStatus.AwaitingApproval,
             RequestedAt: DateTimeOffset.UtcNow,
             PlanRevision: basePlan.Revision,
-            Question: "Is the old editor behavior correct?");
+            NotifiedAt: DateTimeOffset.UtcNow,
+            ReworkCount: 1,
+            LastReworkRequestedAt: DateTimeOffset.UtcNow,
+            LastReworkInstructions: "Recheck the old editor.",
+            ProofEvidence:
+            [
+                new PlanTaskProofEvidence("legacy", "human-review", "Old observation"),
+            ],
+            Question: "Is the old editor behavior correct?",
+            HumanReviewSelections:
+            [
+                new PlanHumanReviewSelection(
+                    "legacy#1",
+                    false,
+                    "abc123",
+                    DateTimeOffset.UtcNow,
+                    Answer: PlanHumanReviewAnswer.No,
+                    Note: "The old behavior is wrong."),
+            ]);
         var plan = basePlan with
         {
             LifecycleStatus = PlanLifecycleStatus.AwaitingApproval,
@@ -225,10 +245,485 @@ internal sealed class PlanRevisionWorkflowTests
         {
             Assert.That(result.Outcome, Is.EqualTo(PlanRevisionApplyOutcome.Applied), result.Error);
             Assert.That(result.UpdatedPlan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.AwaitingApproval));
-            Assert.That(revisedGate.Status, Is.EqualTo(PlanGateStatus.Pending));
+            Assert.That(revisedGate.Status, Is.EqualTo(PlanGateStatus.AwaitingApproval));
             Assert.That(revisedGate.Message, Is.EqualTo("Confirm the revised editor behavior."));
             Assert.That(revisedGate.Question, Is.EqualTo("Is the revised editor behavior correct?"));
-            Assert.That(revisedGate.RequestedAt, Is.Null);
+            Assert.That(revisedGate.RequestedAt, Is.Not.Null);
+            Assert.That(revisedGate.NotifiedAt, Is.Not.Null);
+            Assert.That(revisedGate.PlanRevision, Is.EqualTo(result.UpdatedPlan.Revision));
+            Assert.That(revisedGate.ReworkCount, Is.Zero);
+            Assert.That(revisedGate.LastReworkRequestedAt, Is.Null);
+            Assert.That(revisedGate.LastReworkInstructions, Is.Null);
+            Assert.That(revisedGate.ProofEvidence, Is.Null);
+            Assert.That(revisedGate.HumanReviewSelections, Is.Null);
+        });
+    }
+
+    [Test]
+    public void Apply_RemovedAwaitingApprovalGate_DoesNotResurrectIt()
+    {
+        var basePlan = MakePlan();
+        var gate = new PlanApprovalGate(
+            "REVISION-20260806-GATE-REMOVE",
+            "Resolve the old decision.",
+            [basePlan.Tasks[0].TaskId],
+            [basePlan.Tasks[1].TaskId],
+            PlanGateStatus.AwaitingApproval,
+            RequestedAt: DateTimeOffset.UtcNow,
+            PlanRevision: basePlan.Revision,
+            Question: "Is the old decision correct?",
+            HumanReviewSelections:
+            [
+                new PlanHumanReviewSelection(
+                    "legacy#1",
+                    false,
+                    PlanHumanReviewChecklist.UncommittedCandidate,
+                    DateTimeOffset.UtcNow,
+                    Answer: PlanHumanReviewAnswer.No,
+                    Note: "Use the corrected contract."),
+            ]);
+        var plan = basePlan with
+        {
+            LifecycleStatus = PlanLifecycleStatus.AwaitingApproval,
+            ApprovalGates = [gate],
+        };
+        var payload = new PlanRevisionProposalPayload(
+            plan.PlanId,
+            plan.Revision,
+            "The old decision is incorporated into the corrected contract.",
+            null,
+            Operations:
+            [
+                new PlanRevisionOperation("removeApprovalGate", gate.GateId),
+            ]);
+        var materialized = PlanRevisionDeltaApplier.TryPrepare(
+            plan,
+            payload,
+            out var prepared,
+            out var materializationError);
+
+        var result = PlanRevisionApplier.Apply(
+            plan,
+            prepared!,
+            DateTimeOffset.UtcNow);
+        var editedPending = new PendingPlanRevisionProposal(
+            "edited-removal",
+            DateTimeOffset.UtcNow,
+            payload with
+            {
+                RevisedPlan = prepared!.RevisedPlan with { Summary = "User-edited removal proposal." },
+                Operations = null,
+            },
+            ExplicitlyRemovedApprovalGateIds: [gate.GateId]);
+        var editedPrepared = PlanRevisionDeltaApplier.TryPrepare(
+            plan,
+            editedPending,
+            out var preparedAfterEdit,
+            out var editedPreparationError);
+        var editedResult = PlanRevisionApplier.Apply(
+            plan,
+            preparedAfterEdit!,
+            DateTimeOffset.UtcNow);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(materialized, Is.True, materializationError);
+            Assert.That(prepared!.ExplicitlyRemovedApprovalGateIds, Does.Contain(gate.GateId));
+            Assert.That(result.Outcome, Is.EqualTo(PlanRevisionApplyOutcome.Applied), result.Error);
+            Assert.That(result.UpdatedPlan!.ApprovalGates, Is.Empty);
+            Assert.That(PendingDecomposePlanAdapter.RevisionIsValid(result.UpdatedPlan), Is.True);
+            Assert.That(editedPrepared, Is.True, editedPreparationError);
+            Assert.That(preparedAfterEdit!.ExplicitlyRemovedApprovalGateIds, Does.Contain(gate.GateId));
+            Assert.That(editedResult.Outcome, Is.EqualTo(PlanRevisionApplyOutcome.Applied), editedResult.Error);
+            Assert.That(editedResult.UpdatedPlan!.ApprovalGates, Is.Empty);
+        });
+    }
+
+    [Test]
+    public void Apply_LegacyWholePlanOmission_PreservesResolvedGateAndValidRevision()
+    {
+        var basePlan = MakePlan();
+        var gate = new PlanApprovalGate(
+            "REVISION-20260806-GATE-RESOLVED",
+            "Preserve the resolved decision history.",
+            [basePlan.Tasks[0].TaskId],
+            [basePlan.Tasks[1].TaskId],
+            PlanGateStatus.Approved,
+            RequestedAt: DateTimeOffset.UtcNow.AddMinutes(-2),
+            ResolvedAt: DateTimeOffset.UtcNow.AddMinutes(-1),
+            ResolutionNote: "Approved before the legacy revision was proposed.",
+            PlanRevision: basePlan.Revision,
+            ResolvedBy: "user",
+            Question: "Was the original boundary approved?");
+        var plan = basePlan with { ApprovalGates = [gate] };
+        var legacyProposal = PendingDecomposePlanAdapter.FromPlan(plan).Group with
+        {
+            Summary = "A legacy whole-plan proposal changed the summary.",
+            ApprovalGates = [],
+        };
+        var payload = new PlanRevisionProposalPayload(
+            plan.PlanId,
+            plan.Revision,
+            "Legacy proposal",
+            null,
+            RevisedPlan: legacyProposal);
+        var materialized = PlanRevisionDeltaApplier.TryPrepare(
+            plan,
+            payload,
+            out var prepared,
+            out var materializationError);
+
+        var result = PlanRevisionApplier.Apply(
+            plan,
+            prepared!,
+            DateTimeOffset.UtcNow);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(materialized, Is.True, materializationError);
+            Assert.That(result.Outcome, Is.EqualTo(PlanRevisionApplyOutcome.Applied), result.Error);
+            Assert.That(result.UpdatedPlan!.ApprovalGates, Has.Count.EqualTo(1));
+            Assert.That(result.UpdatedPlan.ApprovalGates[0].GateId, Is.EqualTo(gate.GateId));
+            Assert.That(result.UpdatedPlan.ApprovalGates[0].Status, Is.EqualTo(PlanGateStatus.Approved));
+            Assert.That(PendingDecomposePlanAdapter.RevisionIsValid(result.UpdatedPlan), Is.True);
+        });
+    }
+
+    [Test]
+    public void ApprovalOriginPolicy_ActiveSubmissionCannotSilentlyProceedWithoutCurrentToken()
+    {
+        var (plan, _) = MakeRejectedDecisionOrigin();
+        var gate = plan.ApprovalGates.Single();
+        var items = PlanHumanReviewChecklist.Build(plan, [gate])
+            .Where(item => !item.IsChecked)
+            .ToArray();
+
+        var captured = PlanRevisionApprovalOriginPolicy.TryCaptureSubmittedCorrection(
+            plan,
+            null,
+            items,
+            out var origin,
+            out var error);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(captured, Is.False);
+            Assert.That(origin, Is.Null);
+            Assert.That(error, Does.Contain("changed"));
+            Assert.That(error, Does.Contain("Refresh"));
+        });
+    }
+
+    [Test]
+    public void ApprovalOriginPolicy_RejectsCorrectionWhenDurableRequestVersionAdvanced()
+    {
+        var (plan, origin) = MakeRejectedDecisionOrigin();
+
+        var accepted = PlanRevisionApprovalOriginPolicy.TryValidate(
+            plan,
+            plan,
+            new HashSet<string>(StringComparer.Ordinal),
+            origin,
+            out var error,
+            currentRequestVersion: origin.RequestVersion + 1);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(accepted, Is.False);
+            Assert.That(error, Does.Contain($"version {origin.RequestVersion}"));
+            Assert.That(error, Does.Contain($"{origin.RequestVersion + 1}"));
+        });
+    }
+
+    [Test]
+    public void ApprovalOriginPolicy_RejectsTaskOnlyRevisionThatLeavesRejectedDecisionUnchanged()
+    {
+        var (plan, origin) = MakeRejectedDecisionOrigin();
+        var revised = plan with
+        {
+            Revision = "revised-definition",
+            Tasks = plan.Tasks.Select(task => task.TaskId.EndsWith("003", StringComparison.Ordinal)
+                ? task with { Description = "Corrected downstream task contract." }
+                : task).ToArray(),
+        };
+
+        var accepted = PlanRevisionApprovalOriginPolicy.TryValidate(
+            plan,
+            revised,
+            new HashSet<string>(StringComparer.Ordinal),
+            origin,
+            out var error);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(accepted, Is.False);
+            Assert.That(error, Does.Contain(origin.GateId));
+            Assert.That(error, Does.Contain("removeApprovalGate"));
+            Assert.That(error, Does.Contain("update"));
+        });
+    }
+
+    [Test]
+    public void ApprovalOriginPolicy_AcceptsRemovedOrRewordedRejectedDecisionGate()
+    {
+        var (plan, origin) = MakeRejectedDecisionOrigin();
+        var removed = plan with
+        {
+            Revision = "removed-gate-revision",
+            ApprovalGates = [],
+        };
+        var reworded = plan with
+        {
+            Revision = "reworded-gate-revision",
+            ApprovalGates =
+            [
+                plan.ApprovalGates.Single() with
+                {
+                    Status = PlanGateStatus.Pending,
+                    Question = "Does each corrected control use one horizontal and one vertical channel?",
+                    RequestedAt = null,
+                    NotifiedAt = null,
+                    HumanReviewSelections = null,
+                },
+            ],
+        };
+
+        var removedAccepted = PlanRevisionApprovalOriginPolicy.TryValidate(
+            plan, removed, new HashSet<string>(StringComparer.Ordinal), origin, out var removedError);
+        var rewordedAccepted = PlanRevisionApprovalOriginPolicy.TryValidate(
+            plan, reworded, new HashSet<string>(StringComparer.Ordinal), origin, out var rewordedError);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(removedAccepted, Is.True, removedError);
+            Assert.That(rewordedAccepted, Is.True, rewordedError);
+        });
+    }
+
+    [Test]
+    public void ApprovalOriginPolicy_RejectedDecisionDoesNotAcceptReviewedWorkReopen()
+    {
+        var (plan, origin) = MakeRejectedDecisionOrigin();
+
+        var accepted = PlanRevisionApprovalOriginPolicy.TryValidate(
+            plan,
+            plan,
+            new HashSet<string>(plan.ApprovalGates.Single().AfterTaskIds, StringComparer.Ordinal),
+            origin,
+            out var error);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(accepted, Is.False);
+            Assert.That(error, Does.Contain("rejected decision item"));
+        });
+    }
+
+    [Test]
+    public void ApprovalOriginPolicy_RejectsChangeToDifferentQuestionInSameDecisionGate()
+    {
+        var basePlan = MakePlan();
+        var gate = MakeRejectedDecisionGate(
+            "REVISION-20260806-GATE-MULTI",
+            "Should the rejected decision remain? Should the unrelated decision remain?",
+            basePlan.Tasks[0].TaskId);
+        var plan = basePlan with
+        {
+            LifecycleStatus = PlanLifecycleStatus.AwaitingApproval,
+            ApprovalGates = [gate],
+        };
+        var token = new ApprovalClickToken(plan.PlanId, plan.Revision, 6, [gate.GateId]);
+        var rejectedItem = PlanHumanReviewChecklist.Build(plan, [gate]).Single(item =>
+            string.Equals(item.ItemId, "legacy#1", StringComparison.Ordinal));
+        var origin = PlanRevisionApprovalOriginPolicy.CreateBatch(plan, token, [rejectedItem]);
+        var revised = plan with
+        {
+            ApprovalGates =
+            [
+                gate with
+                {
+                    Question = "Should the rejected decision remain? Is the unrelated decision now acceptable?",
+                },
+            ],
+        };
+
+        var accepted = PlanRevisionApprovalOriginPolicy.TryValidate(
+            plan, revised, new HashSet<string>(StringComparer.Ordinal), origin, out var error);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(accepted, Is.False);
+            Assert.That(error, Does.Contain("legacy#1"));
+        });
+    }
+
+    [Test]
+    public void ApprovalOriginPolicy_ProofItemRejectsUnrelatedGateChangesAndReopens()
+    {
+        var (plan, origin, rejectedRequirementId, unrelatedFixtureTaskId) = MakeRejectedProofOrigin();
+        var gate = plan.ApprovalGates.Single();
+        var changedMessage = plan with
+        {
+            ApprovalGates = [gate with { Message = "A different gate heading." }],
+        };
+        var changedOtherProof = plan with
+        {
+            ApprovalGates =
+            [
+                gate with
+                {
+                    ProofRequirements = gate.ProofRequirements!.Select(requirement =>
+                        string.Equals(requirement.RequirementId, rejectedRequirementId, StringComparison.Ordinal)
+                            ? requirement
+                            : requirement with { Description = "Changed unrelated proof contract." }).ToArray(),
+                },
+            ],
+        };
+
+        var messageAccepted = PlanRevisionApprovalOriginPolicy.TryValidate(
+            plan, changedMessage, new HashSet<string>(StringComparer.Ordinal), origin, out var messageError);
+        var otherProofAccepted = PlanRevisionApprovalOriginPolicy.TryValidate(
+            plan, changedOtherProof, new HashSet<string>(StringComparer.Ordinal), origin, out var otherProofError);
+        var unrelatedReopenAccepted = PlanRevisionApprovalOriginPolicy.TryValidate(
+            plan, plan, new HashSet<string>([unrelatedFixtureTaskId], StringComparer.Ordinal), origin,
+            out var unrelatedReopenError);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(messageAccepted, Is.False, messageError);
+            Assert.That(otherProofAccepted, Is.False, otherProofError);
+            Assert.That(unrelatedReopenAccepted, Is.False, unrelatedReopenError);
+        });
+    }
+
+    [Test]
+    public void ApprovalOriginPolicy_ProofItemAcceptsExactContractFixtureOrReviewedWorkChange()
+    {
+        var (plan, origin, rejectedRequirementId, _) = MakeRejectedProofOrigin();
+        var gate = plan.ApprovalGates.Single();
+        var rejectedProof = gate.ProofRequirements!.Single(requirement =>
+            string.Equals(requirement.RequirementId, rejectedRequirementId, StringComparison.Ordinal));
+        var changedExactProof = plan with
+        {
+            ApprovalGates =
+            [
+                gate with
+                {
+                    ProofRequirements = gate.ProofRequirements!.Select(requirement =>
+                        string.Equals(requirement.RequirementId, rejectedRequirementId, StringComparison.Ordinal)
+                            ? requirement with { Question = "Does the corrected exact proof now pass?" }
+                            : requirement).ToArray(),
+                },
+            ],
+        };
+
+        var contractAccepted = PlanRevisionApprovalOriginPolicy.TryValidate(
+            plan, changedExactProof, new HashSet<string>(StringComparer.Ordinal), origin, out var contractError);
+        var fixtureAccepted = PlanRevisionApprovalOriginPolicy.TryValidate(
+            plan, plan, new HashSet<string>([rejectedProof.FixtureTaskId!], StringComparer.Ordinal), origin,
+            out var fixtureError);
+        var reviewedWorkAccepted = PlanRevisionApprovalOriginPolicy.TryValidate(
+            plan, plan, new HashSet<string>(gate.AfterTaskIds, StringComparer.Ordinal), origin,
+            out var reviewedWorkError);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(contractAccepted, Is.True, contractError);
+            Assert.That(fixtureAccepted, Is.True, fixtureError);
+            Assert.That(reviewedWorkAccepted, Is.True, reviewedWorkError);
+        });
+    }
+
+    [Test]
+    public void ApprovalOriginPolicy_ReorderingReviewedTasksDoesNotReconcileUnchangedProofItem()
+    {
+        var (basePlan, _, rejectedRequirementId, _) = MakeRejectedProofOrigin();
+        var sourceGate = basePlan.ApprovalGates.Single() with
+        {
+            AfterTaskIds = [basePlan.Tasks[0].TaskId, basePlan.Tasks[1].TaskId],
+        };
+        var plan = basePlan with { ApprovalGates = [sourceGate] };
+        var token = new ApprovalClickToken(plan.PlanId, plan.Revision, 5, [sourceGate.GateId]);
+        var submittedItem = PlanHumanReviewChecklist.Build(plan, [sourceGate]).Single(item =>
+            string.Equals(item.ItemId, rejectedRequirementId, StringComparison.Ordinal));
+        var origin = PlanRevisionApprovalOriginPolicy.CreateBatch(plan, token, [submittedItem]);
+        var revised = plan with
+        {
+            ApprovalGates =
+            [
+                sourceGate with
+                {
+                    AfterTaskIds = [basePlan.Tasks[1].TaskId, basePlan.Tasks[0].TaskId],
+                },
+            ],
+        };
+
+        var accepted = PlanRevisionApprovalOriginPolicy.TryValidate(
+            plan,
+            revised,
+            new HashSet<string>(StringComparer.Ordinal),
+            origin,
+            out var error);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(origin.GateOrigins!.Single().ReviewedTaskIds,
+                Is.EqualTo(sourceGate.AfterTaskIds.OrderBy(taskId => taskId, StringComparer.Ordinal)));
+            Assert.That(accepted, Is.False);
+            Assert.That(error, Does.Contain("would retain the same review contract"));
+        });
+    }
+
+    [Test]
+    public void ApprovalOriginPolicy_BatchRequiresEverySubmittedGateToReconcile()
+    {
+        var basePlan = MakePlan();
+        var first = MakeRejectedDecisionGate(
+            "REVISION-20260806-GATE-FIRST",
+            "Should the first decision remain?",
+            basePlan.Tasks[0].TaskId);
+        var second = MakeRejectedDecisionGate(
+            "REVISION-20260806-GATE-SECOND",
+            "Should the second decision remain?",
+            basePlan.Tasks[1].TaskId);
+        var plan = basePlan with
+        {
+            LifecycleStatus = PlanLifecycleStatus.AwaitingApproval,
+            ApprovalGates = [first, second],
+        };
+        var token = new ApprovalClickToken(plan.PlanId, plan.Revision, 8, [first.GateId, second.GateId]);
+        var items = PlanHumanReviewChecklist.Build(plan, plan.ApprovalGates)
+            .Where(item => !item.IsChecked)
+            .ToArray();
+        var origin = PlanRevisionApprovalOriginPolicy.CreateBatch(plan, token, items);
+        var onlyFirstChanged = plan with
+        {
+            ApprovalGates =
+            [
+                first with { Question = "Is the corrected first decision acceptable?" },
+                second,
+            ],
+        };
+        var bothChanged = plan with
+        {
+            ApprovalGates =
+            [
+                first with { Question = "Is the corrected first decision acceptable?" },
+                second with { Question = "Is the corrected second decision acceptable?" },
+            ],
+        };
+
+        var partialAccepted = PlanRevisionApprovalOriginPolicy.TryValidate(
+            plan, onlyFirstChanged, new HashSet<string>(StringComparer.Ordinal), origin, out var partialError);
+        var completeAccepted = PlanRevisionApprovalOriginPolicy.TryValidate(
+            plan, bothChanged, new HashSet<string>(StringComparer.Ordinal), origin, out var completeError);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(origin.GateOrigins, Has.Count.EqualTo(2));
+            Assert.That(partialAccepted, Is.False);
+            Assert.That(partialError, Does.Contain(second.GateId));
+            Assert.That(completeAccepted, Is.True, completeError);
         });
     }
 
@@ -1098,9 +1593,18 @@ internal sealed class PlanRevisionWorkflowTests
         var payload = new PlanRevisionProposalPayload(
             group.GroupId, "base-1", "First proposal", null, group);
         var store = new PendingPlanRevisionProposalStore(workspace.GetPath(".squad"));
+        var origin = new PlanRevisionApprovalOrigin(
+            group.GroupId,
+            "base-1",
+            "GATE-001",
+            "review-target-1",
+            4,
+            ["legacy#1"],
+            HadExplicitNo: true,
+            IsProofGate: false);
 
-        var first = store.Save(payload);
-        var second = store.Save(payload with { Summary = "Replacement proposal" });
+        var first = store.Save(payload, origin);
+        var second = store.Save(payload with { Summary = "Replacement proposal" }, origin);
         var loaded = store.Load(group.GroupId);
         var all = store.LoadAll();
 
@@ -1109,7 +1613,46 @@ internal sealed class PlanRevisionWorkflowTests
             Assert.That(second.ProposalId, Is.Not.EqualTo(first.ProposalId));
             Assert.That(loaded!.ProposalId, Is.EqualTo(second.ProposalId));
             Assert.That(loaded.Payload.Summary, Is.EqualTo("Replacement proposal"));
+            Assert.That(loaded.ApprovalOrigin, Is.Not.Null);
+            Assert.That(loaded.ApprovalOrigin!.GateId, Is.EqualTo(origin.GateId));
+            Assert.That(loaded.ApprovalOrigin.ReviewTarget, Is.EqualTo(origin.ReviewTarget));
+            Assert.That(loaded.ApprovalOrigin.ItemIds, Is.EqualTo(origin.ItemIds));
+            Assert.That(loaded.ApprovalOrigin.HadExplicitNo, Is.True);
+            Assert.That(loaded.ApprovalOrigin.GateOrigins, Is.Null,
+                "Origins saved with the earlier singular shape must remain readable.");
             Assert.That(all.Select(item => item.ProposalId), Is.EqualTo(new[] { second.ProposalId }));
+        });
+    }
+
+    [Test]
+    public void ProposalStore_LoadsLegacyProposalWithoutApprovalOrigin()
+    {
+        using var workspace = new TestWorkspace();
+        var squadFolder = workspace.GetPath(".squad");
+        var folder = Path.Combine(squadFolder, "plans", "pending-revisions");
+        Directory.CreateDirectory(folder);
+        var group = MakeGroup();
+        var payload = new PlanRevisionProposalPayload(
+            group.GroupId,
+            "base-1",
+            "Legacy proposal",
+            null,
+            group);
+        var legacy = JsonSerializer.Serialize(new
+        {
+            proposalId = "legacy-proposal",
+            createdAt = DateTimeOffset.UtcNow,
+            payload,
+        });
+        File.WriteAllText(Path.Combine(folder, group.GroupId + ".json"), legacy);
+
+        var loaded = new PendingPlanRevisionProposalStore(squadFolder).Load(group.GroupId);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(loaded, Is.Not.Null);
+            Assert.That(loaded!.ProposalId, Is.EqualTo("legacy-proposal"));
+            Assert.That(loaded.ApprovalOrigin, Is.Null);
         });
     }
 
@@ -1119,8 +1662,21 @@ internal sealed class PlanRevisionWorkflowTests
         using var workspace = new TestWorkspace();
         var group = MakeGroup();
         var store = new PendingPlanRevisionProposalStore(workspace.GetPath(".squad"));
+        var origin = new PlanRevisionApprovalOrigin(
+            group.GroupId,
+            "base-1",
+            "GATE-EDIT",
+            "review-target-edit",
+            2,
+            ["legacy#1"],
+            HadExplicitNo: true,
+            IsProofGate: false);
         var proposal = store.Save(new PlanRevisionProposalPayload(
-            group.GroupId, "base-1", "AI proposal", null, group));
+            group.GroupId,
+            "base-1",
+            "AI proposal",
+            null,
+            Operations: [new PlanRevisionOperation("removeApprovalGate", "GATE-EDIT")]), origin);
 
         var editedGroup = group with { Summary = "User-edited proposal" };
         store.Replace(proposal with
@@ -1139,6 +1695,8 @@ internal sealed class PlanRevisionWorkflowTests
             Assert.That(loaded!.ProposalId, Is.EqualTo(proposal.ProposalId));
             Assert.That(loaded.Payload.Summary, Is.EqualTo("AI proposal (edited by user)"));
             Assert.That(loaded.Payload.RevisedPlan!.Summary, Is.EqualTo("User-edited proposal"));
+            Assert.That(loaded.ApprovalOrigin!.GateId, Is.EqualTo("GATE-EDIT"));
+            Assert.That(loaded.ExplicitlyRemovedApprovalGateIds, Is.EqualTo(new[] { "GATE-EDIT" }));
         });
     }
 
@@ -1162,6 +1720,8 @@ internal sealed class PlanRevisionWorkflowTests
             Assert.That(afterLoopYields, Does.Contain("editTaskText"));
             Assert.That(afterLoopYields, Does.Contain("oldText` that occurs exactly once"));
             Assert.That(afterLoopYields, Does.Contain("human must approve"));
+            Assert.That(afterLoopYields, Does.Contain("approval gate"));
+            Assert.That(afterLoopYields, Does.Contain("never leave the rejected question active and unchanged"));
         });
     }
 
@@ -1581,6 +2141,25 @@ internal sealed class PlanRevisionWorkflowTests
     }
 
     [Test]
+    public void RepairPrompt_WithoutDecodedCandidate_EmbedsDurableIdentityAndSanitizedResponse()
+    {
+        var prompt = PlanRevisionProposalParser.BuildRepairPrompt(
+            "The JSON object was malformed.",
+            proposal: null,
+            planId: "REVISION-20260806",
+            baseRevision: "base-revision-1",
+            failedResponse: "PLAN_REVISION_JSON:\n{\"planId\":\"REVISION-20260806\"");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(prompt, Does.Contain("Use planId REVISION-20260806 and baseRevision base-revision-1."));
+            Assert.That(prompt, Does.Contain("--- BEGIN ORIGINAL RESPONSE ---"));
+            Assert.That(prompt, Does.Contain("{\"planId\":\"REVISION-20260806\""));
+            Assert.That(prompt, Does.Contain("Return exactly one corrected PLAN_REVISION_JSON block"));
+        });
+    }
+
+    [Test]
     public void RejectedRevisionRecovery_RecommendsSavedCandidateOnlyWhileBaseIsCurrent()
     {
         var plan = MakePlanWithTerminalGateAndValidation() with
@@ -1657,6 +2236,121 @@ internal sealed class PlanRevisionWorkflowTests
             Assert.That(PlanRevisionRepairRetryPolicy.CanQueue(2), Is.False);
         });
     }
+
+    private static (Plan Plan, PlanRevisionApprovalOrigin Origin) MakeRejectedDecisionOrigin()
+    {
+        var basePlan = MakePlan();
+        var gate = new PlanApprovalGate(
+            "REVISION-20260806-GATE-DECISION",
+            "Resolve the channel grouping decision.",
+            [basePlan.Tasks[0].TaskId],
+            [basePlan.Tasks[2].TaskId],
+            PlanGateStatus.AwaitingApproval,
+            RequestedAt: DateTimeOffset.UtcNow,
+            PlanRevision: basePlan.Revision,
+            Question: "Should each control use four channels?",
+            HumanReviewSelections:
+            [
+                new PlanHumanReviewSelection(
+                    "legacy#1",
+                    false,
+                    PlanHumanReviewChecklist.UncommittedCandidate,
+                    DateTimeOffset.UtcNow,
+                    Answer: PlanHumanReviewAnswer.No,
+                    Note: "Use one horizontal and one vertical channel."),
+            ]);
+        var plan = basePlan with
+        {
+            LifecycleStatus = PlanLifecycleStatus.AwaitingApproval,
+            ApprovalGates = [gate],
+        };
+        var token = new ApprovalClickToken(plan.PlanId, plan.Revision, 3, [gate.GateId]);
+        var items = PlanHumanReviewChecklist.Build(plan, [gate]);
+        return (plan, PlanRevisionApprovalOriginPolicy.Create(plan, gate, token, items));
+    }
+
+    private static (
+        Plan Plan,
+        PlanRevisionApprovalOrigin Origin,
+        string RejectedRequirementId,
+        string UnrelatedFixtureTaskId) MakeRejectedProofOrigin()
+    {
+        var basePlan = MakePlan();
+        const string rejectedRequirementId = "proof-rejected";
+        const string unrelatedRequirementId = "proof-unrelated";
+        var rejectedFixtureTaskId = basePlan.Tasks[1].TaskId;
+        var unrelatedFixtureTaskId = basePlan.Tasks[2].TaskId;
+        var gate = new PlanApprovalGate(
+            "REVISION-20260806-GATE-PROOF",
+            "Review both proof contracts.",
+            [basePlan.Tasks[0].TaskId],
+            [],
+            PlanGateStatus.AwaitingApproval,
+            RequestedAt: DateTimeOffset.UtcNow,
+            PlanRevision: basePlan.Revision,
+            ProofRequirements:
+            [
+                new PlanTaskProofRequirement(
+                    rejectedRequirementId,
+                    "human-review",
+                    "Inspect the rejected behavior.",
+                    Question: "Does the rejected behavior pass?",
+                    FixtureTaskId: rejectedFixtureTaskId,
+                    Title: "Rejected behavior"),
+                new PlanTaskProofRequirement(
+                    unrelatedRequirementId,
+                    "human-review",
+                    "Inspect unrelated behavior.",
+                    Question: "Does the unrelated behavior pass?",
+                    FixtureTaskId: unrelatedFixtureTaskId,
+                    Title: "Unrelated behavior"),
+            ],
+            HumanReviewSelections:
+            [
+                new PlanHumanReviewSelection(
+                    rejectedRequirementId,
+                    false,
+                    PlanHumanReviewChecklist.UncommittedCandidate,
+                    DateTimeOffset.UtcNow,
+                    Answer: PlanHumanReviewAnswer.No,
+                    Note: "Correct this proof."),
+            ]);
+        var plan = basePlan with
+        {
+            LifecycleStatus = PlanLifecycleStatus.AwaitingApproval,
+            ApprovalGates = [gate],
+        };
+        var token = new ApprovalClickToken(plan.PlanId, plan.Revision, 5, [gate.GateId]);
+        var item = PlanHumanReviewChecklist.Build(plan, [gate]).Single(candidate =>
+            string.Equals(candidate.ItemId, rejectedRequirementId, StringComparison.Ordinal));
+        return (
+            plan,
+            PlanRevisionApprovalOriginPolicy.CreateBatch(plan, token, [item]),
+            rejectedRequirementId,
+            unrelatedFixtureTaskId);
+    }
+
+    private static PlanApprovalGate MakeRejectedDecisionGate(
+        string gateId,
+        string question,
+        string afterTaskId) =>
+        new(
+            gateId,
+            "Resolve this decision.",
+            [afterTaskId],
+            [],
+            PlanGateStatus.AwaitingApproval,
+            RequestedAt: DateTimeOffset.UtcNow,
+            Question: question,
+            HumanReviewSelections:
+            [
+                new PlanHumanReviewSelection(
+                    "legacy#1",
+                    false,
+                    PlanHumanReviewChecklist.UncommittedCandidate,
+                    DateTimeOffset.UtcNow,
+                    Answer: PlanHumanReviewAnswer.No),
+            ]);
 
     private static Plan MakePlan()
     {

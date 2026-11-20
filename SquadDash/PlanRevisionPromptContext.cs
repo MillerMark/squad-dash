@@ -32,7 +32,10 @@ internal static class PlanRevisionPromptContextParser
             $"Locked completed or active task IDs: {lockedText}\n\n" +
             "Revise this existing plan by returning PLAN_REVISION_JSON delta operations only. " +
             "Never regenerate the complete plan. Keep completed or active tasks unchanged unless a completed task is " +
-            "explicitly reopened; its prior execution history will be preserved. The JSON below is reference input only.\n\n" +
+            "explicitly reopened; its prior execution history will be preserved. Update every affected plan summary, " +
+            "pending task, approval gate, and validation. If the revision answers an active approval decision, remove " +
+            "that gate when the decision is incorporated or update its question when another decision remains; never " +
+            "leave the rejected question unchanged. The JSON below is reference input only.\n\n" +
             "CURRENT_PLAN_JSON:\n" + JsonSerializer.Serialize(group, JsonOptions);
         return AttachmentBlockFormatter.BuildTypedAttachmentBlock(AttachmentType, plan.Title, content);
     }

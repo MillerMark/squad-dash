@@ -25,10 +25,42 @@ internal static class PlanRevisionApplier
 
     internal static PlanRevisionApplyResult Apply(
         Plan current,
+        MaterializedPlanRevisionProposal proposal,
+        DateTimeOffset revisedAt,
+        PlanRevisionApprovalOrigin? approvalOrigin = null,
+        int? currentApprovalRequestVersion = null)
+    {
+        var result = Apply(
+            current,
+            proposal.RevisedPlan,
+            proposal.BaseRevision,
+            revisedAt,
+            proposal.ReopenedTaskIds,
+            proposal.ExplicitlyRemovedApprovalGateIds);
+        if (result.Outcome is not (PlanRevisionApplyOutcome.Applied or PlanRevisionApplyOutcome.NoChanges))
+            return result;
+
+        if (PlanRevisionApprovalOriginPolicy.TryValidate(
+                current,
+                result.UpdatedPlan ?? current,
+                proposal.ReopenedTaskIds,
+                approvalOrigin,
+                out var originError,
+                currentApprovalRequestVersion))
+            return result;
+
+        return Invalid(
+            originError ?? "The revision did not reconcile its originating approval checkpoint.",
+            result.PreservedLockedTaskCount);
+    }
+
+    internal static PlanRevisionApplyResult Apply(
+        Plan current,
         DecomposedTaskGroup proposal,
         string baseRevision,
         DateTimeOffset revisedAt,
-        IReadOnlySet<string>? reopenTaskIds = null)
+        IReadOnlySet<string>? reopenTaskIds = null,
+        IReadOnlySet<string>? removedApprovalGateIds = null)
     {
         if (!string.Equals(current.PlanId, proposal.GroupId, StringComparison.Ordinal))
             return Invalid($"Revision returned plan ID '{proposal.GroupId}', expected '{current.PlanId}'.");
@@ -43,6 +75,9 @@ internal static class PlanRevisionApplier
         var reopenedIds = reopenTaskIds is null
             ? new HashSet<string>(StringComparer.Ordinal)
             : new HashSet<string>(reopenTaskIds, StringComparer.Ordinal);
+        var explicitlyRemovedGateIds = removedApprovalGateIds is null
+            ? new HashSet<string>(StringComparer.Ordinal)
+            : new HashSet<string>(removedApprovalGateIds, StringComparer.Ordinal);
         var invalidReopenIds = reopenedIds.Where(id =>
             !current.Tasks.Any(task => string.Equals(task.TaskId, id, StringComparison.Ordinal) &&
                 task.Status is PlanTaskStatus.Complete or PlanTaskStatus.Partial or
@@ -77,6 +112,13 @@ internal static class PlanRevisionApplier
         }
 
         var effectiveGroup = proposal with { Tasks = effectiveTasks };
+        effectiveGroup = PreserveOmittedNonPendingGateDefinitions(
+            current,
+            currentGroup,
+            effectiveGroup,
+            reopenedIds,
+            explicitlyRemovedGateIds,
+            out var preservedOmittedGateIds);
         var parserInput = "TASKS_JSON:\n" + JsonSerializer.Serialize(effectiveGroup, JsonOptions);
         if (!TasksJsonParser.TryParse(parserInput, out var validated, out var diagnostic) || validated is null)
             return Invalid(diagnostic?.Message ?? "The revised plan did not pass schema validation.", lockedIds.Count);
@@ -149,7 +191,11 @@ internal static class PlanRevisionApplier
         }).ToArray();
         mergedTasks = PlanStoreUpdater.AssignDisplayStepLabels(current, mergedTasks).ToArray();
 
-        var mergedGates = MergeGates(current.ApprovalGates, projected.ApprovalGates, reopenedIds);
+        var mergedGates = MergeGates(
+            current.ApprovalGates,
+            projected.ApprovalGates,
+            reopenedIds,
+            preservedOmittedGateIds);
         var mergedValidations = MergeValidations(current.Validations ?? [], projected.Validations ?? [], reopenedIds);
         if (reopenedIds.Count > 0)
         {
@@ -222,6 +268,11 @@ internal static class PlanRevisionApplier
                 : current.Timestamps,
         };
 
+        // Normalize the complete approval transition in the same durable plan write as the
+        // accepted revision. UI callers only present the resulting state; they never decide
+        // whether a revised gate remains active or execution is released.
+        updated = PlanStoreUpdater.ApplyApprovalBoundaryAfterRevision(updated);
+
         return new PlanRevisionApplyResult(
             PlanRevisionApplyOutcome.Applied,
             updated,
@@ -255,23 +306,54 @@ internal static class PlanRevisionApplier
     private static IReadOnlyList<PlanApprovalGate> MergeGates(
         IReadOnlyList<PlanApprovalGate> existing,
         IReadOnlyList<PlanApprovalGate> projected,
-        IReadOnlySet<string> reopenedTaskIds)
+        IReadOnlySet<string> reopenedTaskIds,
+        IReadOnlySet<string> preservedOmittedGateIds)
     {
-        var projectedIds = projected.Select(gate => gate.GateId).ToHashSet(StringComparer.Ordinal);
         var merged = projected.Select(gate =>
         {
             var current = existing.FirstOrDefault(candidate => string.Equals(candidate.GateId, gate.GateId, StringComparison.Ordinal));
+            if (current is not null && preservedOmittedGateIds.Contains(gate.GateId))
+                return current;
             if (current is null ||
                 !SameGateDefinition(current, gate) ||
                 gate.AfterTaskIds.Any(reopenedTaskIds.Contains))
                 return gate;
             return current.Status != PlanGateStatus.Pending ? current : gate;
         }).ToList();
-        merged.AddRange(existing.Where(gate =>
-            gate.Status != PlanGateStatus.Pending &&
-            !projectedIds.Contains(gate.GateId) &&
-            !gate.AfterTaskIds.Any(reopenedTaskIds.Contains)));
         return merged;
+    }
+
+    private static DecomposedTaskGroup PreserveOmittedNonPendingGateDefinitions(
+        Plan current,
+        DecomposedTaskGroup currentGroup,
+        DecomposedTaskGroup proposedGroup,
+        IReadOnlySet<string> reopenedTaskIds,
+        IReadOnlySet<string> explicitlyRemovedGateIds,
+        out IReadOnlySet<string> preservedGateIds)
+    {
+        var proposedIds = (proposedGroup.ApprovalGates ?? [])
+            .Select(gate => gate.GateId)
+            .ToHashSet(StringComparer.Ordinal);
+        var runtimeById = current.ApprovalGates
+            .ToDictionary(gate => gate.GateId, StringComparer.Ordinal);
+        var preserved = (currentGroup.ApprovalGates ?? [])
+            .Where(gate =>
+                !proposedIds.Contains(gate.GateId) &&
+                !explicitlyRemovedGateIds.Contains(gate.GateId) &&
+                runtimeById.TryGetValue(gate.GateId, out var runtimeGate) &&
+                runtimeGate.Status != PlanGateStatus.Pending &&
+                !(gate.AfterTaskIds ?? []).Any(reopenedTaskIds.Contains))
+            .ToArray();
+        preservedGateIds = preserved
+            .Select(gate => gate.GateId)
+            .ToHashSet(StringComparer.Ordinal);
+        if (preserved.Length == 0)
+            return proposedGroup;
+
+        return proposedGroup with
+        {
+            ApprovalGates = (proposedGroup.ApprovalGates ?? []).Concat(preserved).ToArray(),
+        };
     }
 
     private static IReadOnlyList<PlanValidationNode> MergeValidations(
@@ -304,7 +386,8 @@ internal static class PlanRevisionApplier
         left.AfterTaskIdsSpecified == right.AfterTaskIdsSpecified &&
         left.BeforeTaskIdsSpecified == right.BeforeTaskIdsSpecified &&
         string.Equals(left.Question, right.Question, StringComparison.Ordinal) &&
-        string.Equals(left.PresentationAnchor, right.PresentationAnchor, StringComparison.Ordinal);
+        string.Equals(left.PresentationAnchor, right.PresentationAnchor, StringComparison.Ordinal) &&
+        Same(left.DependsOnGateIds ?? [], right.DependsOnGateIds ?? []);
 
     private static bool SameValidationDefinition(PlanValidationNode left, PlanValidationNode right) =>
         string.Equals(left.Title, right.Title, StringComparison.Ordinal) &&

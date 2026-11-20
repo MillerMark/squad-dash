@@ -83,6 +83,39 @@ internal sealed class PlanApprovalRuntime
     internal DurableApprovalRequestManager Requests => _requests;
 
     /// <summary>
+    /// Atomically retires the current click token, advances the durable request version, and
+    /// registers a token for the newly rendered review guidance.
+    /// </summary>
+    internal async Task<ApprovalClickToken?> RefreshGuidanceAsync(
+        Plan plan,
+        CancellationToken cancellationToken = default)
+    {
+        var activeGateIds = plan.ApprovalGates
+            .Where(gate => gate.Status == PlanGateStatus.AwaitingApproval)
+            .Select(gate => gate.GateId)
+            .ToArray();
+        _actions.Unregister(plan.PlanId);
+        if (activeGateIds.Length == 0)
+            return null;
+
+        var state = await _requests.RefreshGuidanceFromPlanAsync(plan, cancellationToken)
+            .ConfigureAwait(false);
+        if (state is null)
+        {
+            await RestoreAsync([plan], cancellationToken).ConfigureAwait(false);
+            return _actions.GetCurrentToken(plan.PlanId);
+        }
+
+        return await _actions.RestoreAsync(
+                plan.PlanId,
+                plan.Revision,
+                state.Version,
+                state.ActiveGateIds,
+                cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// Opens the approval window for newly ready gates while preserving any unrelated runnable
     /// work. The plan is changed to AwaitingApproval only when no ungated eligible task remains.
     /// </summary>

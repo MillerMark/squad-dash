@@ -3,6 +3,12 @@ using System.Text.Json.Nodes;
 
 namespace SquadDash;
 
+internal sealed record MaterializedPlanRevisionProposal(
+    string BaseRevision,
+    DecomposedTaskGroup RevisedPlan,
+    IReadOnlySet<string> ReopenedTaskIds,
+    IReadOnlySet<string> ExplicitlyRemovedApprovalGateIds);
+
 /// <summary>
 /// Materializes a concise, AI-authored plan delta against the durable base definition. The
 /// resulting complete group still passes through PlanRevisionApplier, so all existing graph,
@@ -36,6 +42,70 @@ internal static class PlanRevisionDeltaApplier
         "reopenTask", "updateTask", "editTaskText", "removeTask", "updateApprovalGate",
         "editApprovalGateText", "removeApprovalGate", "updateValidation", "editValidationText",
         "removeValidation");
+
+    internal static IReadOnlySet<string> GetExplicitlyRemovedApprovalGateIds(
+        PlanRevisionProposalPayload payload) =>
+        (payload.Operations ?? [])
+        .Where(operation => string.Equals(
+            operation.Op?.Trim(),
+            "removeApprovalGate",
+            StringComparison.Ordinal))
+        .Select(operation => operation.TargetId?.Trim())
+        .Where(targetId => !string.IsNullOrWhiteSpace(targetId))
+        .Cast<string>()
+        .ToHashSet(StringComparer.Ordinal);
+
+    internal static bool TryPrepare(
+        Plan current,
+        PlanRevisionProposalPayload payload,
+        out MaterializedPlanRevisionProposal? prepared,
+        out string? error)
+    {
+        prepared = null;
+        if (!TryMaterialize(
+                current,
+                payload,
+                out var revisedPlan,
+                out var reopenedTaskIds,
+                out error) ||
+            revisedPlan is null)
+            return false;
+
+        prepared = new MaterializedPlanRevisionProposal(
+            payload.BaseRevision,
+            revisedPlan,
+            reopenedTaskIds,
+            GetExplicitlyRemovedApprovalGateIds(payload));
+        return true;
+    }
+
+    /// <summary>
+    /// Prepares a persisted proposal while retaining host-owned removal provenance across edits
+    /// that replace its AI-authored delta with a validated whole-plan preview.
+    /// </summary>
+    internal static bool TryPrepare(
+        Plan current,
+        PendingPlanRevisionProposal pending,
+        out MaterializedPlanRevisionProposal? prepared,
+        out string? error)
+    {
+        if (!TryPrepare(current, pending.Payload, out prepared, out error) || prepared is null)
+            return false;
+
+        var persistedRemovedIds = pending.ExplicitlyRemovedApprovalGateIds ?? [];
+        if (persistedRemovedIds.Count == 0)
+            return true;
+
+        prepared = prepared with
+        {
+            ExplicitlyRemovedApprovalGateIds = prepared.ExplicitlyRemovedApprovalGateIds
+                .Concat(persistedRemovedIds)
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .Select(id => id.Trim())
+                .ToHashSet(StringComparer.Ordinal),
+        };
+        return true;
+    }
 
     internal static bool TryMaterialize(
         Plan current,

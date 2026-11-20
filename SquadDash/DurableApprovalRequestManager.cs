@@ -220,15 +220,37 @@ internal sealed class DurableApprovalRequestManager
         Plan plan,
         CancellationToken cancellationToken = default)
     {
+        _ = await RefreshFromPlanCoreAsync(
+            plan,
+            advanceRequestVersion: false,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Rebuilds edited approval guidance and advances the durable action version. Existing cards
+    /// therefore become stale even when the execution-plan revision itself did not change.
+    /// </summary>
+    internal Task<DurableApprovalState?> RefreshGuidanceFromPlanAsync(
+        Plan plan,
+        CancellationToken cancellationToken = default) =>
+        RefreshFromPlanCoreAsync(plan, advanceRequestVersion: true, cancellationToken);
+
+    private async Task<DurableApprovalState?> RefreshFromPlanCoreAsync(
+        Plan plan,
+        bool advanceRequestVersion,
+        CancellationToken cancellationToken)
+    {
         var sem = GetLock(plan.PlanId);
         await sem.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var existing = _inbox.GetById(BuildMessageId(plan.PlanId));
-            if (existing is null) return;
+            if (existing is null) return null;
 
             var state = DeserializeState(existing);
-            if (state is null) return;
+            if (state is null) return null;
+            if (advanceRequestVersion)
+                state = state with { Version = checked(state.Version + 1) };
             var snapshot = DeserializeSnapshot(existing);
             var body = BuildApprovalBody(
                 plan,
@@ -246,6 +268,7 @@ internal sealed class DurableApprovalRequestManager
                 Attachments = BuildAttachments(
                     state, snapshot, existing.Attachments, plan),
             });
+            return state;
         }
         finally
         {

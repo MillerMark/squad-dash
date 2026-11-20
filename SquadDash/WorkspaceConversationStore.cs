@@ -1291,6 +1291,8 @@ internal sealed class WorkspaceConversationStore {
                state.ActiveLoopExecution is not null ||
                state.PendingManualLoopResume is not null ||
                state.PendingPlanContinuation is not null ||
+               state.PendingPlanRevisionWorkflows is { Count: > 0 } ||
+               state.RejectedPlanRevisionRecoveries is { Count: > 0 } ||
                state.RejectedPlanRevisionRecovery is not null ||
                state.PromptDraftAttachments is { Count: > 0 } ||
                state.InactiveSecondaryPanes is { Count: > 0 } ||
@@ -1373,7 +1375,12 @@ internal sealed class WorkspaceConversationStore {
             ActiveLoopExecution       = ActiveLoopExecutionState.Normalize(state.ActiveLoopExecution),
             PendingManualLoopResume   = ActiveLoopExecutionState.Normalize(state.PendingManualLoopResume),
             PendingPlanContinuation   = PendingPlanContinuationState.Normalize(state.PendingPlanContinuation),
-            RejectedPlanRevisionRecovery = state.RejectedPlanRevisionRecovery,
+            PendingPlanRevisionWorkflows =
+                PendingPlanRevisionWorkflowState.NormalizeAll(state.PendingPlanRevisionWorkflows),
+            RejectedPlanRevisionRecoveries = RejectedPlanRevisionRecoveryCatalog.NormalizeAll(
+                state.RejectedPlanRevisionRecoveries,
+                state.RejectedPlanRevisionRecovery),
+            RejectedPlanRevisionRecovery = null,
             ActiveDraftSimResponse   = state.ActiveDraftSimResponse,
             ActiveDraftSimDelaySeconds = state.ActiveDraftSimDelaySeconds,
             WorkstreamStableId = NormalizeSingleLine(state.WorkstreamStableId),
@@ -1903,11 +1910,22 @@ internal sealed record WorkspaceConversationState(
     /// </summary>
     public PendingPlanContinuationState? PendingPlanContinuation { get; init; }
     /// <summary>
+    /// Queue-scoped correlation for an accepted-plan revision prompt. This preserves bounded
+    /// repair attempts and host-captured approval origin across restart without allowing another
+    /// queue item to inherit them.
+    /// </summary>
+    public IReadOnlyList<PendingPlanRevisionWorkflowState>? PendingPlanRevisionWorkflows { get; init; }
+    /// <summary>
     /// The most recent accepted-plan revision candidate that exhausted automatic schema repair.
     /// Retained so the UI can explain the distinct failure and offer deterministic resubmission
     /// while the durable plan is still at the candidate's base revision.
     /// </summary>
     public RejectedPlanRevisionRecoveryState? RejectedPlanRevisionRecovery { get; init; }
+    /// <summary>
+    /// Rejected accepted-plan revisions keyed by plan. Multiple plans may independently exhaust
+    /// bounded repair without one recovery card overwriting another.
+    /// </summary>
+    public IReadOnlyList<RejectedPlanRevisionRecoveryState>? RejectedPlanRevisionRecoveries { get; init; }
     /// <summary>Sim response for the active-draft tab set by /test-queue $ActiveDraft$. Null when not in sim mode.</summary>
     public string? ActiveDraftSimResponse { get; init; }
     /// <summary>Delay in seconds for the active-draft sim entry. Only meaningful when ActiveDraftSimResponse is non-null.</summary>

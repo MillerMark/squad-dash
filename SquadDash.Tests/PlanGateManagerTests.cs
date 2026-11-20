@@ -561,6 +561,547 @@ internal sealed class PlanGateManagerTests
             Assert.That(gate.BeforeTaskIds, Is.EqualTo(new[] { "B" }));
             Assert.That(gate.Status, Is.EqualTo(PlanGateStatus.AwaitingApproval));
             Assert.That(gate.RequestedAt, Is.EqualTo(requestedAt));
+            Assert.That(updated.Revision, Is.Not.EqualTo(plan.Revision));
+            Assert.That(gate.PlanRevision, Is.EqualTo(updated.Revision));
+            Assert.That(PendingDecomposePlanAdapter.RevisionIsValid(updated), Is.True);
+        });
+    }
+
+    [Test]
+    public void UpdateReviewContract_ChangesOneQuestion_PreservesOnlyUnchangedResponsesAndNotes()
+    {
+        var plan = MakePlan(("A", []), ("B", ["A"]));
+        var gate = new PlanApprovalGate(
+            "TEST-20260101-GATE-001",
+            "Review both behaviors",
+            ["A"],
+            ["B"],
+            PlanGateStatus.AwaitingApproval,
+            Question: "Review the behaviors?",
+            ProofRequirements:
+            [
+                new PlanTaskProofRequirement("first", "human-observation", "Inspect first.", "Does first pass?"),
+                new PlanTaskProofRequirement("second", "human-observation", "Inspect second.", "Does second pass?"),
+            ]);
+        plan = plan with { ApprovalGates = [gate] };
+        var items = PlanHumanReviewChecklist.Build(plan, [gate]);
+        gate = gate with
+        {
+            HumanReviewSelections = items.Select((item, index) => new PlanHumanReviewSelection(
+                item.ItemId,
+                IsChecked: index == 0,
+                item.CandidateCommit,
+                DateTimeOffset.UtcNow.AddMinutes(-2 + index),
+                item.ReviewTarget,
+                Answer: index == 0 ? PlanHumanReviewAnswer.Yes : PlanHumanReviewAnswer.No,
+                Note: index == 0 ? "First note" : "Second note")).ToArray(),
+        };
+        plan = plan with { ApprovalGates = [gate] };
+
+        var updated = PlanGateManager.UpdateReviewContract(
+            plan,
+            gate.GateId,
+            gate.Message,
+            gate.Question!,
+            [
+                gate.ProofRequirements![0],
+                gate.ProofRequirements[1] with { Question = "Does the revised second behavior pass?" },
+            ]);
+
+        var updatedItems = PlanHumanReviewChecklist.Build(updated, updated.ApprovalGates);
+        var first = updatedItems.Single(item => item.ItemId == "first");
+        var second = updatedItems.Single(item => item.ItemId == "second");
+        Assert.Multiple(() =>
+        {
+            Assert.That(first.Answer, Is.EqualTo(PlanHumanReviewAnswer.Yes));
+            Assert.That(first.Note, Is.EqualTo("First note"));
+            Assert.That(second.Answer, Is.Null);
+            Assert.That(second.Note, Is.Null);
+            Assert.That(second.PreviousAnswer, Is.Null,
+                "A changed question is reset, not presented as an uncertain answer to the new wording.");
+            Assert.That(PendingDecomposePlanAdapter.RevisionIsValid(updated), Is.True);
+        });
+    }
+
+    [Test]
+    public void UpdateReviewContract_MessageOnlyChange_PreservesAllResponsesAndNotes()
+    {
+        var plan = MakePlan(("A", []), ("B", ["A"]));
+        var gate = new PlanApprovalGate(
+            "TEST-20260101-GATE-001",
+            "Original message",
+            ["A"],
+            ["B"],
+            PlanGateStatus.AwaitingApproval,
+            Question: "Does it pass?",
+            ProofRequirements:
+            [
+                new PlanTaskProofRequirement("first", "human-observation", "Inspect it.", "Does it pass?"),
+            ]);
+        plan = plan with { ApprovalGates = [gate] };
+        var item = PlanHumanReviewChecklist.Build(plan, [gate]).Single();
+        gate = gate with
+        {
+            HumanReviewSelections =
+            [
+                new PlanHumanReviewSelection(
+                    item.ItemId,
+                    true,
+                    item.CandidateCommit,
+                    DateTimeOffset.UtcNow.AddMinutes(-1),
+                    item.ReviewTarget,
+                    PlanHumanReviewAnswer.Yes,
+                    "Keep this note"),
+            ],
+        };
+        plan = plan with { ApprovalGates = [gate] };
+
+        var updated = PlanGateManager.UpdateReviewContract(
+            plan,
+            gate.GateId,
+            "Clarified message",
+            gate.Question!,
+            gate.ProofRequirements);
+        var updatedItem = PlanHumanReviewChecklist.Build(updated, updated.ApprovalGates).Single();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(updatedItem.Answer, Is.EqualTo(PlanHumanReviewAnswer.Yes));
+            Assert.That(updatedItem.Note, Is.EqualTo("Keep this note"));
+            Assert.That(updated.ApprovalGates.Single().HumanReviewSelections, Has.Count.EqualTo(1));
+            Assert.That(PendingDecomposePlanAdapter.RevisionIsValid(updated), Is.True);
+        });
+    }
+
+    [Test]
+    public void ApplyEditableGateChanges_ActiveGuidanceUsesFieldDeltaAndPreservesOtherGateUpdates()
+    {
+        var baseline = MakePlan(("A", []), ("B", ["A"]), ("C", ["B"]));
+        var first = new PlanApprovalGate(
+            "TEST-20260101-GATE-001", "First message", ["A"], ["B"],
+            PlanGateStatus.AwaitingApproval,
+            Question: "First question?");
+        var second = new PlanApprovalGate(
+            "TEST-20260101-GATE-002", "Second message", ["B"], ["C"],
+            PlanGateStatus.AwaitingApproval,
+            Question: "Second question?");
+        baseline = baseline with { ApprovalGates = [first, second] };
+
+        // Another surface updates the first gate's message and all guidance on the second gate
+        // after this viewer opened.
+        var current = baseline with
+        {
+            ApprovalGates =
+            [
+                first with { Message = "Concurrent first message" },
+                second with { Message = "Concurrent second message", Question = "Concurrent second question?" },
+            ],
+        };
+        // The stale viewer changes only the first question.
+        var proposed = baseline with
+        {
+            ApprovalGates =
+            [
+                first with { Question = "Edited first question?" },
+                second,
+            ],
+        };
+
+        var merged = PlanGateManager.ApplyEditableGateChanges(current, proposed, baseline);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(merged.ApprovalGates[0].Message, Is.EqualTo("Concurrent first message"));
+            Assert.That(merged.ApprovalGates[0].Question, Is.EqualTo("Edited first question?"));
+            Assert.That(merged.ApprovalGates[1].Message, Is.EqualTo("Concurrent second message"));
+            Assert.That(merged.ApprovalGates[1].Question, Is.EqualTo("Concurrent second question?"));
+        });
+    }
+
+    [Test]
+    public void ApplyEditableGateChanges_MergesIndependentProofQuestionEdits()
+    {
+        var baseline = MakePlan(("A", []), ("B", ["A"]));
+        var gate = new PlanApprovalGate(
+            "TEST-20260101-GATE-001", "Review", ["A"], ["B"],
+            PlanGateStatus.AwaitingApproval,
+            Question: "Review both?",
+            ProofRequirements:
+            [
+                new PlanTaskProofRequirement("first", "human-observation", "First", "First?"),
+                new PlanTaskProofRequirement("second", "human-observation", "Second", "Second?"),
+            ]);
+        baseline = baseline with { ApprovalGates = [gate] };
+        var current = baseline with
+        {
+            ApprovalGates =
+            [
+                gate with
+                {
+                    ProofRequirements =
+                    [
+                        gate.ProofRequirements![0] with { Question = "Concurrent first?" },
+                        gate.ProofRequirements[1],
+                    ],
+                },
+            ],
+        };
+        var proposed = baseline with
+        {
+            ApprovalGates =
+            [
+                gate with
+                {
+                    ProofRequirements =
+                    [
+                        gate.ProofRequirements![0],
+                        gate.ProofRequirements[1] with { Question = "Edited second?" },
+                    ],
+                },
+            ],
+        };
+
+        var merged = PlanGateManager.ApplyEditableGateChanges(current, proposed, baseline);
+        var proofs = merged.ApprovalGates.Single().ProofRequirements!;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(proofs[0].Question, Is.EqualTo("Concurrent first?"));
+            Assert.That(proofs[1].Question, Is.EqualTo("Edited second?"));
+            Assert.That(PendingDecomposePlanAdapter.RevisionIsValid(merged), Is.True);
+        });
+    }
+
+    [Test]
+    public void ApplyEditableGateChanges_PendingGateEditDoesNotRestoreStaleActiveGuidance()
+    {
+        var baseline = MakePlan(("A", []), ("B", ["A"]), ("C", ["B"]));
+        var active = new PlanApprovalGate(
+            "TEST-20260101-GATE-001", "Active", ["A"], ["B"],
+            PlanGateStatus.AwaitingApproval,
+            Question: "Original active question?");
+        var pending = new PlanApprovalGate(
+            "TEST-20260101-GATE-002", "Pending", ["B"], ["C"],
+            PlanGateStatus.Pending,
+            Question: "Pending question?");
+        baseline = baseline with { ApprovalGates = [active, pending] };
+        var current = baseline with
+        {
+            ApprovalGates = [active with { Question = "Concurrent active question?" }, pending],
+        };
+        var proposed = baseline with
+        {
+            ApprovalGates = [active, pending with { Message = "Edited pending" }],
+        };
+
+        var merged = PlanGateManager.ApplyEditableGateChanges(current, proposed, baseline);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(merged.ApprovalGates[0].Question, Is.EqualTo("Concurrent active question?"));
+            Assert.That(merged.ApprovalGates[1].Message, Is.EqualTo("Edited pending"));
+        });
+    }
+
+    [Test]
+    public void UpdateReviewContract_ChangedQuestionClearsHistoricalAnswerAndNote()
+    {
+        var plan = MakePlan(("A", []), ("B", ["A"]));
+        var gate = new PlanApprovalGate(
+            "TEST-20260101-GATE-001", "Review", ["A"], ["B"],
+            PlanGateStatus.AwaitingApproval,
+            Question: "Original question?",
+            HumanReviewSelections:
+            [
+                new PlanHumanReviewSelection(
+                    "legacy#1",
+                    false,
+                    "stale-candidate",
+                    DateTimeOffset.UtcNow.AddMinutes(-5),
+                    "stale-target",
+                    PlanHumanReviewAnswer.No,
+                    "Historical note"),
+            ]);
+        plan = plan with { ApprovalGates = [gate] };
+
+        var updated = PlanGateManager.UpdateReviewContract(
+            plan,
+            gate.GateId,
+            gate.Message,
+            "Revised question?",
+            gate.ProofRequirements);
+        var item = PlanHumanReviewChecklist.Build(updated, updated.ApprovalGates).Single();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(item.Answer, Is.Null);
+            Assert.That(item.Note, Is.Null);
+            Assert.That(item.PreviousAnswer, Is.Null);
+        });
+    }
+
+    [Test]
+    public void UpdateReviewContract_RebasesActiveClarificationDispositionToNewRevision()
+    {
+        var plan = MakePlan(("A", []), ("B", ["A"]));
+        var gate = new PlanApprovalGate(
+            "TEST-20260101-GATE-001", "Review", ["A"], ["B"],
+            PlanGateStatus.AwaitingApproval,
+            PlanRevision: plan.Revision,
+            Question: "Original question?",
+            HumanReviewDispositions:
+            [
+                new PlanHumanReviewRequirementDisposition(
+                    "legacy#1",
+                    ["legacy#1"],
+                    "Original question?",
+                    PlanHumanReviewClarificationAction.Remove,
+                    "No longer required",
+                    DateTimeOffset.UtcNow.AddMinutes(-1),
+                    "reviewer",
+                    plan.Revision,
+                    PlanHumanReviewChecklist.UncommittedCandidate),
+            ]);
+        plan = plan with { ApprovalGates = [gate] };
+        Assert.That(PlanHumanReviewChecklist.Build(plan, [gate]), Is.Empty);
+
+        var updated = PlanGateManager.UpdateReviewContract(
+            plan,
+            gate.GateId,
+            "Clarified review message",
+            gate.Question!,
+            gate.ProofRequirements);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(PlanHumanReviewChecklist.Build(updated, updated.ApprovalGates), Is.Empty);
+            Assert.That(updated.ApprovalGates.Single().HumanReviewDispositions!.Single().PlanRevision,
+                Is.EqualTo(updated.Revision));
+            Assert.That(PendingDecomposePlanAdapter.RevisionIsValid(updated), Is.True);
+        });
+    }
+
+    [Test]
+    public void UpdateReviewContract_DirectQuestionEditDoesNotRebaseRewordDisposition()
+    {
+        var plan = MakePlan(("A", []), ("B", ["A"]));
+        var gate = new PlanApprovalGate(
+            "TEST-20260101-GATE-001", "Review", ["A"], ["B"],
+            PlanGateStatus.AwaitingApproval,
+            PlanRevision: plan.Revision,
+            Question: "Review the behavior?",
+            ProofRequirements:
+            [
+                new PlanTaskProofRequirement(
+                    "first", "human-observation", "Inspect the behavior.", "Original question?"),
+            ],
+            HumanReviewDispositions:
+            [
+                new PlanHumanReviewRequirementDisposition(
+                    "first",
+                    ["first"],
+                    "Original question?",
+                    PlanHumanReviewClarificationAction.Reword,
+                    "Clarify the observation",
+                    DateTimeOffset.UtcNow.AddMinutes(-1),
+                    "reviewer",
+                    plan.Revision,
+                    PlanHumanReviewChecklist.UncommittedCandidate,
+                    ReplacementText: "Clarified by the prior disposition?"),
+            ]);
+        plan = plan with { ApprovalGates = [gate] };
+        Assert.That(
+            PlanHumanReviewChecklist.Build(plan, [gate]).Single().Text,
+            Is.EqualTo("Clarified by the prior disposition?"));
+
+        var updated = PlanGateManager.UpdateReviewContract(
+            plan,
+            gate.GateId,
+            gate.Message,
+            gate.Question!,
+            [gate.ProofRequirements![0] with { Question = "Directly edited question?" }]);
+
+        var updatedGate = updated.ApprovalGates.Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                PlanHumanReviewChecklist.Build(updated, [updatedGate]).Single().Text,
+                Is.EqualTo("Directly edited question?"));
+            Assert.That(updatedGate.HumanReviewDispositions!.Single().PlanRevision,
+                Is.EqualTo(plan.Revision));
+            Assert.That(PendingDecomposePlanAdapter.RevisionIsValid(updated), Is.True);
+        });
+    }
+
+    [Test]
+    public void UpdateReviewContract_DirectEditRetiringRewordClearsCurrentAnswerAndNote()
+    {
+        var plan = MakePlan(("A", []), ("B", ["A"]));
+        var gate = new PlanApprovalGate(
+            "TEST-20260101-GATE-001", "Review", ["A"], ["B"],
+            PlanGateStatus.AwaitingApproval,
+            PlanRevision: plan.Revision,
+            Question: "Review the behavior?",
+            ProofRequirements:
+            [
+                new PlanTaskProofRequirement(
+                    "first", "human-observation", "Inspect the behavior.", "Original question?"),
+            ],
+            HumanReviewDispositions:
+            [
+                new PlanHumanReviewRequirementDisposition(
+                    "first",
+                    ["first"],
+                    "Original question?",
+                    PlanHumanReviewClarificationAction.Reword,
+                    "Clarify the observation",
+                    DateTimeOffset.UtcNow.AddMinutes(-2),
+                    "reviewer",
+                    plan.Revision,
+                    PlanHumanReviewChecklist.UncommittedCandidate,
+                    ReplacementText: "Clarified by the prior disposition?"),
+            ]);
+        plan = plan with { ApprovalGates = [gate] };
+        var originalItem = PlanHumanReviewChecklist.Build(plan, [gate]).Single();
+        gate = gate with
+        {
+            HumanReviewSelections =
+            [
+                new PlanHumanReviewSelection(
+                    originalItem.ItemId,
+                    true,
+                    originalItem.CandidateCommit,
+                    DateTimeOffset.UtcNow.AddMinutes(-1),
+                    originalItem.ReviewTarget,
+                    PlanHumanReviewAnswer.Yes,
+                    "Answer to the old wording"),
+            ],
+        };
+        plan = plan with { ApprovalGates = [gate] };
+
+        var updated = PlanGateManager.UpdateReviewContract(
+            plan,
+            gate.GateId,
+            gate.Message,
+            gate.Question!,
+            [gate.ProofRequirements![0] with { Question = "Directly edited question?" }]);
+        var updatedItem = PlanHumanReviewChecklist.Build(updated, updated.ApprovalGates).Single();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(updatedItem.Text, Is.EqualTo("Directly edited question?"));
+            Assert.That(updatedItem.Answer, Is.Null);
+            Assert.That(updatedItem.Note, Is.Null);
+            Assert.That(updatedItem.PreviousAnswer, Is.Null);
+            Assert.That(PendingDecomposePlanAdapter.RevisionIsValid(updated), Is.True);
+        });
+    }
+
+    [Test]
+    public void UpdateReviewContract_DirectQuestionEditDoesNotRebaseRemoveDisposition()
+    {
+        var plan = MakePlan(("A", []), ("B", ["A"]));
+        var gate = new PlanApprovalGate(
+            "TEST-20260101-GATE-001", "Review", ["A"], ["B"],
+            PlanGateStatus.AwaitingApproval,
+            PlanRevision: plan.Revision,
+            Question: "Review the behavior?",
+            ProofRequirements:
+            [
+                new PlanTaskProofRequirement(
+                    "first", "human-observation", "Inspect the behavior.", "Original question?"),
+            ],
+            HumanReviewDispositions:
+            [
+                new PlanHumanReviewRequirementDisposition(
+                    "first",
+                    ["first"],
+                    "Original question?",
+                    PlanHumanReviewClarificationAction.Remove,
+                    "No longer required",
+                    DateTimeOffset.UtcNow.AddMinutes(-1),
+                    "reviewer",
+                    plan.Revision,
+                    PlanHumanReviewChecklist.UncommittedCandidate),
+            ]);
+        plan = plan with { ApprovalGates = [gate] };
+        Assert.That(PlanHumanReviewChecklist.Build(plan, [gate]), Is.Empty);
+
+        var updated = PlanGateManager.UpdateReviewContract(
+            plan,
+            gate.GateId,
+            gate.Message,
+            gate.Question!,
+            [gate.ProofRequirements![0] with { Question = "Directly edited question?" }]);
+
+        var updatedGate = updated.ApprovalGates.Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                PlanHumanReviewChecklist.Build(updated, [updatedGate]).Single().Text,
+                Is.EqualTo("Directly edited question?"));
+            Assert.That(updatedGate.HumanReviewDispositions!.Single().PlanRevision,
+                Is.EqualTo(plan.Revision));
+            Assert.That(PendingDecomposePlanAdapter.RevisionIsValid(updated), Is.True);
+        });
+    }
+
+    [Test]
+    public void UpdateReviewContract_DirectEditRetiringRemoveDoesNotResurrectLegacyAnswer()
+    {
+        var plan = MakePlan(("A", []), ("B", ["A"]));
+        var gate = new PlanApprovalGate(
+            "TEST-20260101-GATE-001", "Review", ["A"], ["B"],
+            PlanGateStatus.AwaitingApproval,
+            PlanRevision: plan.Revision,
+            Question: "Review the behavior?",
+            ProofRequirements:
+            [
+                new PlanTaskProofRequirement(
+                    "first", "human-observation", "Inspect the behavior.", "Original question?"),
+            ],
+            HumanReviewDispositions:
+            [
+                new PlanHumanReviewRequirementDisposition(
+                    "first",
+                    ["first"],
+                    "Original question?",
+                    PlanHumanReviewClarificationAction.Remove,
+                    "No longer required",
+                    DateTimeOffset.UtcNow.AddMinutes(-2),
+                    "reviewer",
+                    plan.Revision,
+                    PlanHumanReviewChecklist.UncommittedCandidate),
+            ],
+            HumanReviewSelections:
+            [
+                new PlanHumanReviewSelection(
+                    "first",
+                    true,
+                    PlanHumanReviewChecklist.UncommittedCandidate,
+                    DateTimeOffset.UtcNow.AddMinutes(-1),
+                    ReviewTarget: null,
+                    Answer: PlanHumanReviewAnswer.Yes,
+                    Note: "Legacy answer to the removed question"),
+            ]);
+        plan = plan with { ApprovalGates = [gate] };
+        Assert.That(PlanHumanReviewChecklist.Build(plan, [gate]), Is.Empty);
+
+        var updated = PlanGateManager.UpdateReviewContract(
+            plan,
+            gate.GateId,
+            gate.Message,
+            gate.Question!,
+            [gate.ProofRequirements![0] with { Question = "Directly edited question?" }]);
+        var updatedItem = PlanHumanReviewChecklist.Build(updated, updated.ApprovalGates).Single();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(updatedItem.Text, Is.EqualTo("Directly edited question?"));
+            Assert.That(updatedItem.Answer, Is.Null);
+            Assert.That(updatedItem.Note, Is.Null);
+            Assert.That(updatedItem.PreviousAnswer, Is.Null);
+            Assert.That(PendingDecomposePlanAdapter.RevisionIsValid(updated), Is.True);
         });
     }
 

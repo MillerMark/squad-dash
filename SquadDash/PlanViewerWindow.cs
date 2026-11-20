@@ -62,6 +62,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
     private readonly Func<string, bool>? _isRecoveryAssessmentActive;
     private readonly Func<string, PlanTaskCorrectionActivityState>? _resolveTaskCorrectionActivity;
     private readonly Func<string, bool>? _isApprovalChangeActivityActive;
+    private readonly Func<bool>? _canEditReviewGuidance;
     private readonly Func<DecomposedTaskGroup, PlanDefinitionEditResult>? _saveDefinitionEdit;
     private readonly Action<PendingDecomposePlan>? _requestAiReview;
     private readonly Action<PlanVisualizerReviewPayload?>? _saveReviewState;
@@ -280,7 +281,8 @@ internal sealed class PlanViewerWindow : ChromedWindow
         string? squadFolderPath = null,
         Action<string>? onDescriptionLinkClicked = null,
         Action<string, string>? onOpenWorkMetrics = null,
-        bool isReadOnlyFixture = false)
+        bool isReadOnlyFixture = false,
+        Func<bool>? canEditReviewGuidance = null)
         : base(
             captionHeight: CloseButtonHeight,
             resizeMode: ResizeMode.CanResize,
@@ -326,6 +328,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
         _isRecoveryAssessmentActive = isRecoveryAssessmentActive;
         _resolveTaskCorrectionActivity = resolveTaskCorrectionActivity;
         _isApprovalChangeActivityActive = isApprovalChangeActivityActive;
+        _canEditReviewGuidance = canEditReviewGuidance;
         _saveDefinitionEdit = saveDefinitionEdit;
         _requestAiReview = requestAiReview;
         _saveReviewState = saveReviewState;
@@ -7115,11 +7118,21 @@ internal sealed class PlanViewerWindow : ChromedWindow
     private bool IsGateDefinitionEditable(string gateId)
     {
         if (!DefinitionEditingAvailable || _durablePlan is null) return DefinitionEditingAvailable;
+        var gate = ResolveDurableGate(gateId);
+        return gate is null ||
+               PlanGateManager.CanEditGate(gate) ||
+               (PlanGateManager.CanEditReviewContract(gate) &&
+                (_canEditReviewGuidance?.Invoke() ?? true));
+    }
+
+    private PlanApprovalGate? ResolveDurableGate(string gateId)
+    {
+        if (_durablePlan is null)
+            return null;
         if (int.TryParse(gateId, out var gateIndex) &&
             gateIndex >= 0 && gateIndex < (_plan?.Group.ApprovalGates?.Count ?? 0))
             gateId = _plan!.Group.ApprovalGates![gateIndex].GateId;
-        var gate = _durablePlan.ApprovalGates.FirstOrDefault(value => value.GateId == gateId);
-        return gate is null || gate.Status == PlanGateStatus.Pending;
+        return _durablePlan.ApprovalGates.FirstOrDefault(value => value.GateId == gateId);
     }
 
     internal void SetReviewAnnotations(PlanVisualizerReviewPayload review)
@@ -7358,6 +7371,13 @@ internal sealed class PlanViewerWindow : ChromedWindow
     {
         if (_detailDocument is null || _plan is null || _saveDefinitionEdit is null ||
             !IsSelectedDefinitionEditable())
+            return false;
+
+        // An active checkpoint exposes only its review contract. Falling through to the regular
+        // inspector renders AppendApprovalContractEditor; the staged editor would also expose
+        // structural boundary fields that are immutable after execution reaches the gate.
+        if (_selectedElement?.Kind is "gate" or "humanapproval" &&
+            ResolveDurableGate(_selectedElement.Id) is { Status: PlanGateStatus.AwaitingApproval })
             return false;
 
         if (_selectedElement is null) return PopulatePlanEditor();
@@ -9539,7 +9559,8 @@ internal sealed class PlanViewerWindow : ChromedWindow
     private void AppendApprovalContractEditor(PlanApprovalGate gate)
     {
         if (_detailDocument is null || _durablePlan is null || _onGatesChanged is null ||
-            !_isInspectorEditing || !PlanGateManager.CanEditReviewContract(gate))
+            !_isInspectorEditing || !PlanGateManager.CanEditReviewContract(gate) ||
+            !(_canEditReviewGuidance?.Invoke() ?? true))
             return;
 
         var editor = new StackPanel { Margin = new Thickness(0, 0, 0, 14) };
@@ -9642,9 +9663,10 @@ internal sealed class PlanViewerWindow : ChromedWindow
             var latestPlan = _durablePlan;
             var latestGate = latestPlan?.ApprovalGates.FirstOrDefault(candidate =>
                 string.Equals(candidate.GateId, gate.GateId, StringComparison.Ordinal));
-            if (latestPlan is null || !PlanGateManager.CanEditReviewContract(latestGate))
+            if (latestPlan is null || !PlanGateManager.CanEditReviewContract(latestGate) ||
+                !(_canEditReviewGuidance?.Invoke() ?? true))
             {
-                status.Text = "This checkpoint was resolved while you were editing it; guidance was not changed.";
+                status.Text = "This checkpoint changed or a plan revision started while you were editing it; guidance was not changed.";
                 status.SetResourceReference(TextBlock.ForegroundProperty, "PriorityHigh");
                 return;
             }
@@ -9674,6 +9696,16 @@ internal sealed class PlanViewerWindow : ChromedWindow
             }
 
             _onGatesChanged(updated);
+            var persistedGate = _durablePlan?.ApprovalGates.FirstOrDefault(candidate =>
+                string.Equals(candidate.GateId, gate.GateId, StringComparison.Ordinal));
+            var requestedGate = updated.ApprovalGates.First(candidate =>
+                string.Equals(candidate.GateId, gate.GateId, StringComparison.Ordinal));
+            if (!PlanGateManager.ReviewContractDeltaWasApplied(latestGate, requestedGate, persistedGate))
+            {
+                status.Text = "Review guidance could not be saved. The durable checkpoint was left unchanged.";
+                status.SetResourceReference(TextBlock.ForegroundProperty, "PriorityHigh");
+                return;
+            }
             status.Text = "Review guidance saved.";
             status.SetResourceReference(TextBlock.ForegroundProperty, "PriorityLow");
         };

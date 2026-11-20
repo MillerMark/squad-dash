@@ -17,6 +17,106 @@ internal static class PlanStoreUpdater
 
     internal static Plan ApplyResume(Plan existing) => existing with { IsPaused = false };
 
+    /// <summary>
+    /// Re-seals the immutable plan-definition identity after an authorized definition edit.
+    /// Runtime-only state is excluded by <see cref="PendingDecomposePlanAdapter.FromPlan"/>.
+    /// </summary>
+    internal static Plan RefreshDefinitionRevision(Plan plan, Plan previousDefinition)
+    {
+        var previousRevision = previousDefinition.Revision;
+        var revision = PendingDecomposePlanStore.ComputeRevision(
+            PendingDecomposePlanAdapter.FromPlan(plan).Group);
+        var previousGates = previousDefinition.ApprovalGates
+            .GroupBy(gate => gate.GateId, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.Last(), StringComparer.Ordinal);
+        return plan with
+        {
+            Revision = revision,
+            HostRevision = revision,
+            ApprovalGates = plan.ApprovalGates
+                .Select(gate => gate with
+                {
+                    PlanRevision = revision,
+                    HumanReviewDispositions = RebaseCurrentHumanReviewDispositions(
+                        previousDefinition,
+                        previousGates.GetValueOrDefault(gate.GateId),
+                        plan,
+                        gate,
+                        previousRevision,
+                        revision),
+                })
+                .ToArray(),
+        };
+    }
+
+    /// <summary>
+    /// Keeps a clarification disposition current only when the source questions it interpreted
+    /// are unchanged by the authorized definition edit. A direct edit to one of those questions
+    /// supersedes the old interpretation; the disposition remains in history at its old revision
+    /// instead of hiding or overriding the newly authored wording.
+    /// </summary>
+    private static IReadOnlyList<PlanHumanReviewRequirementDisposition>?
+        RebaseCurrentHumanReviewDispositions(
+            Plan previousPlan,
+            PlanApprovalGate? previousGate,
+            Plan updatedPlan,
+            PlanApprovalGate updatedGate,
+            string previousRevision,
+            string revision)
+    {
+        if (updatedGate.HumanReviewDispositions is not { Count: > 0 } dispositions ||
+            previousGate is null)
+            return updatedGate.HumanReviewDispositions;
+
+        var previousSourceText = BuildHumanReviewSourceTextByItemId(previousPlan, previousGate);
+        var updatedSourceText = BuildHumanReviewSourceTextByItemId(updatedPlan, updatedGate);
+        return dispositions
+            .Select(disposition => string.Equals(
+                    disposition.PlanRevision,
+                    previousRevision,
+                    StringComparison.Ordinal) &&
+                DispositionTargetsUnchanged(
+                    disposition,
+                    previousSourceText,
+                    updatedSourceText)
+                    ? disposition with { PlanRevision = revision }
+                    : disposition)
+            .ToArray();
+    }
+
+    private static IReadOnlyDictionary<string, string> BuildHumanReviewSourceTextByItemId(
+        Plan plan,
+        PlanApprovalGate gate)
+    {
+        // Build the checklist without overlays so stacked Reword/Split dispositions do not hide
+        // whether the underlying authored question itself changed.
+        var sourceGate = gate with { HumanReviewDispositions = null };
+        return PlanHumanReviewChecklist.Build(plan, [sourceGate])
+            .GroupBy(item => item.ItemId, StringComparer.Ordinal)
+            .ToDictionary(
+                group => group.Key,
+                group => group.Last().Text,
+                StringComparer.Ordinal);
+    }
+
+    private static bool DispositionTargetsUnchanged(
+        PlanHumanReviewRequirementDisposition disposition,
+        IReadOnlyDictionary<string, string> previousSourceText,
+        IReadOnlyDictionary<string, string> updatedSourceText)
+    {
+        var targetIds = disposition.TargetItemIds
+            .Where(itemId => !string.IsNullOrWhiteSpace(itemId))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        if (targetIds.Length == 0)
+            return false;
+
+        return targetIds.All(itemId =>
+            previousSourceText.TryGetValue(itemId, out var previousText) &&
+            updatedSourceText.TryGetValue(itemId, out var updatedText) &&
+            string.Equals(previousText, updatedText, StringComparison.Ordinal));
+    }
+
     internal static Plan RepairValidationHumanProofGateSchema(Plan plan)
     {
         if (plan.ApprovalGates.Count == 0 || plan.Validations is not { Count: > 0 })
@@ -2008,6 +2108,35 @@ internal static class PlanStoreUpdater
         InterruptionData = null,
         Progress = existing.Progress with { ExecutingTaskId = null },
     };
+
+    /// <summary>
+    /// Reconciles the durable approval boundary after a plan-content revision. A revised gate
+    /// whose completed prerequisites still make it ready is activated in the same persisted
+    /// write as the revision; a removed or moved boundary releases execution. Keeping this
+    /// transition in the plan layer prevents a process exit between proposal acceptance and UI
+    /// refresh from leaving an AwaitingApproval plan with no restorable awaiting gate.
+    /// </summary>
+    internal static Plan ApplyApprovalBoundaryAfterRevision(Plan existing)
+    {
+        if (existing.LifecycleStatus != PlanLifecycleStatus.AwaitingApproval ||
+            existing.ApprovalGates.Any(gate => gate.Status == PlanGateStatus.AwaitingApproval))
+            return existing;
+
+        var readyPendingGateIds = ApprovalGateReadinessEvaluator.EvaluateGates(existing)
+            .Where(state => state.IsReady)
+            .Select(state => state.GateId)
+            .Where(gateId => existing.ApprovalGates.Any(gate =>
+                string.Equals(gate.GateId, gateId, StringComparison.Ordinal) &&
+                gate.Status == PlanGateStatus.Pending))
+            .ToArray();
+
+        if (readyPendingGateIds.Length > 0)
+            return ApplyFullStopAtGates(existing, readyPendingGateIds);
+
+        return PlanExecutionBoundaryPolicy.ShouldReleaseApprovalBoundaryAfterRevision(existing)
+            ? ApplyApprovalBoundaryRecovery(existing)
+            : existing;
+    }
 
     /// <summary>
     /// Resolves all provided ready gate IDs at once and transitions to

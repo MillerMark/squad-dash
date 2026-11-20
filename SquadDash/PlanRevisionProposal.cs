@@ -1,4 +1,6 @@
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -53,7 +55,55 @@ internal sealed record PlanRevisionOperation(
 internal sealed record PendingPlanRevisionProposal(
     [property: JsonPropertyName("proposalId")] string ProposalId,
     [property: JsonPropertyName("createdAt")] DateTimeOffset CreatedAt,
-    [property: JsonPropertyName("payload")] PlanRevisionProposalPayload Payload);
+    [property: JsonPropertyName("payload")] PlanRevisionProposalPayload Payload,
+    [property: JsonPropertyName("approvalOrigin")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    PlanRevisionApprovalOrigin? ApprovalOrigin = null,
+    [property: JsonPropertyName("explicitlyRemovedApprovalGateIds")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyList<string>? ExplicitlyRemovedApprovalGateIds = null);
+
+/// <summary>
+/// Host-owned correlation between a plan revision and the active approval checkpoint whose
+/// rejected or unanswered item caused that revision. This is deliberately outside the AI-authored
+/// payload so the model cannot invent or redirect the checkpoint being reconciled.
+/// </summary>
+internal sealed record PlanRevisionApprovalOrigin(
+    [property: JsonPropertyName("planId")] string PlanId,
+    [property: JsonPropertyName("baseRevision")] string BaseRevision,
+    [property: JsonPropertyName("gateId")] string GateId,
+    [property: JsonPropertyName("reviewTarget")] string ReviewTarget,
+    [property: JsonPropertyName("requestVersion")] int RequestVersion,
+    [property: JsonPropertyName("itemIds")] IReadOnlyList<string> ItemIds,
+    [property: JsonPropertyName("hadExplicitNo")] bool HadExplicitNo,
+    [property: JsonPropertyName("isProofGate")] bool IsProofGate,
+    [property: JsonPropertyName("gateOrigins")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyList<PlanRevisionApprovalGateOrigin>? GateOrigins = null);
+
+/// <summary>
+/// The immutable, host-captured approval state for one gate in a correction submission. New
+/// origins use this collection; the singular fields on <see cref="PlanRevisionApprovalOrigin"/>
+/// remain readable so proposals saved by earlier SquadDash builds continue to recover.
+/// </summary>
+internal sealed record PlanRevisionApprovalGateOrigin(
+    [property: JsonPropertyName("gateId")] string GateId,
+    [property: JsonPropertyName("reviewTarget")] string ReviewTarget,
+    [property: JsonPropertyName("reviewedTaskIds")] IReadOnlyList<string> ReviewedTaskIds,
+    [property: JsonPropertyName("items")] IReadOnlyList<PlanRevisionApprovalItemOrigin> Items);
+
+/// <summary>
+/// Item-scoped contract identity. The fingerprint covers only the submitted checklist item, its
+/// proof definition when present, and the reviewed task boundary, so an unrelated edit cannot
+/// masquerade as reconciliation.
+/// </summary>
+internal sealed record PlanRevisionApprovalItemOrigin(
+    [property: JsonPropertyName("itemId")] string ItemId,
+    [property: JsonPropertyName("requirementId")] string RequirementId,
+    [property: JsonPropertyName("structuralFingerprint")] string StructuralFingerprint,
+    [property: JsonPropertyName("hadExplicitNo")] bool HadExplicitNo,
+    [property: JsonPropertyName("isProofItem")] bool IsProofItem,
+    [property: JsonPropertyName("fixtureTaskIds")] IReadOnlyList<string> FixtureTaskIds);
 
 internal sealed record PlanRevisionRepairDiagnostic(
     int AttemptNumber,
@@ -65,7 +115,481 @@ internal sealed record RejectedPlanRevisionRecoveryState(
     string LastError,
     int RepairAttempts,
     DateTimeOffset RejectedAt,
-    IReadOnlyList<PlanRevisionRepairDiagnostic>? Diagnostics = null);
+    IReadOnlyList<PlanRevisionRepairDiagnostic>? Diagnostics = null,
+    PlanRevisionApprovalOrigin? ApprovalOrigin = null);
+
+internal static class RejectedPlanRevisionRecoveryCatalog
+{
+    internal static IReadOnlyList<RejectedPlanRevisionRecoveryState> NormalizeAll(
+        IReadOnlyList<RejectedPlanRevisionRecoveryState>? recoveries,
+        RejectedPlanRevisionRecoveryState? legacy = null) =>
+        (recoveries ?? [])
+            .Concat(legacy is null ? [] : [legacy])
+            .Where(recovery =>
+                recovery.Payload is not null &&
+                !string.IsNullOrWhiteSpace(recovery.Payload.PlanId) &&
+                !string.IsNullOrWhiteSpace(recovery.Payload.BaseRevision))
+            .GroupBy(recovery => recovery.Payload.PlanId, StringComparer.Ordinal)
+            .Select(group => group.OrderByDescending(recovery => recovery.RejectedAt).First())
+            .OrderBy(recovery => recovery.RejectedAt)
+            .ToArray();
+
+    internal static RejectedPlanRevisionRecoveryState? Find(
+        IReadOnlyList<RejectedPlanRevisionRecoveryState>? recoveries,
+        string planId,
+        RejectedPlanRevisionRecoveryState? legacy = null) =>
+        NormalizeAll(recoveries, legacy).FirstOrDefault(recovery =>
+            string.Equals(recovery.Payload.PlanId, planId, StringComparison.Ordinal));
+
+    internal static IReadOnlyList<RejectedPlanRevisionRecoveryState> Upsert(
+        IReadOnlyList<RejectedPlanRevisionRecoveryState>? recoveries,
+        RejectedPlanRevisionRecoveryState recovery) =>
+        NormalizeAll(recoveries)
+            .Where(existing => !string.Equals(
+                existing.Payload.PlanId,
+                recovery.Payload.PlanId,
+                StringComparison.Ordinal))
+            .Append(recovery)
+            .OrderBy(existing => existing.RejectedAt)
+            .ToArray();
+
+    internal static IReadOnlyList<RejectedPlanRevisionRecoveryState> Remove(
+        IReadOnlyList<RejectedPlanRevisionRecoveryState>? recoveries,
+        string planId) =>
+        NormalizeAll(recoveries)
+            .Where(recovery => !string.Equals(
+                recovery.Payload.PlanId,
+                planId,
+                StringComparison.Ordinal))
+            .ToArray();
+}
+
+internal static class PlanRevisionApprovalOriginPolicy
+{
+    /// <summary>
+    /// Captures an immutable origin whenever submitted items belong to an active approval token.
+    /// Non-runtime review items may proceed without one; stale or partially covered active items
+    /// are rejected instead of silently bypassing revision reconciliation.
+    /// </summary>
+    internal static bool TryCaptureSubmittedCorrection(
+        Plan plan,
+        ApprovalClickToken? token,
+        IReadOnlyList<PlanHumanReviewChecklistItem> submittedItems,
+        out PlanRevisionApprovalOrigin? origin,
+        out string? error)
+    {
+        origin = null;
+        error = null;
+        var submittedGateIds = submittedItems
+            .Select(item => item.GateId)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        var knownSubmittedGateIds = plan.ApprovalGates
+            .Where(gate => submittedGateIds.Contains(gate.GateId, StringComparer.Ordinal))
+            .Select(gate => gate.GateId)
+            .ToArray();
+        if (knownSubmittedGateIds.Length != submittedGateIds.Length)
+        {
+            error = "One or more submitted approval checkpoints are no longer present. " +
+                    "Refresh the review and try again.";
+            return false;
+        }
+        var activeSubmittedGateIds = plan.ApprovalGates
+            .Where(gate => gate.Status == PlanGateStatus.AwaitingApproval &&
+                           submittedGateIds.Contains(gate.GateId, StringComparer.Ordinal))
+            .Select(gate => gate.GateId)
+            .ToArray();
+        if (activeSubmittedGateIds.Length == 0)
+            return true;
+
+        if (activeSubmittedGateIds.Length != submittedGateIds.Length)
+        {
+            error = "The submitted review items mix active and inactive approval checkpoints. " +
+                    "Refresh the review and submit one current checkpoint set.";
+            return false;
+        }
+        if (token is null || activeSubmittedGateIds.Any(gateId =>
+                !token.GateIds.Contains(gateId, StringComparer.Ordinal)))
+        {
+            error = "The active approval checkpoint changed before the correction was submitted. " +
+                    "Refresh it and try again.";
+            return false;
+        }
+
+        return TryCreateBatch(plan, token, submittedItems, out origin, out error);
+    }
+
+    internal static PlanRevisionApprovalOrigin Create(
+        Plan plan,
+        PlanApprovalGate gate,
+        ApprovalClickToken token,
+        IReadOnlyList<PlanHumanReviewChecklistItem> items) =>
+        CreateBatch(
+            plan,
+            token,
+            items.Where(item => string.Equals(item.GateId, gate.GateId, StringComparison.Ordinal)).ToArray());
+
+    /// <summary>
+    /// Captures every submitted approval item across all represented gates. Call this when the
+    /// correction is enqueued, not when its AI response returns.
+    /// </summary>
+    internal static PlanRevisionApprovalOrigin CreateBatch(
+        Plan plan,
+        ApprovalClickToken token,
+        IReadOnlyList<PlanHumanReviewChecklistItem> submittedItems)
+    {
+        if (!TryCreateBatch(plan, token, submittedItems, out var origin, out var error) || origin is null)
+            throw new ArgumentException(error ?? "The approval correction origin was invalid.", nameof(submittedItems));
+        return origin;
+    }
+
+    internal static bool TryCreateBatch(
+        Plan plan,
+        ApprovalClickToken token,
+        IReadOnlyList<PlanHumanReviewChecklistItem> submittedItems,
+        out PlanRevisionApprovalOrigin? origin,
+        out string? error)
+    {
+        origin = null;
+        error = null;
+        if (!string.Equals(plan.PlanId, token.PlanId, StringComparison.Ordinal) ||
+            !string.Equals(plan.Revision, token.PlanRevision, StringComparison.Ordinal))
+        {
+            error = "The approval token does not identify the supplied plan revision.";
+            return false;
+        }
+
+        var items = submittedItems
+            .Where(item => item is not null)
+            .GroupBy(item => (item.GateId, item.ItemId))
+            .Select(group => group.First())
+            .ToArray();
+        if (items.Length == 0)
+        {
+            error = "At least one submitted approval item is required.";
+            return false;
+        }
+        if (items.Any(item => item.IsChecked))
+        {
+            error = "A correction origin can contain only unapproved or unanswered items.";
+            return false;
+        }
+
+        var gateOrigins = new List<PlanRevisionApprovalGateOrigin>();
+        foreach (var itemGroup in items.GroupBy(item => item.GateId, StringComparer.Ordinal))
+        {
+            var gate = plan.ApprovalGates.FirstOrDefault(candidate =>
+                string.Equals(candidate.GateId, itemGroup.Key, StringComparison.Ordinal));
+            if (gate is null || gate.Status != PlanGateStatus.AwaitingApproval ||
+                !token.GateIds.Contains(itemGroup.Key, StringComparer.Ordinal))
+            {
+                error = $"Approval gate {itemGroup.Key} is not an active gate in the supplied approval token.";
+                return false;
+            }
+
+            var liveItems = PlanHumanReviewChecklist.Build(plan, [gate])
+                .ToDictionary(item => item.ItemId, StringComparer.Ordinal);
+            var itemOrigins = new List<PlanRevisionApprovalItemOrigin>();
+            foreach (var submitted in itemGroup)
+            {
+                if (!liveItems.TryGetValue(submitted.ItemId, out var live) ||
+                    live.IsChecked ||
+                    live.IsExplicitNo != submitted.IsExplicitNo ||
+                    !string.Equals(live.ReviewTarget, submitted.ReviewTarget, StringComparison.Ordinal) ||
+                    !string.Equals(
+                        BuildItemStructuralFingerprint(gate, live),
+                        BuildItemStructuralFingerprint(gate, submitted),
+                        StringComparison.Ordinal))
+                {
+                    error = $"Approval item {submitted.ItemId} in gate {gate.GateId} changed before it could be captured.";
+                    return false;
+                }
+
+                itemOrigins.Add(CreateItemOrigin(gate, live));
+            }
+
+            gateOrigins.Add(new PlanRevisionApprovalGateOrigin(
+                gate.GateId,
+                PlanHumanReviewChecklist.ResolveReviewTarget(plan, gate),
+                CanonicalizeTaskIds(gate.AfterTaskIds),
+                itemOrigins));
+        }
+
+        var firstGate = gateOrigins[0];
+        origin = new PlanRevisionApprovalOrigin(
+            plan.PlanId,
+            plan.Revision,
+            firstGate.GateId,
+            firstGate.ReviewTarget,
+            token.RequestVersion,
+            firstGate.Items.Select(item => item.ItemId).ToArray(),
+            firstGate.Items.Any(item => item.HadExplicitNo),
+            firstGate.Items.Any(item => item.IsProofItem),
+            gateOrigins);
+        return true;
+    }
+
+    /// <summary>
+    /// Prevents a correction-origin revision from returning the user to the identical checkpoint.
+    /// Removal, a changed decision question/review target, or reopened reviewed work are structural
+    /// facts; no natural-language interpretation is performed here.
+    /// </summary>
+    internal static bool TryValidate(
+        Plan current,
+        Plan revised,
+        IReadOnlySet<string> reopenedTaskIds,
+        PlanRevisionApprovalOrigin? origin,
+        out string? error,
+        int? currentRequestVersion = null)
+    {
+        error = null;
+        if (origin is null)
+            return true;
+
+        if (!string.Equals(origin.PlanId, current.PlanId, StringComparison.Ordinal) ||
+            !string.Equals(origin.BaseRevision, current.Revision, StringComparison.Ordinal))
+        {
+            error = $"The approval-correction context targets plan {origin.PlanId} at revision " +
+                    $"{origin.BaseRevision}, but the current plan is {current.PlanId} at revision {current.Revision}.";
+            return false;
+        }
+        if (currentRequestVersion.HasValue && currentRequestVersion.Value != origin.RequestVersion)
+        {
+            error = $"The approval request changed from version {origin.RequestVersion} to " +
+                    $"{currentRequestVersion.Value} after this correction began. Create a revision from the " +
+                    "refreshed checkpoint instead.";
+            return false;
+        }
+
+        if (origin.GateOrigins is not null)
+        {
+            if (origin.GateOrigins.Count == 0)
+            {
+                error = "The approval-correction context contains an empty gate-origin collection.";
+                return false;
+            }
+            return TryValidateDetailedOrigins(current, revised, reopenedTaskIds, origin.GateOrigins, out error);
+        }
+
+        return TryValidateLegacyOrigin(current, revised, reopenedTaskIds, origin, out error);
+    }
+
+    private static bool TryValidateDetailedOrigins(
+        Plan current,
+        Plan revised,
+        IReadOnlySet<string> reopenedTaskIds,
+        IReadOnlyList<PlanRevisionApprovalGateOrigin> gateOrigins,
+        out string? error)
+    {
+        error = null;
+        foreach (var gateOrigin in gateOrigins)
+        {
+            if (gateOrigin.Items is not { Count: > 0 })
+            {
+                error = $"The approval-correction context for gate {gateOrigin.GateId} contains no submitted items.";
+                return false;
+            }
+
+            var sourceGate = current.ApprovalGates.FirstOrDefault(gate =>
+                string.Equals(gate.GateId, gateOrigin.GateId, StringComparison.Ordinal));
+            if (sourceGate is null || sourceGate.Status != PlanGateStatus.AwaitingApproval)
+            {
+                error = $"The originating approval gate {gateOrigin.GateId} is no longer awaiting approval. " +
+                        "Create a revision from the current checkpoint instead.";
+                return false;
+            }
+
+            var currentTarget = PlanHumanReviewChecklist.ResolveReviewTarget(current, sourceGate);
+            if (!string.Equals(currentTarget, gateOrigin.ReviewTarget, StringComparison.Ordinal))
+            {
+                error = $"The originating approval gate {gateOrigin.GateId} changed after this correction began. " +
+                        "Create a revision from the refreshed checkpoint instead.";
+                return false;
+            }
+
+            var currentItems = PlanHumanReviewChecklist.Build(current, [sourceGate])
+                .ToDictionary(item => item.ItemId, StringComparer.Ordinal);
+            foreach (var itemOrigin in gateOrigin.Items)
+            {
+                if (!currentItems.TryGetValue(itemOrigin.ItemId, out var currentItem) ||
+                    currentItem.IsChecked ||
+                    currentItem.IsExplicitNo != itemOrigin.HadExplicitNo ||
+                    !string.Equals(
+                        BuildItemStructuralFingerprint(sourceGate, currentItem),
+                        itemOrigin.StructuralFingerprint,
+                        StringComparison.Ordinal))
+                {
+                    error = $"Approval item {itemOrigin.ItemId} in gate {gateOrigin.GateId} changed after this " +
+                            "correction began. Create a revision from the refreshed checkpoint instead.";
+                    return false;
+                }
+            }
+
+            var revisedGate = revised.ApprovalGates.FirstOrDefault(gate =>
+                string.Equals(gate.GateId, gateOrigin.GateId, StringComparison.Ordinal));
+            if (revisedGate is null)
+                continue;
+
+            var revisedItems = PlanHumanReviewChecklist.Build(revised, [revisedGate])
+                .ToDictionary(item => item.ItemId, StringComparer.Ordinal);
+            foreach (var itemOrigin in gateOrigin.Items)
+            {
+                if (!revisedItems.TryGetValue(itemOrigin.ItemId, out var revisedItem) ||
+                    !string.Equals(
+                        BuildItemStructuralFingerprint(revisedGate, revisedItem),
+                        itemOrigin.StructuralFingerprint,
+                        StringComparison.Ordinal))
+                    continue;
+
+                var reopenedReviewedWork = (gateOrigin.ReviewedTaskIds ?? []).Any(reopenedTaskIds.Contains);
+                var reopenedFixture = (itemOrigin.FixtureTaskIds ?? []).Any(reopenedTaskIds.Contains);
+                var workReopenReconciles = !itemOrigin.HadExplicitNo || itemOrigin.IsProofItem;
+                if (workReopenReconciles && (reopenedReviewedWork || reopenedFixture))
+                    continue;
+
+                var reason = itemOrigin.HadExplicitNo && !itemOrigin.IsProofItem
+                    ? $"The rejected decision item {itemOrigin.ItemId} would remain unchanged."
+                    : $"Approval item {itemOrigin.ItemId} would retain the same review contract without its exact " +
+                      "fixture or reviewed work being reopened.";
+                error = BuildReconciliationError(gateOrigin.GateId, reason);
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool TryValidateLegacyOrigin(
+        Plan current,
+        Plan revised,
+        IReadOnlySet<string> reopenedTaskIds,
+        PlanRevisionApprovalOrigin origin,
+        out string? error)
+    {
+        error = null;
+
+        var sourceGate = current.ApprovalGates.FirstOrDefault(gate =>
+            string.Equals(gate.GateId, origin.GateId, StringComparison.Ordinal));
+        if (sourceGate is null || sourceGate.Status != PlanGateStatus.AwaitingApproval)
+        {
+            error = $"The originating approval gate {origin.GateId} is no longer awaiting approval. " +
+                    "Create a revision from the current checkpoint instead.";
+            return false;
+        }
+
+        var currentTarget = PlanHumanReviewChecklist.ResolveReviewTarget(current, sourceGate);
+        if (!string.Equals(currentTarget, origin.ReviewTarget, StringComparison.Ordinal))
+        {
+            error = $"The originating approval gate {origin.GateId} changed after this correction began. " +
+                    "Create a revision from the refreshed checkpoint instead.";
+            return false;
+        }
+
+        var revisedGate = revised.ApprovalGates.FirstOrDefault(gate =>
+            string.Equals(gate.GateId, origin.GateId, StringComparison.Ordinal));
+        if (revisedGate is null)
+            return true;
+
+        if (origin.HadExplicitNo && !origin.IsProofGate)
+        {
+            var decisionChanged = !string.IsNullOrWhiteSpace(sourceGate.Question)
+                ? !string.Equals(sourceGate.Question, revisedGate.Question, StringComparison.Ordinal)
+                : !string.Equals(sourceGate.Message, revisedGate.Message, StringComparison.Ordinal);
+            if (decisionChanged)
+                return true;
+
+            error = BuildReconciliationError(
+                origin.GateId,
+                "The rejected decision question would remain unchanged.");
+            return false;
+        }
+
+        var revisedTarget = PlanHumanReviewChecklist.ResolveReviewTarget(revised, revisedGate);
+        if (!string.Equals(origin.ReviewTarget, revisedTarget, StringComparison.Ordinal) ||
+            sourceGate.AfterTaskIds.Any(reopenedTaskIds.Contains))
+            return true;
+
+        error = BuildReconciliationError(
+            origin.GateId,
+            "The approval checkpoint would retain the same review target.");
+        return false;
+    }
+
+    private static PlanRevisionApprovalItemOrigin CreateItemOrigin(
+        PlanApprovalGate gate,
+        PlanHumanReviewChecklistItem item)
+    {
+        var proof = FindProofRequirement(gate, item.RequirementId);
+        var fixtureTaskIds = string.IsNullOrWhiteSpace(proof?.FixtureTaskId)
+            ? []
+            : new[] { proof!.FixtureTaskId!.Trim() };
+        return new PlanRevisionApprovalItemOrigin(
+            item.ItemId,
+            item.RequirementId,
+            BuildItemStructuralFingerprint(gate, item),
+            item.IsExplicitNo,
+            proof is not null,
+            fixtureTaskIds);
+    }
+
+    private static string BuildItemStructuralFingerprint(
+        PlanApprovalGate gate,
+        PlanHumanReviewChecklistItem item)
+    {
+        var proof = FindProofRequirement(gate, item.RequirementId);
+        var proofUsesOwnQuestion = !string.IsNullOrWhiteSpace(proof?.Question);
+        var proofUsesGateQuestion = proof is not null &&
+                                    !proofUsesOwnQuestion &&
+                                    gate.ProofRequirements?.Count == 1 &&
+                                    !string.IsNullOrWhiteSpace(gate.Question);
+        var contract = JsonSerializer.Serialize(new
+        {
+            Version = 1,
+            item.ItemId,
+            item.RequirementId,
+            item.Text,
+            item.Title,
+            ReviewedTaskIds = CanonicalizeTaskIds(gate.AfterTaskIds),
+            ProofContract = proof is null
+                ? null
+                : new
+                {
+                    proof.RequirementId,
+                    proof.ProofType,
+                    // The exact question/description segment shown to the user is already in
+                    // item.Text. Include the description separately only when it is supporting
+                    // prose rather than the source that was split into checklist items.
+                    SupportingDescription = proofUsesOwnQuestion || proofUsesGateQuestion
+                        ? proof.Description
+                        : null,
+                    proof.AccessMode,
+                    proof.VerificationRecipe,
+                    proof.FixtureTaskId,
+                    proof.FixtureOutputId,
+                    proof.Title,
+                },
+        });
+        return "v1:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(contract)));
+    }
+
+    private static string[] CanonicalizeTaskIds(IEnumerable<string> taskIds) =>
+        taskIds
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(taskId => taskId, StringComparer.Ordinal)
+            .ToArray();
+
+    private static PlanTaskProofRequirement? FindProofRequirement(
+        PlanApprovalGate gate,
+        string requirementId) =>
+        gate.ProofRequirements?.FirstOrDefault(requirement =>
+            string.Equals(requirement.RequirementId, requirementId, StringComparison.Ordinal));
+
+    private static string BuildReconciliationError(string gateId, string reason) =>
+        $"The revision came from approval gate {gateId}, but it does not reconcile that checkpoint. {reason} " +
+        $"Add removeApprovalGate for {gateId} when the corrected plan incorporates the decision, or update " +
+        "that gate's question/review contract when another decision or verification is still required. " +
+        "Also update every affected plan summary, task, and validation in the same proposal.";
+}
 
 internal sealed record PlanRevisionRecoveryPresentation(
     bool CanRetry,
@@ -233,6 +757,7 @@ internal static class PlanRevisionProposalParser
         - updateValidation: title, description, afterTaskIds, beforeTaskIds, assertions, outputIds, mode, commands, revalidateAtCompletion
         Runtime fields such as status, timestamps, resolution metadata, evidence, commits, and human selections are host-owned. Never include them in an update patch.
         Do not set status to pending to request another approval or validation run. After an approved definition change, SquadDash resets affected gates and validations itself when reevaluation is required.
+        When a revision answers or rejects an active approval question, reconcile that exact gate in the same delta. Remove it if the corrected plan incorporates the decision; otherwise update its question or review contract. Never leave the rejected checkpoint unchanged.
         """;
 
     internal static bool TryParse(
@@ -357,13 +882,18 @@ internal static class PlanRevisionProposalParser
 
     internal static string BuildRepairPrompt(
         string validationError,
-        PlanRevisionProposalPayload? proposal = null)
+        PlanRevisionProposalPayload? proposal = null,
+        string? planId = null,
+        string? baseRevision = null,
+        string? failedResponse = null)
     {
         var intent = proposal is null
             ? "Preserve the user's requested plan change."
             : $"Preserve this intended revision: {proposal.Summary}";
         var identity = proposal is null
-            ? "Use the exact planId and baseRevision from the original revision request."
+            ? !string.IsNullOrWhiteSpace(planId) && !string.IsNullOrWhiteSpace(baseRevision)
+                ? $"Use planId {planId} and baseRevision {baseRevision}."
+                : "Use the exact planId and baseRevision from the original revision request."
             : $"Use planId {proposal.PlanId} and baseRevision {proposal.BaseRevision}.";
         var savedCandidate = proposal is not null
             ? $$"""
@@ -377,6 +907,20 @@ internal static class PlanRevisionProposalParser
                 })}}
                 """
             : string.Empty;
+        var normalizedFailedResponse = ToolTranscriptFormatter
+            .StripSystemNotifications(failedResponse)
+            .Trim();
+        if (normalizedFailedResponse.Length > 12_000)
+            normalizedFailedResponse = normalizedFailedResponse[..12_000];
+        var failedCandidate = proposal is null && normalizedFailedResponse.Length > 0
+            ? $$"""
+
+                Repair this original response (transport notifications were removed):
+                --- BEGIN ORIGINAL RESPONSE ---
+                {{normalizedFailedResponse}}
+                --- END ORIGINAL RESPONSE ---
+                """
+            : string.Empty;
         return $$"""
             Your PLAN_REVISION_JSON response did not satisfy SquadDash's required schema.
 
@@ -386,6 +930,7 @@ internal static class PlanRevisionProposalParser
             {{intent}}
             {{identity}}
             {{savedCandidate}}
+            {{failedCandidate}}
             Correct only the listed validation errors. Preserve every unaffected operation, field, and value from
             the saved or immediately preceding PLAN_REVISION_JSON. Do not introduce new plan changes. If an error requires
             combining duplicate operations, preserve their complete combined intent.
@@ -417,13 +962,19 @@ internal sealed class PendingPlanRevisionProposalStore(string squadFolderPath)
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
-    internal PendingPlanRevisionProposal Save(PlanRevisionProposalPayload payload)
+    internal PendingPlanRevisionProposal Save(
+        PlanRevisionProposalPayload payload,
+        PlanRevisionApprovalOrigin? approvalOrigin = null)
     {
         Directory.CreateDirectory(_folder);
+        var explicitlyRemovedGateIds =
+            PlanRevisionDeltaApplier.GetExplicitlyRemovedApprovalGateIds(payload);
         var proposal = new PendingPlanRevisionProposal(
             "plan-revision-" + Guid.NewGuid().ToString("N"),
             DateTimeOffset.UtcNow,
-            payload);
+            payload,
+            approvalOrigin,
+            explicitlyRemovedGateIds.Count == 0 ? null : explicitlyRemovedGateIds.ToArray());
         JsonFileStorage.AtomicWrite(GetPath(payload.PlanId), proposal, Options);
         return proposal;
     }
@@ -536,8 +1087,11 @@ internal static class PlanRevisionPromptInjection
             {{PlanRevisionProposalParser.PatchFieldGuidance}}
             Remove and reopen operations require `targetId`. Never return `revisedPlan`
             or copy unaffected definitions. A completed task can change only when preceded by a reopenTask operation;
-            its accepted execution history remains preserved. Update downstream pending tasks and validations when the new
-            contract affects them. The response creates a proposal only: a human must approve it before SquadDash changes
+            its accepted execution history remains preserved. Update every affected plan summary, downstream pending task,
+            approval gate, and validation when the new contract affects them. If the requested revision answers an active
+            approval decision, remove that gate when the decision is incorporated or update its question when another
+            decision remains; never leave the rejected question active and unchanged. The response creates a proposal only:
+            a human must approve it before SquadDash changes
             the durable plan or resumes execution. If several plans are listed and the user did not identify one
             unambiguously, ask one concise question and do not emit PLAN_REVISION_JSON.
             """;

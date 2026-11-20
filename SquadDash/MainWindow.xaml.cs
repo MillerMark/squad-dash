@@ -358,6 +358,7 @@ public partial class MainWindow : Window
     private InboxPanelController?       _inboxPanel;
     private readonly HashSet<string>    _inboxLaunchedAgentHandles = new(StringComparer.OrdinalIgnoreCase);
     private PlanApprovalRuntime?        _planApprovalRuntime;
+    private PlanRevisionApprovalRuntimeCoordinator? _planRevisionApprovalRuntimeCoordinator;
     private ApprovalCardNotificationCoordinator? _approvalNotificationCoordinator;
     private readonly Dictionary<string, List<TranscriptApprovalCardBuilder.CardResult>>
         _approvalTranscriptCards = new(StringComparer.Ordinal);
@@ -417,13 +418,9 @@ public partial class MainWindow : Window
 
     // ── Decompose mode ─────────────────────────────────────────────────────────
     private string?                  _activeDecomposeGroupId;
-    private bool                     _planRevisionRepairPending;
-    private int                      _planRevisionRepairAttemptCount;
-    private int                      _planRevisionRepairCycle = 1;
-    private readonly List<PlanRevisionRepairDiagnostic> _planRevisionRepairDiagnostics = [];
+    private readonly PlanRevisionWorkflowCoordinator _planRevisionWorkflowCoordinator = new();
     private bool                     _stagedPlanRevisionRepairPending;
     private StagedPlanRevisionProposalPayload? _stagedPlanRevisionRepairProposal;
-    private PlanRevisionProposalPayload? _planRevisionRepairProposal;
     private readonly HashSet<string> _renderedPlanRevisionProposalIds = new(StringComparer.Ordinal);
     private readonly StagedPlanRevisionCollectionLedger _stagedPlanRevisionCollectionLedger = new();
     private readonly StagedPlanRevisionTurnCollectionState _stagedPlanRevisionTurnCollectionState = new();
@@ -5999,6 +5996,10 @@ public partial class MainWindow : Window
     private void OnQueueTabRemove(string id)
     {
         if (_promptQueue.WaitingItems.All(item => item.Id != id)) return;
+        var cancelledPlanRevisionWorkflow =
+            _planRevisionWorkflowCoordinator.ResolveCancellation(
+                _conversationManager.ConversationState.PendingPlanRevisionWorkflows,
+                id);
         if (_activeTabId == id)
         {
             _activeTabId = null;
@@ -6022,6 +6023,8 @@ public partial class MainWindow : Window
                 id,
                 StringComparison.Ordinal))
             ClearPendingPlanTaskCorrection(restoreRecoverySurface: true);
+        if (cancelledPlanRevisionWorkflow is not null)
+            _ = CancelPendingPlanRevisionWorkflowAsync(cancelledPlanRevisionWorkflow);
         SyncQueuePanel();
         if (_categorizationCallout is { IsVisible: true })
         {
@@ -7163,10 +7166,6 @@ public partial class MainWindow : Window
                     // responses remain owned by CodeHealthRunner's capture callback below.
                     if (_CodeHealthRunner?.IsRunning != true)
                     {
-                        if (PlanRecoverySurfaceArbitrationPolicy.HasExplicitDirectWorkIntent(
-                                doneCurrentTurn?.Prompt))
-                            ClearRejectedPlanRevisionRecovery();
-
                         var internalPlanProtocolHandled = _internalPlanProtocolHandledForCurrentTurn;
                         _internalPlanProtocolHandledForCurrentTurn = false;
                         _lastResponseContainedTaskPlan = false;
@@ -7185,6 +7184,7 @@ public partial class MainWindow : Window
                                                string.Equals(_pec.CurrentDispatchedItem?.SourceTag,
                                                    "decompose-repair", StringComparison.Ordinal));
                         var hasDecisionPayload = rawResponse?.Contains("DECOMPOSE_DECISION_JSON:", StringComparison.Ordinal) == true;
+                        var handledPlanReviewProtocol = false;
                         if (hasRevisionPayload)
                         {
                             SquadDashTrace.Write("PlanRevision",
@@ -7219,6 +7219,9 @@ public partial class MainWindow : Window
                                 TryHandleUnifiedPlanReviewResponse(rawResponse);
                             var hasReviewActivity = !hasReviewClarification && !hasUnifiedReviewResponse &&
                                 TryHandlePlanReviewActivityFromResponse(rawResponse);
+                            handledPlanReviewProtocol = hasReviewClarification ||
+                                                        hasUnifiedReviewResponse ||
+                                                        hasReviewActivity;
                             if (!hasReviewClarification && !hasUnifiedReviewResponse && !hasReviewActivity)
                             {
                                 _ = TryHandleGateResponseFromResponseAsync(rawResponse);
@@ -7231,12 +7234,15 @@ public partial class MainWindow : Window
                             StopDecomposeRepair(
                                 "The automatic task-plan repair response did not contain TASKS_JSON.");
                         }
-                        if (_planRevisionRepairPending && !hasAcceptedRevisionPayload)
+                        if (_planRevisionWorkflowCoordinator.IsRepairPending && !hasAcceptedRevisionPayload)
                         {
                             QueuePlanRevisionRepair(
                                 "The automatic plan-revision repair response did not contain PLAN_REVISION_JSON.",
-                                _planRevisionRepairProposal);
+                                _planRevisionWorkflowCoordinator.ExpectedRepairProposal,
+                                failedResponse: rawResponse);
                         }
+                        CompletePlanRevisionWorkflowAfterCoordinatorResponse(
+                            handledPlanReviewProtocol);
                         if (_stagedPlanRevisionRepairPending && !hasStagedRevisionPayload)
                         {
                             _stagedPlanRevisionRepairPending = false;
@@ -12051,38 +12057,45 @@ public partial class MainWindow : Window
         Plan current,
         PlanRevisionProposalPayload payload,
         string? responseSource,
-        TranscriptTurnView? ownerView)
+        TranscriptTurnView? ownerView,
+        PlanRevisionApprovalOrigin? approvalOrigin = null)
     {
-        if (!PlanRevisionDeltaApplier.TryMaterialize(
-                current, payload, out var revisedPlan, out var reopened, out var materializationError) ||
-            revisedPlan is null)
+        if (!PlanRevisionDeltaApplier.TryPrepare(
+                current, payload, out var prepared, out var materializationError) ||
+            prepared is null)
         {
-            QueuePlanRevisionRepair(materializationError ?? "The plan revision delta was invalid.", payload);
+            QueuePlanRevisionRepair(
+                materializationError ?? "The plan revision delta was invalid.",
+                payload,
+                approvalOrigin: approvalOrigin);
             return;
         }
 
         var result = PlanRevisionApplier.Apply(
             current,
-            revisedPlan,
-            payload.BaseRevision,
+            prepared,
             DateTimeOffset.UtcNow,
-            reopened);
+            approvalOrigin,
+            _planApprovalRuntime?.Requests.GetState(current.PlanId)?.Version);
         switch (result.Outcome)
         {
             case PlanRevisionApplyOutcome.NoChanges:
                 AppendLine(PlanRevisionTranscriptPresentation.BuildNoChanges(result.PreservedLockedTaskCount));
                 SquadDashTrace.Write("PlanRevision",
                     $"No changes plan={payload.PlanId} base={payload.BaseRevision} source={responseSource ?? "inline"}.");
-                ResetPlanRevisionRepairState(clearRecovery: true);
+                ResetPlanRevisionRepairState(clearRecovery: true, current.PlanId);
                 return;
 
             case PlanRevisionApplyOutcome.Stale:
                 AppendLine($"⚠ Plan revision was not applied: {result.Error}");
-                ResetPlanRevisionRepairState(clearRecovery: true);
+                ResetPlanRevisionRepairState(clearRecovery: true, current.PlanId);
                 return;
 
             case PlanRevisionApplyOutcome.Invalid:
-                QueuePlanRevisionRepair(result.Error ?? "The revised plan failed validation.", payload);
+                QueuePlanRevisionRepair(
+                    result.Error ?? "The revised plan failed validation.",
+                    payload,
+                    approvalOrigin: approvalOrigin);
                 return;
 
             case PlanRevisionApplyOutcome.Applied:
@@ -12091,7 +12104,10 @@ public partial class MainWindow : Window
 
         if (result.UpdatedPlan is not { } || result.EffectiveGroup is not { } effective)
         {
-            QueuePlanRevisionRepair("The revised definition was incomplete.", payload);
+            QueuePlanRevisionRepair(
+                "The revised definition was incomplete.",
+                payload,
+                approvalOrigin: approvalOrigin);
             return;
         }
 
@@ -12104,16 +12120,26 @@ public partial class MainWindow : Window
                 enforceAssignments:
                     PlanAgentRoutingPolicy.Normalize(_settingsSnapshot.PlanAgentRoutingPolicy) != PlanAgentRoutingPolicy.Off))
         {
-            QueuePlanRevisionRepair(assignmentCatalogError ?? "Agent assignments were invalid.", payload);
+            QueuePlanRevisionRepair(
+                assignmentCatalogError ?? "Agent assignments were invalid.",
+                payload,
+                approvalOrigin: approvalOrigin);
             return;
         }
 
-        var pending = new PendingPlanRevisionProposalStore(_currentWorkspace!.SquadFolderPath).Save(payload);
+        var pending = new PendingPlanRevisionProposalStore(_currentWorkspace!.SquadFolderPath)
+            .Save(payload, approvalOrigin);
         SuppressCheckpointApprovalCardsForPendingRevision(current.PlanId);
+        SuppressApprovalRuntimeForPendingPlanRevision(current.PlanId);
         AppendPlanRevisionApprovalCard(current, pending, result, ownerView);
         if (!ShouldSuppressApprovalCardForPausedPlan(current.PlanId))
             _renderedPlanRevisionProposalIds.Add(pending.ProposalId);
-        ResetPlanRevisionRepairState(clearRecovery: true);
+        if (approvalOrigin is not null)
+        {
+            ClearPendingGateResponse(current.PlanId, keepForClarification: false);
+            ClearPendingPlanReviewCorrection(restoreCard: false);
+        }
+        ResetPlanRevisionRepairState(clearRecovery: true, current.PlanId);
         SquadDashTrace.Write("PlanRevision",
             $"Staged proposal={pending.ProposalId} plan={payload.PlanId} base={payload.BaseRevision} " +
             $"changes={result.AppliedChangeCount} source={responseSource ?? "inline"}.");
@@ -12250,12 +12276,65 @@ public partial class MainWindow : Window
         string? rawResponse,
         TranscriptTurnView? ownerView)
     {
-        var expectedRepair = _planRevisionRepairPending ? _planRevisionRepairProposal : null;
+        var workflow = ResolvePlanRevisionWorkflowForCurrentDispatch();
+        if (workflow is null &&
+            _pec.CurrentDispatchedItem is { } dispatchedItem &&
+            PlanRevisionPromptContextParser.TryParse(ownerView?.Prompt, out var promptContext) &&
+            promptContext is not null)
+        {
+            dispatchedItem.SourceTag ??= PlanRevisionWorkflowCoordinator.DraftSourceTag;
+            workflow = _planRevisionWorkflowCoordinator.CreateInitial(
+                dispatchedItem.Id,
+                dispatchedItem.SourceTag,
+                promptContext.PlanId,
+                promptContext.BaseRevision);
+            PersistPendingPlanRevisionWorkflowState(
+                workflow,
+                "CapturePlanRevisionPromptWorkflow");
+            workflow = ResolvePlanRevisionWorkflowForCurrentDispatch();
+        }
+        if (workflow is
+            {
+                ReviewGateId: not null,
+                ReviewTaskId: not null,
+            } &&
+            !string.Equals(
+                _pendingPlanReviewCorrectionContext?.QueueItemId,
+                workflow.QueueItemId,
+                StringComparison.Ordinal))
+        {
+            _pendingPlanReviewCorrectionContext = new PendingPlanReviewCorrectionContext(
+                workflow.QueueItemId,
+                workflow.PlanId,
+                workflow.ReviewGateId,
+                workflow.ReviewTaskId,
+                workflow.IsDirectReviewSubmission,
+                workflow.RepairSession.ApprovalOrigin);
+        }
+
+        var approvalOrigin = workflow?.RepairSession.ApprovalOrigin;
+        var expectedRepair = workflow?.RepairSession.IsRepairPending == true
+            ? _planRevisionWorkflowCoordinator.ExpectedRepairProposal
+            : null;
         var parseResult = PlanRevisionProposalParser.Parse(
             rawResponse,
-            allowMarkerlessRepairFallback: expectedRepair is not null);
+            allowMarkerlessRepairFallback: workflow?.RepairSession.IsRepairPending == true);
         if (!parseResult.IsProtocolResponse)
             return false;
+
+        if (workflow is not null &&
+            parseResult.DecodedCandidate is { } workflowCandidate &&
+            !workflow.MatchesPayload(workflowCandidate))
+        {
+            QueuePlanRevisionRepair(
+                $"This revision response belongs to plan {workflowCandidate.PlanId} at base revision " +
+                $"{workflowCandidate.BaseRevision}, but the saved workflow requires plan {workflow.PlanId} " +
+                $"at base revision {workflow.BaseRevision}.",
+                null,
+                approvalOrigin: approvalOrigin,
+                failedResponse: rawResponse);
+            return true;
+        }
 
         var correlatedCandidate = ResolveCorrelatedPlanRevisionRepairCandidate(
             parseResult.DecodedCandidate,
@@ -12268,7 +12347,9 @@ public partial class MainWindow : Window
                 $"The repair response must keep planId {expectedRepair.PlanId} and baseRevision " +
                 $"{expectedRepair.BaseRevision}; it returned planId {decoded.PlanId} and baseRevision " +
                 $"{decoded.BaseRevision}.",
-                null);
+                null,
+                approvalOrigin: approvalOrigin,
+                failedResponse: rawResponse);
             return true;
         }
 
@@ -12283,7 +12364,20 @@ public partial class MainWindow : Window
         {
             QueuePlanRevisionRepair(
                 parseResult.Error ?? "The plan revision response was invalid.",
-                correlatedCandidate);
+                correlatedCandidate,
+                approvalOrigin: approvalOrigin,
+                failedResponse: rawResponse);
+            return true;
+        }
+
+        if (workflow is not null && !workflow.MatchesPayload(payload))
+        {
+            QueuePlanRevisionRepair(
+                $"This revision response belongs to plan {payload.PlanId} at base revision " +
+                $"{payload.BaseRevision}, but the saved workflow requires plan {workflow.PlanId} " +
+                $"at base revision {workflow.BaseRevision}.",
+                null,
+                approvalOrigin: approvalOrigin);
             return true;
         }
 
@@ -12291,13 +12385,16 @@ public partial class MainWindow : Window
         var current = _planStore?.Load(payload.PlanId);
         if (current is null)
         {
-            QueuePlanRevisionRepair($"Plan {payload.PlanId} is not available in this workspace.", payload);
+            QueuePlanRevisionRepair(
+                $"Plan {payload.PlanId} is not available in this workspace.",
+                payload,
+                approvalOrigin: approvalOrigin);
             return true;
         }
         if (!PlanRevisionRecoveryPolicy.IsSafeRevisionBoundary(current))
         {
             AppendLine("⚠ The plan revision was not staged because the plan is not at a safe revision boundary. No plan state changed.");
-            ResetPlanRevisionRepairState(clearRecovery: true);
+            ResetPlanRevisionRepairState(clearRecovery: true, current.PlanId);
             return true;
         }
 
@@ -12307,7 +12404,8 @@ public partial class MainWindow : Window
             parseResult.UsedMarkerlessRepairFallback
                 ? "PLAN_REVISION_JSON (normalized repair response)"
                 : "PLAN_REVISION_JSON",
-            ownerView);
+            ownerView,
+            approvalOrigin);
         return true;
     }
 
@@ -12373,112 +12471,438 @@ public partial class MainWindow : Window
         string error,
         PlanRevisionProposalPayload? payload,
         bool preserveRecovery = false,
-        bool recordDiagnostic = true)
+        bool recordDiagnostic = true,
+        PlanRevisionApprovalOrigin? approvalOrigin = null,
+        string? failedResponse = null)
     {
-        if (_planRevisionRepairAttemptCount == 0 && !preserveRecovery)
-        {
-            ClearRejectedPlanRevisionRecovery();
-            _planRevisionRepairDiagnostics.Clear();
-            _planRevisionRepairCycle = 1;
-        }
+        var priorWorkflow = ResolvePlanRevisionWorkflowForCurrentDispatch();
+        var transition = _planRevisionWorkflowCoordinator.RecordFailure(
+            error,
+            payload,
+            approvalOrigin,
+            preserveRecovery,
+            recordDiagnostic);
+        var effects = PlanRevisionWorkflowCoordinator.ResolveFailureEffects(
+            transition,
+            priorWorkflow);
 
-        if (recordDiagnostic)
+        if (transition.Disposition == PlanRevisionRepairFailureDisposition.Exhausted)
         {
-            _planRevisionRepairDiagnostics.Add(new PlanRevisionRepairDiagnostic(
-                _planRevisionRepairAttemptCount,
-                error,
-                _planRevisionRepairCycle));
-        }
-
-        if (payload is not null)
-            _planRevisionRepairProposal = payload;
-
-        if (!PlanRevisionRepairRetryPolicy.CanQueue(_planRevisionRepairAttemptCount))
-        {
-            _planRevisionRepairPending = false;
-            var rejected = _planRevisionRepairProposal;
-            var diagnostics = _planRevisionRepairDiagnostics.ToArray();
-            _planRevisionRepairAttemptCount = 0;
-            _planRevisionRepairCycle = 1;
-            _planRevisionRepairProposal = null;
-            _planRevisionRepairDiagnostics.Clear();
+            var reviewContextRelease =
+                PlanRevisionWorkflowCoordinator.ResolveCorrelatedReviewContextRelease(
+                    effects,
+                    _pendingPlanReviewCorrectionContext);
+            var terminalRelease = reviewContextRelease ?? effects.ReviewContextRelease;
+            if (terminalRelease is not null &&
+                PlanRevisionWorkflowCoordinator.ShouldClearCorrelatedGateResponse(
+                    terminalRelease,
+                    _pendingGateResponseContext is { } gateResponse
+                        ? (gateResponse.Token.PlanId, gateResponse.GateId)
+                        : null))
+            {
+                ClearPendingGateResponse(
+                    terminalRelease.PlanId,
+                    keepForClarification: false,
+                    restoreCard: terminalRelease.RestoreCard);
+                SyncGateChangeActivity(isPromptRunning: false);
+            }
+            if (reviewContextRelease is not null)
+                ClearPendingPlanReviewCorrection(reviewContextRelease.RestoreCard);
+            else
+                ClearPendingPlanRevisionWorkflowState(
+                    priorWorkflow?.QueueItemId,
+                    "PlanRevisionRepairExhausted");
             AppendLine($"⚠ The plan revision response was still invalid after {PlanRevisionRepairRetryPolicy.MaxAutomaticAttempts} " +
                        "automatic repair attempts. The plan remains unchanged. Reason: " + error);
-            if (rejected is not null)
+            if (effects.TerminalAction == PlanRevisionRepairTerminalAction.PreserveRejectedRecovery &&
+                transition.Proposal is not null)
             {
                 var recovery = new RejectedPlanRevisionRecoveryState(
-                    rejected,
+                    transition.Proposal,
                     error,
                     PlanRevisionRepairRetryPolicy.MaxAutomaticAttempts,
                     DateTimeOffset.UtcNow,
-                    diagnostics);
+                    transition.Diagnostics,
+                    transition.ApprovalOrigin);
                 _conversationManager.PersistConversationState(
                     _conversationManager.ConversationState with
                     {
-                        RejectedPlanRevisionRecovery = recovery,
+                        RejectedPlanRevisionRecoveries = RejectedPlanRevisionRecoveryCatalog.Upsert(
+                            _conversationManager.ConversationState.RejectedPlanRevisionRecoveries,
+                            recovery),
+                        RejectedPlanRevisionRecovery = null,
                     },
                     "RejectedPlanRevisionRecovery");
                 ScheduleRejectedPlanRevisionRecoveryEntry(recovery);
             }
+            else if (effects.TerminalAction == PlanRevisionRepairTerminalAction.RestoreApproval &&
+                     priorWorkflow is not null)
+            {
+                _ = RestoreApprovalAfterAbandonedPlanRevisionWorkflowAsync(priorWorkflow);
+            }
             return;
         }
 
-        _planRevisionRepairAttemptCount++;
-        _planRevisionRepairPending = true;
-        _promptQueue.EnqueueAtFront(
+        if (!_planRevisionWorkflowCoordinator.TryResolveRepairIdentity(
+                priorWorkflow,
+                out var repairPlanId,
+                out var repairBaseRevision))
+        {
+            _planRevisionWorkflowCoordinator.Reset();
+            ClearPendingPlanRevisionWorkflowState(
+                priorWorkflow?.QueueItemId,
+                "UncorrelatedPlanRevisionRepair");
+            AppendLine("⚠ SquadDash could not safely correlate this malformed revision response " +
+                       "to one plan and base revision, so it did not launch an unbounded repair. " +
+                       "The durable plan remains unchanged.");
+            if (priorWorkflow is not null)
+                _ = RestoreApprovalAfterAbandonedPlanRevisionWorkflowAsync(priorWorkflow);
+            return;
+        }
+
+        var repairItem = _promptQueue.EnqueueAtFront(
             PlanRevisionProposalParser.BuildRepairPrompt(
                 error,
-                _planRevisionRepairProposal),
+                transition.Proposal,
+                repairPlanId,
+                repairBaseRevision,
+                failedResponse),
             _promptQueueCoordinator.NextSequenceNumber(),
-            sourceTag: "plan-revision-repair",
+            sourceTag: PlanRevisionWorkflowCoordinator.RepairSourceTag,
             isSystemInjected: true);
+        if (_planRevisionWorkflowCoordinator.BindRepairQueueItem(
+                repairItem.Id,
+                priorWorkflow) is { } repairWorkflow)
+        {
+            PersistPendingPlanRevisionWorkflowState(
+                repairWorkflow,
+                "QueuePlanRevisionRepair",
+                supersededQueueItemId: priorWorkflow?.QueueItemId,
+                retireRejectedRecoveryPlanId:
+                    effects.RetireRejectedRecoveryPlanIdAfterWorkflowPersisted);
+            if (_pendingPlanReviewCorrectionContext is { } reviewContext &&
+                string.Equals(reviewContext.PlanId, repairWorkflow.PlanId, StringComparison.Ordinal) &&
+                !string.IsNullOrWhiteSpace(repairWorkflow.ReviewGateId))
+            {
+                _pendingPlanReviewCorrectionContext = reviewContext with
+                {
+                    QueueItemId = repairItem.Id,
+                    ApprovalOrigin = repairWorkflow.RepairSession.ApprovalOrigin,
+                };
+            }
+        }
         SyncQueuePanel();
         SyncSendButton();
         AppendLine($"The plan revision response was invalid. SquadDash is asking the coordinator to correct it " +
-                   $"(automatic repair {_planRevisionRepairAttemptCount} of {PlanRevisionRepairRetryPolicy.MaxAutomaticAttempts}); " +
+                   $"(automatic repair {transition.AttemptNumber} of {PlanRevisionRepairRetryPolicy.MaxAutomaticAttempts}); " +
                    "the plan remains unchanged.");
     }
 
-    private void ResetPlanRevisionRepairState(bool clearRecovery)
+    private void ResetPlanRevisionRepairState(bool clearRecovery, string? planId = null)
     {
-        _planRevisionRepairPending = false;
-        _planRevisionRepairAttemptCount = 0;
-        _planRevisionRepairCycle = 1;
-        _planRevisionRepairProposal = null;
-        _planRevisionRepairDiagnostics.Clear();
-        if (clearRecovery)
-            ClearRejectedPlanRevisionRecovery();
+        _planRevisionWorkflowCoordinator.Reset();
+        ClearPendingPlanRevisionWorkflowState(
+            _pec.CurrentDispatchedItem?.Id,
+            "ResetPlanRevisionRepairState");
+        if (clearRecovery && !string.IsNullOrWhiteSpace(planId))
+            ClearRejectedPlanRevisionRecovery(planId);
     }
 
-    private void ClearRejectedPlanRevisionRecovery()
+    private PendingPlanRevisionWorkflowState? ResolvePlanRevisionWorkflowForCurrentDispatch()
+        => _planRevisionWorkflowCoordinator.ResolveForDispatch(
+            _conversationManager.ConversationState.PendingPlanRevisionWorkflows,
+            _pec.CurrentDispatchedItem?.Id,
+            _pec.CurrentDispatchedItem?.SourceTag);
+
+    private void PersistPendingPlanRevisionWorkflowState(
+        PendingPlanRevisionWorkflowState workflow,
+        string reason,
+        string? supersededQueueItemId = null,
+        string? retireRejectedRecoveryPlanId = null)
     {
-        var recovery = _conversationManager.ConversationState.RejectedPlanRevisionRecovery;
-        if (recovery is null) return;
+        var state = _conversationManager.ConversationState;
+        var updated = state with
+        {
+            PendingPlanRevisionWorkflows = PendingPlanRevisionWorkflowState.Upsert(
+                state.PendingPlanRevisionWorkflows,
+                workflow,
+                supersededQueueItemId),
+        };
+        if (!string.IsNullOrWhiteSpace(retireRejectedRecoveryPlanId))
+        {
+            var recoveries = RejectedPlanRevisionRecoveryCatalog.NormalizeAll(
+                state.RejectedPlanRevisionRecoveries,
+                state.RejectedPlanRevisionRecovery);
+            updated = updated with
+            {
+                RejectedPlanRevisionRecovery = null,
+                RejectedPlanRevisionRecoveries = RejectedPlanRevisionRecoveryCatalog.Remove(
+                    recoveries,
+                    retireRejectedRecoveryPlanId),
+            };
+        }
+        _conversationManager.PersistConversationState(
+            updated,
+            reason);
+        if (!string.IsNullOrWhiteSpace(retireRejectedRecoveryPlanId))
+            RemoveRejectedPlanRevisionRecoveryEntry(retireRejectedRecoveryPlanId);
+    }
+
+    private PendingPlanRevisionWorkflowState? ClearPendingPlanRevisionWorkflowState(
+        string? queueItemId,
+        string reason)
+    {
+        if (string.IsNullOrWhiteSpace(queueItemId))
+            return null;
+        var workflows = _conversationManager.ConversationState.PendingPlanRevisionWorkflows;
+        var workflow = PendingPlanRevisionWorkflowState.FindForQueueItem(workflows, queueItemId);
+        if (workflow is null)
+            return null;
+
+        _conversationManager.PersistConversationState(
+            _conversationManager.ConversationState with
+            {
+                PendingPlanRevisionWorkflows = PendingPlanRevisionWorkflowState.Remove(
+                    workflows,
+                    queueItemId),
+            },
+            reason);
+        return workflow;
+    }
+
+    private async Task CancelPendingPlanRevisionWorkflowAsync(
+        PendingPlanRevisionWorkflowState cancelledWorkflow)
+    {
+        _planRevisionWorkflowCoordinator.Reset();
+        ClearPendingPlanRevisionWorkflowState(
+            cancelledWorkflow.QueueItemId,
+            "CancelPendingPlanRevisionWorkflow");
+
+        await RestoreApprovalAfterAbandonedPlanRevisionWorkflowAsync(cancelledWorkflow);
+    }
+
+    private async Task RestoreApprovalAfterAbandonedPlanRevisionWorkflowAsync(
+        PendingPlanRevisionWorkflowState cancelledWorkflow)
+    {
+        if (HasPendingPlanRevision(cancelledWorkflow.PlanId) ||
+            HasPendingPlanRevisionWorkflow(cancelledWorkflow.PlanId) ||
+            HasRejectedPlanRevisionRecovery(cancelledWorkflow.PlanId) ||
+            _planStore?.Load(cancelledWorkflow.PlanId) is not { } authoritative)
+            return;
+
+        var reconciliation = await ReconcileApprovalRuntimeAfterPlanRevisionAsync(authoritative);
+        if (reconciliation?.ReconciliationRemainsCurrent == true &&
+            !HasPendingPlanRevision(cancelledWorkflow.PlanId) &&
+            !HasRejectedPlanRevisionRecovery(cancelledWorkflow.PlanId) &&
+            !PendingPlanRevisionWorkflowState.ContainsPlan(
+                _conversationManager.ConversationState.PendingPlanRevisionWorkflows,
+                cancelledWorkflow.PlanId))
+        {
+            RestoreAwaitingApprovalGateUI(cancelledWorkflow.PlanId);
+        }
+    }
+
+    private void CompletePlanRevisionWorkflowAfterCoordinatorResponse(
+        bool handledPlanReviewProtocol)
+    {
+        var workflow = PendingPlanRevisionWorkflowState.FindForDispatch(
+            _conversationManager.ConversationState.PendingPlanRevisionWorkflows,
+            _pec.CurrentDispatchedItem?.Id,
+            _pec.CurrentDispatchedItem?.SourceTag);
+        if (workflow is null)
+            return;
+
+        if (handledPlanReviewProtocol)
+            return;
+
+        if (string.Equals(
+                _pendingPlanReviewCorrectionContext?.QueueItemId,
+                workflow.QueueItemId,
+                StringComparison.Ordinal))
+            ClearPendingPlanReviewCorrection(restoreCard: true);
+        else
+            ClearPendingPlanRevisionWorkflowState(
+                workflow.QueueItemId,
+                "CompleteUnrecognizedPlanRevisionWorkflow");
+        _ = CancelPendingPlanRevisionWorkflowAsync(workflow);
+    }
+
+    private async Task ApplyPlanReviewProtocolAndFinalizeWorkflowAsync(
+        PendingPlanRevisionWorkflowState? workflow,
+        Func<Task> apply)
+    {
+        try
+        {
+            await apply();
+        }
+        finally
+        {
+            if (workflow is not null)
+            {
+                if (string.Equals(
+                        _pendingPlanReviewCorrectionContext?.QueueItemId,
+                        workflow.QueueItemId,
+                        StringComparison.Ordinal))
+                    ClearPendingPlanReviewCorrection(restoreCard: true);
+                else
+                    ClearPendingPlanRevisionWorkflowState(
+                        workflow.QueueItemId,
+                        "CompleteHandledPlanReviewWorkflow");
+                await RestoreApprovalAfterAbandonedPlanRevisionWorkflowAsync(workflow);
+            }
+        }
+    }
+
+    private void RebindPlanReviewWorkflowToRepairItem(
+        PendingPlanRevisionWorkflowState? prior,
+        string queueItemId,
+        string sourceTag)
+    {
+        if (prior is null)
+            return;
+        var rebound = PendingPlanRevisionWorkflowState.Create(
+            queueItemId,
+            sourceTag,
+            prior.PlanId,
+            prior.BaseRevision,
+            prior.RepairSession,
+            prior);
+        PersistPendingPlanRevisionWorkflowState(
+            rebound,
+            "RebindPlanReviewWorkflowRepair",
+            supersededQueueItemId: prior.QueueItemId);
+        var reviewContext = _pendingPlanReviewCorrectionContext;
+        if (reviewContext is not null && string.Equals(
+                reviewContext.QueueItemId,
+                prior.QueueItemId,
+                StringComparison.Ordinal))
+        {
+            _pendingPlanReviewCorrectionContext = reviewContext with
+            {
+                QueueItemId = queueItemId,
+            };
+        }
+    }
+
+    private void ReconcileRestoredPlanRevisionWorkflow()
+    {
+        var persisted = _conversationManager.ConversationState.PendingPlanRevisionWorkflows;
+        var pendingProposalPlanIds = new PendingPlanRevisionProposalStore(
+                _currentWorkspace!.SquadFolderPath)
+            .LoadAll()
+            .Select(proposal => proposal.Payload.PlanId)
+            .ToHashSet(StringComparer.Ordinal);
+        var resolutions = _planRevisionWorkflowCoordinator.ResolveRestored(
+            persisted,
+            _promptQueue.Items.Select(item => (item.Id, item.SourceTag)).ToArray(),
+            pendingProposalPlanIds,
+            _conversationManager.ConversationState.RejectedPlanRevisionRecoveries);
+        var normalized = PendingPlanRevisionWorkflowState.NormalizeAll(persisted).ToList();
+        var active = new List<PendingPlanRevisionWorkflowState>();
+        var abandonedToRestore = new List<PendingPlanRevisionWorkflowState>();
+        foreach (var resolution in resolutions)
+        {
+            if (resolution.Disposition == PlanRevisionWorkflowRestoreDisposition.RestoreActive &&
+                resolution.Workflow is { } restored)
+            {
+                active.Add(restored);
+                continue;
+            }
+            if (resolution.Workflow is not { } abandoned)
+                continue;
+
+            normalized.RemoveAll(workflow => string.Equals(
+                workflow.QueueItemId,
+                abandoned.QueueItemId,
+                StringComparison.Ordinal));
+            if (resolution.Disposition ==
+                PlanRevisionWorkflowRestoreDisposition.AbandonAndRestoreApproval)
+                abandonedToRestore.Add(abandoned);
+        }
+        if (resolutions.Any(resolution => resolution.Disposition is
+                PlanRevisionWorkflowRestoreDisposition.DiscardInvalid or
+                PlanRevisionWorkflowRestoreDisposition.AbandonPreservingRecovery or
+                PlanRevisionWorkflowRestoreDisposition.AbandonAndRestoreApproval))
+        {
+            _conversationManager.PersistConversationState(
+                _conversationManager.ConversationState with
+                {
+                    PendingPlanRevisionWorkflows = normalized,
+                },
+                "ReconcileRestoredPlanRevisionWorkflows");
+        }
+        foreach (var abandoned in abandonedToRestore)
+            _ = RestoreApprovalAfterAbandonedPlanRevisionWorkflowAsync(abandoned);
+
+        var nextReviewWorkflow = active
+            .Where(workflow => !string.IsNullOrWhiteSpace(workflow.ReviewGateId) &&
+                               !string.IsNullOrWhiteSpace(workflow.ReviewTaskId))
+            .OrderBy(workflow => _promptQueue.Items.ToList().FindIndex(item =>
+                string.Equals(item.Id, workflow.QueueItemId, StringComparison.Ordinal)))
+            .FirstOrDefault();
+        if (nextReviewWorkflow is not null)
+        {
+            _pendingPlanReviewCorrectionContext = new PendingPlanReviewCorrectionContext(
+                nextReviewWorkflow.QueueItemId,
+                nextReviewWorkflow.PlanId,
+                nextReviewWorkflow.ReviewGateId!,
+                nextReviewWorkflow.ReviewTaskId!,
+                nextReviewWorkflow.IsDirectReviewSubmission,
+                nextReviewWorkflow.RepairSession.ApprovalOrigin);
+            SyncGateChangeActivity(isPromptRunning: false);
+            SyncPlanTaskCorrectionActivity(isPromptRunning: false);
+        }
+
+        foreach (var workflow in active)
+        {
+            SuppressCheckpointApprovalCardsForPendingRevision(workflow.PlanId);
+            SuppressApprovalRuntimeForPendingPlanRevision(workflow.PlanId);
+        }
+    }
+
+    private void ClearRejectedPlanRevisionRecovery(string planId)
+    {
+        var recoveries = RejectedPlanRevisionRecoveryCatalog.NormalizeAll(
+            _conversationManager.ConversationState.RejectedPlanRevisionRecoveries,
+            _conversationManager.ConversationState.RejectedPlanRevisionRecovery);
+        if (recoveries.Count == 0) return;
+        var removed = recoveries.Where(recovery => string.Equals(
+                recovery.Payload.PlanId,
+                planId,
+                StringComparison.Ordinal)).ToArray();
+        if (removed.Length == 0) return;
         _conversationManager.PersistConversationState(
             _conversationManager.ConversationState with
             {
                 RejectedPlanRevisionRecovery = null,
+                RejectedPlanRevisionRecoveries = RejectedPlanRevisionRecoveryCatalog.Remove(
+                    recoveries,
+                    planId),
             },
             "ClearRejectedPlanRevisionRecovery");
-        RemoveRejectedPlanRevisionRecoveryEntry(recovery.Payload.PlanId);
+        foreach (var recovery in removed)
+            RemoveRejectedPlanRevisionRecoveryEntry(recovery.Payload.PlanId);
     }
 
     private void RestoreRejectedPlanRevisionRecoverySurface()
     {
-        if (_conversationManager.ConversationState.RejectedPlanRevisionRecovery is not { } recovery)
-            return;
-
-        var plan = _planStore?.Load(recovery.Payload.PlanId);
-        if (plan is null)
+        var recoveries = RejectedPlanRevisionRecoveryCatalog.NormalizeAll(
+            _conversationManager.ConversationState.RejectedPlanRevisionRecoveries,
+            _conversationManager.ConversationState.RejectedPlanRevisionRecovery);
+        foreach (var recovery in recoveries)
         {
-            RemoveRejectedPlanRevisionRecoveryEntry(recovery.Payload.PlanId);
-            return;
-        }
+            var plan = _planStore?.Load(recovery.Payload.PlanId);
+            if (plan is null)
+            {
+                RemoveRejectedPlanRevisionRecoveryEntry(recovery.Payload.PlanId);
+                continue;
+            }
 
-        var owner = ResolvePlanRecoverySurfaceOwner(plan);
-        RetireCompetingPlanRecoverySurfaces(plan.PlanId, owner);
-        if (owner == PlanRecoverySurfaceOwner.RejectedRevision)
-            ScheduleRejectedPlanRevisionRecoveryEntry(recovery, plan);
+            var owner = ResolvePlanRecoverySurfaceOwner(plan);
+            RetireCompetingPlanRecoverySurfaces(plan.PlanId, owner);
+            if (owner == PlanRecoverySurfaceOwner.RejectedRevision)
+                ScheduleRejectedPlanRevisionRecoveryEntry(recovery, plan);
+        }
     }
 
     private void ScheduleRejectedPlanRevisionRecoveryEntry(
@@ -12601,13 +13025,15 @@ public partial class MainWindow : Window
                     recovery.Diagnostics is { Count: > 0 }
                     ? recovery.Diagnostics
                     : [new PlanRevisionRepairDiagnostic(recovery.RepairAttempts, recovery.LastError)];
-                _planRevisionRepairDiagnostics.AddRange(priorDiagnostics);
-                _planRevisionRepairCycle = priorDiagnostics.Max(diagnostic => diagnostic.Cycle) + 1;
+                _planRevisionWorkflowCoordinator.ContinueFromRejectedRecovery(
+                    priorDiagnostics,
+                    recovery.ApprovalOrigin);
                 QueuePlanRevisionRepair(
                     recovery.LastError,
                     recovery.Payload,
                     preserveRecovery: true,
-                    recordDiagnostic: false);
+                    recordDiagnostic: false,
+                    approvalOrigin: recovery.ApprovalOrigin);
             };
             actions.Children.Add(retry);
         }
@@ -12643,6 +13069,7 @@ public partial class MainWindow : Window
         FrameworkElement actions)
     {
         if (_currentWorkspace is null) return;
+        var workspacePath = _currentWorkspace.FolderPath;
         _planStore ??= new PlanStore(_currentWorkspace.SquadFolderPath);
         var current = _planStore.Load(pending.Payload.PlanId);
         if (current is null ||
@@ -12666,9 +13093,9 @@ public partial class MainWindow : Window
         // when the transcript card was first rendered.
         pending = latest;
 
-        if (!PlanRevisionDeltaApplier.TryMaterialize(
-                current, pending.Payload, out var revisedPlan, out var reopened, out var materializationError) ||
-            revisedPlan is null)
+        if (!PlanRevisionDeltaApplier.TryPrepare(
+                current, pending, out var prepared, out var materializationError) ||
+            prepared is null)
         {
             status.Text = "The proposal could not be applied: " +
                           (materializationError ?? "delta validation failed");
@@ -12678,10 +13105,10 @@ public partial class MainWindow : Window
 
         var result = PlanRevisionApplier.Apply(
             current,
-            revisedPlan,
-            pending.Payload.BaseRevision,
+            prepared,
             DateTimeOffset.UtcNow,
-            reopened);
+            pending.ApprovalOrigin,
+            _planApprovalRuntime?.Requests.GetState(current.PlanId)?.Version);
         if (result.Outcome != PlanRevisionApplyOutcome.Applied ||
             result.UpdatedPlan is not { } updated || result.EffectiveGroup is not { } effective)
         {
@@ -12707,10 +13134,12 @@ public partial class MainWindow : Window
             return;
         }
         RefreshPlanProjectionBestEffort(updated, "approved plan revision");
-
+        // The saved proposal is no longer a competing decision. Remove it before restoring the
+        // approval runtime so an in-flight suppression task cannot hide the newly authoritative
+        // approval action after this method has already refreshed it.
+        store.Delete(current.PlanId);
         TrackAcceptedPlanRevisionForActiveExecution(current, updated);
         _CodeHealthGroupRunner?.RefreshTaskDefinitions(effective);
-        store.Delete(current.PlanId);
         status.Text = "✓ Revision approved.";
         actions.Visibility = Visibility.Collapsed;
         AppendLine(PlanRevisionTranscriptPresentation.BuildApplied(
@@ -12724,129 +13153,115 @@ public partial class MainWindow : Window
         LoadTasksPanel();
         SyncPlansPanel();
 
-        await ContinueAfterApprovedPlanRevisionAsync(current, updated);
-    }
-
-    private async Task ContinueAfterApprovedPlanRevisionAsync(Plan previous, Plan updated)
-    {
-        if (updated.IsPaused || PlanLifecycleStatus.IsTerminal(updated.LifecycleStatus))
-            return;
-
-        var active = _planStore?.Load(updated.PlanId) ?? updated;
-        if (PlanExecutionBoundaryPolicy.IsReadyToComplete(active))
+        if (HasPendingPlanRevisionWorkflow(updated.PlanId))
         {
-            var completed = _planRuntimeCoordinator!.ApplyCompleted(active with { InterruptionData = null });
-            if (!TryPublishPlanProgress(completed, out var completionError))
-            {
-                AppendLine($"⚠ Plan revision was approved but completion could not be saved: {completionError}");
-                return;
-            }
-
-            RefreshPlanProjectionBestEffort(completed, "approved plan revision completion");
-            LoadTasksPanel();
-            SyncPlansPanel();
-            PublishPlanCompletionSummary(completed);
-            ScheduleDecomposeSystemEntry(
-                PlanLoopTranscriptPresentation.BuildPlanCompleteMessage(
-                    completed, "Revised plan completed"));
+            SuppressApprovalRuntimeForPendingPlanRevision(updated.PlanId);
+            status.Text = "✓ Revision approved. Another saved revision draft for this plan is still pending.";
             return;
         }
 
-        if (active.LifecycleStatus == PlanLifecycleStatus.AwaitingApproval)
+        var approvalReconciliation = await ReconcileApprovalRuntimeAfterPlanRevisionAsync(updated);
+        if (approvalReconciliation is null ||
+            !approvalReconciliation.ReconciliationRemainsCurrent ||
+            !string.Equals(
+                _currentWorkspace?.FolderPath,
+                workspacePath,
+                StringComparison.OrdinalIgnoreCase))
         {
-            if (HasReadyPendingApprovalGate(active))
-            {
-                active = await ActivateRevisionApprovalBoundaryAsync(previous, active);
-                if (active.LifecycleStatus == PlanLifecycleStatus.AwaitingApproval)
+            status.Text = "✓ Revision applied. Approval refresh is pending; reopen this workspace before continuing.";
+            actions.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var reconciledPlan = approvalReconciliation.Plan;
+
+        await ContinueAfterApprovedPlanRevisionAsync(reconciledPlan);
+    }
+
+    private async Task<PlanRevisionApprovalReconciliationResult?> ReconcileApprovalRuntimeAfterPlanRevisionAsync(
+        Plan updated)
+    {
+        if (HasPendingPlanRevision(updated.PlanId) ||
+            HasPendingPlanRevisionWorkflow(updated.PlanId) ||
+            HasRejectedPlanRevisionRecovery(updated.PlanId))
+        {
+            SuppressApprovalRuntimeForPendingPlanRevision(updated.PlanId);
+            return null;
+        }
+        var coordinator = _planRevisionApprovalRuntimeCoordinator;
+        var workspacePath = _currentWorkspace?.FolderPath;
+        if (coordinator is null || string.IsNullOrWhiteSpace(workspacePath))
+            return null;
+
+        try
+        {
+            var result = await coordinator.ReconcileAuthoritativeRevisionAsync(updated);
+            if (!ReferenceEquals(_planRevisionApprovalRuntimeCoordinator, coordinator) ||
+                !string.Equals(_currentWorkspace?.FolderPath, workspacePath, StringComparison.OrdinalIgnoreCase))
+                return null;
+            RefreshApprovalRuntimePresentation(result.Plan.PlanId, result.ActiveGateId);
+            return result;
+        }
+        catch (Exception ex)
+        {
+            SquadDashTrace.Write(
+                "Approval",
+                $"Could not reconcile approval surfaces after plan revision plan={updated.PlanId}: {ex.Message}");
+            AppendLine("⚠ The plan revision was applied, but SquadDash could not refresh its approval surfaces. " +
+                       "Reopen the workspace before using an older approval action.");
+            return null;
+        }
+    }
+
+    private async Task ContinueAfterApprovedPlanRevisionAsync(Plan updated)
+    {
+        var active = _planStore?.Load(updated.PlanId) ?? updated;
+        switch (PlanExecutionBoundaryPolicy.ResolveAfterAcceptedRevision(active))
+        {
+            case PlanRevisionContinuationAction.None:
+                return;
+
+            case PlanRevisionContinuationAction.Complete:
+                var completed = _planRuntimeCoordinator!.ApplyCompleted(
+                    active with { InterruptionData = null });
+                if (!TryPublishPlanProgress(completed, out var completionError))
                 {
-                    ResolveRecoveryTranscript(
-                        "↩ Revision approved. The approval checkpoint was refreshed.");
+                    AppendLine($"⚠ Plan revision was approved but completion could not be saved: {completionError}");
                     return;
                 }
-                if (active.IsPaused || PlanLifecycleStatus.IsTerminal(active.LifecycleStatus))
-                    return;
-            }
-            else if (active.ApprovalGates.Any(gate => gate.Status == PlanGateStatus.AwaitingApproval))
-            {
-                await RestoreRevisionAwaitingApprovalGateUIAsync(active);
+
+                RefreshPlanProjectionBestEffort(completed, "approved plan revision completion");
+                LoadTasksPanel();
+                SyncPlansPanel();
+                PublishPlanCompletionSummary(completed);
+                ScheduleDecomposeSystemEntry(
+                    PlanLoopTranscriptPresentation.BuildPlanCompleteMessage(
+                        completed, "Revised plan completed"));
+                return;
+
+            case PlanRevisionContinuationAction.RestoreApproval:
+                await RestoreAwaitingApprovalGateUIAsync(active.PlanId);
                 ResolveRecoveryTranscript(
                     "↩ Revision approved. The approval checkpoint was restored.");
                 return;
-            }
+
+            case PlanRevisionContinuationAction.ResumeExecution:
+                try
+                {
+                    await StartOrResumeDurablePlanAsync(active);
+                    ResolveRecoveryTranscript(
+                        "↩ Revision approved. The remaining plan was revised and execution continued.");
+                }
+                catch (PlanPreflightBlockedException blocked)
+                {
+                    ScheduleApprovalResumeRetry(active.PlanId, blocked);
+                }
+                return;
+
+            case PlanRevisionContinuationAction.InvalidApprovalBoundary:
+                AppendLine("⚠ The revision was applied, but its approval boundary is not durably active. " +
+                           "Reopen the workspace before continuing this plan.");
+                return;
         }
-
-        if (active.LifecycleStatus is
-            PlanLifecycleStatus.Interrupted or
-            PlanLifecycleStatus.AwaitingApproval or
-            PlanLifecycleStatus.Executing)
-        {
-            try
-            {
-                await StartOrResumeDurablePlanAsync(active);
-                ResolveRecoveryTranscript(
-                    "↩ Revision approved. The remaining plan was revised and execution continued.");
-            }
-            catch (PlanPreflightBlockedException blocked)
-            {
-                ScheduleApprovalResumeRetry(active.PlanId, blocked);
-            }
-        }
-    }
-
-    private async Task<Plan> ActivateRevisionApprovalBoundaryAsync(Plan previous, Plan active)
-    {
-        var recovered = _planRuntimeCoordinator!.ApplyApprovalBoundaryRecovery(active);
-        if (!TryPublishPlanProgress(recovered, out var publishError))
-        {
-            AppendLine($"⚠ Plan revision was approved but its approval checkpoint could not be reopened: {publishError}");
-            return active;
-        }
-
-        RefreshPlanProjectionBestEffort(recovered, "approved plan revision approval boundary");
-        var mustStop = PlanExecutionBoundaryPolicy.ShouldStopForHumanApproval(recovered);
-        await ProcessPlanApprovalsAfterStepAsync(
-            recovered.PlanId,
-            recovered.Revision,
-            ResolvePlanRevisionBoundaryTaskId(recovered, previous),
-            mustStop
-                ? DecomposeGroupExecutionState.AwaitingApproval
-                : DecomposeGroupExecutionState.Eligible,
-            recovered);
-        LoadTasksPanel();
-        SyncPlansPanel();
-        return _planStore?.Load(recovered.PlanId) ?? recovered;
-    }
-
-    private async Task RestoreRevisionAwaitingApprovalGateUIAsync(Plan active)
-    {
-        await RestoreAwaitingApprovalGateUIAsync(active.PlanId);
-    }
-
-    private static string ResolvePlanRevisionBoundaryTaskId(Plan updated, Plan previous)
-    {
-        var candidateGate = updated.ApprovalGates.FirstOrDefault(gate =>
-                                gate.Status is PlanGateStatus.Pending or PlanGateStatus.AwaitingApproval) ??
-                            previous.ApprovalGates.FirstOrDefault(gate =>
-                                gate.Status is PlanGateStatus.Pending or PlanGateStatus.AwaitingApproval);
-        if (candidateGate is not null)
-        {
-            foreach (var taskId in candidateGate.AfterTaskIds.Reverse())
-            {
-                var task = updated.Tasks.FirstOrDefault(candidate =>
-                    string.Equals(candidate.TaskId, taskId, StringComparison.Ordinal));
-                if (task?.Status is PlanTaskStatus.Complete or
-                    PlanTaskStatus.Superseded or
-                    PlanTaskStatus.HumanReviewRequired)
-                    return taskId;
-            }
-        }
-
-        return previous.Progress.ExecutingTaskId ??
-               updated.Progress.ExecutingTaskId ??
-               updated.Tasks.LastOrDefault(task =>
-                   task.Status is PlanTaskStatus.Complete or PlanTaskStatus.Superseded)?.TaskId ??
-               updated.Tasks.FirstOrDefault()?.TaskId ??
-               updated.PlanId;
     }
 
     private void AppendPlanRevisionApprovalCard(
@@ -12944,8 +13359,10 @@ public partial class MainWindow : Window
         AddLabel("Proposed change");
         AddBody(pending.Payload.Summary, 8);
         AddLabel("Impact");
-        PlanRevisionDeltaApplier.TryMaterialize(
-            current, pending.Payload, out _, out var reopenIds, out _);
+        var reopenIds = PlanRevisionDeltaApplier.TryPrepare(
+                current, pending, out var impact, out _) && impact is not null
+            ? impact.ReopenedTaskIds
+            : new HashSet<string>(StringComparer.Ordinal);
         if (reopenIds.Count > 0)
         {
             foreach (var taskId in reopenIds)
@@ -13020,15 +13437,25 @@ public partial class MainWindow : Window
                 .Delete(pending.Payload.PlanId);
             actions.Visibility = Visibility.Collapsed;
             status.Text = "This proposal was withdrawn. Describe the revised proposal in the prompt box.";
-            BeginPlanRevision(current);
+            BeginPlanRevision(current, pending.ApprovalOrigin);
         };
-        keep.Click += (_, _) =>
+        keep.Click += async (_, _) =>
         {
             new PendingPlanRevisionProposalStore(_currentWorkspace!.SquadFolderPath)
                 .Delete(pending.Payload.PlanId);
             actions.Visibility = Visibility.Collapsed;
             status.Text = "Current plan kept. No plan content changed.";
-            RestoreAwaitingApprovalGateUI(pending.Payload.PlanId);
+            var authoritative = _planStore?.Load(pending.Payload.PlanId) ?? current;
+            if (HasPendingPlanRevisionWorkflow(pending.Payload.PlanId))
+            {
+                SuppressApprovalRuntimeForPendingPlanRevision(pending.Payload.PlanId);
+            }
+            else
+            {
+                var reconciliation = await ReconcileApprovalRuntimeAfterPlanRevisionAsync(authoritative);
+                if (reconciliation?.ReconciliationRemainsCurrent == true)
+                    RestoreAwaitingApprovalGateUI(pending.Payload.PlanId);
+            }
             RestoreInterruptedPlanRecoverySurfaces();
         };
         ScrollToEndIfAtBottom(CoordinatorThread);
@@ -13068,35 +13495,43 @@ public partial class MainWindow : Window
         {
             if (_renderedPlanRevisionProposalIds.Contains(pending.ProposalId)) continue;
             var current = _planStore.Load(pending.Payload.PlanId);
-            if (current is null ||
-                !string.Equals(current.Revision, pending.Payload.BaseRevision, StringComparison.Ordinal))
+            if (current is null)
             {
                 proposalStore.Delete(pending.Payload.PlanId);
                 AppendLine($"A saved plan revision proposal for {pending.Payload.PlanId} became stale and was discarded. The plan was not changed.");
                 continue;
             }
-
-            if (!PlanRevisionDeltaApplier.TryMaterialize(
-                    current, pending.Payload, out var revisedPlan, out var reopened, out _) ||
-                revisedPlan is null)
+            if (!string.Equals(current.Revision, pending.Payload.BaseRevision, StringComparison.Ordinal))
             {
                 proposalStore.Delete(pending.Payload.PlanId);
+                _ = ReconcileApprovalRuntimeAfterPlanRevisionAsync(current);
+                AppendLine($"A saved plan revision proposal for {pending.Payload.PlanId} became stale and was discarded. The plan was not changed.");
+                continue;
+            }
+
+            if (!PlanRevisionDeltaApplier.TryPrepare(
+                    current, pending, out var prepared, out _) ||
+                prepared is null)
+            {
+                proposalStore.Delete(pending.Payload.PlanId);
+                _ = ReconcileApprovalRuntimeAfterPlanRevisionAsync(current);
                 AppendLine($"A saved plan revision proposal for {pending.Payload.PlanId} was no longer valid and was discarded. The plan was not changed.");
                 continue;
             }
 
             var preview = PlanRevisionApplier.Apply(
                 current,
-                revisedPlan,
-                pending.Payload.BaseRevision,
+                prepared,
                 pending.CreatedAt,
-                reopened);
+                pending.ApprovalOrigin);
             if (preview.Outcome != PlanRevisionApplyOutcome.Applied)
             {
                 proposalStore.Delete(pending.Payload.PlanId);
+                _ = ReconcileApprovalRuntimeAfterPlanRevisionAsync(current);
                 AppendLine($"A saved plan revision proposal for {pending.Payload.PlanId} was no longer valid and was discarded. The plan was not changed.");
                 continue;
             }
+            SuppressApprovalRuntimeForPendingPlanRevision(current.PlanId);
             if (ShouldSuppressApprovalCardForPausedPlan(current.PlanId))
                 continue;
             if (!_renderedPlanRevisionProposalIds.Add(pending.ProposalId))
@@ -14362,26 +14797,31 @@ public partial class MainWindow : Window
         var activityGate = plan.ApprovalGates.FirstOrDefault(gate =>
             string.Equals(gate.GateId, activityGateId, StringComparison.Ordinal));
         var approvalToken = _planApprovalRuntime?.Actions.GetCurrentToken(plan.PlanId);
+        if (!PlanRevisionApprovalOriginPolicy.TryCaptureSubmittedCorrection(
+                plan,
+                approvalToken,
+                unapprovedItems,
+                out var approvalOrigin,
+                out var originError))
+        {
+            ReportPlanActionIssue(
+                plan.PlanId,
+                "Address unapproved items",
+                originError ?? "The approval checkpoint changed. Refresh it before submitting a correction.");
+            return;
+        }
 
         var task = plan.Tasks.FirstOrDefault(candidate =>
             string.Equals(candidate.TaskId, taskId, StringComparison.Ordinal));
         var stepLabel = PlanRecoveryPresentationBuilder.FormatStepLabel(
             task?.DisplayStepLabel,
             task?.Title ?? taskId);
-        var checklistText = string.Join("\n", unapprovedItems.Select(FormatUnapprovedReviewItem));
-        var context =
-            $"Plan ID: {plan.PlanId}\n" +
-            $"Revision: {plan.Revision}\n" +
-            $"Task ID: {taskId}\n" +
-            $"Candidate commit: {unapprovedItems[0].CandidateCommit}\n\n" +
-            "The user is responding at an existing human-review boundary. Address only the requested " +
-            "unapproved verification items and keep the plan paused. The response may be discussion, a direct " +
-            "correction, plan rework, or a bounded amendment; report the chosen outcome through the correlated " +
-            "PLAN_REVIEW_RESPONSE_JSON contract supplied in the prompt.\n\nUnapproved verification items:\n" + checklistText +
-            (activityGate is not null && approvalToken is not null
-                ? "\n\n" + PlanReviewResponseParser.BuildInstruction(
-                    plan, activityGate, approvalToken, taskId)
-                : string.Empty);
+        var context = PlanReviewCorrectionPromptBuilder.BuildContext(
+            plan,
+            taskId,
+            unapprovedItems,
+            activityGate,
+            approvalToken);
         var attachments = new List<FollowUpAttachment>
         {
             new(
@@ -14409,9 +14849,22 @@ public partial class MainWindow : Window
             "Correct, clarify, or discuss only those items, keep the plan paused, and report the outcome " +
             "through the supplied PLAN_REVIEW_RESPONSE_JSON contract.",
             "Address unapproved items",
-            "plan-review-correction-draft",
+            PlanRevisionWorkflowCoordinator.ReviewCorrectionSourceTag,
             attachments,
             "Submitting unapproved or unanswered review items for correction. The protected context includes the current plan, each item answer, and the item-specific notes.");
+        PersistPendingPlanRevisionWorkflowState(
+            _planRevisionWorkflowCoordinator.CreateInitial(
+                queueItemId,
+                PlanRevisionWorkflowCoordinator.ReviewCorrectionSourceTag,
+                plan.PlanId,
+                plan.Revision,
+                approvalOrigin,
+                reviewGateId: activityGateId,
+                reviewTaskId: taskId,
+                isDirectReviewSubmission: true),
+            "QueueAddressUncheckedItems");
+        SuppressCheckpointApprovalCardsForPendingRevision(plan.PlanId);
+        SuppressApprovalRuntimeForPendingPlanRevision(plan.PlanId);
         if (!string.IsNullOrWhiteSpace(activityGateId))
         {
             _pendingPlanReviewCorrectionContext = new PendingPlanReviewCorrectionContext(
@@ -14419,23 +14872,14 @@ public partial class MainWindow : Window
                 plan.PlanId,
                 activityGateId,
                 taskId,
-                IsDirectSubmitted: true);
+                IsDirectSubmitted: true,
+                ApprovalOrigin: approvalOrigin);
             if (approvalToken is not null && approvalToken.GateIds.Contains(activityGateId, StringComparer.Ordinal))
                 _pendingGateResponseContext = new PendingGateResponseContext(approvalToken, activityGateId);
             SyncGateChangeActivity(isPromptRunning: false);
             SyncPlanTaskCorrectionActivity(isPromptRunning: false);
         }
         DispatchQueuedLockedPlanPrompt();
-    }
-
-    private static string FormatUnapprovedReviewItem(PlanHumanReviewChecklistItem item)
-    {
-        var answer = item.IsExplicitNo ? "No" : "Unanswered";
-        var note = PlanHumanReviewItemResponse.NormalizeNote(item.Note);
-        var text = $"- Question: {item.Text}\n  Answer: {answer}";
-        if (!string.IsNullOrWhiteSpace(note))
-            text += "\n  User note: " + note;
-        return text;
     }
 
     private void QueueApprovedReviewNotesFollowUp(Plan completedPlan)
@@ -16222,6 +16666,7 @@ public partial class MainWindow : Window
                 ? ApplyFromViewerAsync
                 : null;
         PlanViewerWindow? win = null;
+        var gateEditBaseline = durablePlan;
         Action<Plan>? onGatesChanged = allowDurableMutations && durablePlan is not null &&
                                        !PlanLifecycleStatus.IsTerminal(durablePlan.LifecycleStatus)
             ? isPendingPlanEdit
@@ -16256,8 +16701,18 @@ public partial class MainWindow : Window
                       var currentPlan = _planStore?.Load(gatedPlan.PlanId);
                       var planToPublish = currentPlan is null
                           ? gatedPlan
-                          : PlanGateManager.ApplyEditableGateChanges(currentPlan, gatedPlan);
-                      PublishPlanProgress(planToPublish);
+                           : PlanGateManager.ApplyEditableGateChanges(
+                               currentPlan,
+                               gatedPlan,
+                               gateEditBaseline ?? gatedPlan);
+                       if (!TryPublishPlanProgress(planToPublish, out var gateSaveError))
+                       {
+                           win?.SetActionStatus(
+                               "Review guidance was not saved",
+                               gateSaveError ?? "The durable plan could not be updated.");
+                           return;
+                       }
+                       gateEditBaseline = planToPublish;
                       _ = RefreshApprovalRequestAfterGateGuidanceEditAsync(planToPublish);
                       // Refresh the existing viewer in place so its handlers capture the newly saved
                       // immutable Plan without closing, flashing, or losing the window placement.
@@ -16630,7 +17085,11 @@ public partial class MainWindow : Window
             onDescriptionLinkClicked: HandleTranscriptLinkClick,
             onOpenWorkMetrics: (kind, workItemId) =>
                 OpenWorkMetricsForPlanWorkItem(groupId, kind, workItemId),
-            isReadOnlyFixture: !allowDurableMutations)
+            isReadOnlyFixture: !allowDurableMutations,
+            canEditReviewGuidance: () =>
+                !HasPendingPlanRevision(groupId) &&
+                !HasPendingPlanRevisionWorkflow(groupId) &&
+                !HasRejectedPlanRevisionRecovery(groupId))
         {
             Owner = CanShowOwnedWindow() ? this : null,
         };
@@ -19678,6 +20137,7 @@ public partial class MainWindow : Window
         _activePlanAwaitingGateApproval = null;
         _planReviewActivityRepairPending = false;
         _planApprovalRuntime = null;
+        _planRevisionApprovalRuntimeCoordinator = null;
         _approvalNotificationCoordinator = null;
         if (_currentWorkspace is null || _planStore is null || _inboxStore is null)
             return;
@@ -19707,15 +20167,35 @@ public partial class MainWindow : Window
                     return BuildLightweightApprovalSnapshot(plan, gate);
                 }
             });
+        _planRevisionApprovalRuntimeCoordinator =
+            new PlanRevisionApprovalRuntimeCoordinator(_planApprovalRuntime);
         _approvalNotificationCoordinator = new ApprovalCardNotificationCoordinator(
             requests,
             SoundNotifications,
             _pushNotificationService);
 
         var approvalPlans = _planStore.LoadAll().ToList();
+        var pendingRevisionProposals = new PendingPlanRevisionProposalStore(
+                _currentWorkspace.SquadFolderPath)
+            .LoadAll();
+        var workstreamIndex = _conversationManager.ConversationStore.LoadWorkstreams(workspace);
+        var startupWorkstreamId = workstreamIndex.ActiveWorkstreamId ??
+                                  workstreamIndex.DefaultWorkstreamId;
+        var startupWorkstream = _conversationManager.ConversationStore
+            .LoadWorkstream(workspace, startupWorkstreamId, markViewed: false);
+        var persistedRevisionWorkflows = startupWorkstream.PendingPlanRevisionWorkflows;
+        var pendingRevisionPlanIds = PlanRevisionWorkflowCoordinator
+            .ResolveSuppressedApprovalPlanIds(
+                pendingRevisionProposals,
+                persistedRevisionWorkflows,
+                RejectedPlanRevisionRecoveryCatalog.NormalizeAll(
+                    startupWorkstream.RejectedPlanRevisionRecoveries,
+                    startupWorkstream.RejectedPlanRevisionRecovery));
         for (var index = 0; index < approvalPlans.Count; index++)
         {
             var plan = approvalPlans[index];
+            if (pendingRevisionPlanIds.Contains(plan.PlanId))
+                continue;
             if (!PlanExecutionBoundaryPolicy.ShouldRecoverInterruptedApprovalBoundary(plan))
                 continue;
 
@@ -19746,7 +20226,9 @@ public partial class MainWindow : Window
         }
 
         BindExistingManualTestKitMessages(_planStore.LoadAll());
-        await _planApprovalRuntime.RestoreAsync(approvalPlans);
+        await _planRevisionApprovalRuntimeCoordinator.RestoreWorkspaceAsync(
+            approvalPlans,
+            pendingRevisionPlanIds);
         PruneArchivedPlanFamilyArtifacts(approvalPlans);
         PlanRecoveryDecisionHandler.ArchiveObsoleteAppliedNotifications(_inboxStore);
         ReconcileDecomposeRecoveryInboxMessages();
@@ -19912,7 +20394,9 @@ public partial class MainWindow : Window
                 // A proposed plan revision is the higher-priority decision. Approving a checkpoint
                 // from the currently authoritative definition while that proposal is unresolved is
                 // both confusing and potentially stale. "Keep current plan" restores this surface.
-                if (HasPendingPlanRevision(plan.PlanId))
+                if (HasPendingPlanRevision(plan.PlanId) ||
+                    HasPendingPlanRevisionWorkflow(plan.PlanId) ||
+                    HasRejectedPlanRevisionRecovery(plan.PlanId))
                     return false;
                 return plan.ApprovalGates.Any(g => g.Status == PlanGateStatus.AwaitingApproval);
             })
@@ -19927,8 +20411,10 @@ public partial class MainWindow : Window
         try
         {
             foreach (var plan in eligiblePlans)
+            {
                 GetPlanExecutionWpfHost().ReconcileApprovalQueue(plan);
-            await _planApprovalRuntime.RestoreAsync(eligiblePlans);
+                await ReconcileApprovalRuntimeAfterPlanRevisionAsync(plan);
+            }
             if (_inboxStore is not null)
             {
                 var messages = _inboxStore.LoadAll();
@@ -19988,6 +20474,56 @@ public partial class MainWindow : Window
         _approvalAttentionCallout = null;
         SquadDashTrace.Write("PlanRevision",
             $"Suppressed checkpoint approval surface while plan revision is pending plan={planId}.");
+    }
+
+    private void SuppressApprovalRuntimeForPendingPlanRevision(string planId)
+    {
+        var coordinator = _planRevisionApprovalRuntimeCoordinator;
+        var workspacePath = _currentWorkspace?.FolderPath;
+        if (coordinator is null || string.IsNullOrWhiteSpace(workspacePath))
+            return;
+
+        _ = PresentPendingPlanRevisionApprovalSuppressionAsync(
+            coordinator.SuppressForPendingRevisionAsync(planId),
+            coordinator,
+            workspacePath);
+    }
+
+    private async Task PresentPendingPlanRevisionApprovalSuppressionAsync(
+        Task<PendingPlanRevisionApprovalSuppressionResult> operation,
+        PlanRevisionApprovalRuntimeCoordinator coordinator,
+        string workspacePath)
+    {
+        try
+        {
+            var result = await operation;
+            if (!ReferenceEquals(_planRevisionApprovalRuntimeCoordinator, coordinator) ||
+                !string.Equals(_currentWorkspace?.FolderPath, workspacePath, StringComparison.OrdinalIgnoreCase))
+                return;
+            RefreshApprovalRuntimePresentation(result.PlanId, result.ActiveGateId);
+        }
+        catch (Exception ex)
+        {
+            SquadDashTrace.Write(
+                "Approval",
+                $"Could not suppress approval actions for pending plan revision: {ex.Message}");
+        }
+    }
+
+    private void RefreshApprovalRuntimePresentation(string planId, string? activeGateId)
+    {
+        _activePlanAwaitingGateApproval = activeGateId;
+        if (_inboxStore is not null)
+        {
+            var messages = _inboxStore.LoadAll();
+            _inboxPanel?.Refresh(messages);
+            var messageId = DurableApprovalRequestManager.BuildMessageId(planId);
+            if (_inboxStore.GetById(messageId) is { } approvalMessage)
+                RefreshOpenApprovalInboxWindows(messageId, approvalMessage);
+            RefreshOpenPlanBoundInboxWindows(planId, exceptMessageId: messageId);
+            ReconcileOpenInboxWindows(messages);
+        }
+        SyncLoopPanel();
     }
 
     private async Task RefreshOpenPlanApprovalReviewWindowAsync(Plan publishedPlan)
@@ -21348,14 +21884,14 @@ public partial class MainWindow : Window
 
         try
         {
-            await _planApprovalRuntime.RestoreAsync([updated]);
+            await ReconcileApprovalRuntimeAfterPlanRevisionAsync(updated);
             if (_inboxStore is not null)
             {
                 var messages = _inboxStore.LoadAll();
                 _inboxPanel?.Refresh(messages);
                 var messageId = DurableApprovalRequestManager.BuildMessageId(updated.PlanId);
-                if (_inboxStore.GetById(messageId) is { } message)
-                    RefreshOpenApprovalInboxWindows(messageId, message);
+                if (_inboxStore.GetById(messageId) is { } inboxMessage)
+                    RefreshOpenApprovalInboxWindows(messageId, inboxMessage);
             }
             AppendLoopOutputLine(
                 $"↩ Reopened approval checkpoint {gateId} for plan {updated.PlanId}.",
@@ -21521,7 +22057,10 @@ public partial class MainWindow : Window
 
         SquadDashTrace.Write("Approval",
             $"Unified review response parsed action={response.Action} plan={response.PlanId} gate={response.GateId} version={response.RequestVersion}.");
-        _ = ApplyUnifiedPlanReviewResponseSafelyAsync(response);
+        var workflow = ResolvePlanRevisionWorkflowForCurrentDispatch();
+        _ = ApplyPlanReviewProtocolAndFinalizeWorkflowAsync(
+            workflow,
+            () => ApplyUnifiedPlanReviewResponseSafelyAsync(response));
         return true;
     }
 
@@ -21538,9 +22077,29 @@ public partial class MainWindow : Window
             }
 
             var plan = _planStore.Load(response.PlanId);
-            var token = _planApprovalRuntime.Actions.GetCurrentToken(response.PlanId);
+            var pendingToken = _pendingGateResponseContext is { } responseContext &&
+                               string.Equals(
+                                   responseContext.Token.PlanId,
+                                   response.PlanId,
+                                   StringComparison.Ordinal) &&
+                               string.Equals(
+                                   responseContext.GateId,
+                                   response.GateId,
+                                   StringComparison.Ordinal)
+                ? responseContext.Token
+                : null;
+            var token = pendingToken ?? _planApprovalRuntime.Actions.GetCurrentToken(response.PlanId);
+            var durableRequest = _planApprovalRuntime.Requests.GetState(response.PlanId);
             var gate = plan?.ApprovalGates.FirstOrDefault(candidate =>
                 string.Equals(candidate.GateId, response.GateId, StringComparison.Ordinal));
+            if (token is not null && durableRequest?.Version != token.RequestVersion)
+            {
+                SquadDashTrace.Write("Approval",
+                    $"Unified review response stopped: durable request version={durableRequest?.Version.ToString() ?? "missing"} " +
+                    $"captured version={token.RequestVersion}.");
+                AppendLine("⚠ The approval checkpoint changed while the review correction was running. Nothing changed.");
+                return;
+            }
             var validation = PlanReviewResponseCorrelation.Validate(response, plan, gate, token);
             if (!validation.Success)
             {
@@ -21597,6 +22156,7 @@ public partial class MainWindow : Window
 
     private void QueueUnifiedPlanReviewResponseRepair(string diagnostic)
     {
+        var reviewWorkflow = ResolvePlanRevisionWorkflowForCurrentDispatch();
         var context = _pendingGateResponseContext;
         if (context is null || _planStore?.Load(context.Token.PlanId) is not { } plan)
         {
@@ -21613,16 +22173,22 @@ public partial class MainWindow : Window
                 $"Unified review repair not queued: gateFound={gate is not null} taskFound={!string.IsNullOrWhiteSpace(taskId)} attempts={context.RepairAttempts}.");
             ClearPendingGateResponse(context.Token.PlanId, keepForClarification: false);
             ClearPendingPlanReviewCorrection(restoreCard: true);
+            if (reviewWorkflow is not null)
+                _ = RestoreApprovalAfterAbandonedPlanRevisionWorkflowAsync(reviewWorkflow);
             AppendLine("⚠ SquadDash could not safely apply the human-review response after one automatic metadata repair. The plan remains paused and the review actions are available again.");
             return;
         }
 
         _pendingGateResponseContext = context with { RepairAttempts = 1 };
-        _promptQueue.EnqueueAtFront(
+        var repairItem = _promptQueue.EnqueueAtFront(
             PlanReviewResponseParser.BuildInstruction(plan, gate, context.Token, taskId, repair: true, diagnostic),
             _promptQueueCoordinator.NextSequenceNumber(),
             sourceTag: "plan-review-response-repair",
             isSystemInjected: true);
+        RebindPlanReviewWorkflowToRepairItem(
+            reviewWorkflow,
+            repairItem.Id,
+            repairItem.SourceTag ?? "plan-review-response-repair");
         SyncQueuePanel();
         AppendLine("SquadDash rejected invalid human-review response metadata and requested one automatic repair with the exact validation diagnostics. The plan remains paused while that repair runs.");
     }
@@ -21634,13 +22200,15 @@ public partial class MainWindow : Window
                 StringComparison.Ordinal) != true)
             return false;
 
+        var clarificationWorkflow = ResolvePlanRevisionWorkflowForCurrentDispatch();
+
         if (!PlanHumanReviewClarificationResponseParser.TryParse(
                 rawResponse, out var response, out var parseError) || response is null)
         {
             if (!_humanReviewClarificationRepairPending)
             {
                 _humanReviewClarificationRepairPending = true;
-                _promptQueue.EnqueueAtFront(
+                var repairItem = _promptQueue.EnqueueAtFront(
                     "Your previous clarification recommendation did not match the required " +
                     $"{PlanHumanReviewClarificationResponseParser.Marker} schema. " +
                     "Do not repeat analysis, change files, approve anything, or continue the plan. " +
@@ -21651,6 +22219,10 @@ public partial class MainWindow : Window
                     _promptQueueCoordinator.NextSequenceNumber(),
                     sourceTag: "plan-human-review-clarification-repair",
                     isSystemInjected: true);
+                RebindPlanReviewWorkflowToRepairItem(
+                    clarificationWorkflow,
+                    repairItem.Id,
+                    repairItem.SourceTag ?? "plan-human-review-clarification-repair");
                 SyncQueuePanel();
                 SyncSendButton();
                 ShowSystemTranscriptEntry(
@@ -21661,6 +22233,9 @@ public partial class MainWindow : Window
                 _humanReviewClarificationRepairPending = false;
                 ShowSystemTranscriptEntry(
                     "SquadDash could not read the clarification recommendation after one repair. Nothing changed.");
+                _ = ApplyPlanReviewProtocolAndFinalizeWorkflowAsync(
+                    clarificationWorkflow,
+                    static () => Task.CompletedTask);
             }
             return true;
         }
@@ -21668,16 +22243,19 @@ public partial class MainWindow : Window
         _humanReviewClarificationRepairPending = false;
         var hasVisibleAnswer = !string.IsNullOrWhiteSpace(
             TranscriptTextUtilities.SanitizeResponseTextOrNull(rawResponse));
-        _ = ApplyHumanReviewClarificationResponseAsync(response, hasVisibleAnswer);
+        _ = ApplyPlanReviewProtocolAndFinalizeWorkflowAsync(
+            clarificationWorkflow,
+            () => ApplyHumanReviewClarificationResponseAsync(response, hasVisibleAnswer));
         return true;
     }
 
     private bool HandleMissingHumanReviewClarificationResponse()
     {
+        var clarificationWorkflow = ResolvePlanRevisionWorkflowForCurrentDispatch();
         if (!_humanReviewClarificationRepairPending)
         {
             _humanReviewClarificationRepairPending = true;
-            _promptQueue.EnqueueAtFront(
+            var repairItem = _promptQueue.EnqueueAtFront(
                 "Your previous response used the wrong response contract or omitted the required " +
                 $"{PlanHumanReviewClarificationResponseParser.Marker} payload. " +
                 $"Do not emit {PlanReviewActivityResponseParser.Marker}. Do not repeat analysis, change files, " +
@@ -21688,6 +22266,10 @@ public partial class MainWindow : Window
                 _promptQueueCoordinator.NextSequenceNumber(),
                 sourceTag: HumanReviewResponseContractPolicy.RepairSourceTag,
                 isSystemInjected: true);
+            RebindPlanReviewWorkflowToRepairItem(
+                clarificationWorkflow,
+                repairItem.Id,
+                repairItem.SourceTag ?? HumanReviewResponseContractPolicy.RepairSourceTag);
             SyncQueuePanel();
             SyncSendButton();
             ShowSystemTranscriptEntry(
@@ -21698,6 +22280,9 @@ public partial class MainWindow : Window
             _humanReviewClarificationRepairPending = false;
             ShowSystemTranscriptEntry(
                 "SquadDash did not receive the required human-review update after one correction. Nothing changed.");
+            _ = ApplyPlanReviewProtocolAndFinalizeWorkflowAsync(
+                clarificationWorkflow,
+                static () => Task.CompletedTask);
         }
 
         // This turn belongs exclusively to the clarification contract. Never let a
@@ -21888,12 +22473,15 @@ public partial class MainWindow : Window
 
             if (!_planReviewActivityRepairPending && _planStore is not null)
             {
+                var reviewWorkflow = ResolvePlanRevisionWorkflowForCurrentDispatch();
                 var repairInstruction = PlanReviewActivityResponseParser.BuildRepairInstruction(
                     _planStore.LoadAll());
                 if (string.IsNullOrWhiteSpace(repairInstruction))
                 {
                     _planReviewActivityRepairPending = false;
                     ClearPendingPlanReviewCorrection(restoreCard: true);
+                    if (reviewWorkflow is not null)
+                        _ = RestoreApprovalAfterAbandonedPlanRevisionWorkflowAsync(reviewWorkflow);
                     ClearPendingPlanTaskCorrection(restoreRecoverySurface: true);
                     SquadDashTrace.Write(
                         "Approval",
@@ -21902,11 +22490,15 @@ public partial class MainWindow : Window
                 }
 
                 _planReviewActivityRepairPending = true;
-                _promptQueue.EnqueueAtFront(
+                var repairItem = _promptQueue.EnqueueAtFront(
                     repairInstruction,
                     _promptQueueCoordinator.NextSequenceNumber(),
                     sourceTag: "plan-review-activity-repair",
                     isSystemInjected: true);
+                RebindPlanReviewWorkflowToRepairItem(
+                    reviewWorkflow,
+                    repairItem.Id,
+                    repairItem.SourceTag ?? "plan-review-activity-repair");
                 SyncQueuePanel();
                 SyncSendButton();
                 AppendLine("SquadDash could not read the conversational review metadata. " +
@@ -21914,14 +22506,21 @@ public partial class MainWindow : Window
             }
             else
             {
+                var reviewWorkflow = ResolvePlanRevisionWorkflowForCurrentDispatch();
                 _planReviewActivityRepairPending = false;
+                ClearPendingPlanReviewCorrection(restoreCard: true);
+                if (reviewWorkflow is not null)
+                    _ = RestoreApprovalAfterAbandonedPlanRevisionWorkflowAsync(reviewWorkflow);
                 AppendLine("⚠ SquadDash could not record the conversational review activity after one repair. " +
                            "The plan remains safely paused.");
             }
             return true;
         }
         _planReviewActivityRepairPending = false;
-        _ = ApplyPlanReviewActivityResponseAsync(response);
+        var workflow = ResolvePlanRevisionWorkflowForCurrentDispatch();
+        _ = ApplyPlanReviewProtocolAndFinalizeWorkflowAsync(
+            workflow,
+            () => ApplyPlanReviewActivityResponseAsync(response));
         return true;
     }
 
@@ -22073,7 +22672,7 @@ public partial class MainWindow : Window
         {
             try
             {
-                await _planApprovalRuntime.Requests.RefreshFromPlanAsync(updated);
+                await ReconcileApprovalRuntimeAfterPlanRevisionAsync(updated);
                 var messageId = DurableApprovalRequestManager.BuildMessageId(updated.PlanId);
                 _inboxPanel?.Refresh(_inboxStore.LoadAll());
                 if (_inboxStore.GetById(messageId) is { } approvalMessage)
@@ -22140,11 +22739,14 @@ public partial class MainWindow : Window
         AppendLine("⚠ SquadDash could not determine whether changes were requested after one automatic repair. The plan remains safely awaiting approval. Use **Request changes…** or reopen the approval to try again.");
     }
 
-    private void ClearPendingGateResponse(string planId, bool keepForClarification)
+    private void ClearPendingGateResponse(
+        string planId,
+        bool keepForClarification,
+        bool restoreCard = true)
     {
         if (!keepForClarification)
             _pendingGateResponseContext = null;
-        if (_approvalTranscriptCards.TryGetValue(planId, out var cards))
+        if (restoreCard && _approvalTranscriptCards.TryGetValue(planId, out var cards))
             foreach (var card in cards)
                 TranscriptApprovalCardBuilder.ClearChangeRequestDraftingState(card);
     }
@@ -22155,6 +22757,15 @@ public partial class MainWindow : Window
             return;
 
         _pendingPlanReviewCorrectionContext = null;
+        if (PendingPlanRevisionWorkflowState.FindForQueueItem(
+                _conversationManager.ConversationState.PendingPlanRevisionWorkflows,
+                context.QueueItemId) is not null)
+        {
+            _planRevisionWorkflowCoordinator.Reset();
+            ClearPendingPlanRevisionWorkflowState(
+                context.QueueItemId,
+                "ClearPendingPlanReviewCorrection");
+        }
         SyncGateChangeActivity(isPromptRunning: false);
         SyncPlanTaskCorrectionActivity(isPromptRunning: false);
         if (!restoreCard || !_approvalTranscriptCards.TryGetValue(context.PlanId, out var cards))
@@ -22927,6 +23538,20 @@ public partial class MainWindow : Window
         _currentWorkspace is not null &&
         new PendingPlanRevisionProposalStore(_currentWorkspace.SquadFolderPath).Load(planId) is not null;
 
+    private bool HasPendingPlanRevisionWorkflow(string planId) =>
+        PendingPlanRevisionWorkflowState.ContainsPlan(
+            _conversationManager.ConversationState.PendingPlanRevisionWorkflows,
+            planId);
+
+    private bool HasRejectedPlanRevisionRecovery(string planId)
+    {
+        var state = _conversationManager.ConversationState;
+        return RejectedPlanRevisionRecoveryCatalog.Find(
+            state.RejectedPlanRevisionRecoveries,
+            planId,
+            state.RejectedPlanRevisionRecovery) is not null;
+    }
+
     private PlanRecoverySurfaceOwner ResolvePlanRecoverySurfaceOwner(
         Plan plan,
         bool worktreeRecoveryRequested = false)
@@ -22935,10 +23560,13 @@ public partial class MainWindow : Window
             new PendingPlanRevisionProposalStore(_currentWorkspace.SquadFolderPath)
                 .Load(plan.PlanId) is not null;
         var state = _conversationManager.ConversationState;
+        var rejected = RejectedPlanRevisionRecoveryCatalog.Find(
+            state.RejectedPlanRevisionRecoveries,
+            plan.PlanId);
         return PlanRecoverySurfaceArbitrationPolicy.ResolveOwner(
             plan,
             pendingRevision,
-            state.RejectedPlanRevisionRecovery,
+            rejected,
             state.PendingPlanContinuation,
             worktreeRecoveryRequested);
     }
@@ -22947,10 +23575,15 @@ public partial class MainWindow : Window
     {
         var state = _conversationManager.ConversationState;
         var continuation = state.PendingPlanContinuation;
-        var rejected = state.RejectedPlanRevisionRecovery;
-        var clearRejected = PlanRecoverySurfaceArbitrationPolicy.ShouldClearRejectedRevision(
-            rejected,
-            continuation);
+        var rejectedRecoveries = RejectedPlanRevisionRecoveryCatalog.NormalizeAll(
+            state.RejectedPlanRevisionRecoveries,
+            state.RejectedPlanRevisionRecovery);
+        var rejectedToClear = rejectedRecoveries
+            .Where(recovery => PlanRecoverySurfaceArbitrationPolicy.ShouldClearRejectedRevision(
+                recovery,
+                continuation))
+            .ToArray();
+        var clearRejected = rejectedToClear.Length > 0;
         var continuationPlan = continuation is null ? null : _planStore?.Load(continuation.PlanId);
         var clearContinuation = PlanRecoverySurfaceArbitrationPolicy.ShouldClearContinuation(
             continuationPlan,
@@ -22961,11 +23594,19 @@ public partial class MainWindow : Window
         _conversationManager.PersistConversationState(
             state with
             {
-                RejectedPlanRevisionRecovery = clearRejected ? null : rejected,
+                RejectedPlanRevisionRecovery = null,
+                RejectedPlanRevisionRecoveries = clearRejected
+                    ? rejectedRecoveries
+                        .Where(recovery => rejectedToClear.All(removed => !string.Equals(
+                            removed.Payload.PlanId,
+                            recovery.Payload.PlanId,
+                            StringComparison.Ordinal)))
+                        .ToArray()
+                    : rejectedRecoveries,
                 PendingPlanContinuation = clearContinuation ? null : continuation,
             },
             "ReconcilePersistedPlanRecoveryClaims");
-        if (clearRejected && rejected is not null)
+        foreach (var rejected in rejectedToClear)
             RemoveRejectedPlanRevisionRecoveryEntry(rejected.Payload.PlanId);
         if (clearContinuation)
         {
@@ -23201,7 +23842,7 @@ public partial class MainWindow : Window
         {
             if (answerChanged && _planApprovalRuntime is not null && _inboxStore is not null)
             {
-                await _planApprovalRuntime.Requests.RefreshFromPlanAsync(updated);
+                await RefreshApprovalRequestAfterGateGuidanceEditAsync(updated);
                 var messageId = DurableApprovalRequestManager.BuildMessageId(planId);
                 var messages = _inboxStore.LoadAll();
                 _inboxPanel?.Refresh(messages);
@@ -44687,6 +45328,10 @@ public partial class MainWindow : Window
             SquadDashTrace.Write("Queue", $"Restore: active-draft sim entry restored (delay={delay}s)");
         }
 
+        // The queue entry and its revision workflow are persisted independently. Rebind them
+        // only after every saved queue ID has been restored, and before dispatch is released.
+        ReconcileRestoredPlanRevisionWorkflow();
+
         // All queue-owned startup state is now coherent. Publish one canonical
         // snapshot before queued dispatcher work or loop/plan resume callbacks run.
         CompleteQueueStateHydration();
@@ -57446,11 +58091,11 @@ public partial class MainWindow : Window
             !string.Equals(current.Revision, cardBasePlan.Revision, StringComparison.Ordinal))
             return null;
 
-        if (!PlanRevisionDeltaApplier.TryMaterialize(
-                current, latest.Payload, out var revised, out var reopened, out _) || revised is null)
+        if (!PlanRevisionDeltaApplier.TryPrepare(
+                current, latest, out var prepared, out _) || prepared is null)
             return null;
         var preview = PlanRevisionApplier.Apply(
-            current, revised, latest.Payload.BaseRevision, latest.CreatedAt, reopened);
+            current, prepared, latest.CreatedAt, latest.ApprovalOrigin);
         return preview.Outcome == PlanRevisionApplyOutcome.Applied ? preview.UpdatedPlan : null;
     }
 
@@ -57471,17 +58116,16 @@ public partial class MainWindow : Window
             !string.Equals(current.Revision, latest.Payload.BaseRevision, StringComparison.Ordinal))
             throw new InvalidOperationException("The pending revision changed. Reopen its latest preview.");
 
-        if (!PlanRevisionDeltaApplier.TryMaterialize(
-                current, latest.Payload, out var proposedGroup, out var reopened, out var materializationError) ||
-            proposedGroup is null)
+        if (!PlanRevisionDeltaApplier.TryPrepare(
+                current, latest, out var prepared, out var materializationError) ||
+            prepared is null)
             throw new InvalidOperationException(
                 materializationError ?? "The pending revision is no longer valid.");
         var proposedPreview = PlanRevisionApplier.Apply(
             current,
-            proposedGroup,
-            current.Revision,
+            prepared,
             latest.CreatedAt,
-            reopened);
+            latest.ApprovalOrigin);
         if (proposedPreview.Outcome != PlanRevisionApplyOutcome.Applied || proposedPreview.UpdatedPlan is null)
             throw new InvalidOperationException(
                 proposedPreview.Error ?? "The pending revision can no longer be previewed.");
@@ -57506,7 +58150,8 @@ public partial class MainWindow : Window
             editedGroup,
             current.Revision,
             DateTimeOffset.UtcNow,
-            reopened);
+            prepared.ReopenedTaskIds,
+            prepared.ExplicitlyRemovedApprovalGateIds);
         if (preview.Outcome != PlanRevisionApplyOutcome.Applied || preview.UpdatedPlan is null)
             throw new InvalidOperationException(preview.Error ?? "The edited proposal could not be validated.");
 
@@ -57515,7 +58160,9 @@ public partial class MainWindow : Window
             Summary = latest.Payload.Summary.EndsWith(" (edited by user)", StringComparison.Ordinal)
                 ? latest.Payload.Summary
                 : latest.Payload.Summary + " (edited by user)",
-            ReopenTaskIds = reopened.Count == 0 ? null : reopened.ToArray(),
+            ReopenTaskIds = prepared.ReopenedTaskIds.Count == 0
+                ? null
+                : prepared.ReopenedTaskIds.ToArray(),
             RevisedPlan = editedGroup,
             Operations = null,
         };
@@ -62563,7 +63210,12 @@ public partial class MainWindow : Window
         if (_activeTabId is null) PersistDraftFollowUp();
     }
 
-    private void BeginPlanRevision(Plan plan)
+    private void BeginPlanRevision(Plan plan) =>
+        BeginPlanRevision(plan, approvalOrigin: null);
+
+    private void BeginPlanRevision(
+        Plan plan,
+        PlanRevisionApprovalOrigin? approvalOrigin)
     {
         AddEmptyQueueSlot();
         if (_activeTabId is null) return;
@@ -62571,6 +63223,8 @@ public partial class MainWindow : Window
         const string draft = "I'd like to make the following changes to this plan:\r\n\r\n";
         var item = _promptQueue.Items.FirstOrDefault(candidate => candidate.Id == _activeTabId);
         if (item is null) return;
+        item.SourceTag = PlanRevisionWorkflowCoordinator.DraftSourceTag;
+        item.PlanScopeId = plan.PlanId;
         item.Text = draft;
         item.CaretIndex = draft.Length;
         item.SelectionStart = draft.Length;
@@ -62586,6 +63240,17 @@ public partial class MainWindow : Window
             OriginalPrompt: null,
             ContentBlock: PlanRevisionPromptContextParser.BuildAttachment(plan),
             FileReferencePath: $".squad/plans/{plan.PlanId}.json"));
+
+        PersistPendingPlanRevisionWorkflowState(
+            _planRevisionWorkflowCoordinator.CreateInitial(
+                item.Id,
+                PlanRevisionWorkflowCoordinator.DraftSourceTag,
+                plan.PlanId,
+                plan.Revision,
+                approvalOrigin),
+            "BeginPlanRevision");
+        SuppressCheckpointApprovalCardsForPendingRevision(plan.PlanId);
+        SuppressApprovalRuntimeForPendingPlanRevision(plan.PlanId);
 
         if (_transcriptFullScreenEnabled && !_fullScreenPromptVisible)
             ShowFullScreenPrompt();
@@ -62886,7 +63551,7 @@ public partial class MainWindow : Window
             string.Equals(renderedToken.PlanRevision, plan.Revision, StringComparison.Ordinal))
             return message;
 
-        await _planApprovalRuntime.RestoreAsync([plan]);
+        await ReconcileApprovalRuntimeAfterPlanRevisionAsync(plan);
         var messages = _inboxStore.LoadAll();
         _inboxPanel?.Refresh(messages);
         message = _inboxStore.GetById(messageId);
@@ -65255,24 +65920,60 @@ public partial class MainWindow : Window
 
     private async Task RefreshApprovalRequestAfterGateGuidanceEditAsync(Plan plan)
     {
-        if (_planApprovalRuntime is null || _inboxStore is null ||
+        var coordinator = _planRevisionApprovalRuntimeCoordinator;
+        var workspacePath = _currentWorkspace?.FolderPath;
+        if (coordinator is null || _inboxStore is null || string.IsNullOrWhiteSpace(workspacePath) ||
             !plan.ApprovalGates.Any(gate => gate.Status == PlanGateStatus.AwaitingApproval))
             return;
 
-        try
+        Exception? lastError = null;
+        for (var attempt = 1; attempt <= 2; attempt++)
         {
-            await _planApprovalRuntime.Requests.RefreshFromPlanAsync(plan);
-            var messages = _inboxStore.LoadAll();
-            _inboxPanel?.Refresh(messages);
-            var messageId = DurableApprovalRequestManager.BuildMessageId(plan.PlanId);
-            if (_inboxStore.GetById(messageId) is { } message)
-                RefreshOpenApprovalInboxWindows(messageId, message);
+            try
+            {
+                var result = await coordinator.RefreshAuthoritativeGuidanceAsync(plan);
+                if (!ReferenceEquals(_planRevisionApprovalRuntimeCoordinator, coordinator) ||
+                    !string.Equals(_currentWorkspace?.FolderPath, workspacePath, StringComparison.OrdinalIgnoreCase) ||
+                    !result.ReconciliationRemainsCurrent ||
+                    HasPendingPlanRevision(plan.PlanId) ||
+                    HasPendingPlanRevisionWorkflow(plan.PlanId) ||
+                    HasRejectedPlanRevisionRecovery(plan.PlanId))
+                    return;
+                var messages = _inboxStore.LoadAll();
+                _inboxPanel?.Refresh(messages);
+                var messageId = DurableApprovalRequestManager.BuildMessageId(plan.PlanId);
+                if (_inboxStore.GetById(messageId) is { } inboxMessage)
+                    RefreshOpenApprovalInboxWindows(messageId, inboxMessage);
+                RefreshHumanReviewSurfaces(result.Plan);
+                if (_planActionIssues.TryGetValue(plan.PlanId, out var priorIssue) &&
+                    priorIssue.StartsWith(
+                        "Approval card refresh needs attention:",
+                        StringComparison.Ordinal))
+                {
+                    _planActionIssues.Remove(plan.PlanId);
+                    _plansPanelController?.SetPlanStatus(plan.PlanId, null);
+                }
+                return;
+            }
+            catch (Exception ex)
+            {
+                lastError = ex;
+                SquadDashTrace.Write("Approval",
+                    $"Could not refresh edited approval guidance for {plan.PlanId} " +
+                    $"(attempt {attempt} of 2): {ex.Message}");
+            }
         }
-        catch (Exception ex)
-        {
-            SquadDashTrace.Write("Approval",
-                $"Could not refresh edited approval guidance for {plan.PlanId}: {ex.Message}");
-        }
+
+        const string title = "Approval card refresh needs attention";
+        var message = "The review guidance was saved, but SquadDash could not refresh its approval card " +
+                      "after two attempts. Reopen the plan before approving it. " +
+                      (lastError?.Message ?? string.Empty);
+        _planActionIssues[plan.PlanId] = $"{title}: {message}";
+        _plansPanelController?.SetPlanStatus(plan.PlanId, _planActionIssues[plan.PlanId]);
+        ShowSystemTranscriptEntry(message);
+        foreach (var entry in _openPlanViewerWindows.Where(entry =>
+                     string.Equals(entry.GroupId, plan.PlanId, StringComparison.Ordinal)))
+            entry.Window.SetActionStatus(title, message);
     }
 
     /// <summary>
@@ -66454,7 +67155,7 @@ public partial class MainWindow : Window
     {
         try
         {
-            await _planApprovalRuntime!.Requests.RefreshFromPlanAsync(plan);
+            await ReconcileApprovalRuntimeAfterPlanRevisionAsync(plan);
             var approvalMessageId = DurableApprovalRequestManager.BuildMessageId(plan.PlanId);
             var approvalMessage = _inboxStore!.GetById(approvalMessageId);
             if (approvalMessage is null)

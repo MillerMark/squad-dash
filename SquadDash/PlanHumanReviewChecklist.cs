@@ -136,12 +136,12 @@ internal static class PlanHumanReviewChecklist
         string? title)
     {
         var reviewTarget = ResolveReviewTarget(plan, gate);
-        var current = gate.HumanReviewSelections?
-            .Where(selection =>
-                string.Equals(selection.ItemId, itemId, StringComparison.Ordinal) &&
-                SelectionApplies(plan, gate, selection, candidate, reviewTarget))
-            .OrderByDescending(selection => selection.UpdatedAt)
-            .FirstOrDefault();
+        var current = FindCurrentSelection(
+            plan,
+            gate,
+            itemId,
+            candidate,
+            reviewTarget);
         var previous = current is null
             ? gate.HumanReviewSelections?
                 .Where(selection => string.Equals(selection.ItemId, itemId, StringComparison.Ordinal))
@@ -162,6 +162,29 @@ internal static class PlanHumanReviewChecklist
             ResolveAnswer(current),
             PlanHumanReviewItemResponse.NormalizeNote(current?.Note),
             ResolveAnswer(previous)));
+    }
+
+    /// <summary>
+    /// Returns the response that currently applies to one stable checklist item. Keeping this
+    /// lookup in the checklist model lets review-contract edits migrate only responses whose
+    /// question identity and text did not change, without teaching a UI host how fingerprints
+    /// or legacy selections work.
+    /// </summary>
+    internal static PlanHumanReviewSelection? FindCurrentSelection(
+        Plan plan,
+        PlanApprovalGate gate,
+        string itemId,
+        string? candidate = null,
+        string? reviewTarget = null)
+    {
+        candidate ??= ResolveCandidateCommit(plan, gate);
+        reviewTarget ??= ResolveReviewTarget(plan, gate);
+        return gate.HumanReviewSelections?
+            .Where(selection =>
+                string.Equals(selection.ItemId, itemId, StringComparison.Ordinal) &&
+                SelectionApplies(plan, gate, selection, candidate, reviewTarget))
+            .OrderByDescending(selection => selection.UpdatedAt)
+            .FirstOrDefault();
     }
 
     private static string? ResolveAnswer(PlanHumanReviewSelection? selection)

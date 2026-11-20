@@ -200,7 +200,16 @@ internal sealed class WorkspaceConversationStoreTests {
                 new PlanRevisionRepairDiagnostic(0, "Initial response failed."),
                 new PlanRevisionRepairDiagnostic(1, "First repair failed."),
                 new PlanRevisionRepairDiagnostic(2, "updateValidation cannot patch 'status'."),
-            ]);
+            ],
+            new PlanRevisionApprovalOrigin(
+                "PLAN-RECOVERY",
+                "revision-1",
+                "PLAN-RECOVERY-GATE-001",
+                "review-target-1",
+                7,
+                ["legacy#1"],
+                HadExplicitNo: true,
+                IsProofGate: false));
 
         var saved = _store.Save(
             _workspacePath,
@@ -212,19 +221,94 @@ internal sealed class WorkspaceConversationStoreTests {
 
         Assert.Multiple(() =>
         {
-            Assert.That(saved.RejectedPlanRevisionRecovery, Is.Not.Null);
-            Assert.That(loaded.RejectedPlanRevisionRecovery, Is.Not.Null);
-            Assert.That(loaded.RejectedPlanRevisionRecovery!.Payload.PlanId, Is.EqualTo("PLAN-RECOVERY"));
-            Assert.That(loaded.RejectedPlanRevisionRecovery.Payload.Operations, Has.Count.EqualTo(1));
-            Assert.That(loaded.RejectedPlanRevisionRecovery.Payload.Operations![0].Patch!.Value
+            Assert.That(saved.RejectedPlanRevisionRecovery, Is.Null);
+            Assert.That(loaded.RejectedPlanRevisionRecovery, Is.Null);
+            Assert.That(saved.RejectedPlanRevisionRecoveries, Has.Count.EqualTo(1));
+            Assert.That(loaded.RejectedPlanRevisionRecoveries, Has.Count.EqualTo(1));
+            var loadedRecovery = loaded.RejectedPlanRevisionRecoveries!.Single();
+            Assert.That(loadedRecovery.Payload.PlanId, Is.EqualTo("PLAN-RECOVERY"));
+            Assert.That(loadedRecovery.Payload.Operations, Has.Count.EqualTo(1));
+            Assert.That(loadedRecovery.Payload.Operations![0].Patch!.Value
                 .GetProperty("status").GetString(), Is.EqualTo("Pending"));
-            Assert.That(loaded.RejectedPlanRevisionRecovery.LastError,
+            Assert.That(loadedRecovery.LastError,
                 Does.Contain("cannot patch 'status'"));
-            Assert.That(loaded.RejectedPlanRevisionRecovery.RepairAttempts, Is.EqualTo(2));
-            Assert.That(loaded.RejectedPlanRevisionRecovery.Diagnostics, Has.Count.EqualTo(3));
-            Assert.That(loaded.RejectedPlanRevisionRecovery.Diagnostics![0].AttemptNumber, Is.EqualTo(0));
-            Assert.That(loaded.RejectedPlanRevisionRecovery.Diagnostics[1].Error,
+            Assert.That(loadedRecovery.RepairAttempts, Is.EqualTo(2));
+            Assert.That(loadedRecovery.Diagnostics, Has.Count.EqualTo(3));
+            Assert.That(loadedRecovery.Diagnostics![0].AttemptNumber, Is.EqualTo(0));
+            Assert.That(loadedRecovery.Diagnostics[1].Error,
                 Is.EqualTo("First repair failed."));
+            Assert.That(loadedRecovery.ApprovalOrigin, Is.Not.Null);
+            Assert.That(loadedRecovery.ApprovalOrigin!.GateId,
+                Is.EqualTo("PLAN-RECOVERY-GATE-001"));
+            Assert.That(loadedRecovery.ApprovalOrigin.HadExplicitNo, Is.True);
+        });
+    }
+
+    [Test]
+    public void SaveAndLoad_PreservesQueueScopedPlanRevisionWorkflow() {
+        var origin = new PlanRevisionApprovalOrigin(
+            "PLAN-WORKFLOW",
+            "revision-1",
+            "PLAN-WORKFLOW-GATE-001",
+            "review-target-1",
+            4,
+            ["PLAN-WORKFLOW-GATE-001#1"],
+            HadExplicitNo: true,
+            IsProofGate: false);
+        var repairSession = new PlanRevisionRepairSessionSnapshot(
+            1,
+            2,
+            new PlanRevisionProposalPayload(
+                origin.PlanId,
+                origin.BaseRevision,
+                "Correct the approval boundary",
+                null,
+                Operations: [new PlanRevisionOperation("removeApprovalGate", origin.GateId)]),
+            origin,
+            [new PlanRevisionRepairDiagnostic(0, "Initial response failed.", Cycle: 2)],
+            IsRepairPending: true);
+        var workflow = PendingPlanRevisionWorkflowState.Create(
+            "queue-item-1",
+            "plan-revision-repair",
+            origin.PlanId,
+            origin.BaseRevision,
+            repairSession,
+            reviewGateId: origin.GateId,
+            reviewTaskId: "PLAN-WORKFLOW-001",
+            isDirectReviewSubmission: true);
+        var secondWorkflow = PendingPlanRevisionWorkflowState.Create(
+            "queue-item-2",
+            PlanRevisionWorkflowCoordinator.DraftSourceTag,
+            "PLAN-WORKFLOW-TWO",
+            "revision-2",
+            PlanRevisionRepairSessionSnapshot.Initial());
+
+        _store.Save(
+            _workspacePath,
+            WorkspaceConversationState.Empty with
+            {
+                PendingPlanRevisionWorkflows = [workflow, secondWorkflow],
+            });
+        var loadedWorkflows = _store.Load(_workspacePath).PendingPlanRevisionWorkflows;
+        var loaded = loadedWorkflows?.SingleOrDefault(candidate =>
+            candidate.QueueItemId == workflow.QueueItemId);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(loaded, Is.Not.Null);
+            Assert.That(loadedWorkflows, Has.Count.EqualTo(2));
+            Assert.That(loaded!.QueueItemId, Is.EqualTo("queue-item-1"));
+            Assert.That(loaded.PlanId, Is.EqualTo(origin.PlanId));
+            Assert.That(loaded.RepairSession.AttemptCount, Is.EqualTo(1));
+            Assert.That(loaded.RepairSession.IsRepairPending, Is.True);
+            Assert.That(loaded.RepairSession.Proposal!.Summary,
+                Is.EqualTo("Correct the approval boundary"));
+            Assert.That(loaded.RepairSession.ApprovalOrigin, Is.Not.Null);
+            Assert.That(loaded.RepairSession.ApprovalOrigin!.PlanId, Is.EqualTo(origin.PlanId));
+            Assert.That(loaded.RepairSession.ApprovalOrigin.ItemIds, Is.EqualTo(origin.ItemIds));
+            Assert.That(loaded.ReviewGateId, Is.EqualTo(origin.GateId));
+            Assert.That(loaded.ReviewTaskId, Is.EqualTo("PLAN-WORKFLOW-001"));
+            Assert.That(loaded.IsDirectReviewSubmission, Is.True);
         });
     }
 

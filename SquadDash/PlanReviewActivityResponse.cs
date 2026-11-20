@@ -29,7 +29,8 @@ internal sealed record PendingPlanReviewCorrectionContext(
     string PlanId,
     string GateId,
     string TaskId,
-    bool IsDirectSubmitted = false);
+    bool IsDirectSubmitted = false,
+    PlanRevisionApprovalOrigin? ApprovalOrigin = null);
 
 /// <summary>
 /// Tracks the editable bounded-correction prompt for an interrupted plan task. This is separate
