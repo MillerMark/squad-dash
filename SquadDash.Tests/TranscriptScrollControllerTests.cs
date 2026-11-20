@@ -175,6 +175,67 @@ internal sealed class TranscriptScrollControllerTests
         });
     }
 
+    [Test]
+    public void MaterializationViewportPreservation_IgnoresDeferredCorrectionsUntilIdle()
+    {
+        WpfTestContext.Run(() =>
+        {
+            using var host = BuildHostWithTranscript();
+            var sv = host.ScrollViewer;
+            var controller = new TranscriptScrollController(host.RichTextBox, Dispatcher.CurrentDispatcher);
+            var viewportRequests = 0;
+            controller.RequestMaterializeViewport = (_, _) => viewportRequests++;
+
+            controller.ScrollToOffset(sv.ScrollableHeight * 0.35);
+            PumpDispatcher();
+            var capturedOffset = sv.VerticalOffset;
+            Assert.That(controller.IsUserScrolledAway, Is.True, "Test setup must establish a reading lock.");
+            viewportRequests = 0;
+
+            var version = controller.BeginMaterializationViewportPreservation();
+            sv.ScrollToVerticalOffset(0); // simulate WPF's deferred clamp during block replacement
+            controller.ScrollToAbsoluteOffset(capturedOffset);
+            controller.EndMaterializationViewportPreservation(version);
+            PumpDispatcher();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(sv.VerticalOffset, Is.EqualTo(capturedOffset).Within(2.0));
+                Assert.That(controller.IsUserScrolledAway, Is.True,
+                    "Layout-driven movement must not change the user's reading mode.");
+                Assert.That(viewportRequests, Is.Zero,
+                    "Layout corrections must not be mistaken for user scrolling and trigger more materialization.");
+            });
+        });
+    }
+
+    [Test]
+    public void MaterializationViewportPreservation_UserInputCancelsGuardImmediately()
+    {
+        WpfTestContext.Run(() =>
+        {
+            using var host = BuildHostWithTranscript();
+            var sv = host.ScrollViewer;
+            var controller = new TranscriptScrollController(host.RichTextBox, Dispatcher.CurrentDispatcher);
+
+            controller.ScrollToBottom();
+            PumpDispatcher();
+            var version = controller.BeginMaterializationViewportPreservation();
+            RaisePreviewMouseWheel(host.RichTextBox, delta: 120);
+            sv.PageUp();
+            PumpDispatcherThroughBackground();
+            controller.EndMaterializationViewportPreservation(version);
+            PumpDispatcher();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(controller.IsUserScrolledAway, Is.True);
+                Assert.That(sv.VerticalOffset, Is.LessThan(sv.ScrollableHeight - 1.0),
+                    "A real gesture must take ownership instead of being overwritten by idle loading.");
+            });
+        });
+    }
+
     private static HostHandle BuildHostWithTranscript()
     {
         var rtb = new RichTextBox

@@ -1312,6 +1312,12 @@ public partial class MainWindow : Window
                 _mainTranscriptVisible &&
                 ReferenceEquals(_selectedTranscriptThread ?? CoordinatorThread, CoordinatorThread) &&
                 ReferenceEquals(OutputTextBox.Document, CoordinatorThread.Document),
+            isCoordinatorScrolledAway: () => _coordinatorScrollController.IsUserScrolledAway,
+            getCoordinatorViewportTopPointer: () => _coordinatorScrollController.GetViewportTopPointer(),
+            beginMaterializationViewportPreservation: () =>
+                _coordinatorScrollController.BeginMaterializationViewportPreservation(),
+            endMaterializationViewportPreservation: (version, settle) =>
+                _coordinatorScrollController.EndMaterializationViewportPreservation(version, settle),
             getDraftAttachments: () => _followUpAttachments.TryGetValue("", out var list)
                 ? list.AsReadOnly()
                 : (IReadOnlyList<FollowUpAttachment>)Array.Empty<FollowUpAttachment>(),
@@ -45188,6 +45194,8 @@ public partial class MainWindow : Window
     private TranscriptViewportAnchor? TryCaptureMainTranscriptViewportAnchor(string reason)
     {
         var thread = _selectedTranscriptThread ?? CoordinatorThread;
+        if (ReferenceEquals(thread, CoordinatorThread) && _coordinatorScrollController.IsLoadingTranscript)
+            return null;
         var box = TryGetMainTranscriptBox(thread);
         if (box is null
             || box.Visibility != Visibility.Visible
@@ -46142,32 +46150,38 @@ public partial class MainWindow : Window
 
     private void ScrollTranscriptToEndAfterRender(TranscriptThreadState thread)
     {
+        var completedCoordinatorLoad = false;
+        if (ReferenceEquals(thread, CoordinatorThread) && _coordinatorScrollController.IsLoadingTranscript)
+        {
+            // End initial-load suppression even when another transcript currently owns
+            // the main view. Otherwise the coordinator can remain permanently in its
+            // startup state and a later panel resize captures an invalid top anchor.
+            _coordinatorScrollController.EndLoad();
+            LoadingTranscriptOverlay.Visibility = Visibility.Collapsed;
+            completedCoordinatorLoad = true;
+        }
+
         var secondary = _secondaryTranscripts.FirstOrDefault(entry => ReferenceEquals(entry.Thread, thread));
         if (secondary is not null)
         {
             secondary.ScrollController.RequestScrollToEnd();
             return;
         }
-        if (!ReferenceEquals(_selectedTranscriptThread, thread))
-            return;
         if (ReferenceEquals(thread, CoordinatorThread))
         {
-            // During initial history load IsLoadingTranscript is true — route to EndLoad()
-            // so the suppression flag is cleared and exactly one post-load scroll fires.
-            // Outside of load (normal streaming) IsLoadingTranscript is false — use the
-            // standard debounced RequestScrollToEnd path.
-            if (_coordinatorScrollController.IsLoadingTranscript)
-            {
-                _coordinatorScrollController.EndLoad();
-                LoadingTranscriptOverlay.Visibility = Visibility.Collapsed;
-            }
-            else
+            // Initial load already issued its one bottom scroll above. Normal streaming
+            // uses the standard debounced path only while the coordinator owns main.
+            if (!completedCoordinatorLoad &&
+                ReferenceEquals(_selectedTranscriptThread ?? CoordinatorThread, thread))
             {
                 _coordinatorScrollController.RequestScrollToEnd();
             }
 
             return;
         }
+
+        if (!ReferenceEquals(_selectedTranscriptThread, thread))
+            return;
 
         if (_primaryAgentTranscriptHosts.TryGetValue(thread, out var entry))
             entry.ScrollController.RequestScrollToEnd();
@@ -46627,6 +46641,12 @@ public partial class MainWindow : Window
     {
         if (!_mainTranscriptVisible || !ReferenceEquals(_selectedTranscriptThread ?? CoordinatorThread, CoordinatorThread))
             return;
+        if (_coordinatorScrollController.IsLoadingTranscript)
+        {
+            SquadDashTrace.Write(TraceCategory.Performance,
+                $"VIRTUAL_REWINDOW_SKIP reason={reason} state=initial-load");
+            return;
+        }
 
         var thread = CoordinatorThread;
         var anchorTimestamp = viewportAnchor is { Thread: var anchorThread, TurnStartedAt: { } startedAt }

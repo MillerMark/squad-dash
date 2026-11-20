@@ -165,6 +165,10 @@ internal sealed class TranscriptConversationManager {
     private readonly Action<TranscriptThreadState>                                    _onVirtualWindowChanged;
     private readonly Action<TranscriptThreadState, bool, IReadOnlySet<Block>>          _prepareMaterializationReset;
     private readonly Func<bool>                                                       _isCoordinatorViewportOwned;
+    private readonly Func<bool>                                                       _isCoordinatorScrolledAway;
+    private readonly Func<TextPointer?>                                               _getCoordinatorViewportTopPointer;
+    private readonly Func<long>                                                       _beginMaterializationViewportPreservation;
+    private readonly Action<long, Action?>                                            _endMaterializationViewportPreservation;
     // Attachment callbacks for prompt history navigation.
     // _getDraftAttachments reads the current live-draft attachments (key "").
     // _applyDraftAttachments writes attachments back to the live-draft slot and refreshes the UI.
@@ -202,6 +206,10 @@ internal sealed class TranscriptConversationManager {
         Action<TranscriptThreadState>? onVirtualWindowChanged = null,
         Action<TranscriptThreadState, bool, IReadOnlySet<Block>>? prepareMaterializationReset = null,
         Func<bool>? isCoordinatorViewportOwned = null,
+        Func<bool>? isCoordinatorScrolledAway = null,
+        Func<TextPointer?>? getCoordinatorViewportTopPointer = null,
+        Func<long>? beginMaterializationViewportPreservation = null,
+        Action<long, Action?>? endMaterializationViewportPreservation = null,
         WorkspaceConversationStore? conversationStore = null) {
         _conversationStore = conversationStore ?? new WorkspaceConversationStore();
         _getWorkspace              = getWorkspace;
@@ -230,6 +238,10 @@ internal sealed class TranscriptConversationManager {
         _onVirtualWindowChanged    = onVirtualWindowChanged ?? (_ => { });
         _prepareMaterializationReset = prepareMaterializationReset ?? ((_, _, _) => { });
         _isCoordinatorViewportOwned = isCoordinatorViewportOwned ?? (() => true);
+        _isCoordinatorScrolledAway = isCoordinatorScrolledAway ?? (() => false);
+        _getCoordinatorViewportTopPointer = getCoordinatorViewportTopPointer ?? (() => null);
+        _beginMaterializationViewportPreservation = beginMaterializationViewportPreservation ?? (() => 0);
+        _endMaterializationViewportPreservation = endMaterializationViewportPreservation ?? ((_, settle) => settle?.Invoke());
         _getDraftAttachments       = getDraftAttachments ?? (() => Array.Empty<FollowUpAttachment>());
         _applyDraftAttachments     = applyDraftAttachments ?? (_ => { });
         _setPromptIsDictated       = setPromptIsDictated;
@@ -866,8 +878,8 @@ internal sealed class TranscriptConversationManager {
         SquadDashTrace.Write(TraceCategory.Performance,
             $"VIRTUAL_RESET turns={turns.Count} anchor={anchorIndex} queue={queuedAt.ElapsedMilliseconds}ms data={dataLoadMs}ms");
 
-        if (scrollToEnd && ReferenceEquals(_selectedThread() ?? thread, thread))
-            _ = _dispatcher.InvokeAsync(() => _scrollOutputToEnd(thread), DispatcherPriority.ContextIdle);
+        if (scrollToEnd)
+            await _dispatcher.InvokeAsync(() => _scrollOutputToEnd(thread), DispatcherPriority.ContextIdle);
         _maybePublishRoutingIssue("history-restored");
     }
 
@@ -1011,35 +1023,101 @@ internal sealed class TranscriptConversationManager {
                 var ownsViewport = _isCoordinatorViewportOwned();
                 var scrollableBefore = ownsViewport ? _getScrollableHeight() : 0;
                 var offsetBefore = ownsViewport ? _getVerticalOffset() : 0;
+                var viewportPointer = ownsViewport ? _getCoordinatorViewportTopPointer() : null;
+                // Resolving the pointer also wires/synchronizes the ScrollViewer. Read
+                // the follow-tail state afterwards so a stale controller flag cannot
+                // turn a genuine reading position into a bottom anchor.
+                var wasAtBottom = ownsViewport && !_isCoordinatorScrolledAway();
+                var viewportIndex = viewportPointer is null
+                    ? -1
+                    : _coordinatorMaterialization.FindIndex(viewportPointer);
+                var viewportTurnStartedAt = _coordinatorMaterialization.GetStartedAt(viewportIndex);
+                var viewportTurnY = TryGetPointerTop(
+                    viewportTurnStartedAt is { } startedAt
+                        ? _coordinatorMaterialization.GetPointer(startedAt)
+                        : null);
+                var preservationVersion = ownsViewport
+                    ? _beginMaterializationViewportPreservation()
+                    : 0;
                 var thread = _coordinatorThread();
-                _beginBulkDocumentLoad(thread);
+                Action? settleViewport = null;
                 try
                 {
-                    var allowActionableTail = thread.CurrentTurn is null;
-                    foreach (var index in indices)
-                        applied |= _coordinatorMaterialization.Materialize(index, _renderPersistedTurn, allowActionableTail);
+                    _beginBulkDocumentLoad(thread);
+                    try
+                    {
+                        var allowActionableTail = thread.CurrentTurn is null;
+                        foreach (var index in indices)
+                            applied |= _coordinatorMaterialization.Materialize(index, _renderPersistedTurn, allowActionableTail);
+                    }
+                    finally
+                    {
+                        _endBulkDocumentLoad(thread);
+                    }
+                    if (!applied)
+                        return;
+                    if (ownsViewport)
+                        _updateScrollLayout();
+                    if (ownsViewport)
+                    {
+                        settleViewport = () =>
+                        {
+                            if (_isClosing() || virtualWindowGeneration != _virtualWindowGeneration ||
+                                stateGeneration != _coordinatorMaterialization.Generation ||
+                                !_isCoordinatorViewportOwned())
+                                return;
+                            if (wasAtBottom)
+                            {
+                                _scrollToAbsoluteOffset(_getScrollableHeight());
+                            }
+                            else if (viewportTurnStartedAt is { } anchorStartedAt &&
+                                     viewportTurnY is { } anchorY &&
+                                     TryGetPointerTop(_coordinatorMaterialization.GetPointer(anchorStartedAt)) is { } currentY)
+                            {
+                                // Anchor by stable turn identity rather than an estimated extent
+                                // delta. This remains exact when a placeholder above, below, or at
+                                // the visible turn is replaced with differently sized content.
+                                _scrollToAbsoluteOffset(Math.Max(0, _getVerticalOffset() + currentY - anchorY));
+                            }
+                            else if (preserveViewport)
+                            {
+                                var extentDelta = _getScrollableHeight() - scrollableBefore;
+                                if (Math.Abs(extentDelta) >= 0.5)
+                                    _scrollToAbsoluteOffset(Math.Max(0, offsetBefore + extentDelta));
+                            }
+                        };
+                        settleViewport();
+                    }
+                    _onVirtualWindowChanged(thread);
                 }
                 finally
                 {
-                    _endBulkDocumentLoad(thread);
+                    if (ownsViewport)
+                        _endMaterializationViewportPreservation(preservationVersion, settleViewport);
                 }
-                if (!applied)
-                    return;
-                if (ownsViewport)
-                    _updateScrollLayout();
-                if (ownsViewport && preserveViewport)
-                {
-                    var extentDelta = _getScrollableHeight() - scrollableBefore;
-                    if (Math.Abs(extentDelta) >= 0.5)
-                        _scrollToAbsoluteOffset(Math.Max(0, offsetBefore + extentDelta));
-                }
-                _onVirtualWindowChanged(thread);
             }, priority, cancellationToken);
             return applied;
         }
         finally
         {
             _prependGate.Release();
+        }
+    }
+
+    private static double? TryGetPointerTop(TextPointer? pointer)
+    {
+        if (pointer is null)
+            return null;
+        try
+        {
+            var rect = pointer.GetCharacterRect(LogicalDirection.Forward);
+            return rect.IsEmpty || double.IsNaN(rect.Top) || double.IsInfinity(rect.Top)
+                ? null
+                : rect.Top;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+        {
+            return null;
         }
     }
 

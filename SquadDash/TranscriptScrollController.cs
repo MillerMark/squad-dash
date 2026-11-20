@@ -104,12 +104,14 @@ internal sealed class TranscriptScrollController
     /// scroll gesture.
     /// </summary>
     private bool _isPreservingViewportThroughLayout;
+    private bool _isPreservingViewportThroughMaterialization;
 
     /// <summary>
     /// Identifies the newest pending viewport-preservation request. A superseded dispatcher
     /// callback must not restore an older captured offset or clear the newer request's guard.
     /// </summary>
     private long _viewportPreservationVersion;
+    private long _materializationViewportPreservationVersion;
 
     /// <summary>
     /// True while the initial transcript history is being loaded from disk into the
@@ -671,6 +673,62 @@ internal sealed class TranscriptScrollController
     }
 
     /// <summary>
+    /// Returns the text position at the top of the visible transcript. The position is
+    /// used as a stable logical anchor while a virtual placeholder is replaced.
+    /// </summary>
+    public TextPointer? GetViewportTopPointer()
+    {
+        var sv = EnsureScrollViewer();
+        if (sv is null || !_outputTextBox.IsArrangeValid || !_outputTextBox.IsMeasureValid)
+            return null;
+
+        try
+        {
+            return _outputTextBox.GetPositionFromPoint(
+                new Point(Math.Max(1, _outputTextBox.ActualWidth * 0.5), 8),
+                snapToText: true);
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Suppresses classification of deferred WPF layout corrections while one or more
+    /// transcript placeholders are replaced. The caller restores the captured logical
+    /// viewport before calling <see cref="EndMaterializationViewportPreservation"/>.
+    /// </summary>
+    public long BeginMaterializationViewportPreservation()
+    {
+        var version = ++_materializationViewportPreservationVersion;
+        _isPreservingViewportThroughMaterialization = true;
+        return version;
+    }
+
+    /// <summary>
+    /// Releases a materialization viewport guard only after deferred layout and scroll
+    /// notifications have drained. A real input gesture cancels the guard immediately.
+    /// </summary>
+    public void EndMaterializationViewportPreservation(long version, Action? settleViewport = null)
+    {
+        _ = _dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, () =>
+        {
+            if (_materializationViewportPreservationVersion != version)
+                return;
+            try
+            {
+                settleViewport?.Invoke();
+            }
+            finally
+            {
+                if (_materializationViewportPreservationVersion == version)
+                    _isPreservingViewportThroughMaterialization = false;
+            }
+        });
+    }
+
+    /// <summary>
     /// Runs an operation that may invalidate surrounding layout while preserving this
     /// transcript's viewport through WPF's deferred Render pass.
     /// </summary>
@@ -812,11 +870,13 @@ internal sealed class TranscriptScrollController
 
     private void CancelPendingViewportPreservation(string reason)
     {
-        if (!_isPreservingViewportThroughLayout)
+        if (!_isPreservingViewportThroughLayout && !_isPreservingViewportThroughMaterialization)
             return;
 
         _viewportPreservationVersion++;
+        _materializationViewportPreservationVersion++;
         _isPreservingViewportThroughLayout = false;
+        _isPreservingViewportThroughMaterialization = false;
         ScrollTrace("VIEWPORT PRESERVE CANCEL", reason);
     }
 
@@ -1098,11 +1158,14 @@ internal sealed class TranscriptScrollController
         _inactiveSelectionAdorner.InvalidateHighlight();
 
         // Gate 1: programmatic scroll — we caused this, ignore.
-        if (_isProgrammaticScroll || _isPreservingViewportThroughLayout)
+        if (_isProgrammaticScroll || _isPreservingViewportThroughLayout ||
+            _isPreservingViewportThroughMaterialization)
         {
             ScrollTrace("IGNORED", _isProgrammaticScroll
                 ? "programmatic scroll (our own)"
-                : "viewport-preserved layout reflow");
+                : _isPreservingViewportThroughMaterialization
+                    ? "viewport-preserved transcript materialization"
+                    : "viewport-preserved layout reflow");
             return;
         }
 

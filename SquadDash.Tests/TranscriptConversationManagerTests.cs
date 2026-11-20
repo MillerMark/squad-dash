@@ -1862,6 +1862,114 @@ internal sealed class TranscriptConversationManagerTests {
     }
 
     [Test, Apartment(ApartmentState.STA)]
+    public void VirtualWindow_BottomFollowPinsEveryPlaceholderReplacementToCurrentTail()
+    {
+        var origin = new DateTimeOffset(2026, 11, 19, 12, 0, 0, TimeSpan.Zero);
+        var turns = Enumerable.Range(0, 4)
+            .Select(index => MakeTurn($"response-{index}") with { StartedAt = origin.AddMinutes(index) })
+            .ToArray();
+        var scrollableHeight = 1_000d;
+        var verticalOffset = scrollableHeight;
+        var restoredOffsets = new List<double>();
+        var preservationStarts = 0;
+        var preservationEnds = 0;
+        var manager = MakeManager(
+            renderPersistedTurn: (_, _, _) => scrollableHeight += 175,
+            getScrollableHeight: () => scrollableHeight,
+            getVerticalOffset: () => verticalOffset,
+            scrollToAbsoluteOffset: offset =>
+            {
+                restoredOffsets.Add(offset);
+                verticalOffset = offset;
+            },
+            isCoordinatorScrolledAway: () => false,
+            beginMaterializationViewportPreservation: () => ++preservationStarts,
+            endMaterializationViewportPreservation: (_, settle) =>
+            {
+                preservationEnds++;
+                settle?.Invoke();
+            });
+        manager.ConversationState = manager.ConversationState with { Turns = turns };
+        manager.ResetCoordinatorWindowAroundAnchor(turns[^1].StartedAt);
+        restoredOffsets.Clear();
+
+        CompleteDispatcherTask(manager.PrependOlderTurnsAsync(maxTurns: 1));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(restoredOffsets, Has.Count.EqualTo(2),
+                "The viewport is restored immediately and once more after deferred layout settles.");
+            Assert.That(restoredOffsets, Is.All.EqualTo(scrollableHeight),
+                "Tail-follow mode must use the newly measured bottom, not an estimated extent delta.");
+            Assert.That(preservationStarts, Is.EqualTo(1));
+            Assert.That(preservationEnds, Is.EqualTo(1));
+        });
+    }
+
+    [Test, Apartment(ApartmentState.STA), NonParallelizable]
+    public void VirtualWindow_RealFlowDocumentKeepsReadingTurnAtSameViewportPosition()
+    {
+        var origin = new DateTimeOffset(2026, 11, 19, 12, 0, 0, TimeSpan.Zero);
+        var turns = Enumerable.Range(0, 6)
+            .Select(index => MakeTurn(index switch
+            {
+                2 => string.Join(' ', Enumerable.Repeat("expanded history", 500)),
+                5 => string.Join(' ', Enumerable.Repeat("newer tail", 300)),
+                _ => $"response-{index}",
+            }) with { StartedAt = origin.AddMinutes(index) })
+            .ToArray();
+        var coordinator = new TranscriptThreadState(
+            "coordinator", TranscriptThreadKind.Coordinator, "Squad", origin);
+        var box = new System.Windows.Controls.RichTextBox(coordinator.Document)
+        {
+            Width = 640,
+            Height = 320,
+            VerticalScrollBarVisibility = System.Windows.Controls.ScrollBarVisibility.Auto,
+        };
+        box.ApplyTemplate();
+        LayoutTranscriptBox(box);
+        var controller = new TranscriptScrollController(box, Dispatcher.CurrentDispatcher);
+        var manager = MakeManager(
+            coordinatorThread: coordinator,
+            renderPersistedTurn: (thread, turn, _) =>
+            {
+                var section = new Section(new Paragraph(new Run(turn.ResponseText)));
+                thread.Document.Blocks.Add(section);
+                thread.PromptParagraphs.Add(new PromptEntry(
+                    section.Blocks.FirstBlock!.ContentStart.Paragraph!, turn.StartedAt));
+            },
+            getScrollableHeight: controller.GetScrollableHeight,
+            getVerticalOffset: controller.GetVerticalOffset,
+            scrollToAbsoluteOffset: controller.ScrollToAbsoluteOffset,
+            updateScrollLayout: () => LayoutTranscriptBox(box),
+            isCoordinatorScrolledAway: () => true,
+            getCoordinatorViewportTopPointer: controller.GetViewportTopPointer,
+            beginMaterializationViewportPreservation: controller.BeginMaterializationViewportPreservation,
+            endMaterializationViewportPreservation: controller.EndMaterializationViewportPreservation);
+        manager.ConversationState = manager.ConversationState with { Turns = turns };
+        manager.ResetCoordinatorWindowAroundAnchor(turns[3].StartedAt);
+        LayoutTranscriptBox(box);
+
+        var anchor = manager.GetCoordinatorTurnPointer(turns[3].StartedAt)!;
+        var initialRect = anchor.GetCharacterRect(LogicalDirection.Forward);
+        controller.RestoreViewportAnchorOffset(
+            controller.GetVerticalOffset() + initialRect.Top - 8);
+        LayoutTranscriptBox(box);
+        Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
+        Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
+        var beforeY = anchor.GetCharacterRect(LogicalDirection.Forward).Top;
+
+        CompleteDispatcherTask(manager.PrependOlderTurnsAsync(maxTurns: 1));
+        Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
+        LayoutTranscriptBox(box);
+        var afterY = manager.GetCoordinatorTurnPointer(turns[3].StartedAt)!
+            .GetCharacterRect(LogicalDirection.Forward).Top;
+
+        Assert.That(afterY, Is.EqualTo(beforeY).Within(2.0),
+            "Replacing a differently sized placeholder above the viewport must not move the turn being read.");
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
     public void LoadWorkstreamForExecution_EmptyReplacementClearsPreviousDocumentAndLiveTail()
     {
         using var workspace = new TestWorkspace();
@@ -2289,7 +2397,16 @@ internal sealed class TranscriptConversationManagerTests {
         WorkspaceConversationStore? conversationStore = null,
         AgentThreadRegistry? registry = null,
         Func<SessionWorkspace?>? workspaceSource = null,
-        Action<TranscriptThreadState>? onVirtualWindowChanged = null) {
+        Action<TranscriptThreadState>? onVirtualWindowChanged = null,
+        Func<double>? getScrollableHeight = null,
+        Func<double>? getVerticalOffset = null,
+        Action<double>? scrollToAbsoluteOffset = null,
+        Action? updateScrollLayout = null,
+        Func<bool>? isCoordinatorViewportOwned = null,
+        Func<bool>? isCoordinatorScrolledAway = null,
+        Func<TextPointer?>? getCoordinatorViewportTopPointer = null,
+        Func<long>? beginMaterializationViewportPreservation = null,
+        Action<long, Action?>? endMaterializationViewportPreservation = null) {
         var promptText = string.Empty;
         getPromptText ??= () => promptText;
         setPromptText ??= (t, _, _, _) => promptText = t;
@@ -2318,11 +2435,23 @@ internal sealed class TranscriptConversationManagerTests {
             setCurrentTurnNull:       () => { },
             beginBulkDocumentLoad:    _ => { },
             endBulkDocumentLoad:      _ => { },
-            getScrollableHeight:      () => 0.0,
-            getVerticalOffset:        () => 0.0,
-            scrollToAbsoluteOffset:   _ => { },
-            updateScrollLayout:       () => { },
+            getScrollableHeight:      getScrollableHeight ?? (() => 0.0),
+            getVerticalOffset:        getVerticalOffset ?? (() => 0.0),
+            scrollToAbsoluteOffset:   scrollToAbsoluteOffset ?? (_ => { }),
+            updateScrollLayout:       updateScrollLayout ?? (() => { }),
             onVirtualWindowChanged:   onVirtualWindowChanged,
+            isCoordinatorViewportOwned: isCoordinatorViewportOwned,
+            isCoordinatorScrolledAway: isCoordinatorScrolledAway,
+            getCoordinatorViewportTopPointer: getCoordinatorViewportTopPointer,
+            beginMaterializationViewportPreservation: beginMaterializationViewportPreservation,
+            endMaterializationViewportPreservation: endMaterializationViewportPreservation,
             conversationStore:        conversationStore);
+    }
+
+    private static void LayoutTranscriptBox(System.Windows.Controls.RichTextBox box)
+    {
+        box.Measure(new System.Windows.Size(box.Width, box.Height));
+        box.Arrange(new System.Windows.Rect(0, 0, box.Width, box.Height));
+        box.UpdateLayout();
     }
 }
