@@ -1954,6 +1954,41 @@ internal sealed class TranscriptConversationManagerTests {
     }
 
     [Test, Apartment(ApartmentState.STA)]
+    public void VirtualWindow_AbsoluteTopFillsForwardFromRenderedFirstTurn()
+    {
+        var origin = new DateTimeOffset(2026, 11, 20, 8, 0, 0, TimeSpan.Zero);
+        var turns = Enumerable.Range(0, 12)
+            .Select(index => MakeTurn($"response-{index}") with { StartedAt = origin.AddMinutes(index) })
+            .ToArray();
+        var rendered = new List<string>();
+        var manager = MakeManager(
+            renderPersistedTurn: (_, turn, _) => rendered.Add(turn.ResponseText),
+            getViewportHeight: () => 220);
+        manager.ConversationState = manager.ConversationState with { Turns = turns };
+        manager.ResetCoordinatorWindowAroundAnchor(turns[0].StartedAt);
+        rendered.Clear();
+
+        var firstTurnPointer = manager.GetCoordinatorTurnPointer(turns[0].StartedAt);
+        CompleteDispatcherTask(manager.MaterializeCoordinatorViewportAsync(
+            firstTurnPointer,
+            verticalChange: -100,
+            fillForwardAtTop: true));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(rendered, Is.EqualTo(new[]
+            {
+                "response-1", "response-2", "response-3", "response-4",
+            }));
+            Assert.That(manager.IsTurnRendered(1), Is.True);
+            Assert.That(manager.IsTurnRendered(4), Is.True);
+            Assert.That(manager.IsTurnRendered(5), Is.False,
+                "Top demand should fill the viewport, not expand the whole transcript.");
+            Assert.That(manager.IsCoordinatorFullyRendered, Is.False);
+        });
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
     public void VirtualWindow_BottomFollowPinsEveryPlaceholderReplacementToCurrentTail()
     {
         var origin = new DateTimeOffset(2026, 11, 19, 12, 0, 0, TimeSpan.Zero);
@@ -2491,6 +2526,7 @@ internal sealed class TranscriptConversationManagerTests {
         Func<SessionWorkspace?>? workspaceSource = null,
         Action<TranscriptThreadState>? onVirtualWindowChanged = null,
         Func<double>? getScrollableHeight = null,
+        Func<double>? getViewportHeight = null,
         Func<double>? getVerticalOffset = null,
         Action<double>? scrollToAbsoluteOffset = null,
         Action? updateScrollLayout = null,
@@ -2528,6 +2564,7 @@ internal sealed class TranscriptConversationManagerTests {
             beginBulkDocumentLoad:    _ => { },
             endBulkDocumentLoad:      _ => { },
             getScrollableHeight:      getScrollableHeight ?? (() => 0.0),
+            getViewportHeight:        getViewportHeight,
             getVerticalOffset:        getVerticalOffset ?? (() => 0.0),
             scrollToAbsoluteOffset:   scrollToAbsoluteOffset ?? (_ => { }),
             updateScrollLayout:       updateScrollLayout ?? (() => { }),

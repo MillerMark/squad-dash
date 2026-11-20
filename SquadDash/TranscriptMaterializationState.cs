@@ -218,6 +218,33 @@ internal sealed class TranscriptMaterializationState
             .ToArray();
     }
 
+    /// <summary>
+    /// Returns a bounded forward range after the turn at the viewport top. This is
+    /// intentionally based on logical adjacency rather than the greatest materialized
+    /// index because the pinned live tail creates a disjoint rendered island at the end.
+    /// </summary>
+    internal IReadOnlyList<int> GetForwardViewportFillIndices(
+        int startIndex,
+        double viewportHeight,
+        int maxCount = 8)
+    {
+        if (startIndex < 0 || startIndex >= _slots.Count - 1)
+            return [];
+
+        var targetHeight = viewportHeight > 0 ? viewportHeight : 800d;
+        var estimatedHeight = 0d;
+        var indices = new List<int>();
+        for (var index = startIndex + 1;
+             index < _slots.Count && indices.Count < Math.Max(1, maxCount) && estimatedHeight < targetHeight;
+             index++)
+        {
+            estimatedHeight += _slots[index].EstimatedHeight;
+            if (!IsMaterialized(index))
+                indices.Add(index);
+        }
+        return indices;
+    }
+
     internal bool IsMaterialized(int index) =>
         index >= 0 && index < _slots.Count && _slots[index].IsMaterialized;
 

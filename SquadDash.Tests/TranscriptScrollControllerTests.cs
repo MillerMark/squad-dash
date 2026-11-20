@@ -184,7 +184,7 @@ internal sealed class TranscriptScrollControllerTests
             var sv = host.ScrollViewer;
             var controller = new TranscriptScrollController(host.RichTextBox, Dispatcher.CurrentDispatcher);
             var viewportRequests = 0;
-            controller.RequestMaterializeViewport = (_, _) => viewportRequests++;
+            controller.RequestMaterializeViewport = (_, _, _) => viewportRequests++;
 
             controller.ScrollToOffset(sv.ScrollableHeight * 0.35);
             PumpDispatcher();
@@ -205,6 +205,39 @@ internal sealed class TranscriptScrollControllerTests
                     "Layout-driven movement must not change the user's reading mode.");
                 Assert.That(viewportRequests, Is.Zero,
                     "Layout corrections must not be mistaken for user scrolling and trigger more materialization.");
+            });
+        });
+    }
+
+    [Test]
+    public void ViewportMaterialization_AtAbsoluteTop_RequestsForwardFill()
+    {
+        WpfTestContext.Run(() =>
+        {
+            using var host = BuildHostWithTranscript();
+            var sv = host.ScrollViewer;
+            var controller = new TranscriptScrollController(host.RichTextBox, Dispatcher.CurrentDispatcher);
+            var requested = false;
+            var fillForwardAtTop = false;
+
+            controller.ScrollToBottom();
+            PumpDispatcher();
+            controller.RequestMaterializeViewport = (_, _, topFill) =>
+            {
+                requested = true;
+                fillForwardAtTop |= topFill;
+            };
+            sv.ScrollToVerticalOffset(120);
+            PumpDispatcherThroughBackground();
+            requested = false;
+            fillForwardAtTop = false;
+            sv.ScrollToVerticalOffset(0);
+            PumpDispatcherThroughBackground();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(requested, Is.True);
+                Assert.That(fillForwardAtTop, Is.True);
             });
         });
     }

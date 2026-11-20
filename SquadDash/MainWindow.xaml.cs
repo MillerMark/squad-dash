@@ -1339,10 +1339,10 @@ public partial class MainWindow : Window
             () => { if (ReferenceEquals(_selectedTranscriptThread, CoordinatorThread))
                 _ = _conversationManager.PrependOlderTurnsAsync(); };
         _coordinatorScrollController.RequestMaterializeViewport =
-            (pointer, verticalChange) =>
+            (pointer, verticalChange, fillForwardAtTop) =>
             {
                 if (ReferenceEquals(_selectedTranscriptThread ?? CoordinatorThread, CoordinatorThread))
-                    MaterializeCoordinatorViewportFromScroll(pointer, verticalChange);
+                    MaterializeCoordinatorViewportFromScroll(pointer, verticalChange, fillForwardAtTop);
             };
         _instanceActivationChannel = new InstanceActivationChannel(
             _workspacePaths.ApplicationRoot,
@@ -46694,7 +46694,8 @@ public partial class MainWindow : Window
                         return;
                     MaterializeCoordinatorViewportFromScroll(
                         _coordinatorScrollController.GetViewportTopPointer(),
-                        verticalChange: 0);
+                        verticalChange: 0,
+                        fillForwardAtTop: _coordinatorScrollController.GetVerticalOffset() <= 1);
                 });
                 _ = Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, () =>
                 {
@@ -46799,11 +46800,15 @@ public partial class MainWindow : Window
 
     private async void MaterializeCoordinatorViewportFromScroll(
         TextPointer? pointer,
-        double verticalChange)
+        double verticalChange,
+        bool fillForwardAtTop = false)
     {
         try
         {
-            await _conversationManager.MaterializeCoordinatorViewportAsync(pointer, verticalChange);
+            await _conversationManager.MaterializeCoordinatorViewportAsync(
+                pointer,
+                verticalChange,
+                fillForwardAtTop);
         }
         catch (OperationCanceledException)
         {

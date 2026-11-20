@@ -202,6 +202,7 @@ internal sealed class TranscriptScrollController
     private bool _prependRequestQueued;
     private bool _viewportMaterializationQueued;
     private double _pendingViewportMaterializationDirection;
+    private bool _pendingViewportMaterializationAtTop;
 
     // -------------------------------------------------------------------------
     // Constructor
@@ -642,7 +643,7 @@ internal sealed class TranscriptScrollController
     /// Optional callback used by a virtualized transcript to replace placeholders at
     /// the current reading position before ordinary idle backfill reaches them.
     /// </summary>
-    public Action<TextPointer?, double>? RequestMaterializeViewport { get; set; }
+    public Action<TextPointer?, double, bool>? RequestMaterializeViewport { get; set; }
 
     /// <summary>
     /// Returns the current <c>ScrollableHeight</c> of the inner <see cref="ScrollViewer"/>,
@@ -1323,7 +1324,7 @@ internal sealed class TranscriptScrollController
         _pendingLockedViewportReanchor = false;
 
         ScrollTrace("USER SCROLL", $"VerticalChange={e.VerticalChange:+0.#;-0.#}px, distFromBottom={distanceFromBottom:0.#}px, locked={IsUserScrolledAway}");
-        QueueViewportMaterialization(e.VerticalChange);
+        QueueViewportMaterialization(e.VerticalChange, sv.VerticalOffset <= 1);
 
         // Log the first 10 genuine user-scroll events and all lock-state transitions
         // to the persistent file so scroll-button issues can be diagnosed on VM/remote
@@ -1366,11 +1367,12 @@ internal sealed class TranscriptScrollController
         }
     }
 
-    private void QueueViewportMaterialization(double verticalChange)
+    private void QueueViewportMaterialization(double verticalChange, bool fillForwardAtTop)
     {
         if (RequestMaterializeViewport is null)
             return;
         _pendingViewportMaterializationDirection = verticalChange;
+        _pendingViewportMaterializationAtTop = fillForwardAtTop;
         if (_viewportMaterializationQueued)
             return;
 
@@ -1389,7 +1391,10 @@ internal sealed class TranscriptScrollController
             {
                 // Layout was invalidated again; a later scroll or idle slice retries.
             }
-            RequestMaterializeViewport?.Invoke(pointer, _pendingViewportMaterializationDirection);
+            RequestMaterializeViewport?.Invoke(
+                pointer,
+                _pendingViewportMaterializationDirection,
+                _pendingViewportMaterializationAtTop);
         });
     }
 

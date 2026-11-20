@@ -984,15 +984,18 @@ internal sealed class TranscriptConversationManager {
     internal async Task<bool> MaterializeCoordinatorViewportAsync(
         TextPointer? pointer,
         double verticalChange,
+        bool fillForwardAtTop = false,
         CancellationToken cancellationToken = default)
     {
-        if (pointer is null)
+        if (pointer is null && !fillForwardAtTop)
             return false;
         // Direct viewport demand always supersedes speculative fill work. This keeps a
         // scrollbar drag from waiting behind turns that are no longer visible.
         var demandGeneration = ++_viewportDemandGeneration;
         _idleBackfillGeneration++;
-        var index = _coordinatorMaterialization.FindIndex(pointer);
+        var index = pointer is null ? -1 : _coordinatorMaterialization.FindIndex(pointer);
+        if (index < 0 && fillForwardAtTop && _coordinatorMaterialization.Count > 0)
+            index = 0;
         if (index < 0)
             return false;
 
@@ -1008,17 +1011,22 @@ internal sealed class TranscriptConversationManager {
         if (demandGeneration != _viewportDemandGeneration)
             return applied;
 
-        var adjacentIndices = Enumerable.Range(1, 2)
-            .Select(distance => index + distance * direction)
-            .Where(candidate => candidate >= 0 && candidate < _coordinatorMaterialization.Count)
-            .Where(candidate => !_coordinatorMaterialization.IsMaterialized(candidate))
-            .ToArray();
-        if (adjacentIndices.Length > 0)
+        var adjacentIndices = fillForwardAtTop
+            ? _coordinatorMaterialization.GetForwardViewportFillIndices(index, _getViewportHeight())
+            : Enumerable.Range(1, 2)
+                .Select(distance => index + distance * direction)
+                .Where(candidate => candidate >= 0 && candidate < _coordinatorMaterialization.Count)
+                .Where(candidate => !_coordinatorMaterialization.IsMaterialized(candidate))
+                .ToArray();
+        if (adjacentIndices.Count > 0)
             applied |= await MaterializeCoordinatorIndicesAsync(
                 adjacentIndices,
                 DispatcherPriority.Background,
-                preserveViewport: direction < 0,
+                preserveViewport: direction < 0 && !fillForwardAtTop,
                 cancellationToken);
+        SquadDashTrace.Write(TraceCategory.Performance,
+            $"VIRTUAL_VIEWPORT_DEMAND index={index} direction={direction} topFill={fillForwardAtTop} " +
+            $"adjacent={adjacentIndices.Count} applied={applied}");
         return applied;
     }
 
