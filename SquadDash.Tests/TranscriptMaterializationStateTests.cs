@@ -197,6 +197,104 @@ internal sealed class TranscriptMaterializationStateTests
         });
     }
 
+    [Test]
+    public void PlaceholderEstimates_UseEffectiveWrappingWidth()
+    {
+        var started = DateTimeOffset.UtcNow;
+        var records = new[]
+        {
+            MakeRecord(started, 0) with { ResponseText = string.Join(' ', Enumerable.Repeat("wrapped", 180)) },
+            MakeRecord(started.AddMinutes(1), 1),
+        };
+        var thread = new TranscriptThreadState("coordinator", TranscriptThreadKind.Coordinator, "Squad", started);
+        var state = new TranscriptMaterializationState();
+
+        state.Reset(thread, records, anchorIndex: 1, viewportHeight: 100, viewportWidth: 960);
+        var wideEstimate = state.Slots[0].EstimatedHeight;
+        state.Reset(thread, records, anchorIndex: 1, viewportHeight: 100, viewportWidth: 320);
+        var narrowEstimate = state.Slots[0].EstimatedHeight;
+
+        Assert.That(narrowEstimate, Is.GreaterThan(wideEstimate));
+    }
+
+    [Test]
+    public void MeasuredHeightCache_ReusesTurnHeightAtSameWidth()
+    {
+        var started = DateTimeOffset.UtcNow;
+        var records = new[]
+        {
+            MakeRecord(started, 0) with { ResponseText = string.Join(' ', Enumerable.Repeat("measured", 420)) },
+            MakeRecord(started.AddMinutes(1), 1),
+        };
+        var thread = new TranscriptThreadState("coordinator", TranscriptThreadKind.Coordinator, "Squad", started);
+        var state = new TranscriptMaterializationState();
+        var transcriptBox = new RichTextBox(thread.Document) { Width = 520, Height = 1200 };
+
+        state.Reset(thread, records, anchorIndex: 1, viewportHeight: 100, viewportWidth: 520);
+        var originalEstimate = state.Slots[0].EstimatedHeight;
+        state.Materialize(0, (owner, record, _) =>
+        {
+            owner.Document.Blocks.Add(new Section(
+                new Paragraph(new Run(record.ResponseText))));
+        }, allowActionableTail: false);
+        Layout(transcriptBox);
+        state.RecordMeasuredHeights([0], viewportWidth: 520);
+        var measuredHeight = state.Slots[0].EstimatedHeight;
+
+        state.Reset(thread, records, anchorIndex: 1, viewportHeight: 100, viewportWidth: 520);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(measuredHeight, Is.Not.EqualTo(originalEstimate).Within(0.5),
+                "The test must exercise a real WPF measurement rather than the fallback estimate.");
+            Assert.That(state.Slots[0].EstimatedHeight, Is.EqualTo(measuredHeight).Within(0.5));
+        });
+    }
+
+    [Test]
+    public void Materialize_WhenRendererReordersFooter_KeepsSessionBoundariesInLogicalOrder()
+    {
+        var started = DateTimeOffset.UtcNow.AddMinutes(-4);
+        var records = new[]
+        {
+            MakeRecord(started, 0),
+            MakeRecord(started.AddMinutes(1), 1, boundary: true),
+            MakeRecord(started.AddMinutes(2), 2),
+            MakeRecord(started.AddMinutes(3), 3, boundary: true),
+        };
+        var thread = new TranscriptThreadState("coordinator", TranscriptThreadKind.Coordinator, "Squad", started);
+        var footer = new Paragraph(new Run("footer")) { Tag = "footer" };
+        thread.Document.Blocks.Add(footer);
+        var state = new TranscriptMaterializationState();
+        state.Reset(thread, records, anchorIndex: records.Length - 1, viewportHeight: 100);
+
+        foreach (var index in state.EnumerateIdlePriority().Concat(state.GetImmediateIndices()).Distinct().ToArray())
+            state.Materialize(index, RenderAndMaintainFooter, allowActionableTail: true);
+
+        var orderedTags = thread.Document.Blocks
+            .Select(block => block.Tag?.ToString())
+            .Where(tag => tag is not null)
+            .ToArray();
+        Assert.That(orderedTags, Is.EqualTo(new[]
+        {
+            "turn-0", "boundary-1", "turn-2", "boundary-3", "footer",
+        }));
+
+        void RenderAndMaintainFooter(TranscriptThreadState owner, TranscriptTurnRecord record, bool _)
+        {
+            var index = (int)(record.StartedAt - started).TotalMinutes;
+            Block block = record.IsSessionBoundary
+                ? new BlockUIContainer(new Border()) { Tag = $"boundary-{index}" }
+                : new Section(new Paragraph(new Run(record.ResponseText))) { Tag = $"turn-{index}" };
+            owner.Document.Blocks.Add(block);
+
+            // Matches EnsureThreadFooterAtEnd, which may reorder a pre-existing block
+            // after the renderer has appended its new content.
+            owner.Document.Blocks.Remove(footer);
+            owner.Document.Blocks.Add(footer);
+        }
+    }
+
     private static TranscriptThreadState MakeThreadWithLiveTail(
         DateTimeOffset startedAt,
         out Section liveSection)

@@ -90,6 +90,7 @@ internal sealed class TranscriptConversationManager {
     private static readonly TimeSpan AgentThreadSnapshotPersistDebounce = TimeSpan.FromMilliseconds(1000);
     private readonly SemaphoreSlim _prependGate = new(1, 1);
     private int _idleBackfillGeneration;
+    private int _viewportDemandGeneration;
     private int _virtualWindowGeneration;
     private int _conversationGeneration;
     private int _conversationLoadGeneration;
@@ -159,6 +160,7 @@ internal sealed class TranscriptConversationManager {
     // Scroll measurements compensate the viewport when placeholders above it are replaced.
     private readonly Func<double>                                                     _getScrollableHeight;
     private readonly Func<double>                                                     _getViewportHeight;
+    private readonly Func<double>                                                     _getViewportWidth;
     private readonly Func<double>                                                     _getVerticalOffset;
     private readonly Action<double>                                                   _scrollToAbsoluteOffset;
     private readonly Action                                                           _updateScrollLayout;
@@ -203,6 +205,7 @@ internal sealed class TranscriptConversationManager {
         Action<IReadOnlyList<FollowUpAttachment>>? applyDraftAttachments = null,
         Action<bool>? setPromptIsDictated = null,
         Func<double>? getViewportHeight = null,
+        Func<double>? getViewportWidth = null,
         Action<TranscriptThreadState>? onVirtualWindowChanged = null,
         Action<TranscriptThreadState, bool, IReadOnlySet<Block>>? prepareMaterializationReset = null,
         Func<bool>? isCoordinatorViewportOwned = null,
@@ -232,6 +235,7 @@ internal sealed class TranscriptConversationManager {
         _endBulkDocumentLoad       = endBulkDocumentLoad;
         _getScrollableHeight       = getScrollableHeight;
         _getViewportHeight         = getViewportHeight ?? (() => 0);
+        _getViewportWidth          = getViewportWidth ?? (() => 0);
         _getVerticalOffset         = getVerticalOffset;
         _scrollToAbsoluteOffset    = scrollToAbsoluteOffset;
         _updateScrollLayout        = updateScrollLayout;
@@ -861,6 +865,7 @@ internal sealed class TranscriptConversationManager {
                     turns,
                     anchorIndex,
                     _getViewportHeight(),
+                    _getViewportWidth(),
                     preserveExternalTail: false);
                 var allowActionableTail = thread.CurrentTurn is null;
                 foreach (var index in _coordinatorMaterialization.GetImmediateIndices())
@@ -939,6 +944,17 @@ internal sealed class TranscriptConversationManager {
     internal bool IsTurnRendered(int turnIndex) => _coordinatorMaterialization.IsMaterialized(turnIndex);
 
     /// <summary>
+    /// Invalidates viewport-adjacent and idle work based on an obsolete panel layout.
+    /// A turn already executing on the WPF dispatcher remains atomic, but its remaining
+    /// neighbors are abandoned before the next turn starts.
+    /// </summary>
+    internal void SupersedeCoordinatorViewportDemand()
+    {
+        _viewportDemandGeneration++;
+        _idleBackfillGeneration++;
+    }
+
+    /// <summary>
     /// Prepends the next batch of older coordinator turns to the top of the
     /// coordinator FlowDocument and compensates the scroll position so the visible
     /// content does not jump.
@@ -974,6 +990,7 @@ internal sealed class TranscriptConversationManager {
             return false;
         // Direct viewport demand always supersedes speculative fill work. This keeps a
         // scrollbar drag from waiting behind turns that are no longer visible.
+        var demandGeneration = ++_viewportDemandGeneration;
         _idleBackfillGeneration++;
         var index = _coordinatorMaterialization.FindIndex(pointer);
         if (index < 0)
@@ -984,6 +1001,12 @@ internal sealed class TranscriptConversationManager {
         if (!_coordinatorMaterialization.IsMaterialized(index))
             applied = await MaterializeCoordinatorIndicesAsync(
                 [index], DispatcherPriority.Background, preserveViewport: false, cancellationToken);
+
+        // A newer layout or scroll request can arrive while one expensive turn is being
+        // rendered. The render itself is atomic on the WPF dispatcher, but no stale
+        // adjacent work is allowed to continue after that turn completes.
+        if (demandGeneration != _viewportDemandGeneration)
+            return applied;
 
         var adjacentIndices = Enumerable.Range(1, 2)
             .Select(distance => index + distance * direction)
@@ -1060,7 +1083,10 @@ internal sealed class TranscriptConversationManager {
                     if (!applied)
                         return;
                     if (ownsViewport)
+                    {
                         _updateScrollLayout();
+                        _coordinatorMaterialization.RecordMeasuredHeights(indices, _getViewportWidth());
+                    }
                     if (ownsViewport)
                     {
                         settleViewport = () =>
@@ -1188,6 +1214,7 @@ internal sealed class TranscriptConversationManager {
                 turns,
                 index,
                 _getViewportHeight(),
+                _getViewportWidth(),
                 preserveExternalTail: true,
                 externalTailSnapshot: externalTailBlocks);
             var allowActionableTail = thread.CurrentTurn is null;
@@ -1207,6 +1234,21 @@ internal sealed class TranscriptConversationManager {
 
     internal int CoordinatorTurnCount => _coordinatorMaterialization.Count;
     internal bool IsCoordinatorFullyRendered => _coordinatorMaterialization.IsFullyMaterialized;
+
+    /// <summary>
+    /// Applies cached or estimated heights for the coordinator's current wrapping width.
+    /// The cache contains only scalar dimensions; it never retains detached WPF controls.
+    /// </summary>
+    internal bool ApplyCoordinatorPlaceholderHeightsForCurrentWidth() =>
+        _coordinatorMaterialization.ApplyPlaceholderHeights(_getViewportWidth());
+
+    /// <summary>Captures measured turn heights after WPF has completed the current reflow.</summary>
+    internal void CaptureCoordinatorMaterializedHeightsForCurrentWidth() =>
+        _coordinatorMaterialization.RecordMeasuredHeights(
+            _coordinatorMaterialization.Slots
+                .Where(slot => slot.IsMaterialized)
+                .Select(slot => slot.Index),
+            _getViewportWidth());
 
     /// <summary>
     /// Materializes the logical turn needed by prompt/question navigation without

@@ -864,6 +864,7 @@ public partial class MainWindow : Window
     private HashSet<AgentStatusCard> _prevActiveAgentCards = new();
     private bool _mainTranscriptVisible = true;
     private bool _gridRebuildPending;
+    private long _transcriptPanelLayoutGeneration;
     private TranscriptViewportAnchor? _pendingGridRebuildViewportAnchor;
 
     // CamelCase navigation (Alt+Left / Alt+Right)
@@ -1303,6 +1304,7 @@ public partial class MainWindow : Window
             endBulkDocumentLoad: thread => EndBulkTranscriptDocumentLoad(thread),
             getScrollableHeight: () => _coordinatorScrollController.GetScrollableHeight(),
             getViewportHeight: () => _coordinatorScrollController.GetViewportHeight(),
+            getViewportWidth: () => _coordinatorScrollController.GetViewportWidth(),
             getVerticalOffset: () => _coordinatorScrollController.GetVerticalOffset(),
             scrollToAbsoluteOffset: target => _coordinatorScrollController.ScrollToAbsoluteOffset(target),
             updateScrollLayout: () => OutputTextBox.UpdateLayout(),
@@ -45273,13 +45275,34 @@ public partial class MainWindow : Window
             box.ActualWidth);
     }
 
-    private void QueueRestoreMainTranscriptViewportAnchor(TranscriptViewportAnchor anchor)
+    private void QueueFinalizeMainTranscriptPanelLayout(
+        TranscriptViewportAnchor? anchor,
+        long layoutGeneration)
     {
         var queuedAt = Stopwatch.GetTimestamp();
         _ = Dispatcher.BeginInvoke(DispatcherPriority.Render, () =>
         {
+            if (layoutGeneration != _transcriptPanelLayoutGeneration)
+                return;
+            // The content host does not expose its new wrapping width until the grid has
+            // completed a layout pass. Apply the matching width-bucket heights only then,
+            // and settle that small placeholder-only reflow before restoring the reader's
+            // exact text pointer.
+            OutputTextBox.UpdateLayout();
+            if (_conversationManager.ApplyCoordinatorPlaceholderHeightsForCurrentWidth())
+            {
+                OutputTextBox.UpdateLayout();
+                _search.RefreshScrollbarMarkerPositions();
+                _coordinatorScrollController.InvalidateAdornmentGeometry();
+            }
             var queueMs = (long)((Stopwatch.GetTimestamp() - queuedAt) * 1000.0 / Stopwatch.Frequency);
-            RestoreMainTranscriptViewportAnchor(anchor, queueMs);
+            if (anchor is not null)
+                RestoreMainTranscriptViewportAnchor(anchor, queueMs);
+            // Keep the original pre-change anchor alive until the newest requested
+            // layout has actually settled. A second agent can open after the first grid
+            // rebuild but before this Render callback; its still-invalid layout cannot
+            // provide a replacement anchor.
+            _pendingGridRebuildViewportAnchor = null;
         });
     }
 
@@ -46640,6 +46663,11 @@ public partial class MainWindow : Window
 
     private void ScheduleGridRebuild(TranscriptViewportAnchor? capturedAnchor = null)
     {
+        // Every request advances the generation, even when the dispatcher rebuild is
+        // already queued. Rapid agent spawns therefore invalidate all restore, demand-
+        // load, and measurement callbacks based on an earlier panel width.
+        _transcriptPanelLayoutGeneration++;
+        _conversationManager.SupersedeCoordinatorViewportDemand();
         _pendingGridRebuildViewportAnchor ??=
             capturedAnchor ?? TryCaptureMainTranscriptViewportAnchor("grid-rebuild");
         if (_gridRebuildPending) return;
@@ -46648,12 +46676,11 @@ public partial class MainWindow : Window
         {
             _gridRebuildPending = false;
             var anchor = _pendingGridRebuildViewportAnchor;
-            _pendingGridRebuildViewportAnchor = null;
+            var layoutGeneration = _transcriptPanelLayoutGeneration;
             var sw = Stopwatch.StartNew();
             RebuildTranscriptPanelsGrid();
             SquadDashTrace.Write(TraceCategory.Performance, $"REBUILD_GRID (coalesced): {sw.ElapsedMilliseconds}ms panels={_secondaryTranscripts.Count}");
-            if (anchor is not null)
-                QueueRestoreMainTranscriptViewportAnchor(anchor);
+            QueueFinalizeMainTranscriptPanelLayout(anchor, layoutGeneration);
             _conversationManager.StartCoordinatorIdleBackfill();
             if (_mainTranscriptVisible &&
                 ReferenceEquals(_selectedTranscriptThread ?? CoordinatorThread, CoordinatorThread))
@@ -46662,9 +46689,22 @@ public partial class MainWindow : Window
                 // logical anchor itself remains stable. Demand-load the resulting viewport
                 // after the Render-priority anchor restoration has run.
                 _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+                {
+                    if (layoutGeneration != _transcriptPanelLayoutGeneration)
+                        return;
                     MaterializeCoordinatorViewportFromScroll(
                         _coordinatorScrollController.GetViewportTopPointer(),
-                        verticalChange: 0));
+                        verticalChange: 0);
+                });
+                _ = Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, () =>
+                {
+                    if (layoutGeneration != _transcriptPanelLayoutGeneration)
+                        return;
+                    OutputTextBox.UpdateLayout();
+                    _conversationManager.CaptureCoordinatorMaterializedHeightsForCurrentWidth();
+                    _search.RefreshScrollbarMarkerPositions();
+                    _coordinatorScrollController.InvalidateAdornmentGeometry();
+                });
             }
         });
     }

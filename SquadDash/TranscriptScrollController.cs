@@ -663,6 +663,16 @@ internal sealed class TranscriptScrollController
         return sv?.ViewportHeight ?? 0;
     }
 
+    /// <summary>
+    /// Returns the current text viewport width. This is the effective wrapping width,
+    /// rather than the outer panel width, so it is suitable for turn-height caching.
+    /// </summary>
+    public double GetViewportWidth()
+    {
+        var sv = EnsureScrollViewer();
+        return sv?.ViewportWidth ?? _outputTextBox.ActualWidth;
+    }
+
     /// <summary>Invalidates transcript overlays whose geometry follows document layout.</summary>
     public void InvalidateAdornmentGeometry() => _inactiveSelectionAdorner.InvalidateHighlight();
 

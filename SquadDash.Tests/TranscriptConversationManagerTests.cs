@@ -1866,7 +1866,11 @@ internal sealed class TranscriptConversationManagerTests {
     {
         var origin = new DateTimeOffset(2026, 11, 20, 8, 0, 0, TimeSpan.Zero);
         var turns = Enumerable.Range(0, 20)
-            .Select(index => MakeTurn($"response-{index}") with { StartedAt = origin.AddMinutes(index) })
+            .Select(index => MakeTurn(index % 4 == 3 ? $"boundary-{index}" : $"response-{index}") with
+            {
+                StartedAt = origin.AddMinutes(index),
+                IsSessionBoundary = index % 4 == 3,
+            })
             .ToArray();
         var rendered = new List<string>();
         var manager = MakeManager(renderPersistedTurn: (_, turn, _) => rendered.Add(turn.ResponseText));
@@ -1874,11 +1878,19 @@ internal sealed class TranscriptConversationManagerTests {
 
         manager.ResetCoordinatorWindowAroundAnchor(turns[10].StartedAt);
         manager.StartCoordinatorIdleBackfill();
+        // Drain all current Background/ContextIdle work. Even after genuine idle time,
+        // only the viewport fill may materialize; distant restart boundaries must not
+        // expand the FlowDocument behind the user's back.
+        Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
 
         Assert.Multiple(() =>
         {
             Assert.That(manager.IsCoordinatorFullyRendered, Is.False);
-            Assert.That(rendered, Is.EquivalentTo(new[] { "response-10", "response-19" }));
+            Assert.That(rendered, Does.Not.Contain("boundary-3"));
+            Assert.That(rendered, Does.Not.Contain("boundary-7"));
+            Assert.That(rendered, Does.Not.Contain("boundary-15"));
+            Assert.That(rendered, Does.Contain("boundary-19"),
+                "Only the trailing restart boundary is part of the immediately pinned tail.");
             Assert.That(rendered.Count, Is.LessThan(turns.Length));
         });
     }
@@ -1910,6 +1922,34 @@ internal sealed class TranscriptConversationManagerTests {
             Assert.That(manager.IsTurnRendered(4), Is.True);
             Assert.That(manager.IsTurnRendered(3), Is.False);
             Assert.That(manager.IsCoordinatorFullyRendered, Is.False);
+        });
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void VirtualWindow_NewerPanelLayoutStopsObsoleteAdjacentMaterialization()
+    {
+        var origin = new DateTimeOffset(2026, 11, 20, 8, 0, 0, TimeSpan.Zero);
+        var turns = Enumerable.Range(0, 8)
+            .Select(index => MakeTurn($"response-{index}") with { StartedAt = origin.AddMinutes(index) })
+            .ToArray();
+        var rendered = new List<string>();
+        var manager = MakeManager(renderPersistedTurn: (_, turn, _) => rendered.Add(turn.ResponseText));
+        manager.ConversationState = manager.ConversationState with { Turns = turns };
+        manager.ResetCoordinatorWindowAroundAnchor(turns[^1].StartedAt);
+        rendered.Clear();
+
+        var stalePointer = manager.GetCoordinatorTurnPointer(turns[2].StartedAt);
+        var staleDemand = manager.MaterializeCoordinatorViewportAsync(stalePointer, verticalChange: 1);
+        manager.SupersedeCoordinatorViewportDemand();
+        CompleteDispatcherTask(staleDemand);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(rendered, Is.EqualTo(new[] { "response-2" }),
+                "The already-started target may finish, but its old-width neighbors must be abandoned.");
+            Assert.That(manager.IsTurnRendered(2), Is.True);
+            Assert.That(manager.IsTurnRendered(3), Is.False);
+            Assert.That(manager.IsTurnRendered(4), Is.False);
         });
     }
 

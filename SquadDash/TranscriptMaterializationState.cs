@@ -16,6 +16,8 @@ namespace SquadDash;
 /// </summary>
 internal sealed class TranscriptMaterializationState
 {
+    private const int MaxMeasuredHeightCacheEntries = 4096;
+
     internal sealed class Slot
     {
         internal Slot(string key, int index, TranscriptTurnRecord record, BlockUIContainer placeholder, double estimatedHeight)
@@ -31,7 +33,7 @@ internal sealed class TranscriptMaterializationState
         internal int Index { get; set; }
         internal TranscriptTurnRecord Record { get; set; }
         internal BlockUIContainer Placeholder { get; }
-        internal double EstimatedHeight { get; }
+        internal double EstimatedHeight { get; set; }
         internal List<Block> MaterializedBlocks { get; } = [];
         internal bool IsMaterialized => MaterializedBlocks.Count > 0 || Placeholder.Parent is null;
     }
@@ -39,6 +41,8 @@ internal sealed class TranscriptMaterializationState
     private readonly List<Slot> _slots = [];
     private readonly Dictionary<string, Slot> _slotsByKey = new(StringComparer.Ordinal);
     private readonly Queue<int> _visibleFill = new();
+    private readonly Dictionary<(string Key, int WidthBucket), double> _measuredHeightCache = new();
+    private readonly Queue<(string Key, int WidthBucket)> _measuredHeightCacheOrder = new();
     private TranscriptThreadState? _thread;
     private int _generation;
 
@@ -68,6 +72,7 @@ internal sealed class TranscriptMaterializationState
         IReadOnlyList<TranscriptTurnRecord> records,
         int anchorIndex,
         double viewportHeight,
+        double viewportWidth = 0,
         bool preserveExternalTail = true,
         IReadOnlySet<Block>? externalTailSnapshot = null)
     {
@@ -105,7 +110,7 @@ internal sealed class TranscriptMaterializationState
         {
             var record = records[index];
             var key = BuildStableKey(record, keyOccurrences);
-            var estimatedHeight = EstimateHeight(record);
+            var estimatedHeight = ResolvePlaceholderHeight(key, record, viewportWidth);
             var placeholder = CreatePlaceholder(key, estimatedHeight, record.IsSessionBoundary);
             var slot = new Slot(key, index, record, placeholder, estimatedHeight);
             _slots.Add(slot);
@@ -288,6 +293,42 @@ internal sealed class TranscriptMaterializationState
             1);
     }
 
+    internal bool ApplyPlaceholderHeights(double viewportWidth)
+    {
+        var changed = false;
+        foreach (var slot in _slots)
+        {
+            var height = ResolvePlaceholderHeight(slot.Key, slot.Record, viewportWidth);
+            if (Math.Abs(height - slot.EstimatedHeight) < 0.5)
+                continue;
+            slot.EstimatedHeight = height;
+            if (!slot.IsMaterialized && slot.Placeholder.Child is FrameworkElement child)
+                child.MinHeight = height;
+            changed = true;
+        }
+        return changed;
+    }
+
+    internal void RecordMeasuredHeights(IEnumerable<int> indices, double viewportWidth)
+    {
+        if (_thread is null || viewportWidth <= 0)
+            return;
+        foreach (var index in indices.Distinct())
+        {
+            if (index < 0 || index >= _slots.Count || !_slots[index].IsMaterialized)
+                continue;
+            var start = GetSlotStartPointer(index);
+            var end = index + 1 < _slots.Count
+                ? GetSlotStartPointer(index + 1)
+                : _thread.Document.ContentEnd;
+            var height = TryMeasurePointerDistance(start, end);
+            if (height is null or < 12 or > 20000)
+                continue;
+            _slots[index].EstimatedHeight = height.Value;
+            RememberMeasuredHeight(_slots[index].Key, viewportWidth, height.Value);
+        }
+    }
+
     /// <summary>
     /// Renders a slot through the application's normal persisted-turn renderer, then
     /// moves the newly-created blocks from the document tail into the placeholder's
@@ -305,16 +346,21 @@ internal sealed class TranscriptMaterializationState
             return false;
 
         var document = _thread.Document;
-        var blocksBefore = document.Blocks.Count;
+        // Renderers are allowed to maintain transient/completion footers at the document
+        // tail. That maintenance removes and re-adds an existing block, so identifying
+        // new output by the old block count can capture the moved footer while missing the
+        // genuinely new turn (session-boundary stripes were consequently stranded at the
+        // very end). Capture by identity instead.
+        var existingBlocks = document.Blocks.ToHashSet();
         Block[] renderedBlocks;
         try
         {
             render(_thread, slot.Record, allowActionableTail && index == LastInteractiveIndex);
-            renderedBlocks = document.Blocks.Skip(blocksBefore).ToArray();
+            renderedBlocks = document.Blocks.Where(block => !existingBlocks.Contains(block)).ToArray();
         }
         catch
         {
-            foreach (var block in document.Blocks.Skip(blocksBefore).ToArray())
+            foreach (var block in document.Blocks.Where(block => !existingBlocks.Contains(block)).ToArray())
                 document.Blocks.Remove(block);
             SortPromptEntries(_thread);
             throw;
@@ -354,8 +400,10 @@ internal sealed class TranscriptMaterializationState
             return;
         }
 
-        var placeholder = CreatePlaceholder(BuildStableKey(record, new Dictionary<string, int>()), EstimateHeight(record), record.IsSessionBoundary);
-        var slot = new Slot(((FrameworkElement)placeholder.Child).Tag?.ToString() ?? Guid.NewGuid().ToString("N"), _slots.Count, record, placeholder, EstimateHeight(record));
+        var key = BuildStableKey(record, new Dictionary<string, int>());
+        var estimatedHeight = ResolvePlaceholderHeight(key, record, 0);
+        var placeholder = CreatePlaceholder(key, estimatedHeight, record.IsSessionBoundary);
+        var slot = new Slot(((FrameworkElement)placeholder.Child).Tag?.ToString() ?? Guid.NewGuid().ToString("N"), _slots.Count, record, placeholder, estimatedHeight);
         foreach (var block in view.TopLevelBlocks.Where(block => ReferenceEquals(block.Parent, _thread.Document)))
             slot.MaterializedBlocks.Add(block);
         _slots.Add(slot);
@@ -380,6 +428,8 @@ internal sealed class TranscriptMaterializationState
         _slots.Clear();
         _slotsByKey.Clear();
         _visibleFill.Clear();
+        _measuredHeightCache.Clear();
+        _measuredHeightCacheOrder.Clear();
         AnchorIndex = -1;
         LastInteractiveIndex = -1;
     }
@@ -425,12 +475,70 @@ internal sealed class TranscriptMaterializationState
         return $"{baseKey}:{occurrence}";
     }
 
-    private static double EstimateHeight(TranscriptTurnRecord record)
+    private double ResolvePlaceholderHeight(string key, TranscriptTurnRecord record, double viewportWidth)
+    {
+        var bucket = GetWidthBucket(viewportWidth);
+        return bucket > 0 && _measuredHeightCache.TryGetValue((key, bucket), out var measured)
+            ? measured
+            : EstimateHeight(record, viewportWidth);
+    }
+
+    private void RememberMeasuredHeight(string key, double viewportWidth, double height)
+    {
+        var cacheKey = (key, GetWidthBucket(viewportWidth));
+        if (cacheKey.Item2 <= 0)
+            return;
+        if (!_measuredHeightCache.ContainsKey(cacheKey))
+            _measuredHeightCacheOrder.Enqueue(cacheKey);
+        _measuredHeightCache[cacheKey] = height;
+        while (_measuredHeightCache.Count > MaxMeasuredHeightCacheEntries &&
+               _measuredHeightCacheOrder.TryDequeue(out var oldest))
+            _measuredHeightCache.Remove(oldest);
+    }
+
+    private TextPointer? GetSlotStartPointer(int index)
+    {
+        if (index < 0 || index >= _slots.Count)
+            return null;
+        var slot = _slots[index];
+        if (ReferenceEquals(slot.Placeholder.Parent, _thread?.Document))
+            return slot.Placeholder.ContentStart;
+        return slot.MaterializedBlocks.FirstOrDefault(block =>
+            ReferenceEquals(block.Parent, _thread?.Document))?.ContentStart;
+    }
+
+    private static double? TryMeasurePointerDistance(TextPointer? start, TextPointer? end)
+    {
+        if (start is null || end is null)
+            return null;
+        try
+        {
+            var startRect = start.GetCharacterRect(LogicalDirection.Forward);
+            var endRect = end.GetCharacterRect(LogicalDirection.Forward);
+            if (startRect.IsEmpty || endRect.IsEmpty ||
+                double.IsNaN(startRect.Top) || double.IsNaN(endRect.Top) ||
+                double.IsInfinity(startRect.Top) || double.IsInfinity(endRect.Top))
+                return null;
+            return endRect.Top - startRect.Top;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    private static int GetWidthBucket(double viewportWidth) =>
+        viewportWidth <= 0 ? 0 : Math.Max(1, (int)Math.Round(viewportWidth / 8d));
+
+    private static double EstimateHeight(TranscriptTurnRecord record, double viewportWidth)
     {
         if (record.IsSessionBoundary)
             return 34;
         var chars = (record.Prompt?.Length ?? 0) + (record.ThinkingText?.Length ?? 0) + (record.ResponseText?.Length ?? 0);
-        var lines = Math.Max(2, (int)Math.Ceiling(chars / 92d));
+        var charsPerLine = viewportWidth > 0
+            ? Math.Clamp((viewportWidth - 72) / 7.2, 24, 140)
+            : 92d;
+        var lines = Math.Max(2, (int)Math.Ceiling(chars / charsPerLine));
         var toolRows = record.Tools.Count * 2;
         return Math.Clamp((lines + toolRows) * 18d + 26d, 48d, 720d);
     }
