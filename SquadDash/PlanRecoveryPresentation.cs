@@ -178,6 +178,18 @@ internal static class PlanAttentionCardPresentationBuilder
                 "SquadDash stopped automatic work after the permitted attempts to avoid repeating the same unsuccessful work.",
                 friendlyReason,
                 ShowDiagnosticsActions: false),
+            PlanAttentionCategory.UncommittedChangesNeedReview => new PlanAttentionCardPresentation(
+                category,
+                "Uncommitted Changes Need Review",
+                "SquadDash could not accept the reported no-op because the worktree contained uncommitted changes when it checked.",
+                friendlyReason,
+                ShowDiagnosticsActions: false),
+            PlanAttentionCategory.RepositoryStateNeedsReview => new PlanAttentionCardPresentation(
+                category,
+                "Repository State Needs Review",
+                "SquadDash detected a branch or commit-history mismatch and stopped before accepting the step.",
+                friendlyReason,
+                ShowDiagnosticsActions: false),
             PlanAttentionCategory.AutomatedReviewIncomplete => new PlanAttentionCardPresentation(
                 category,
                 "Automated Review Incomplete",
@@ -392,6 +404,34 @@ internal static class PlanRecoveryActionSetBuilder
                         $"A correction for {stepLabel} has been submitted and is waiting to run.",
                     _ => $"A correction for {stepLabel} is ready to run.",
                 },
+                actions);
+        }
+
+        if (category == PlanAttentionCategory.UncommittedChangesNeedReview)
+        {
+            actions.Add(new PlanRecoverySurfaceActionPresentation(
+                PlanRecoverySurfaceActionKind.ContinueWorking,
+                $"Review & Continue {stepLabel}",
+                $"Inspect the uncommitted changes, then continue {stepLabel} from the preserved repository state. " +
+                "SquadDash will not accept the reported no-op or commit these files automatically.",
+                "continue-working",
+                PrimaryKind: PlanRecoveryPrimaryActionKind.ContinueWorking));
+            return new PlanRecoveryActionSetPresentation(
+                "Review the uncommitted changes before continuing this step.",
+                actions);
+        }
+
+        if (category == PlanAttentionCategory.RepositoryStateNeedsReview)
+        {
+            actions.Add(new PlanRecoverySurfaceActionPresentation(
+                PlanRecoverySurfaceActionKind.ContinueWorking,
+                $"Resolve Repository State & Continue {stepLabel}",
+                $"After restoring the expected branch and commit history, continue {stepLabel}. " +
+                "SquadDash will rerun its repository checks before accepting a result.",
+                "continue-working",
+                PrimaryKind: PlanRecoveryPrimaryActionKind.ContinueWorking));
+            return new PlanRecoveryActionSetPresentation(
+                "Resolve the repository mismatch before continuing this step.",
                 actions);
         }
 
@@ -678,6 +718,8 @@ internal static class RejectedVerifiedNoOpRecoveryPolicy
     internal static bool CanAccept(Plan plan, string taskId) =>
         plan.LifecycleStatus == PlanLifecycleStatus.Interrupted &&
         string.Equals(plan.InterruptionData?.InterruptedTaskId, taskId, StringComparison.Ordinal) &&
+        plan.InterruptionData?.AttentionCategory is not PlanAttentionCategory.UncommittedChangesNeedReview and
+            not PlanAttentionCategory.RepositoryStateNeedsReview &&
         plan.InterruptionData?.Reason.Contains("verified-no-op", StringComparison.OrdinalIgnoreCase) == true;
 }
 

@@ -561,6 +561,7 @@ type SessionState = {
     subagentReasoningByToolCallId: Map<string, string>;
     subagentPendingMessageReasoningByToolCallId?: Map<string, string>;
     subagentPendingIdentifiedReasoningByToolCallId?: Map<string, string>;
+    planDelegationsByAttemptAndAgent: Map<string, Promise<string>>;
     currentRequest?: RequestContext;
     lastAssistantMessageContent: string;
     createdAt: number;
@@ -2768,6 +2769,35 @@ export function buildNamedAgentPrompt(request: Pick<SquadNamedAgentRequest, "sel
     return sections.join("\n");
 }
 
+const PLAN_EXECUTION_COMPLETION_CONTRACT_MARKER = "SQUADDASH_PLAN_EXECUTION_COMPLETION_CONTRACT:";
+const PLAN_EXECUTION_COMPLETION_CONTRACT = [
+    PLAN_EXECUTION_COMPLETION_CONTRACT_MARKER,
+    "At completion, run git status. If task-owned files changed during this execution attempt, " +
+        "verify and commit those changes, then report completionKind changed. Do not leave task-owned files uncommitted.",
+    "Report completionKind verified-no-op only when the task's starting HEAD already satisfied every requirement " +
+        "and there are no task-owned worktree changes. Uncommitted changes that satisfy the task are changed work " +
+        "to validate and commit, not evidence of a no-op."
+].join("\n");
+
+export function appendPlanExecutionCompletionContract(
+    prompt: string,
+    planExecutionRequest?: unknown
+): string {
+    if (!planExecutionRequest || typeof planExecutionRequest !== "object" || Array.isArray(planExecutionRequest))
+        return prompt;
+
+    const rawPhase = (planExecutionRequest as Record<string, unknown>).phase;
+    const phase = typeof rawPhase === "string" ? normalizeOptionalString(rawPhase)?.toLowerCase() : undefined;
+    if (phase !== "implementation")
+        return prompt;
+
+    if (prompt === PLAN_EXECUTION_COMPLETION_CONTRACT ||
+        prompt.endsWith(`\n\n${PLAN_EXECUTION_COMPLETION_CONTRACT}`))
+        return prompt;
+
+    return [prompt, "", PLAN_EXECUTION_COMPLETION_CONTRACT].join("\n");
+}
+
 type LegacyPermissionApproval = { kind: "approved" };
 type PermissionApprovalKind = "approved" | "approve-once";
 
@@ -4091,6 +4121,27 @@ export class SquadBridgeService {
                 if (!prompt)
                     throw new Error("Named-agent delegation requires a non-empty prompt.");
 
+                const attemptId = normalizeOptionalString(args.plan_execution_request?.attemptId);
+                const planDelegationKey = attemptId
+                    ? `${attemptId}\0${normalizeAgentHandle(route.handle)}`
+                    : undefined;
+                const sessionState = this.sessions.get(invocation.sessionId);
+                if (planDelegationKey && sessionState) {
+                    const existing = sessionState.planDelegationsByAttemptAndAgent.get(planDelegationKey);
+                    if (existing)
+                        return await existing;
+
+                    const launch = this.runNamedAgentTool(route, prompt, args, invocation, options);
+                    sessionState.planDelegationsByAttemptAndAgent.set(planDelegationKey, launch);
+                    while (sessionState.planDelegationsByAttemptAndAgent.size > 64) {
+                        const oldest = sessionState.planDelegationsByAttemptAndAgent.keys().next().value;
+                        if (oldest === undefined)
+                            break;
+                        sessionState.planDelegationsByAttemptAndAgent.delete(oldest);
+                    }
+                    return await launch;
+                }
+
                 return await this.runNamedAgentTool(route, prompt, args, invocation, options);
             }
         };
@@ -4173,13 +4224,16 @@ export class SquadBridgeService {
         isTemporaryAgent = false
     ): Promise<string> {
         const handle = normalizeAgentHandle(route.handle);
+        const effectivePrompt = appendPlanExecutionCompletionContract(
+            prompt,
+            args.plan_execution_request);
         const requestTreeActivityMonitor = this.sessions
             .get(invocation.sessionId)
             ?.currentRequest
             ?.requestTreeActivityMonitor;
         requestTreeActivityMonitor?.markActivity();
         const stagedRevisionCorrelation = resolveStagedPlanRevisionCorrelation(
-            prompt,
+            effectivePrompt,
             args.staged_plan_revision_request);
         const stagedRevisionRequest = stagedRevisionCorrelation?.request;
         const startedAt = Date.now();
@@ -4198,7 +4252,7 @@ export class SquadBridgeService {
             agentName: handle,
             agentDisplayName: route.displayName,
             agentDescription: normalizeOptionalString(args.description) ?? route.role ?? `Named agent: ${route.displayName}`,
-            prompt,
+            prompt: effectivePrompt,
             model: route.model,
             profileId: route.profileId,
             profileAlias: route.profileAlias,
@@ -4212,9 +4266,9 @@ export class SquadBridgeService {
 
         try {
             let attemptPrompt = isTemporaryAgent
-                ? prompt
+                ? effectivePrompt
                 : buildNamedAgentPrompt({
-                    selectedOption: prompt,
+                    selectedOption: effectivePrompt,
                     targetAgent: handle,
                     charterContent: route.charterContent
                 });
@@ -4738,6 +4792,7 @@ export class SquadBridgeService {
             subagentReasoningByToolCallId: new Map<string, string>(),
             subagentPendingMessageReasoningByToolCallId: new Map<string, string>(),
             subagentPendingIdentifiedReasoningByToolCallId: new Map<string, string>(),
+            planDelegationsByAttemptAndAgent: new Map<string, Promise<string>>(),
             lastAssistantMessageContent: "",
             createdAt: Date.now(),
             completedPromptCount: 0,

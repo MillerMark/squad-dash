@@ -800,6 +800,75 @@ internal sealed class PlanRecoveryPresentationTests
     }
 
     [Test]
+    public void RecoveryAction_DirtyVerifiedNoOpOffersOnlyReviewAndContinue()
+    {
+        var task = new PlanTask(
+            "PLAN-001", "Implement contracts", "Change production code", [], "high",
+            PlanTaskStatus.Pending,
+            DisplayStepLabel: "11");
+        var plan = TestPlan(null) with
+        {
+            Tasks = [task],
+            InterruptionData = TestPlan(null).InterruptionData! with
+            {
+                Reason = "A verified-no-op result was rejected because the worktree was dirty.",
+                AttentionCategory = PlanAttentionCategory.UncommittedChangesNeedReview,
+                AttentionSummary = "Uncommitted changes need review.",
+                AffectedPaths = ["src/Feature.cs"],
+            },
+        };
+
+        var actions = PlanRecoveryActionSetBuilder.Build(plan, task.TaskId);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(RejectedVerifiedNoOpRecoveryPolicy.CanAccept(plan, task.TaskId), Is.False);
+            Assert.That(actions.DecisionPrompt, Does.Contain("Review the uncommitted changes"));
+            Assert.That(actions.Actions.Select(action => (action.Kind, action.Label)),
+                Is.EqualTo(new[]
+                {
+                    (PlanRecoverySurfaceActionKind.ContinueWorking, "Review & Continue Step 11"),
+                }));
+            Assert.That(actions.Actions, Has.None.Matches<PlanRecoverySurfaceActionPresentation>(action =>
+                action.Kind == PlanRecoverySurfaceActionKind.AcceptStep));
+        });
+    }
+
+    [Test]
+    public void RecoveryAction_RepositoryTrustFailureCannotAcceptReportedNoOp()
+    {
+        var task = new PlanTask(
+            "PLAN-001", "Implement contracts", "Change production code", [], "high",
+            PlanTaskStatus.Pending,
+            DisplayStepLabel: "11");
+        var plan = TestPlan(null) with
+        {
+            Tasks = [task],
+            InterruptionData = TestPlan(null).InterruptionData! with
+            {
+                Reason = "A verified-no-op result could not be trusted after the branch changed.",
+                AttentionCategory = PlanAttentionCategory.RepositoryStateNeedsReview,
+                AttentionSummary = "The branch lease check failed.",
+            },
+        };
+
+        var actions = PlanRecoveryActionSetBuilder.Build(plan, task.TaskId);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(RejectedVerifiedNoOpRecoveryPolicy.CanAccept(plan, task.TaskId), Is.False);
+            Assert.That(actions.Actions.Select(action => (action.Kind, action.Label)),
+                Is.EqualTo(new[]
+                {
+                    (PlanRecoverySurfaceActionKind.ContinueWorking,
+                        "Resolve Repository State & Continue Step 11"),
+                }));
+            Assert.That(actions.Actions, Has.None.Matches<PlanRecoverySurfaceActionPresentation>(action =>
+                action.Kind == PlanRecoverySurfaceActionKind.AcceptStep));
+        });
+    }
+
+    [Test]
     public void RecoveryAction_OrdinaryVerificationFailureStillOffersRetry()
     {
         var task = new PlanTask(
@@ -1134,6 +1203,8 @@ internal sealed class PlanRecoveryPresentationTests
     }
 
     [TestCase(PlanAttentionCategory.AutomaticWorkExhausted, "Automatic Work Is Exhausted", false)]
+    [TestCase(PlanAttentionCategory.UncommittedChangesNeedReview, "Uncommitted Changes Need Review", false)]
+    [TestCase(PlanAttentionCategory.RepositoryStateNeedsReview, "Repository State Needs Review", false)]
     [TestCase(PlanAttentionCategory.HumanInputRequired, "Human Input Is Required", false)]
     [TestCase(PlanAttentionCategory.UnexpectedState, "Plan Needs Help Continuing", true)]
     public void AttentionCard_UsesPersistedCategoryWithoutParsingReason(

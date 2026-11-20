@@ -334,6 +334,10 @@ internal static class DecomposePlanInbox
         }
         else if (primary.Kind == PlanRecoveryPrimaryActionKind.AcceptRejectedNoOp)
             body += $"\nSquadDash rejected a reported no-op. You can explicitly accept {stepLabel} after a current-snapshot safety check, retry verification, or revise the remaining plan.\n";
+        else if (attentionCard.Category == PlanAttentionCategory.UncommittedChangesNeedReview)
+            body += "\nSquadDash preserved the uncommitted files and did not commit, stash, or discard them. Review the listed changes before continuing the step.\n";
+        else if (attentionCard.Category == PlanAttentionCategory.RepositoryStateNeedsReview)
+            body += "\nSquadDash did not accept the step result or alter repository history. Resolve the recorded branch or commit-history mismatch before continuing.\n";
         else
             body += $"\nSquadDash does not have exact task-owned commit attribution. Review the repository changes, then explicitly mark {stepLabel} complete or continue working.\n";
 
@@ -363,7 +367,9 @@ internal static class DecomposePlanInbox
             From = "SquadDash",
             Timestamp = timestamp,
             Read = false,
-            Priority = "critical",
+            Priority = attentionCard.Category == PlanAttentionCategory.UncommittedChangesNeedReview
+                ? "mid"
+                : "critical",
             Body = body,
             Attachments = attachments,
             Actions = actions,

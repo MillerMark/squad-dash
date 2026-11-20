@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import {
+    appendPlanExecutionCompletionContract,
     approvePermissionRequest,
     analyzeProviderThrottle,
     buildDelegationHiddenContext,
@@ -31,6 +32,31 @@ import {
     TaskPlanProposalHostProtocol,
     tryParseStagedPlanRevisionRequest
 } from "./squadService.js";
+
+test("plan completion contract is injected only for plan execution delegation", () => {
+    const ordinary = appendPlanExecutionCompletionContract("Implement the task.");
+    const plan = appendPlanExecutionCompletionContract(
+        "Implement the task.",
+        { planId: "PLAN-1", workItemId: "PLAN-1-001", phase: "implementation" });
+    const verification = appendPlanExecutionCompletionContract(
+        "Verify the task without modifying it.",
+        { planId: "PLAN-1", workItemId: "PLAN-1-001", phase: "verification" });
+    const markerOnly = appendPlanExecutionCompletionContract(
+        "Implement the task. SQUADDASH_PLAN_EXECUTION_COMPLETION_CONTRACT:",
+        { planId: "PLAN-1", workItemId: "PLAN-1-001", phase: "implementation" });
+    const reinjected = appendPlanExecutionCompletionContract(
+        plan,
+        { planId: "PLAN-1", workItemId: "PLAN-1-001", phase: "implementation" });
+
+    assert.equal(ordinary, "Implement the task.");
+    assert.equal(verification, "Verify the task without modifying it.");
+    assert.match(plan, /SQUADDASH_PLAN_EXECUTION_COMPLETION_CONTRACT/);
+    assert.match(plan, /If task-owned files changed during this execution attempt/);
+    assert.match(plan, /starting HEAD already satisfied every requirement/);
+    assert.match(markerOnly, /If task-owned files changed during this execution attempt/,
+        "an untrusted marker alone must not suppress the host-owned contract");
+    assert.equal(reinjected, plan, "the host contract must be idempotent across provider retries");
+});
 
 test("request-tree activity from descendants extends the shared inactivity lease", async () => {
     const abortedSessions = [];
@@ -113,6 +139,76 @@ test("known plan task references do not turn ordinary roster delegation into pla
         planLaunch: false,
         allowed: true
     });
+});
+
+test("plan delegation is idempotent by execution attempt and roster agent", async () => {
+    const configs = [];
+    const started = [];
+    let sessionNumber = 0;
+    const cwd = "D:\\Drive\\Source\\SquadDash-public";
+    const service = new SquadBridgeService({
+        onSubagentStarted(_sessionId, agent) { started.push(agent); }
+    });
+    service.clientCwd = cwd;
+    service.client = {
+        createSession: async config => {
+            configs.push(config);
+            sessionNumber++;
+            const sessionId = `idempotent-plan-session-${sessionNumber}`;
+            return {
+                sessionId,
+                on() {},
+                getBackgroundTasks: async () => [],
+                sendAndWait: async () => {
+                    if (sessionNumber !== 1)
+                        return { content: "One authoritative worker result" };
+
+                    const tool = config.tools.find(candidate => candidate.name === "delegate_roster_agent");
+                    const args = {
+                        agent_handle: "arjun-sen",
+                        prompt: "Complete the authorized plan task.",
+                        plan_execution_request: {
+                            planId: "PLAN-1",
+                            revision: "revision-1",
+                            workItemId: "PLAN-1-001",
+                            phase: "implementation",
+                            attemptId: "attempt-1",
+                            branch: "feature/plan"
+                        }
+                    };
+                    const [first, duplicate] = await Promise.all([
+                        tool.handler(args, { sessionId, toolCallId: "plan-primary-1" }),
+                        tool.handler(args, { sessionId, toolCallId: "plan-primary-duplicate" })
+                    ]);
+                    assert.equal(first, "One authoritative worker result");
+                    assert.equal(duplicate, first);
+                    return { content: "Coordinator done" };
+                }
+            };
+        }
+    };
+
+    await service.runPrompt("Execute the plan", {}, {
+        cwd,
+        namedAgentRoutes: [{ handle: "arjun-sen", displayName: "Arjun Sen" }],
+        planDelegationGuard: {
+            knownPlans: [{ planId: "PLAN-1", workItemIds: ["PLAN-1-001"] }],
+            active: {
+                planId: "PLAN-1",
+                revision: "revision-1",
+                workItemId: "PLAN-1-001",
+                phase: "implementation",
+                attemptId: "attempt-1",
+                branch: "feature/plan",
+                currentBranch: "feature/plan",
+                workspacePath: cwd,
+                agentHandles: ["arjun-sen"]
+            }
+        }
+    });
+
+    assert.equal(configs.length, 2, "the duplicate must reuse the first worker rather than create another session");
+    assert.equal(started.length, 1, "only one assigned worker lifecycle may start for an attempt and agent");
 });
 
 for (const toolName of ["delegate_roster_agent", "delegate_temporary_agent"]) {

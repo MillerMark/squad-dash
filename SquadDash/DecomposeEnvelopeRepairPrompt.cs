@@ -49,9 +49,9 @@ internal static class DecomposeEnvelopeRepairPrompt
 
         return $$"""
             SquadDash detected that your previous response completed normally but its required DECOMPOSE_STEP_RESULT_JSON envelope {{(envelopeWasPresent ? "did not match the required schema" : "was missing or invalid")}}.
-            Validation error: {{reason}}
+            Validation errors (correct every item listed): {{reason}}
 
-            Correct the validation error and provide ONLY the result envelope now, based on the work you just completed. {{correctionInstruction}}
+            Correct every listed validation error in one response and provide ONLY the result envelope now, based on the work you just completed. {{correctionInstruction}}
 
             {{fieldCorrections}}
 
@@ -313,19 +313,11 @@ internal static class DecomposeEnvelopeRepairPrompt
     internal static string BuildProofEvidenceCorrection(
         IReadOnlyList<DecomposedTaskProofRequirement> requirements)
     {
-        var evidenceTemplate = requirements.Select(requirement => new
-        {
-            requirementId = requirement.RequirementId,
-            proofType = requirement.ProofType,
-            summary = $"<what was actually observed for: {requirement.Description}>",
-            artifacts = Array.Empty<string>(),
-        });
-
         return "The approved task requires `proofEvidence`. Add the following array to the result " +
                "envelope. Return one object per requirement, preserve each requirementId and proofType " +
                "exactly, and replace each summary placeholder with the evidence actually observed. " +
                "`summary` is required; do not substitute `description`, `detail`, or `passed`.\n" +
-               "\"proofEvidence\": " + JsonSerializer.Serialize(evidenceTemplate);
+               "\"proofEvidence\": " + PlanTaskProofPromptContext.BuildEvidenceArrayJson(requirements);
     }
 
     internal static string BuildInboxLinkCorrection(string validationError) =>

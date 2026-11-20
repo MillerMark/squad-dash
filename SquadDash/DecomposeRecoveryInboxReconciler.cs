@@ -64,7 +64,6 @@ internal static class DecomposeRecoveryInboxReconciler
                 PlanHumanActionGuideReferenceResolver.FindPreservedReference(message)) with
             {
                 Read = message.Read,
-                Priority = "critical",
             };
             return new Result(active, IsActionable: true, ShouldArchive: false);
         }

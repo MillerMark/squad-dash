@@ -67,6 +67,77 @@ internal sealed class PlanExecutionRecoveryPolicyTests
     }
 
     [Test]
+    public void ResultInterruption_DirtyNoOpUsesNeutralReviewStateWithoutClaimingOwnership()
+    {
+        var decision = PlanResultInterruptionPolicy.Resolve(
+            "Verified-no-op Git validation failed: Uncommitted changes.",
+            envelopeRepairCount: 0,
+            freshAttemptCount: 0,
+            dirtyNoOpPaths: ["src/Feature.cs", "tests/FeatureTests.cs"]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.AttentionCategory,
+                Is.EqualTo(PlanAttentionCategory.UncommittedChangesNeedReview));
+            Assert.That(decision.Reason, Does.Not.Contain("after repair attempt"));
+            Assert.That(decision.AttentionSummary, Does.Contain("cannot determine their ownership"));
+            Assert.That(decision.AffectedPaths,
+                Is.EqualTo(new[] { "src/Feature.cs", "tests/FeatureTests.cs" }));
+        });
+    }
+
+    [Test]
+    public void ResultInterruption_RepositoryTrustFailureTakesPriorityOverDirtyNoOp()
+    {
+        var decision = PlanResultInterruptionPolicy.Resolve(
+            "The active branch no longer matches the plan branch.",
+            envelopeRepairCount: 0,
+            freshAttemptCount: 0,
+            dirtyNoOpPaths: ["src/Feature.cs"],
+            repositoryTrustFailure: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.AttentionCategory,
+                Is.EqualTo(PlanAttentionCategory.RepositoryStateNeedsReview));
+            Assert.That(decision.AttentionSummary, Does.Contain("trust check failed"));
+            Assert.That(decision.AffectedPaths, Is.EqualTo(new[] { "src/Feature.cs" }));
+        });
+    }
+
+    [Test]
+    public void ResultInterruption_ImmediateHostStopDoesNotClaimAutomaticWorkWasExhausted()
+    {
+        var decision = PlanResultInterruptionPolicy.Resolve(
+            "The branch ancestry could not be verified.",
+            envelopeRepairCount: 0,
+            freshAttemptCount: 0);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.AttentionCategory, Is.EqualTo(PlanAttentionCategory.UnexpectedState));
+            Assert.That(decision.Reason, Does.Not.Contain("after repair attempt"));
+            Assert.That(decision.AttentionSummary, Does.Contain("before spending an automatic correction attempt"));
+        });
+    }
+
+    [Test]
+    public void ResultInterruption_UsesExhaustedCopyOnlyAfterActualRepairLimit()
+    {
+        var decision = PlanResultInterruptionPolicy.Resolve(
+            "The completion record remained invalid.",
+            PlanExecutionRecoveryPolicy.MaxEnvelopeRepairRequestsPerAttempt,
+            freshAttemptCount: 0);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.AttentionCategory,
+                Is.EqualTo(PlanAttentionCategory.AutomaticWorkExhausted));
+            Assert.That(decision.Reason, Does.Contain("3 completion-record correction attempts"));
+        });
+    }
+
+    [Test]
     public void NamedAgentChildLaunch_IsAdvisoryNotTerminal()
     {
         var contaminated = Attempt() with

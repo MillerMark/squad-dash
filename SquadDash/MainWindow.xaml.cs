@@ -16984,45 +16984,12 @@ public partial class MainWindow : Window
                 "and return the normal DECOMPOSE_STEP_RESULT_JSON payload. Do not repeat completed work and do not commit tasks.md.";
         }
 
-        var effectiveProofRequirements = currentTask.ProofRequirements;
-        if (effectiveProofRequirements is not { Count: > 0 } && durablePlan is not null)
-        {
-            effectiveProofRequirements = durablePlan.Tasks.FirstOrDefault(task =>
-                    string.Equals(task.TaskId, currentTaskId, StringComparison.Ordinal))
-                ?.ProofRequirements
-                ?.Select(requirement => new DecomposedTaskProofRequirement(
-                    requirement.RequirementId,
-                    requirement.ProofType,
-                    requirement.Description,
-                    requirement.Question,
-                    requirement.AccessMode,
-                    requirement.VerificationRecipe,
-                    requirement.FixtureTaskId,
-                    requirement.FixtureOutputId,
-                    requirement.Title))
-                .ToArray();
-        }
-        string? proofContext = null;
-        if (effectiveProofRequirements is { Count: > 0 })
-        {
-            var resultRequirements = PlanProofCapabilityPolicy.ResultEnvelopeRequirements(
-                effectiveProofRequirements);
-            var hostRequirements = effectiveProofRequirements
-                .Where(requirement =>
-                    PlanProofCapabilityPolicy.Classify(requirement.ProofType) == PlanProofExecutorKind.Host)
-                .ToArray();
-            proofContext =
-                "## Required Task Proofs (approved plan contract)\n\n" +
-                (resultRequirements.Count > 0
-                    ? "A complete DECOMPOSE_STEP_RESULT_JSON must include `proofEvidence`, with one exact " +
-                      "requirementId/proofType match for every worker-owned item below.\n" +
-                      JsonSerializer.Serialize(resultRequirements)
-                    : "No worker-owned proof evidence is required in the result envelope.") +
-                (hostRequirements.Length > 0
-                    ? "\n\nSquadDash records these host-owned proofs from validated execution evidence; do not claim or fabricate them:\n" +
-                      JsonSerializer.Serialize(hostRequirements)
-                    : string.Empty);
-        }
+        var durableTaskProofRequirements = durablePlan?.Tasks.FirstOrDefault(task =>
+                string.Equals(task.TaskId, currentTaskId, StringComparison.Ordinal))
+            ?.ProofRequirements;
+        var proofContext = PlanTaskProofPromptContext.Build(
+            currentTask.ProofRequirements,
+            durableTaskProofRequirements);
 
         string? planExecutionContext = null;
         if (durablePlan is not null)
@@ -17399,6 +17366,7 @@ public partial class MainWindow : Window
 
         PlanTaskCommitEvidence? taskCommitEvidence = null;
         PlanPreflightBlockedException? postCommitWorktreeBlock = null;
+        PlanPreflightBlockedException? noOpWorktreeBlock = null;
         if (result?.IsVerifiedNoOp == true &&
             string.Equals(result.GroupId, groupId, StringComparison.Ordinal) &&
             string.Equals(result.TaskId, taskId, StringComparison.Ordinal) &&
@@ -17417,6 +17385,7 @@ public partial class MainWindow : Window
             else
             {
                 hostEvidenceFailure = true;
+                noOpWorktreeBlock = noOpValidation.WorktreeBlock;
                 error = DecomposeStepResultContractDiagnostics.Combine([error, noOpValidation.Error]);
             }
         }
@@ -17748,14 +17717,22 @@ public partial class MainWindow : Window
                     taskId,
                     "work-complete-pending-acceptance",
                     PlanExecutionJournal.Serialize(pendingAcceptance));
+            var interruption = PlanResultInterruptionPolicy.Resolve(
+                error,
+                activeExecution.RepairRequestCount,
+                activeExecution.FreshAttemptCount,
+                noOpWorktreeBlock?.ChangedPaths,
+                repositoryTrustFailure: branchLeaseFailure);
             StopAndOfferDecomposeRecovery(
                 groupId,
                 taskId,
                 revision,
-                $"SquadDash rejected the step result after repair attempt: {error ?? "no result was returned"}",
-                taskCommitEvidence,
-                pendingAcceptance,
-                PlanAttentionCategory.AutomaticWorkExhausted);
+                interruption.Reason,
+                taskCommitEvidence: taskCommitEvidence,
+                workCompletePendingAcceptance: pendingAcceptance,
+                attentionCategory: interruption.AttentionCategory,
+                attentionSummary: interruption.AttentionSummary,
+                affectedPaths: interruption.AffectedPaths);
             return;
         }
 
@@ -19084,18 +19061,23 @@ public partial class MainWindow : Window
             PromotePendingPlanRevisionAtBoundary(planId);
     }
 
-    private async Task<(string? Error, string? EffectiveCommit)> ValidateDecomposeStepNoOpAsync(
+    private sealed record DecomposeStepNoOpValidation(
+        string? Error,
+        string? EffectiveCommit,
+        PlanPreflightBlockedException? WorktreeBlock = null);
+
+    private async Task<DecomposeStepNoOpValidation> ValidateDecomposeStepNoOpAsync(
         DecomposeStepResult result,
         string? baselineCommit)
     {
-        if (_currentWorkspace is null) return ("No workspace is active.", null);
+        if (_currentWorkspace is null) return new("No workspace is active.", null);
         if (!result.IsVerifiedNoOp)
-            return ("The result is not a verified-no-op candidate.", null);
+            return new("The result is not a verified-no-op candidate.", null);
         if (string.IsNullOrWhiteSpace(baselineCommit))
-            return ("SquadDash cannot verify a no-op result because the task baseline commit is missing.", null);
+            return new("SquadDash cannot verify a no-op result because the task baseline commit is missing.", null);
         if (string.IsNullOrWhiteSpace(result.EvaluatedCommit) ||
             !Regex.IsMatch(result.EvaluatedCommit, "^[0-9a-fA-F]{7,64}$", RegexOptions.CultureInvariant))
-            return ("The verified-no-op evaluatedCommit was missing or malformed.", null);
+            return new("The verified-no-op evaluatedCommit was missing or malformed.", null);
 
         try
         {
@@ -19109,7 +19091,7 @@ public partial class MainWindow : Window
                 $"rev-parse --verify \"{result.EvaluatedCommit}^{{commit}}\"")).Trim();
 
             if (!string.Equals(evaluated, head, StringComparison.OrdinalIgnoreCase))
-                return ($"The verified-no-op result evaluated {evaluated}, but the current inspected snapshot is HEAD {head}.", null);
+                return new($"The verified-no-op result evaluated {evaluated}, but the current inspected snapshot is HEAD {head}.", null);
 
             if (!string.Equals(head, baseline, StringComparison.OrdinalIgnoreCase))
             {
@@ -19119,7 +19101,7 @@ public partial class MainWindow : Window
                 }
                 catch
                 {
-                    return ($"HEAD {head} is not descended from the verified-no-op task baseline {baseline}.", null);
+                    return new($"HEAD {head} is not descended from the verified-no-op task baseline {baseline}.", null);
                 }
                 SquadDashTrace.Write(
                     "PlanExecution",
@@ -19128,11 +19110,15 @@ public partial class MainWindow : Window
             }
 
             await EnsurePlanWorktreeReadyAsync(workspace);
-            return (null, evaluated);
+            return new(null, evaluated);
+        }
+        catch (PlanPreflightBlockedException blocked)
+        {
+            return new($"Verified-no-op Git validation failed: {blocked.Message}", null, blocked);
         }
         catch (Exception ex)
         {
-            return ($"Verified-no-op Git validation failed: {ex.Message}", null);
+            return new($"Verified-no-op Git validation failed: {ex.Message}", null);
         }
     }
 
@@ -19311,7 +19297,8 @@ public partial class MainWindow : Window
         PlanTaskCommitEvidence? taskCommitEvidence = null,
         PlanWorkCompletePendingAcceptance? workCompletePendingAcceptance = null,
         string attentionCategory = PlanAttentionCategory.UnexpectedState,
-        string? attentionSummary = null)
+        string? attentionSummary = null,
+        IReadOnlyList<string>? affectedPaths = null)
     {
         SuppressLoopResume("plan-blocked");
         _loopController.RequestStop();
@@ -19332,7 +19319,8 @@ public partial class MainWindow : Window
             taskCommitEvidence,
             workCompletePendingAcceptance,
             attentionCategory,
-            attentionSummary);
+            attentionSummary,
+            affectedPaths);
         ScheduleDecomposeSystemEntry(
             PlanRecoveryPresentationBuilder.BuildStatusMessage(taskCommitEvidence is not null),
             groupId,
@@ -65434,7 +65422,8 @@ public partial class MainWindow : Window
         PlanTaskCommitEvidence? taskCommitEvidence = null,
         PlanWorkCompletePendingAcceptance? workCompletePendingAcceptance = null,
         string attentionCategory = PlanAttentionCategory.UnexpectedState,
-        string? attentionSummary = null)
+        string? attentionSummary = null,
+        IReadOnlyList<string>? affectedPaths = null)
     {
         if (_currentWorkspace is null || _planStore is null) return;
         try
@@ -65447,6 +65436,7 @@ public partial class MainWindow : Window
                 loopIteration:     _loopCurrentIteration,
                 interruptedTaskId: taskId,
                 lastCommit:        _decomposeIterationBaselineCommit,
+                affectedPaths:     affectedPaths,
                 taskCommitEvidence: taskCommitEvidence,
                 workCompletePendingAcceptance: workCompletePendingAcceptance,
                 attentionCategory: attentionCategory,

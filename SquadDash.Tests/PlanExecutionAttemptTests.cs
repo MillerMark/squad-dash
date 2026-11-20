@@ -161,6 +161,10 @@ internal sealed class PlanExecutionAttemptTests
                 Assert.That(context, Does.Contain("Before modifying files"));
                 Assert.That(context, Does.Contain("do not manufacture edits, tests, documentation, or an empty commit"));
                 Assert.That(context, Does.Contain("return a complete `verified-no-op` result"));
+                Assert.That(context, Does.Contain("At completion, run git status"));
+                Assert.That(context, Does.Contain("Do not leave task-owned files uncommitted"));
+                Assert.That(context, Does.Contain("starting HEAD already satisfied every requirement"));
+                Assert.That(context, Does.Contain("not evidence of a no-op"));
                 Assert.That(context, Does.Contain("do not interrupt the plan"));
                 Assert.That(context, Does.Contain("use the authoritative user-facing Step label"));
                 Assert.That(context, Does.Contain("never shorten an ID into narrative labels such as `task006`"));

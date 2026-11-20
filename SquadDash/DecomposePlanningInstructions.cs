@@ -431,11 +431,17 @@ internal static class DecomposePlanningInstructions
                 allowGenericChildren = assignment.AllowGenericChildren,
                 capability = authorization.Capability,
                 charterSha256 = authorization.CharterSha256,
-                canonicalBranch = string.IsNullOrWhiteSpace(canonicalBranch) ? null : canonicalBranch.Trim()
+                canonicalBranch = string.IsNullOrWhiteSpace(canonicalBranch) ? null : canonicalBranch.Trim(),
+                completionContract = new
+                {
+                    version = PlanAssignedWorkerCompletionContract.Version,
+                    changedWork = PlanAssignedWorkerCompletionContract.ChangedWork,
+                    verifiedNoOp = PlanAssignedWorkerCompletionContract.VerifiedNoOp,
+                }
             });
 
             builder.AppendLine($"### {agent.Name} — {assignment.Role}");
-            builder.AppendLine($"Call `delegate_roster_agent` with `agent_handle` set exactly to `{agent.Handle}`. Its `prompt` must contain this exact envelope on a top-level line:");
+            builder.AppendLine($"Call `delegate_roster_agent` with `agent_handle` set exactly to `{agent.Handle}`. Its `prompt` must contain this exact envelope, including its host-owned plan completion contract, on a top-level line:");
             builder.AppendLine($"{BackgroundAgentLaunchInfoResolver.AssignmentMarker}");
             builder.AppendLine(envelope);
             builder.AppendLine();

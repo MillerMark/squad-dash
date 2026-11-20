@@ -118,6 +118,7 @@
     <Compile Include="..\SquadDash\PlanStepProofPolicy.cs" Link="Source\PlanStepProofPolicy.cs" />
     <Compile Include="..\SquadDash\PlanTaskExecutionPolicy.cs" Link="Source\PlanTaskExecutionPolicy.cs" />
     <Compile Include="..\SquadDash\PlanProofCapabilityPolicy.cs" Link="Source\PlanProofCapabilityPolicy.cs" />
+    <Compile Include="..\SquadDash\PlanTaskProofPromptContext.cs" Link="Source\PlanTaskProofPromptContext.cs" />
     <Compile Include="..\SquadDash\HumanApprovalIdentityResolver.cs" Link="Source\HumanApprovalIdentityResolver.cs" />
     <Compile Include="..\SquadDash\ApprovalResolvedTooltipPresentation.cs" Link="Source\ApprovalResolvedTooltipPresentation.cs" />
     <Compile Include="..\SquadDash\ApprovalOperatorGuidePolicy.cs" Link="Source\ApprovalOperatorGuidePolicy.cs" />
@@ -273,6 +274,7 @@
     <Compile Include="..\SquadDash\BackgroundAgentLaunchInfoResolver.cs" Link="Source\BackgroundAgentLaunchInfoResolver.cs" />
     <Compile Include="..\SquadDash\PlanExecutionAttempt.cs" Link="Source\PlanExecutionAttempt.cs" />
     <Compile Include="..\SquadDash\PlanExecutionRecoveryPolicy.cs" Link="Source\PlanExecutionRecoveryPolicy.cs" />
+    <Compile Include="..\SquadDash\PlanResultInterruptionPolicy.cs" Link="Source\PlanResultInterruptionPolicy.cs" />
     <Compile Include="..\SquadDash\PlanFreshAttemptPrompt.cs" Link="Source\PlanFreshAttemptPrompt.cs" />
     <Compile Include="..\SquadDash\PlanAssignmentWrapUpRepairPrompt.cs" Link="Source\PlanAssignmentWrapUpRepairPrompt.cs" />
     <Compile Include="..\SquadDash\PlanGenericAssignmentRepairPrompt.cs" Link="Source\PlanGenericAssignmentRepairPrompt.cs" />
@@ -634,6 +636,7 @@
     <Compile Include="..\SquadDash\DecomposePlanInbox.cs" Link="Source\DecomposePlanInbox.cs" />
     <Compile Include="..\SquadDash\DecomposeRecoveryInboxReconciler.cs" Link="Source\DecomposeRecoveryInboxReconciler.cs" />
     <Compile Include="..\SquadDash\DecomposePlanningInstructions.cs" Link="Source\DecomposePlanningInstructions.cs" />
+    <Compile Include="..\SquadDash\PlanAssignedWorkerCompletionContract.cs" Link="Source\PlanAssignedWorkerCompletionContract.cs" />
     <!-- First-class Plans (PLANS-20260727) -->
     <Compile Include="..\SquadDash\Plan.cs" Link="Source\Plan.cs" />
     <Compile Include="..\SquadDash\PlanRecoveryPresentation.cs" Link="Source\PlanRecoveryPresentation.cs" />

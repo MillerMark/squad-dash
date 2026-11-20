@@ -308,6 +308,38 @@ internal sealed class CompletedWorkReviewPresentationTests
     }
 
     [Test]
+    public void BuildRecoveryMessage_DirtyNoOpUsesNeutralCopyAndNoAcceptanceAction()
+    {
+        var plan = MakePlan(evidence: null, affectedPaths: ["src/Feature.cs"]) with
+        {
+            InterruptionData = MakePlan(null).InterruptionData! with
+            {
+                Reason = "A verified-no-op result was rejected because the worktree was dirty.",
+                AttentionCategory = PlanAttentionCategory.UncommittedChangesNeedReview,
+                AttentionSummary = "Uncommitted changes were present when SquadDash checked the reported no-op.",
+                AffectedPaths = ["src/Feature.cs"],
+            },
+        };
+        var message = DecomposePlanInbox.BuildRecoveryMessage(
+            MakePending(), TaskId, plan.InterruptionData!.Reason, DateTimeOffset.UtcNow,
+            durablePlan: plan);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(message.Priority, Is.EqualTo("mid"));
+            Assert.That(message.Body, Does.Contain("did not commit, stash, or discard"));
+            Assert.That(message.Actions.Select(action => action.Label),
+                Is.EqualTo(new[]
+                {
+                    "View workspace changes for Step 1",
+                    "Review & Continue Step 1",
+                }));
+            Assert.That(message.Actions.Select(action => action.Prompt),
+                Has.None.Contains("accept-step-complete"));
+        });
+    }
+
+    [Test]
     public void BuildRecoveryMessage_WithEvidence_HasCompletionCorrectionAndReplanActions()
     {
         var pending = MakePending();

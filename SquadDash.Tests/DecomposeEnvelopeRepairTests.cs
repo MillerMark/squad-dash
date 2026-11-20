@@ -308,10 +308,32 @@ public class DecomposeEnvelopeRepairTests
         {
             Assert.That(prompt, Does.Contain("did not match the required schema"));
             Assert.That(prompt, Does.Contain("Proof evidence requires requirementId, proofType, and summary."));
-            Assert.That(prompt, Does.Contain("Correct the validation error"));
+            Assert.That(prompt, Does.Contain("Correct every listed validation error in one response"));
             Assert.That(prompt, Does.Contain("Do not re-run any tools"));
             Assert.That(prompt, Does.Contain("`completionKind` is only valid when `status` is `complete`"));
             Assert.That(prompt, Does.Contain("For `partial` or `failed`, omit `completionKind`"));
+        });
+    }
+
+    [Test]
+    public void RepairPrompt_MultipleValidationErrors_RequestsOneCompleteCorrection()
+    {
+        var errors = DecomposeStepResultContractDiagnostics.Combine(
+        [
+            "Proof evidence requires requirementId, proofType, and summary.",
+            "Task EYE returned empty evidence for eye-profile-compatibility.",
+        ])!;
+
+        var prompt = DecomposeEnvelopeRepairPrompt.Build(
+            "g1", "t1", "r1", errors,
+            envelopeWasPresent: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(prompt, Does.Contain("correct every item listed"));
+            Assert.That(prompt, Does.Contain("Correct every listed validation error in one response"));
+            Assert.That(prompt, Does.Contain("Proof evidence requires requirementId, proofType, and summary."));
+            Assert.That(prompt, Does.Contain("Task EYE returned empty evidence for eye-profile-compatibility."));
         });
     }
 
