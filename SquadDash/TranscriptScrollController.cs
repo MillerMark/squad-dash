@@ -112,6 +112,9 @@ internal sealed class TranscriptScrollController
     /// </summary>
     private long _viewportPreservationVersion;
     private long _materializationViewportPreservationVersion;
+    private readonly DispatcherTimer _materializationViewportSettleTimer;
+    private Action? _pendingMaterializationViewportSettle;
+    private long _pendingMaterializationViewportSettleVersion;
 
     /// <summary>
     /// True while the initial transcript history is being loaded from disk into the
@@ -228,6 +231,34 @@ internal sealed class TranscriptScrollController
             Interval = TimeSpan.FromSeconds(ScrollButtonAutoHideSeconds),
         };
         _autoHideTimer.Tick += OnAutoHideTimerTick;
+
+        _materializationViewportSettleTimer = new DispatcherTimer(
+            DispatcherPriority.ContextIdle,
+            _dispatcher)
+        {
+            // FlowDocument can emit a standalone offset correction well after the
+            // synchronous UpdateLayout call. Keep classification suppressed through
+            // that tail; real input cancels this timer immediately.
+            Interval = TimeSpan.FromMilliseconds(350),
+        };
+        _materializationViewportSettleTimer.Tick += (_, _) =>
+        {
+            _materializationViewportSettleTimer.Stop();
+            var version = _pendingMaterializationViewportSettleVersion;
+            var settle = _pendingMaterializationViewportSettle;
+            _pendingMaterializationViewportSettle = null;
+            if (_materializationViewportPreservationVersion != version)
+                return;
+            try
+            {
+                settle?.Invoke();
+            }
+            finally
+            {
+                if (_materializationViewportPreservationVersion == version)
+                    _isPreservingViewportThroughMaterialization = false;
+            }
+        };
 
         // Subscribe to Loaded persistently (not one-shot). WPF re-fires Loaded each time
         // the control's template is re-applied (e.g. after an RDP session reconnect that
@@ -701,6 +732,8 @@ internal sealed class TranscriptScrollController
     /// </summary>
     public long BeginMaterializationViewportPreservation()
     {
+        _materializationViewportSettleTimer.Stop();
+        _pendingMaterializationViewportSettle = null;
         var version = ++_materializationViewportPreservationVersion;
         _isPreservingViewportThroughMaterialization = true;
         return version;
@@ -712,20 +745,12 @@ internal sealed class TranscriptScrollController
     /// </summary>
     public void EndMaterializationViewportPreservation(long version, Action? settleViewport = null)
     {
-        _ = _dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, () =>
-        {
-            if (_materializationViewportPreservationVersion != version)
-                return;
-            try
-            {
-                settleViewport?.Invoke();
-            }
-            finally
-            {
-                if (_materializationViewportPreservationVersion == version)
-                    _isPreservingViewportThroughMaterialization = false;
-            }
-        });
+        if (_materializationViewportPreservationVersion != version)
+            return;
+        _pendingMaterializationViewportSettleVersion = version;
+        _pendingMaterializationViewportSettle = settleViewport;
+        _materializationViewportSettleTimer.Stop();
+        _materializationViewportSettleTimer.Start();
     }
 
     /// <summary>
@@ -875,6 +900,8 @@ internal sealed class TranscriptScrollController
 
         _viewportPreservationVersion++;
         _materializationViewportPreservationVersion++;
+        _materializationViewportSettleTimer.Stop();
+        _pendingMaterializationViewportSettle = null;
         _isPreservingViewportThroughLayout = false;
         _isPreservingViewportThroughMaterialization = false;
         ScrollTrace("VIEWPORT PRESERVE CANCEL", reason);

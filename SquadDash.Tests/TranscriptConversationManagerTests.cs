@@ -1862,6 +1862,58 @@ internal sealed class TranscriptConversationManagerTests {
     }
 
     [Test, Apartment(ApartmentState.STA)]
+    public void VirtualWindow_IdlePreparationLeavesOffscreenHistoryVirtualized()
+    {
+        var origin = new DateTimeOffset(2026, 11, 20, 8, 0, 0, TimeSpan.Zero);
+        var turns = Enumerable.Range(0, 20)
+            .Select(index => MakeTurn($"response-{index}") with { StartedAt = origin.AddMinutes(index) })
+            .ToArray();
+        var rendered = new List<string>();
+        var manager = MakeManager(renderPersistedTurn: (_, turn, _) => rendered.Add(turn.ResponseText));
+        manager.ConversationState = manager.ConversationState with { Turns = turns };
+
+        manager.ResetCoordinatorWindowAroundAnchor(turns[10].StartedAt);
+        manager.StartCoordinatorIdleBackfill();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(manager.IsCoordinatorFullyRendered, Is.False);
+            Assert.That(rendered, Is.EquivalentTo(new[] { "response-10", "response-19" }));
+            Assert.That(rendered.Count, Is.LessThan(turns.Length));
+        });
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void VirtualWindow_PromptNavigationMaterializesOnlyRequestedLogicalTurn()
+    {
+        var origin = new DateTimeOffset(2026, 11, 20, 8, 0, 0, TimeSpan.Zero);
+        var turns = Enumerable.Range(0, 8)
+            .Select(index => MakeTurn(index == 4 ? "question?" : $"response-{index}") with
+            {
+                StartedAt = origin.AddMinutes(index),
+                Prompt = index == 4 ? "question?" : $"prompt-{index}",
+            })
+            .ToArray();
+        var rendered = new List<string>();
+        var manager = MakeManager(renderPersistedTurn: (_, turn, _) => rendered.Add(turn.ResponseText));
+        manager.ConversationState = manager.ConversationState with { Turns = turns };
+        manager.ResetCoordinatorWindowAroundAnchor(turns[^1].StartedAt);
+        rendered.Clear();
+
+        CompleteDispatcherTask(manager.EnsureCoordinatorNavigationTargetRenderedAsync(
+            direction: -1,
+            questionOnly: true));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(rendered, Is.EqualTo(new[] { "question?" }));
+            Assert.That(manager.IsTurnRendered(4), Is.True);
+            Assert.That(manager.IsTurnRendered(3), Is.False);
+            Assert.That(manager.IsCoordinatorFullyRendered, Is.False);
+        });
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
     public void VirtualWindow_BottomFollowPinsEveryPlaceholderReplacementToCurrentTail()
     {
         var origin = new DateTimeOffset(2026, 11, 19, 12, 0, 0, TimeSpan.Zero);

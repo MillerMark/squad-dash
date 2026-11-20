@@ -371,7 +371,7 @@ internal sealed class TranscriptSearchController
             return;
 
         var pointers = _cachedSearchPointers;
-        if (pointers is null || pointers.Count == 0)
+        if ((pointers is null || pointers.Count == 0) && _searchMatches.Count == 0)
         {
             _scrollbarAdorner.Clear();
             return;
@@ -384,14 +384,25 @@ internal sealed class TranscriptSearchController
             return;
         }
 
-        var positions = new List<double>(pointers.Count);
-        foreach (var (s, _, _) in pointers)
+        var positions = new List<double>(_searchMatches.Count);
+        for (var index = 0; index < _searchMatches.Count; index++)
         {
-            if (s is null) continue;
-            var rect = s.GetCharacterRect(LogicalDirection.Forward);
-            if (rect.IsEmpty) continue;
-            var docY = rect.Top + sv.VerticalOffset;
-            positions.Add(docY / totalHeight);
+            var match = _searchMatches[index];
+            if (match.Thread is null)
+            {
+                // Placeholder slots already define the full logical document. Use the
+                // stable turn index for unrendered matches instead of materializing the
+                // entire transcript merely to draw scrollbar adornments.
+                positions.Add(_conversationManager.GetCoordinatorTurnRelativePosition(match.TurnIndex));
+                continue;
+            }
+
+            var pointerIndex = index < _cachedMatchToCursor.Length ? _cachedMatchToCursor[index] : -1;
+            if (pointers is null || pointerIndex < 0 || pointerIndex >= pointers.Count)
+                continue;
+            var rect = pointers[pointerIndex].Start.GetCharacterRect(LogicalDirection.Forward);
+            if (!rect.IsEmpty)
+                positions.Add((rect.Top + sv.VerticalOffset) / totalHeight);
         }
         _scrollbarAdorner.SetPositions(positions);
     }
@@ -460,16 +471,6 @@ internal sealed class TranscriptSearchController
                 : SearchAgentThread(viewed.Coordinator, query, viewed.Coordinator);
             if (cts.IsCancellationRequested) return;
 
-            // Search is allowed to run against the durable turn records while the
-            // FlowDocument is still tail-only. Before exposing coordinator results,
-            // materialize the complete document so every result has a visual target
-            // and every scrollbar marker can use its final relative position.
-            if (viewed is null && coordinatorMatches.Count > 0)
-            {
-                await _conversationManager.EnsureAllCoordinatorTurnsRenderedAsync(cts.Token);
-                if (cts.IsCancellationRequested) return;
-            }
-
             _searchMatches = coordinatorMatches;
             _searchMatchCursor = coordinatorMatches.Count > 0 ? 0 : -1;
             UpdateSearchUi();
@@ -515,10 +516,7 @@ internal sealed class TranscriptSearchController
         }
         finally
         {
-            // EnsureAllCoordinatorTurnsRenderedAsync supersedes idle backfill while a
-            // matching search is active. The newest search always owns the restart,
-            // including when it has no coordinator matches or an earlier search was
-            // canceled while materializing.
+            // Keep the current viewport window ready after a canceled/replaced search.
             if (ReferenceEquals(_searchCts, cts) &&
                 !_conversationManager.IsCoordinatorFullyRendered)
                 _conversationManager.StartCoordinatorIdleBackfill();

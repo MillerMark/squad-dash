@@ -273,6 +273,21 @@ internal sealed class TranscriptMaterializationState
         return string.Concat(turn.Prompt ?? string.Empty, "\n\n", turn.ResponseText ?? string.Empty);
     }
 
+    internal double GetEstimatedRelativePosition(int index)
+    {
+        if (_slots.Count == 0)
+            return 0;
+        index = Math.Clamp(index, 0, _slots.Count - 1);
+        var totalHeight = _slots.Sum(slot => slot.EstimatedHeight);
+        if (totalHeight <= 0)
+            return (index + 0.5) / _slots.Count;
+        var precedingHeight = _slots.Take(index).Sum(slot => slot.EstimatedHeight);
+        return Math.Clamp(
+            (precedingHeight + (_slots[index].EstimatedHeight * 0.5)) / totalHeight,
+            0,
+            1);
+    }
+
     /// <summary>
     /// Renders a slot through the application's normal persisted-turn renderer, then
     /// moves the newly-created blocks from the document tail into the placeholder's

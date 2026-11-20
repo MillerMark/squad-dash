@@ -45244,6 +45244,20 @@ public partial class MainWindow : Window
         if (pointer is null)
             return null;
 
+        // GetPositionFromPoint can snap to the nearest insertion position rather than
+        // exactly y=8. Preserve the pointer's actual rendered Y so a width change does
+        // not introduce an artificial line jump.
+        try
+        {
+            var pointerRect = pointer.GetCharacterRect(LogicalDirection.Forward);
+            if (!pointerRect.IsEmpty && !double.IsNaN(pointerRect.Top) && !double.IsInfinity(pointerRect.Top))
+                viewportY = pointerRect.Top;
+        }
+        catch (InvalidOperationException)
+        {
+            // The stable turn identity remains available as a fallback below.
+        }
+
         SquadDashTrace.Write(TraceCategory.Performance,
             $"TRANSCRIPT_VIEWPORT_ANCHOR_CAPTURE reason={reason} thread={thread.ThreadId} " +
             $"offset={sv.VerticalOffset:0.#} viewportY={viewportY:0.#} viewportH={sv.ViewportHeight:0.#} width={box.ActualWidth:0.#}");
@@ -45285,14 +45299,31 @@ public partial class MainWindow : Window
         var sw = Stopwatch.StartNew();
         try
         {
-            var restorePointer = anchor.TurnStartedAt is { } startedAt
-                ? ReferenceEquals(anchor.Thread, CoordinatorThread)
+            // Prefer the exact text position the user was reading. It survives an
+            // ordinary panel-width reflow and retains the intra-turn line. Resolve the
+            // stable turn start only if a document rebuild detached that pointer.
+            var restorePointer = anchor.Pointer;
+            Rect rect;
+            try
+            {
+                rect = restorePointer.GetCharacterRect(LogicalDirection.Forward);
+            }
+            catch (InvalidOperationException)
+            {
+                restorePointer = null;
+                rect = Rect.Empty;
+            }
+            if ((restorePointer is null || rect.IsEmpty) && anchor.TurnStartedAt is { } startedAt)
+            {
+                restorePointer = ReferenceEquals(anchor.Thread, CoordinatorThread)
                     ? _conversationManager.GetCoordinatorTurnPointer(startedAt)
                     : anchor.Thread.PromptParagraphs
-                        .FirstOrDefault(entry => entry.Timestamp == startedAt)?.Paragraph.ContentStart
-                : null;
-            restorePointer ??= anchor.Pointer;
-            var rect = restorePointer.GetCharacterRect(LogicalDirection.Forward);
+                        .FirstOrDefault(entry => entry.Timestamp == startedAt)?.Paragraph.ContentStart;
+                if (restorePointer is not null)
+                    rect = restorePointer.GetCharacterRect(LogicalDirection.Forward);
+            }
+            if (restorePointer is null)
+                return;
             if (rect.IsEmpty || double.IsNaN(rect.Top) || double.IsInfinity(rect.Top))
                 return;
 
@@ -46437,7 +46468,6 @@ public partial class MainWindow : Window
         sw.Restart();
         ClearAllTranscriptSelections();
         var viewportAnchor = TryCaptureMainTranscriptViewportAnchor("panel-open");
-        RewindowCoordinatorForTranscriptWidthChange("panel-open", viewportAnchor);
         ScheduleGridRebuild(viewportAnchor);
         SquadDashTrace.Write(TraceCategory.Performance, $"PANEL_OPEN RebuildGrid=scheduled");
         FlashGlowHighlight(entry.PanelBorder, ColorFromHex(agent.AccentColorHex));
@@ -46479,7 +46509,6 @@ public partial class MainWindow : Window
         ClearAllTranscriptSelections();
         try { entry.TranscriptBox?.Selection.Select(entry.TranscriptBox.Document?.ContentStart, entry.TranscriptBox.Document?.ContentStart); } catch { }
         var viewportAnchor = TryCaptureMainTranscriptViewportAnchor("panel-close");
-        RewindowCoordinatorForTranscriptWidthChange("panel-close", viewportAnchor);
         ScheduleGridRebuild(viewportAnchor);
         SquadDashTrace.Write(TraceCategory.Performance, $"PANEL_CLOSE RebuildGrid=scheduled");
     }
@@ -46626,42 +46655,18 @@ public partial class MainWindow : Window
             if (anchor is not null)
                 QueueRestoreMainTranscriptViewportAnchor(anchor);
             _conversationManager.StartCoordinatorIdleBackfill();
+            if (_mainTranscriptVisible &&
+                ReferenceEquals(_selectedTranscriptThread ?? CoordinatorThread, CoordinatorThread))
+            {
+                // A width change can expose a neighboring placeholder even though the
+                // logical anchor itself remains stable. Demand-load the resulting viewport
+                // after the Render-priority anchor restoration has run.
+                _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+                    MaterializeCoordinatorViewportFromScroll(
+                        _coordinatorScrollController.GetViewportTopPointer(),
+                        verticalChange: 0));
+            }
         });
-    }
-
-    /// <summary>
-    /// Reduces the live coordinator document to the turn at the top of the viewport
-    /// before a panel operation changes transcript width. WPF can then format the
-    /// immediately-visible reading locus instead of the complete history. The anchor is
-    /// expanded forward first, then older persisted turns are reconstructed at idle.
-    /// </summary>
-    private void RewindowCoordinatorForTranscriptWidthChange(
-        string reason,
-        TranscriptViewportAnchor? viewportAnchor)
-    {
-        if (!_mainTranscriptVisible || !ReferenceEquals(_selectedTranscriptThread ?? CoordinatorThread, CoordinatorThread))
-            return;
-        if (_coordinatorScrollController.IsLoadingTranscript)
-        {
-            SquadDashTrace.Write(TraceCategory.Performance,
-                $"VIRTUAL_REWINDOW_SKIP reason={reason} state=initial-load");
-            return;
-        }
-
-        var thread = CoordinatorThread;
-        var anchorTimestamp = viewportAnchor is { Thread: var anchorThread, TurnStartedAt: { } startedAt }
-            && ReferenceEquals(anchorThread, thread)
-                ? startedAt
-                : thread.PromptParagraphs.LastOrDefault()?.Timestamp;
-        if (anchorTimestamp is null)
-            return;
-
-        var sw = Stopwatch.StartNew();
-        _conversationManager.ResetCoordinatorWindowAroundAnchor(anchorTimestamp.Value);
-        InvalidateTranscriptSnapshots($"virtual-rewindow:{reason}");
-        UpdateCompletedTimeFooters();
-        SquadDashTrace.Write(TraceCategory.Performance,
-            $"VIRTUAL_REWINDOW_UI reason={reason} elapsedMs={sw.ElapsedMilliseconds} blocks={thread.Document.Blocks.Count} prompts={thread.PromptParagraphs.Count}");
     }
 
     /// <summary>
@@ -51730,6 +51735,12 @@ public partial class MainWindow : Window
             canGoDown = count > 0 && idx != -1 && idx < count - 1;
         }
 
+        if (isCoordinatorThread && !_conversationManager.IsCoordinatorFullyRendered)
+        {
+            canGoUp |= _conversationManager.HasCoordinatorNavigationTarget(-1);
+            canGoDown |= _conversationManager.HasCoordinatorNavigationTarget(1);
+        }
+
         PromptNavUpButton.IsEnabled   = canGoUp;
         PromptNavDownButton.IsEnabled = canGoDown;
     }
@@ -51777,7 +51788,11 @@ public partial class MainWindow : Window
         try
         {
             var thread = _selectedTranscriptThread ?? CoordinatorThread;
-            await EnsureCoordinatorNavigationMaterializedAsync(thread);
+            await EnsureCoordinatorNavigationMaterializedAsync(
+                thread,
+                direction: -1,
+                questionOnly: IsAltHeld(),
+                extreme: (Keyboard.Modifiers & ModifierKeys.Shift) != 0);
             if (thread.PromptParagraphs.Count == 0) return;
 
             // Shift+click jumps to the very first prompt.
@@ -51856,7 +51871,11 @@ public partial class MainWindow : Window
         try
         {
             var thread = _selectedTranscriptThread ?? CoordinatorThread;
-            await EnsureCoordinatorNavigationMaterializedAsync(thread);
+            await EnsureCoordinatorNavigationMaterializedAsync(
+                thread,
+                direction: 1,
+                questionOnly: IsAltHeld(),
+                extreme: (Keyboard.Modifiers & ModifierKeys.Shift) != 0);
             if (thread.PromptParagraphs.Count == 0) return;
 
             // Shift+click jumps to the very last prompt.
@@ -51921,10 +51940,17 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task EnsureCoordinatorNavigationMaterializedAsync(TranscriptThreadState thread)
+    private async Task EnsureCoordinatorNavigationMaterializedAsync(
+        TranscriptThreadState thread,
+        int direction,
+        bool questionOnly,
+        bool extreme = false)
     {
         if (ReferenceEquals(thread, CoordinatorThread) && !_conversationManager.IsCoordinatorFullyRendered)
-            await _conversationManager.EnsureAllCoordinatorTurnsRenderedAsync();
+            await _conversationManager.EnsureCoordinatorNavigationTargetRenderedAsync(
+                direction,
+                questionOnly,
+                extreme);
     }
 
     private TranscriptThoughtEntry GetOrCreateThoughtEntry(
@@ -70044,7 +70070,10 @@ public partial class MainWindow : Window
         try
         {
             var thread = _selectedTranscriptThread ?? CoordinatorThread;
-            await EnsureCoordinatorNavigationMaterializedAsync(thread);
+            await EnsureCoordinatorNavigationMaterializedAsync(
+                thread,
+                direction: -1,
+                questionOnly: true);
             if (thread.PromptParagraphs.Count == 0) return;
             GetScrollBasedNavState(out _, out _, out int nearestAboveIdx, out _);
             // Fall back to one before the last-navigated question when nothing is
@@ -70082,7 +70111,10 @@ public partial class MainWindow : Window
         try
         {
             var thread = _selectedTranscriptThread ?? CoordinatorThread;
-            await EnsureCoordinatorNavigationMaterializedAsync(thread);
+            await EnsureCoordinatorNavigationMaterializedAsync(
+                thread,
+                direction: 1,
+                questionOnly: true);
             if (thread.PromptParagraphs.Count == 0) return;
             GetScrollBasedNavState(out _, out _, out _, out int nearestBelowIdx);
             // Fall back to one after the last-navigated question when nothing is

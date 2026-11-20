@@ -972,6 +972,9 @@ internal sealed class TranscriptConversationManager {
     {
         if (pointer is null)
             return false;
+        // Direct viewport demand always supersedes speculative fill work. This keeps a
+        // scrollbar drag from waiting behind turns that are no longer visible.
+        _idleBackfillGeneration++;
         var index = _coordinatorMaterialization.FindIndex(pointer);
         if (index < 0)
             return false;
@@ -1122,9 +1125,10 @@ internal sealed class TranscriptConversationManager {
     }
 
     /// <summary>
-    /// Restarts anchor-outward materialization after startup or a width-changing
-    /// transcript-panel operation. One turn is inserted per dispatcher idle slice so
-    /// keyboard/mouse input and WPF rendering remain responsive between slices.
+    /// Materializes only the small forward range needed to fill the current viewport.
+    /// All other turns remain lightweight placeholders until scrolling, navigation, or
+    /// search requests them. Rendering every historical turn in the background defeats
+    /// virtualization and makes each later FlowDocument layout progressively slower.
     /// </summary>
     internal void StartCoordinatorIdleBackfill() {
         var generation = ++_idleBackfillGeneration;
@@ -1142,15 +1146,8 @@ internal sealed class TranscriptConversationManager {
                 await Task.Yield();
             }
 
-            foreach (var index in _coordinatorMaterialization.EnumerateIdlePriority().ToArray()) {
-                if (_isClosing() || generation != _idleBackfillGeneration)
-                    break;
-                if (!await MaterializeCoordinatorIndicesAsync([index], DispatcherPriority.ContextIdle,
-                        preserveViewport: index < _coordinatorMaterialization.AnchorIndex, CancellationToken.None) &&
-                    !_coordinatorMaterialization.IsMaterialized(index))
-                    break;
-                await Task.Yield();
-            }
+            SquadDashTrace.Write(TraceCategory.Performance,
+                $"VIRTUAL_VIEWPORT_READY generation={generation} rendered={_coordinatorMaterialization.Slots.Count(slot => slot.IsMaterialized)} total={_coordinatorMaterialization.Count}");
         }
         catch (OperationCanceledException) {
             // Workspace/search replacement cancels this best-effort backfill.
@@ -1210,6 +1207,94 @@ internal sealed class TranscriptConversationManager {
 
     internal int CoordinatorTurnCount => _coordinatorMaterialization.Count;
     internal bool IsCoordinatorFullyRendered => _coordinatorMaterialization.IsFullyMaterialized;
+
+    /// <summary>
+    /// Materializes the logical turn needed by prompt/question navigation without
+    /// expanding unrelated transcript history.
+    /// </summary>
+    internal async Task<bool> EnsureCoordinatorNavigationTargetRenderedAsync(
+        int direction,
+        bool questionOnly,
+        bool extreme = false,
+        CancellationToken cancellationToken = default)
+    {
+        if (_coordinatorMaterialization.Count == 0 || direction == 0)
+            return false;
+
+        _idleBackfillGeneration++;
+        var pointer = _getCoordinatorViewportTopPointer();
+        var currentIndex = pointer is null ? -1 : _coordinatorMaterialization.FindIndex(pointer);
+        if (currentIndex < 0)
+            currentIndex = direction < 0 ? _coordinatorMaterialization.Count : -1;
+        var records = _coordinatorMaterialization.Records;
+
+        bool IsNavigationTurn(int index)
+        {
+            var record = records[index];
+            if (record.IsSessionBoundary)
+                return false;
+            return !questionOnly || record.Prompt?.Contains('?') == true;
+        }
+
+        var targetIndex = -1;
+        if (extreme)
+        {
+            var sequence = direction < 0
+                ? Enumerable.Range(0, _coordinatorMaterialization.Count)
+                : Enumerable.Range(0, _coordinatorMaterialization.Count).Reverse();
+            targetIndex = sequence.FirstOrDefault(IsNavigationTurn, -1);
+        }
+        else
+        {
+            // A fast scrollbar drag can land directly on a placeholder. Materialize
+            // that visible turn first; it may itself be the nearest navigation stop.
+            var startIndex = currentIndex >= 0 && currentIndex < _coordinatorMaterialization.Count &&
+                             !_coordinatorMaterialization.IsMaterialized(currentIndex)
+                ? currentIndex
+                : currentIndex + Math.Sign(direction);
+            for (var index = startIndex;
+                 index >= 0 && index < _coordinatorMaterialization.Count;
+                 index += Math.Sign(direction))
+            {
+                if (!IsNavigationTurn(index))
+                    continue;
+                targetIndex = index;
+                break;
+            }
+        }
+
+        if (targetIndex < 0 || _coordinatorMaterialization.IsMaterialized(targetIndex))
+            return targetIndex >= 0;
+
+        return await MaterializeCoordinatorIndicesAsync(
+            [targetIndex],
+            DispatcherPriority.Background,
+            preserveViewport: targetIndex < currentIndex,
+            cancellationToken);
+    }
+
+    internal bool HasCoordinatorNavigationTarget(int direction)
+    {
+        if (_coordinatorMaterialization.Count == 0 || direction == 0)
+            return false;
+        var pointer = _getCoordinatorViewportTopPointer();
+        var currentIndex = pointer is null ? -1 : _coordinatorMaterialization.FindIndex(pointer);
+        if (currentIndex < 0)
+            currentIndex = direction < 0 ? _coordinatorMaterialization.Count : -1;
+        var records = _coordinatorMaterialization.Records;
+        var startIndex = currentIndex >= 0 && currentIndex < records.Count &&
+                         !_coordinatorMaterialization.IsMaterialized(currentIndex)
+            ? currentIndex
+            : currentIndex + Math.Sign(direction);
+        for (var index = startIndex;
+             index >= 0 && index < records.Count;
+             index += Math.Sign(direction))
+        {
+            if (!records[index].IsSessionBoundary)
+                return true;
+        }
+        return false;
+    }
 
     /// <summary>Materializes the complete coordinator transcript before search adorners
     /// and match navigation are rebuilt.</summary>
@@ -3147,6 +3232,14 @@ internal sealed class TranscriptConversationManager {
 
     internal string GetTurnText(int turnIndex) {
         return _coordinatorMaterialization.GetTurnText(turnIndex);
+    }
+
+    internal double GetCoordinatorTurnRelativePosition(int turnIndex)
+    {
+        var count = _coordinatorMaterialization.Count;
+        return count <= 0
+            ? 0
+            : _coordinatorMaterialization.GetEstimatedRelativePosition(turnIndex);
     }
 
     /// <summary>
