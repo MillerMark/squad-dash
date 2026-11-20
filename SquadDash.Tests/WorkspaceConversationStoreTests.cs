@@ -195,7 +195,12 @@ internal sealed class WorkspaceConversationStoreTests {
                 ]),
             "updateValidation cannot patch 'status'.",
             2,
-            rejectedAt);
+            rejectedAt,
+            [
+                new PlanRevisionRepairDiagnostic(0, "Initial response failed."),
+                new PlanRevisionRepairDiagnostic(1, "First repair failed."),
+                new PlanRevisionRepairDiagnostic(2, "updateValidation cannot patch 'status'."),
+            ]);
 
         var saved = _store.Save(
             _workspacePath,
@@ -216,6 +221,10 @@ internal sealed class WorkspaceConversationStoreTests {
             Assert.That(loaded.RejectedPlanRevisionRecovery.LastError,
                 Does.Contain("cannot patch 'status'"));
             Assert.That(loaded.RejectedPlanRevisionRecovery.RepairAttempts, Is.EqualTo(2));
+            Assert.That(loaded.RejectedPlanRevisionRecovery.Diagnostics, Has.Count.EqualTo(3));
+            Assert.That(loaded.RejectedPlanRevisionRecovery.Diagnostics![0].AttemptNumber, Is.EqualTo(0));
+            Assert.That(loaded.RejectedPlanRevisionRecovery.Diagnostics[1].Error,
+                Is.EqualTo("First repair failed."));
         });
     }
 

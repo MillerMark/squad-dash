@@ -12,6 +12,11 @@ internal sealed record StructuredJsonBlockExtraction<T>(
     int JsonStartIndex,
     int JsonEndIndex);
 
+internal sealed record StructuredProtocolEnvelope(
+    int MarkerIndex,
+    int JsonSearchStart,
+    bool RequiresClosingFence);
+
 internal static class StructuredJsonBlockParser
 {
     private static readonly JsonSerializerOptions ParseOptions = new()
@@ -35,6 +40,8 @@ internal static class StructuredJsonBlockParser
     {
         extraction = null;
         parseError = null;
+
+        text = ToolTranscriptFormatter.StripSystemNotifications(text);
 
         if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(marker))
             return false;
@@ -76,6 +83,85 @@ internal static class StructuredJsonBlockParser
     }
 
     /// <summary>
+    /// Extracts exactly one real protocol envelope. Marker text in prose, JSON strings,
+    /// ordinary Markdown fences, and hidden footer content is not treated as an envelope.
+    /// </summary>
+    internal static bool TryExtractSingleMarkedProtocolObject<T>(
+        string? text,
+        string marker,
+        out StructuredJsonBlockExtraction<T>? extraction,
+        out int envelopeCount,
+        out string? parseError)
+    {
+        extraction = null;
+        envelopeCount = 0;
+        parseError = null;
+
+        text = ToolTranscriptFormatter.StripSystemNotifications(text);
+
+        if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(marker))
+            return false;
+
+        var normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
+        var envelopes = FindMarkedProtocolEnvelopes(normalized, marker);
+        envelopeCount = envelopes.Count;
+        if (envelopeCount != 1)
+            return false;
+
+        var envelope = envelopes[0];
+        var braceStart = FindProtocolJsonStart(
+            normalized,
+            envelope.JsonSearchStart,
+            out var openedJsonFence);
+        if (braceStart < 0 || !TryFindJsonObjectEnd(normalized, braceStart, out var braceEnd))
+        {
+            parseError = "The protocol marker was not followed by one complete JSON object.";
+            return false;
+        }
+
+        if (envelope.RequiresClosingFence || openedJsonFence)
+        {
+            var closingFenceStart = braceEnd + 1;
+            while (closingFenceStart < normalized.Length && char.IsWhiteSpace(normalized[closingFenceStart]))
+                closingFenceStart++;
+            if (!normalized.AsSpan(closingFenceStart).StartsWith("```", StringComparison.Ordinal))
+            {
+                parseError = "The protocol JSON fence was not closed.";
+                return false;
+            }
+        }
+
+        var jsonText = normalized[braceStart..(braceEnd + 1)];
+        try
+        {
+            var payload = JsonSerializer.Deserialize<T>(jsonText, ParseOptions);
+            if (payload is null)
+            {
+                parseError = "The protocol JSON object was empty.";
+                return false;
+            }
+
+            var before = StripTrailingCodeFence(normalized[..envelope.MarkerIndex].TrimEnd());
+            var after = StripLeadingCodeFence(normalized[(braceEnd + 1)..]).Trim();
+            extraction = new StructuredJsonBlockExtraction<T>(
+                payload,
+                jsonText,
+                CombineVisibleText(before, after),
+                before,
+                after,
+                envelope.MarkerIndex,
+                braceStart,
+                braceEnd);
+            return true;
+        }
+        catch (JsonException ex)
+        {
+            parseError = ex.Message;
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Parses a host protocol object with its requested marker, while also accepting the common
     /// model variation where the response is only the JSON object (optionally fenced) and omits
     /// the marker. Arbitrary prose containing JSON remains rejected by the narrow bare-object path.
@@ -99,6 +185,7 @@ internal static class StructuredJsonBlockParser
         out StructuredJsonBlockExtraction<T>? extraction)
     {
         extraction = null;
+        text = ToolTranscriptFormatter.StripSystemNotifications(text);
         if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(marker))
             return false;
 
@@ -159,6 +246,7 @@ internal static class StructuredJsonBlockParser
         out StructuredJsonBlockExtraction<T>? extraction)
     {
         extraction = null;
+        text = ToolTranscriptFormatter.StripSystemNotifications(text);
         if (string.IsNullOrWhiteSpace(text)) return false;
 
         var normalized = text.Replace("\r\n", "\n").Replace('\r', '\n').Trim();
@@ -200,6 +288,7 @@ internal static class StructuredJsonBlockParser
         out StructuredJsonBlockExtraction<T>? extraction)
     {
         extraction = null;
+        text = ToolTranscriptFormatter.StripSystemNotifications(text);
         if (string.IsNullOrWhiteSpace(text)) return false;
 
         var normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
@@ -303,6 +392,128 @@ internal static class StructuredJsonBlockParser
         }
 
         return false;
+    }
+
+    private static IReadOnlyList<StructuredProtocolEnvelope> FindMarkedProtocolEnvelopes(
+        string text,
+        string marker)
+    {
+        var envelopes = new List<StructuredProtocolEnvelope>();
+        var label = marker.Trim().TrimEnd(':');
+        var labeledFence = "```" + label;
+        var inFence = false;
+        var offset = 0;
+
+        while (offset < text.Length)
+        {
+            var lineEnd = text.IndexOf('\n', offset);
+            if (lineEnd < 0)
+                lineEnd = text.Length;
+
+            var line = text[offset..lineEnd];
+            var leadingWhitespace = line.Length - line.TrimStart().Length;
+            var trimmed = line[leadingWhitespace..];
+
+            if (trimmed.StartsWith("```", StringComparison.Ordinal))
+            {
+                if (!inFence &&
+                    trimmed.StartsWith(labeledFence, StringComparison.Ordinal) &&
+                    string.IsNullOrWhiteSpace(trimmed[labeledFence.Length..]))
+                {
+                    envelopes.Add(new StructuredProtocolEnvelope(
+                        offset + leadingWhitespace + 3,
+                        lineEnd < text.Length ? lineEnd + 1 : lineEnd,
+                        RequiresClosingFence: true));
+                }
+
+                inFence = !inFence;
+            }
+            else if (!inFence)
+            {
+                var searchStart = 0;
+                while (searchStart < trimmed.Length)
+                {
+                    var markerInLine = trimmed.IndexOf(marker, searchStart, StringComparison.Ordinal);
+                    if (markerInLine < 0)
+                        break;
+
+                    var hasIdentifierPrefix = markerInLine > 0 &&
+                        (char.IsLetterOrDigit(trimmed[markerInLine - 1]) || trimmed[markerInLine - 1] == '_');
+                    if (!hasIdentifierPrefix &&
+                        !IsInsideInlineCode(trimmed, markerInLine) &&
+                        IsProtocolMarkerRemainder(trimmed[(markerInLine + marker.Length)..]))
+                    {
+                        var markerIndex = offset + leadingWhitespace + markerInLine;
+                        envelopes.Add(new StructuredProtocolEnvelope(
+                            markerIndex,
+                            markerIndex + marker.Length,
+                            RequiresClosingFence: false));
+                    }
+
+                    searchStart = markerInLine + marker.Length;
+                }
+            }
+
+            offset = lineEnd == text.Length ? text.Length : lineEnd + 1;
+        }
+
+        return envelopes;
+    }
+
+    private static bool IsProtocolMarkerRemainder(string remainder)
+    {
+        if (string.IsNullOrWhiteSpace(remainder))
+            return true;
+
+        return remainder.TrimStart().StartsWith('{');
+    }
+
+    private static bool IsInsideInlineCode(string line, int index)
+    {
+        var inCode = false;
+        for (var cursor = 0; cursor < index; cursor++)
+        {
+            if (line[cursor] != '`')
+                continue;
+
+            var runLength = 1;
+            while (cursor + runLength < index && line[cursor + runLength] == '`')
+                runLength++;
+            if (runLength < 3)
+                inCode = !inCode;
+            cursor += runLength - 1;
+        }
+
+        return inCode;
+    }
+
+    private static int FindProtocolJsonStart(
+        string text,
+        int searchStart,
+        out bool openedJsonFence)
+    {
+        openedJsonFence = false;
+        var cursor = searchStart;
+        while (cursor < text.Length && char.IsWhiteSpace(text[cursor]))
+            cursor++;
+
+        if (cursor < text.Length && text[cursor] == '{')
+            return cursor;
+
+        const string jsonFence = "```json";
+        if (!text.AsSpan(cursor).StartsWith(jsonFence, StringComparison.OrdinalIgnoreCase))
+            return -1;
+
+        var fenceLineEnd = text.IndexOf('\n', cursor + jsonFence.Length);
+        if (fenceLineEnd < 0 ||
+            !string.IsNullOrWhiteSpace(text[(cursor + jsonFence.Length)..fenceLineEnd]))
+            return -1;
+
+        cursor = fenceLineEnd + 1;
+        openedJsonFence = true;
+        while (cursor < text.Length && char.IsWhiteSpace(text[cursor]))
+            cursor++;
+        return cursor < text.Length && text[cursor] == '{' ? cursor : -1;
     }
 
     private static string CombineVisibleText(string before, string after)

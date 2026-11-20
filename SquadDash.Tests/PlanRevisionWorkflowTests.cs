@@ -647,6 +647,241 @@ internal sealed class PlanRevisionWorkflowTests
         });
     }
 
+    [Test]
+    public void ProposalParser_IgnoresMarkerTextInsideSystemNotification()
+    {
+        const string text = """
+            PLAN_REVISION_JSON:
+            {
+              "planId": "REVISION-20260806",
+              "baseRevision": "base-1",
+              "summary": "Change the plan",
+              "operations": [{ "op": "updatePlan", "patch": { "summary": "Changed" } }]
+            }
+            <system_notification>{"notification":"Corrected PLAN_REVISION_JSON: response"}</system_notification>
+            """;
+
+        var parsed = PlanRevisionProposalParser.TryParse(text, out var proposal, out var error);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(parsed, Is.True, error);
+            Assert.That(proposal!.PlanId, Is.EqualTo("REVISION-20260806"));
+        });
+    }
+
+    [Test]
+    public void ProposalParser_IgnoresMarkerTextInsidePayloadStrings()
+    {
+        const string text = """
+            PLAN_REVISION_JSON:
+            {
+              "planId": "REVISION-20260806",
+              "baseRevision": "base-1",
+              "summary": "Document PLAN_REVISION_JSON: without treating it as another block",
+              "operations": [{ "op": "updatePlan", "patch": { "summary": "Changed" } }]
+            }
+            """;
+
+        Assert.That(
+            PlanRevisionProposalParser.TryParse(text, out _, out var error),
+            Is.True,
+            error);
+    }
+
+    [Test]
+    public void ProposalParser_AcceptsInlineMarkerOutsideCode()
+    {
+        const string text = """
+            Revision follows. PLAN_REVISION_JSON:
+            {
+              "planId": "REVISION-20260806",
+              "baseRevision": "base-1",
+              "summary": "Change the plan",
+              "operations": [{ "op": "updatePlan", "patch": { "summary": "Changed" } }]
+            }
+            """;
+
+        Assert.That(
+            PlanRevisionProposalParser.TryParse(text, out _, out var error),
+            Is.True,
+            error);
+    }
+
+    [Test]
+    public void ProposalParser_DoesNotTreatInlineCodeAsProtocolEnvelope()
+    {
+        const string text = "Use `PLAN_REVISION_JSON:` for a revision response.";
+
+        var result = PlanRevisionProposalParser.Parse(text, allowMarkerlessRepairFallback: false);
+
+        Assert.That(result.IsProtocolResponse, Is.False);
+    }
+
+    [Test]
+    public void ProposalParser_DoesNotTreatMarkerInsideOrdinaryJsonFenceAsProtocolEnvelope()
+    {
+        const string text = """
+            ```json
+            PLAN_REVISION_JSON:
+            {
+              "planId": "REVISION-20260806",
+              "baseRevision": "base-1",
+              "summary": "Example only",
+              "operations": [{ "op": "updatePlan", "patch": { "summary": "Changed" } }]
+            }
+            ```
+            """;
+
+        var result = PlanRevisionProposalParser.Parse(text, allowMarkerlessRepairFallback: false);
+
+        Assert.That(result.IsProtocolResponse, Is.False);
+    }
+
+    [Test]
+    public void ProposalParser_RejectsUnclosedProtocolLabeledFence()
+    {
+        const string text = """
+            ```PLAN_REVISION_JSON
+            {
+              "planId": "REVISION-20260806",
+              "baseRevision": "base-1",
+              "summary": "Change the plan",
+              "operations": [{ "op": "updatePlan", "patch": { "summary": "Changed" } }]
+            }
+            """;
+
+        var result = PlanRevisionProposalParser.Parse(text, allowMarkerlessRepairFallback: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.IsProtocolResponse, Is.True);
+            Assert.That(result.Payload, Is.Null);
+            Assert.That(result.Error, Does.Contain("fence was not closed"));
+        });
+    }
+
+    [Test]
+    public void ProposalParser_StrictModeRejectsMarkerlessObject()
+    {
+        const string text = """
+            {
+              "planId": "REVISION-20260806",
+              "baseRevision": "base-1",
+              "summary": "Change the plan",
+              "operations": [{ "op": "updatePlan", "patch": { "summary": "Changed" } }]
+            }
+            """;
+
+        Assert.That(PlanRevisionProposalParser.TryParse(text, out _, out _), Is.False);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void ProposalParser_RepairModeAcceptsOnlyWholeMarkerlessObject(bool fenced)
+    {
+        const string json = """
+            {
+              "planId": "REVISION-20260806",
+              "baseRevision": "base-1",
+              "summary": "Change the plan",
+              "operations": [{ "op": "updatePlan", "patch": { "summary": "Changed" } }]
+            }
+            """;
+        var objectText = fenced ? $"```json\n{json}\n```" : json;
+        var text = objectText +
+            "\n<system_notification>{\"notification\":\"Corrected revision response\"}</system_notification>";
+
+        var result = PlanRevisionProposalParser.Parse(text, allowMarkerlessRepairFallback: true);
+        var canonical = PlanRevisionRepairTranscriptNormalizer.BuildCanonicalProtocolText(result.Extraction!);
+        var protocolBlocks = TranscriptTextUtilities.ExtractInspectableProtocolJsonBlocks(canonical);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.IsProtocolResponse, Is.True);
+            Assert.That(result.UsedMarkerlessRepairFallback, Is.True);
+            Assert.That(result.Payload, Is.Not.Null, result.Error);
+            Assert.That(result.Payload!.PlanId, Is.EqualTo("REVISION-20260806"));
+            Assert.That(TranscriptTextUtilities.SanitizeResponseText(canonical), Is.Empty);
+            Assert.That(protocolBlocks, Has.Count.EqualTo(1));
+            Assert.That(protocolBlocks[0].Marker, Is.EqualTo("PLAN_REVISION_JSON"));
+        });
+    }
+
+    [Test]
+    public void ProposalParser_RepairModeRejectsProseWithUnlabeledFence()
+    {
+        const string text = """
+            Here is the revision.
+            ```json
+            {
+              "planId": "REVISION-20260806",
+              "baseRevision": "base-1",
+              "summary": "Change the plan",
+              "operations": [{ "op": "updatePlan", "patch": { "summary": "Changed" } }]
+            }
+            ```
+            """;
+
+        var result = PlanRevisionProposalParser.Parse(text, allowMarkerlessRepairFallback: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.IsProtocolResponse, Is.False);
+            Assert.That(result.Payload, Is.Null);
+        });
+    }
+
+    [Test]
+    public void ProposalParser_PreservesDecodedCandidateWhenSchemaValidationFails()
+    {
+        const string text = """
+            PLAN_REVISION_JSON:
+            {
+              "planId": "REVISION-20260806",
+              "baseRevision": "base-1",
+              "summary": "Preserve this candidate",
+              "operations": []
+            }
+            """;
+
+        var result = PlanRevisionProposalParser.Parse(text, allowMarkerlessRepairFallback: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Payload, Is.Null);
+            Assert.That(result.DecodedCandidate, Is.Not.Null);
+            Assert.That(result.DecodedCandidate!.Summary, Is.EqualTo("Preserve this candidate"));
+            Assert.That(result.Error, Does.Contain("operations must contain"));
+        });
+    }
+
+    [Test]
+    public void RepairCorrelation_RequiresExactPlanAndBaseRevision()
+    {
+        var expected = new PlanRevisionProposalPayload(
+            "REVISION-20260806", "base-1", "Expected", null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                PlanRevisionRepairCorrelationPolicy.MatchesIdentity(
+                    expected,
+                    expected with { Summary = "Corrected" }),
+                Is.True);
+            Assert.That(
+                PlanRevisionRepairCorrelationPolicy.MatchesIdentity(
+                    expected,
+                    expected with { PlanId = "OTHER" }),
+                Is.False);
+            Assert.That(
+                PlanRevisionRepairCorrelationPolicy.MatchesIdentity(
+                    expected,
+                    expected with { BaseRevision = "base-2" }),
+                Is.False);
+        });
+    }
+
     [TestCase("taskId")]
     [TestCase("id")]
     public void ProposalParser_AcceptsCanonicalAndLegacyAddedTaskIdentity(string identityProperty)
@@ -1308,11 +1543,14 @@ internal sealed class PlanRevisionWorkflowTests
             Assert.That(prompt, Does.Contain("Runtime fields such as status"));
             Assert.That(prompt, Does.Contain("Do not set status to pending"));
             Assert.That(prompt, Does.Contain("SquadDash resets affected gates and validations itself"));
+            Assert.That(prompt, Does.Contain("Repair this saved candidate"));
+            Assert.That(prompt, Does.Contain("\"summary\": \"Revised summary\""));
+            Assert.That(prompt, Does.Contain("first non-whitespace line"));
         });
     }
 
     [Test]
-    public void RepairPrompt_CanEmbedSavedCandidateForRestartRecovery()
+    public void RepairPrompt_AlwaysEmbedsSavedCandidate()
     {
         var plan = MakePlan();
         using var patch = JsonDocument.Parse("""{"status":"Pending"}""");
@@ -1331,8 +1569,7 @@ internal sealed class PlanRevisionWorkflowTests
 
         var prompt = PlanRevisionProposalParser.BuildRepairPrompt(
             "updateValidation cannot patch 'status'.",
-            payload,
-            includeSavedCandidate: true);
+            payload);
 
         Assert.Multiple(() =>
         {
@@ -1367,26 +1604,45 @@ internal sealed class PlanRevisionWorkflowTests
             payload,
             "updateValidation cannot patch 'status'.",
             2,
-            new DateTimeOffset(2026, 10, 11, 13, 54, 31, TimeSpan.Zero));
+            new DateTimeOffset(2026, 10, 11, 13, 54, 31, TimeSpan.Zero),
+            [
+                new PlanRevisionRepairDiagnostic(0, "Initial schema error."),
+                new PlanRevisionRepairDiagnostic(1, "First repair error."),
+                new PlanRevisionRepairDiagnostic(2, "updateValidation cannot patch 'status'."),
+                new PlanRevisionRepairDiagnostic(1, "Retry failed again.", Cycle: 2),
+            ]);
 
         var current = PlanRevisionRecoveryPresentationBuilder.Build(plan, recovery);
         var stale = PlanRevisionRecoveryPresentationBuilder.Build(
             plan with { Revision = "new-revision" }, recovery);
         var unsafeBoundary = PlanRevisionRecoveryPresentationBuilder.Build(
             plan with { LifecycleStatus = PlanLifecycleStatus.Archived }, recovery);
+        var unresolved = PlanRevisionRecoveryPresentationBuilder.Build(null, recovery);
 
         Assert.Multiple(() =>
         {
             Assert.That(current.CanRetry, Is.True);
-            Assert.That(current.Explanation, Does.Contain("later revision was proposed but rejected"));
+            Assert.That(current.Explanation, Does.Contain("did not apply this saved proposal"));
+            Assert.That(current.Explanation, Does.Contain($"remains unchanged at base revision {plan.Revision}"));
             Assert.That(current.Explanation, Does.Contain("remains failed because the revision that changes it was never applied"));
-            Assert.That(current.Explanation, Does.Not.Contain("Recommended:"));
-            Assert.That(current.Recommendation, Does.StartWith("Recommended: repair and resubmit"));
+            Assert.That(current.Explanation, Does.Not.Contain(payload.Summary));
+            Assert.That(current.Recommendation, Does.StartWith("Retry the saved proposal"));
+            Assert.That(current.TechnicalDetails, Does.Contain("Saved proposal: " + payload.Summary));
             Assert.That(current.TechnicalDetails, Does.Contain("Operations preserved: 1"));
+            Assert.That(current.TechnicalDetails, Does.Contain("Initial response: Initial schema error."));
+            Assert.That(current.TechnicalDetails, Does.Contain("Automatic repair 1: First repair error."));
+            Assert.That(current.TechnicalDetails, Does.Contain("Automatic repair 2: updateValidation cannot patch 'status'."));
+            Assert.That(current.TechnicalDetails, Does.Contain("Retry cycle 2, automatic repair 1: Retry failed again."));
             Assert.That(stale.CanRetry, Is.False);
-            Assert.That(stale.Recommendation, Does.Contain("automatic resubmission is unsafe"));
+            Assert.That(stale.Explanation, Does.Contain("is now at revision new-revision"));
+            Assert.That(stale.Explanation, Does.Not.Contain("remains unchanged at base revision"));
+            Assert.That(stale.Recommendation, Does.Contain("no longer matches"));
             Assert.That(unsafeBoundary.CanRetry, Is.False);
-            Assert.That(unsafeBoundary.Recommendation, Does.Contain("not currently at a safe revision boundary"));
+            Assert.That(unsafeBoundary.Recommendation, Does.Contain("outside a safe revision boundary"));
+            Assert.That(unresolved.CanRetry, Is.False);
+            Assert.That(unresolved.Explanation, Does.Contain("could not be resolved"));
+            Assert.That(unresolved.Recommendation, Does.Contain("current durable plan state could not be resolved"));
+            Assert.That(unresolved.Recommendation, Does.Not.Contain("no longer matches"));
         });
     }
 

@@ -1487,6 +1487,75 @@ internal sealed class TranscriptConversationManagerTests {
     }
 
     [Test, Apartment(ApartmentState.STA)]
+    public async Task ResavingCanonicalPlanRevision_ReplacesRawMarkerlessJsonWithProtocolMetadata()
+    {
+        using var workspace = new TestWorkspace();
+        var store = new WorkspaceConversationStore(workspace.GetPath("private"));
+        var sessionWorkspace = SessionWorkspace.Create(workspace.RootPath);
+        var thread = new TranscriptThreadState(
+            "coordinator",
+            TranscriptThreadKind.Coordinator,
+            "Squad",
+            DateTimeOffset.UtcNow);
+        var turn = new TranscriptTurnView(
+            thread,
+            "repair prompt",
+            DateTimeOffset.UtcNow.AddMinutes(-1),
+            new Section(),
+            Array.Empty<Block>());
+        thread.CurrentTurn = turn;
+        var response = new TranscriptResponseEntry(turn, 1, new Section());
+        const string markerless = """
+            ```json
+            {
+              "planId": "REVISION-20260806",
+              "baseRevision": "base-1",
+              "summary": "Change the plan",
+              "operations": [{ "op": "updatePlan", "patch": { "summary": "Changed" } }]
+            }
+            ```
+            """;
+        response.RawTextBuilder.Append(markerless);
+        turn.ResponseEntries.Add(response);
+        turn.ResponseTextBuilder.Append(markerless);
+        var manager = MakeManager(
+            workspace: sessionWorkspace,
+            coordinatorThread: thread,
+            currentTurn: turn,
+            conversationStore: store);
+
+        manager.SaveCurrentTurnToConversation(
+            DateTimeOffset.UtcNow,
+            "bridge-done-event",
+            completedProviderTurn: true);
+        var parsed = PlanRevisionProposalParser.Parse(markerless, allowMarkerlessRepairFallback: true);
+        var canonical = PlanRevisionRepairTranscriptNormalizer.BuildCanonicalProtocolText(parsed.Extraction!);
+        response.RawTextBuilder.Clear();
+        response.RawTextBuilder.Append(canonical);
+        turn.ResponseTextBuilder.Clear();
+        turn.ResponseTextBuilder.Append(canonical);
+        manager.SaveTranscriptTurnToConversation(
+            turn,
+            DateTimeOffset.UtcNow,
+            "plan-revision-normalized-response",
+            completedProviderTurn: false);
+        await manager.WaitForPendingSavesAsync();
+
+        var restored = store.Load(workspace.RootPath);
+        var restoredTurn = restored.Turns.Single();
+        var restoredSegment = restoredTurn.GetResponseSegments().Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(restored.CompletedCoordinatorTurnCount, Is.EqualTo(1));
+            Assert.That(restored.Turns, Has.Count.EqualTo(1));
+            Assert.That(restoredSegment.Text, Is.Empty);
+            Assert.That(restoredSegment.ProtocolJsonBlocks, Has.Count.EqualTo(1));
+            Assert.That(restoredSegment.ProtocolJsonBlocks![0].Marker, Is.EqualTo("PLAN_REVISION_JSON"));
+            Assert.That(restoredSegment.ProtocolJsonBlocks[0].Json, Does.Contain("Change the plan"));
+        });
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
     public void BuildTranscriptTurnRecord_DoesNotPersistPlanShapedDisplayArtifactContent()
     {
         using var workspace = new TestWorkspace();

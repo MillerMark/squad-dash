@@ -419,6 +419,8 @@ public partial class MainWindow : Window
     private string?                  _activeDecomposeGroupId;
     private bool                     _planRevisionRepairPending;
     private int                      _planRevisionRepairAttemptCount;
+    private int                      _planRevisionRepairCycle = 1;
+    private readonly List<PlanRevisionRepairDiagnostic> _planRevisionRepairDiagnostics = [];
     private bool                     _stagedPlanRevisionRepairPending;
     private StagedPlanRevisionProposalPayload? _stagedPlanRevisionRepairProposal;
     private PlanRevisionProposalPayload? _planRevisionRepairProposal;
@@ -11719,7 +11721,8 @@ public partial class MainWindow : Window
 
     private bool TryHandlePlanHumanProofCoverageReviewFromResponse(string? rawResponse)
     {
-        if (rawResponse?.Contains(PlanHumanProofCoverageReview.Marker, StringComparison.Ordinal) != true)
+        var protocolResponse = ToolTranscriptFormatter.StripSystemNotifications(rawResponse);
+        if (!protocolResponse.Contains(PlanHumanProofCoverageReview.Marker, StringComparison.Ordinal))
             return false;
         var pending = _pendingPlanHumanProofCoverageReview;
         if (pending is null)
@@ -11728,7 +11731,7 @@ public partial class MainWindow : Window
                 "Ignored a plan-contract result because no plan preflight is pending.");
             return true;
         }
-        if (!PlanHumanProofCoverageReview.TryParse(rawResponse, out var review, out var error) || review is null)
+        if (!PlanHumanProofCoverageReview.TryParse(protocolResponse, out var review, out var error) || review is null)
             return RetryOrFailPlanHumanProofCoverageReview(error ?? "The semantic preflight result was invalid.");
         if (!string.Equals(review.CheckId, pending.CheckId, StringComparison.Ordinal) ||
             !string.Equals(review.CandidateHash, pending.CandidateHash, StringComparison.Ordinal))
@@ -12127,11 +12130,12 @@ public partial class MainWindow : Window
         string? rawResponse,
         TranscriptTurnView? ownerView)
     {
-        if (rawResponse?.Contains(StagedPlanRevisionProposalParser.Marker, StringComparison.Ordinal) != true)
+        var protocolResponse = ToolTranscriptFormatter.StripSystemNotifications(rawResponse);
+        if (!protocolResponse.Contains(StagedPlanRevisionProposalParser.Marker, StringComparison.Ordinal))
             return false;
 
         if (!StagedPlanRevisionProposalParser.TryParse(
-                rawResponse, out var payload, out var parseError) || payload is null)
+                protocolResponse, out var payload, out var parseError) || payload is null)
         {
             QueueStagedPlanRevisionRepair(
                 parseError ?? "The staged-plan revision response was invalid.", null);
@@ -12246,12 +12250,40 @@ public partial class MainWindow : Window
         string? rawResponse,
         TranscriptTurnView? ownerView)
     {
-        if (rawResponse?.Contains(PlanRevisionProposalParser.Marker, StringComparison.Ordinal) != true)
+        var expectedRepair = _planRevisionRepairPending ? _planRevisionRepairProposal : null;
+        var parseResult = PlanRevisionProposalParser.Parse(
+            rawResponse,
+            allowMarkerlessRepairFallback: expectedRepair is not null);
+        if (!parseResult.IsProtocolResponse)
             return false;
 
-        if (!PlanRevisionProposalParser.TryParse(rawResponse, out var payload, out var error) || payload is null)
+        var correlatedCandidate = ResolveCorrelatedPlanRevisionRepairCandidate(
+            parseResult.DecodedCandidate,
+            expectedRepair);
+        if (expectedRepair is not null &&
+            parseResult.DecodedCandidate is { } decoded &&
+            correlatedCandidate is null)
         {
-            QueuePlanRevisionRepair(error ?? "The plan revision response was invalid.", null);
+            QueuePlanRevisionRepair(
+                $"The repair response must keep planId {expectedRepair.PlanId} and baseRevision " +
+                $"{expectedRepair.BaseRevision}; it returned planId {decoded.PlanId} and baseRevision " +
+                $"{decoded.BaseRevision}.",
+                null);
+            return true;
+        }
+
+        if (parseResult.UsedMarkerlessRepairFallback &&
+            correlatedCandidate is not null &&
+            parseResult.Extraction is { } markerlessExtraction)
+        {
+            NormalizeMarkerlessPlanRevisionTranscript(ownerView, markerlessExtraction);
+        }
+
+        if (parseResult.Payload is not { } payload)
+        {
+            QueuePlanRevisionRepair(
+                parseResult.Error ?? "The plan revision response was invalid.",
+                correlatedCandidate);
             return true;
         }
 
@@ -12269,16 +12301,95 @@ public partial class MainWindow : Window
             return true;
         }
 
-        StageValidatedPlanRevisionProposal(current, payload, "PLAN_REVISION_JSON", ownerView);
+        StageValidatedPlanRevisionProposal(
+            current,
+            payload,
+            parseResult.UsedMarkerlessRepairFallback
+                ? "PLAN_REVISION_JSON (normalized repair response)"
+                : "PLAN_REVISION_JSON",
+            ownerView);
         return true;
+    }
+
+    private PlanRevisionProposalPayload? ResolveCorrelatedPlanRevisionRepairCandidate(
+        PlanRevisionProposalPayload? candidate,
+        PlanRevisionProposalPayload? expectedRepair)
+    {
+        if (candidate is null ||
+            string.IsNullOrWhiteSpace(candidate.PlanId) ||
+            string.IsNullOrWhiteSpace(candidate.BaseRevision))
+            return null;
+
+        if (expectedRepair is not null)
+        {
+            return PlanRevisionRepairCorrelationPolicy.MatchesIdentity(expectedRepair, candidate)
+                ? candidate
+                : null;
+        }
+
+        _planStore ??= _currentWorkspace is null ? null : new PlanStore(_currentWorkspace.SquadFolderPath);
+        var current = _planStore?.Load(candidate.PlanId);
+        return current is not null &&
+               string.Equals(current.Revision, candidate.BaseRevision, StringComparison.Ordinal)
+            ? candidate
+            : null;
+    }
+
+    private void NormalizeMarkerlessPlanRevisionTranscript(
+        TranscriptTurnView? ownerView,
+        StructuredJsonBlockExtraction<PlanRevisionProposalPayload> extraction)
+    {
+        if (ownerView is null)
+            return;
+
+        var canonical = PlanRevisionRepairTranscriptNormalizer.BuildCanonicalProtocolText(extraction);
+        ownerView.ResponseTextBuilder.Clear();
+        ownerView.ResponseTextBuilder.Append(canonical);
+
+        var responseEntries = ownerView.ResponseEntries
+            .Where(entry => entry.RawTextBuilder.Length > 0)
+            .ToArray();
+        if (responseEntries.Length == 0)
+            return;
+
+        foreach (var entry in responseEntries)
+        {
+            entry.RawTextBuilder.Clear();
+            entry.ProtocolJsonBlocks = null;
+        }
+
+        var target = responseEntries[^1];
+        target.RawTextBuilder.Append(canonical);
+        foreach (var entry in responseEntries)
+            RenderResponseEntry(entry);
+        _conversationManager.SaveTranscriptTurnToConversation(
+            ownerView,
+            DateTimeOffset.Now,
+            "plan-revision-normalized-response",
+            completedProviderTurn: false);
     }
 
     private void QueuePlanRevisionRepair(
         string error,
         PlanRevisionProposalPayload? payload,
-        bool includeSavedCandidate = false,
-        bool preserveRecovery = false)
+        bool preserveRecovery = false,
+        bool recordDiagnostic = true)
     {
+        if (_planRevisionRepairAttemptCount == 0 && !preserveRecovery)
+        {
+            ClearRejectedPlanRevisionRecovery();
+            _planRevisionRepairDiagnostics.Clear();
+            _planRevisionRepairCycle = 1;
+        }
+
+        if (recordDiagnostic)
+        {
+            _planRevisionRepairDiagnostics.Add(new PlanRevisionRepairDiagnostic(
+                _planRevisionRepairAttemptCount,
+                error,
+                _planRevisionRepairCycle));
+        }
+
         if (payload is not null)
             _planRevisionRepairProposal = payload;
 
@@ -12286,8 +12397,11 @@ public partial class MainWindow : Window
         {
             _planRevisionRepairPending = false;
             var rejected = _planRevisionRepairProposal;
+            var diagnostics = _planRevisionRepairDiagnostics.ToArray();
             _planRevisionRepairAttemptCount = 0;
+            _planRevisionRepairCycle = 1;
             _planRevisionRepairProposal = null;
+            _planRevisionRepairDiagnostics.Clear();
             AppendLine($"⚠ The plan revision response was still invalid after {PlanRevisionRepairRetryPolicy.MaxAutomaticAttempts} " +
                        "automatic repair attempts. The plan remains unchanged. Reason: " + error);
             if (rejected is not null)
@@ -12296,7 +12410,8 @@ public partial class MainWindow : Window
                     rejected,
                     error,
                     PlanRevisionRepairRetryPolicy.MaxAutomaticAttempts,
-                    DateTimeOffset.UtcNow);
+                    DateTimeOffset.UtcNow,
+                    diagnostics);
                 _conversationManager.PersistConversationState(
                     _conversationManager.ConversationState with
                     {
@@ -12308,16 +12423,12 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (_planRevisionRepairAttemptCount == 0 && !preserveRecovery)
-            ClearRejectedPlanRevisionRecovery();
-
         _planRevisionRepairAttemptCount++;
         _planRevisionRepairPending = true;
         _promptQueue.EnqueueAtFront(
             PlanRevisionProposalParser.BuildRepairPrompt(
                 error,
-                _planRevisionRepairProposal,
-                includeSavedCandidate),
+                _planRevisionRepairProposal),
             _promptQueueCoordinator.NextSequenceNumber(),
             sourceTag: "plan-revision-repair",
             isSystemInjected: true);
@@ -12332,7 +12443,9 @@ public partial class MainWindow : Window
     {
         _planRevisionRepairPending = false;
         _planRevisionRepairAttemptCount = 0;
+        _planRevisionRepairCycle = 1;
         _planRevisionRepairProposal = null;
+        _planRevisionRepairDiagnostics.Clear();
         if (clearRecovery)
             ClearRejectedPlanRevisionRecovery();
     }
@@ -12403,8 +12516,8 @@ public partial class MainWindow : Window
         var heading = new TextBlock
         {
             Text = presentation.CanRetry
-                ? "Plan revision needs correction · Recommended recovery available"
-                : "Plan revision needs review",
+                ? "Plan revision not applied · Retry available"
+                : "Plan revision not applied · Review required",
             FontWeight = FontWeights.SemiBold,
             FontSize = _transcriptFontSize + 1,
             TextWrapping = TextWrapping.Wrap,
@@ -12412,12 +12525,21 @@ public partial class MainWindow : Window
         heading.SetResourceReference(TextBlock.ForegroundProperty,
             presentation.CanRetry ? "ImportantText" : "PriorityCritical");
         content.Children.Add(heading);
+        var summaryLabel = new TextBlock
+        {
+            Text = "Saved proposal",
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 7, 0, 0),
+        };
+        summaryLabel.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
+        content.Children.Add(summaryLabel);
         var summary = new TextBlock
         {
             Text = presentation.Summary,
             FontWeight = FontWeights.SemiBold,
             TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 5, 0, 0),
+            Margin = new Thickness(0, 2, 0, 0),
         };
         summary.SetResourceReference(TextBlock.ForegroundProperty, "BodyText");
         content.Children.Add(summary);
@@ -12453,11 +12575,11 @@ public partial class MainWindow : Window
         if (presentation.CanRetry)
         {
             var retry = TranscriptQuickReplyFactory.CreateButton(
-                "Repair and resubmit saved revision",
+                "Retry saved proposal",
                 _transcriptFontSize,
                 toolTip: ToolTipHelper.MakeThemedToolTip(
-                    "Preserve the saved proposal and ask the coordinator to correct only its schema errors. " +
-                    "This does not recreate the plan or repeat completed implementation work."));
+                    "Reuse the saved proposal and run the normal validation checks again. " +
+                    "The current plan remains unchanged unless you later approve a valid revision."));
             retry.Click += (_, _) =>
             {
                 if (_isPromptRunning || IsLoopRunning || _queueDrainActive)
@@ -12475,11 +12597,17 @@ public partial class MainWindow : Window
                 }
 
                 ResetPlanRevisionRepairState(clearRecovery: false);
+                IReadOnlyList<PlanRevisionRepairDiagnostic> priorDiagnostics =
+                    recovery.Diagnostics is { Count: > 0 }
+                    ? recovery.Diagnostics
+                    : [new PlanRevisionRepairDiagnostic(recovery.RepairAttempts, recovery.LastError)];
+                _planRevisionRepairDiagnostics.AddRange(priorDiagnostics);
+                _planRevisionRepairCycle = priorDiagnostics.Max(diagnostic => diagnostic.Cycle) + 1;
                 QueuePlanRevisionRepair(
                     recovery.LastError,
                     recovery.Payload,
-                    includeSavedCandidate: true,
-                    preserveRecovery: true);
+                    preserveRecovery: true,
+                    recordDiagnostic: false);
             };
             actions.Children.Add(retry);
         }
@@ -15906,9 +16034,10 @@ public partial class MainWindow : Window
 
     private bool TryHandlePlanVisualizerReviewFromResponse(string? rawResponse)
     {
-        if (rawResponse?.Contains(PlanVisualizerReviewParser.Marker, StringComparison.Ordinal) != true)
+        var protocolResponse = ToolTranscriptFormatter.StripSystemNotifications(rawResponse);
+        if (!protocolResponse.Contains(PlanVisualizerReviewParser.Marker, StringComparison.Ordinal))
             return false;
-        if (!PlanVisualizerReviewParser.TryParse(rawResponse, out var review, out var error) || review is null)
+        if (!PlanVisualizerReviewParser.TryParse(protocolResponse, out var review, out var error) || review is null)
         {
             NotifyReviewFailure(error ?? "The AI response did not contain a valid review payload.");
             return true;
@@ -21300,11 +21429,12 @@ public partial class MainWindow : Window
 
     private async Task<bool> TryHandleGateResponseFromResponseAsync(string? rawResponse)
     {
-        if (!PlanGateResponseParser.TryParse(rawResponse, out var response) || response is null)
+        var protocolResponse = ToolTranscriptFormatter.StripSystemNotifications(rawResponse);
+        if (!PlanGateResponseParser.TryParse(protocolResponse, out var response) || response is null)
         {
             SquadDashTrace.Write("Approval",
-                $"Gate response parser did not produce a payload markerPresent={rawResponse?.Contains(PlanGateResponseParser.Marker, StringComparison.Ordinal) == true} pendingContext={_pendingGateResponseContext is not null}.");
-            if (PlanGateApprovalParser.TryParse(rawResponse, out var approval) && approval is not null)
+                $"Gate response parser did not produce a payload markerPresent={protocolResponse.Contains(PlanGateResponseParser.Marker, StringComparison.Ordinal)} pendingContext={_pendingGateResponseContext is not null}.");
+            if (PlanGateApprovalParser.TryParse(protocolResponse, out var approval) && approval is not null)
             {
                 ClearPendingGateResponse(approval.PlanId, keepForClarification: false);
                 return false;
@@ -21313,7 +21443,7 @@ public partial class MainWindow : Window
             if (_pendingPlanReviewCorrectionContext is not null)
             {
                 QueueUnifiedPlanReviewResponseRepair(
-                    rawResponse?.Contains(PlanGateResponseParser.Marker, StringComparison.Ordinal) == true
+                    protocolResponse.Contains(PlanGateResponseParser.Marker, StringComparison.Ordinal)
                         ? $"The response used the legacy {PlanGateResponseParser.Marker} contract but did not match its schema."
                         : $"The required {PlanReviewResponseParser.Marker} object was missing.");
                 return false;
@@ -21368,10 +21498,11 @@ public partial class MainWindow : Window
 
     private bool TryHandleUnifiedPlanReviewResponse(string? rawResponse)
     {
-        if (rawResponse?.Contains(PlanReviewResponseParser.Marker, StringComparison.Ordinal) != true)
+        var protocolResponse = ToolTranscriptFormatter.StripSystemNotifications(rawResponse);
+        if (!protocolResponse.Contains(PlanReviewResponseParser.Marker, StringComparison.Ordinal))
             return false;
 
-        if (!PlanReviewResponseParser.TryParse(rawResponse, out var response, out var error) || response is null)
+        if (!PlanReviewResponseParser.TryParse(protocolResponse, out var response, out var error) || response is null)
         {
             var diagnostic = error;
             if (response is not null && _pendingGateResponseContext is { } context &&
@@ -66265,7 +66396,8 @@ public partial class MainWindow : Window
 
     private bool ShouldValidatePlanTaskInbox(string rawResponse) =>
         _conversationManager.ConversationState.ActiveLoopExecution?.IsExecutingPlan == true &&
-        rawResponse.Contains(DecomposeStepResultParser.Marker, StringComparison.Ordinal);
+        ToolTranscriptFormatter.StripSystemNotifications(rawResponse)
+            .Contains(DecomposeStepResultParser.Marker, StringComparison.Ordinal);
 
     private bool TryValidatePlanTaskInboxBeforeSave(
         InboxMessageDto message,

@@ -55,11 +55,17 @@ internal sealed record PendingPlanRevisionProposal(
     [property: JsonPropertyName("createdAt")] DateTimeOffset CreatedAt,
     [property: JsonPropertyName("payload")] PlanRevisionProposalPayload Payload);
 
+internal sealed record PlanRevisionRepairDiagnostic(
+    int AttemptNumber,
+    string Error,
+    int Cycle = 1);
+
 internal sealed record RejectedPlanRevisionRecoveryState(
     PlanRevisionProposalPayload Payload,
     string LastError,
     int RepairAttempts,
-    DateTimeOffset RejectedAt);
+    DateTimeOffset RejectedAt,
+    IReadOnlyList<PlanRevisionRepairDiagnostic>? Diagnostics = null);
 
 internal sealed record PlanRevisionRecoveryPresentation(
     bool CanRetry,
@@ -83,13 +89,25 @@ internal static class PlanRevisionRecoveryPresentationBuilder
         RejectedPlanRevisionRecoveryState recovery)
     {
         var payload = recovery.Payload;
+        var hasPersistedDiagnostics = recovery.Diagnostics is { Count: > 0 };
+        var diagnostics = hasPersistedDiagnostics
+            ? recovery.Diagnostics!
+            : [new PlanRevisionRepairDiagnostic(recovery.RepairAttempts, recovery.LastError)];
+        var recordedAutomaticAttempts = hasPersistedDiagnostics
+            ? diagnostics.Count(diagnostic => diagnostic.AttemptNumber > 0)
+            : recovery.RepairAttempts;
+        var recordedCycles = diagnostics.Max(diagnostic => diagnostic.Cycle);
+        var attemptDescription = recordedCycles > 1
+            ? $"{recordedAutomaticAttempts} recorded automatic repair attempts across {recordedCycles} retry cycles"
+            : $"{recovery.RepairAttempts} automatic repair attempts";
         var baseIsCurrent = current is not null &&
                             string.Equals(current.PlanId, payload.PlanId, StringComparison.Ordinal) &&
                             string.Equals(current.Revision, payload.BaseRevision, StringComparison.Ordinal);
         var isCurrent = PlanRevisionRecoveryPolicy.CanRetry(current, payload);
         var changedValidationIds = (payload.Operations ?? [])
-            .Where(operation => string.Equals(operation.Op, "updateValidation", StringComparison.Ordinal))
-            .Select(operation => operation.TargetId)
+            .Where(operation => operation is not null &&
+                                string.Equals(operation.Op, "updateValidation", StringComparison.Ordinal))
+            .Select(operation => operation!.TargetId)
             .Where(id => !string.IsNullOrWhiteSpace(id))
             .ToHashSet(StringComparer.Ordinal);
         var relatedFailedValidation = current?.Validations?.FirstOrDefault(validation =>
@@ -97,39 +115,65 @@ internal static class PlanRevisionRecoveryPresentationBuilder
             changedValidationIds.Contains(validation.ValidationId));
 
         var explanation =
-            $"A later revision was proposed but rejected before it changed plan {payload.PlanId}. " +
-            $"The rejected revision reported: {recovery.LastError}";
+            $"SquadDash did not apply this saved proposal after {attemptDescription}. ";
+        if (baseIsCurrent)
+        {
+            explanation += $"Plan {payload.PlanId} remains unchanged at base revision {payload.BaseRevision}.";
+        }
+        else if (current is not null && string.Equals(current.PlanId, payload.PlanId, StringComparison.Ordinal))
+        {
+            explanation += $"Plan {payload.PlanId} is now at revision {current.Revision}; the saved proposal targets " +
+                           $"base revision {payload.BaseRevision}.";
+        }
+        else
+        {
+            explanation += $"The current durable state of plan {payload.PlanId} could not be resolved.";
+        }
         if (relatedFailedValidation is not null)
             explanation += $" The earlier validation “{relatedFailedValidation.Title}” remains failed because " +
                            "the revision that changes it was never applied.";
 
         var recommendation = isCurrent
-            ? " Recommended: repair and resubmit this saved revision because the durable plan is still at its " +
-              "original base revision, so the intended proposal can be preserved without recreating the plan."
+            ? "Retry the saved proposal. SquadDash will reuse the preserved revision data and run the normal " +
+              "validation checks again."
             : baseIsCurrent
-                ? "The durable plan is still at the proposal's base revision, but it is not currently at a safe " +
-                  "revision boundary. Finish or stop the current transition before retrying."
-                : "The durable plan has changed since this proposal was authored, so automatic resubmission is unsafe; " +
-                  "review the current plan before creating a new revision.";
+                ? "Retry is unavailable while the plan is outside a safe revision boundary. Finish or stop the " +
+                  "current transition before retrying."
+                : current is null || !string.Equals(current.PlanId, payload.PlanId, StringComparison.Ordinal)
+                    ? "Retry is unavailable because the current durable plan state could not be resolved. " +
+                      "Restore or reopen the plan before trying again."
+                    : "Retry is unavailable because the durable plan no longer matches this proposal's base revision. " +
+                      "Review the current plan before creating another revision.";
 
         var operationSummary = string.Join(
             ", ",
             (payload.Operations ?? []).Select(operation =>
             {
+                if (operation is null)
+                    return "invalid null operation";
                 var target = operation.TargetId ?? operation.TargetRef;
                 return string.IsNullOrWhiteSpace(target)
                     ? operation.Op
                     : $"{operation.Op} {target}";
             }));
+        var diagnosticSummary = string.Join(
+            Environment.NewLine,
+            diagnostics.Select(diagnostic =>
+                diagnostic.Cycle <= 1 && diagnostic.AttemptNumber <= 0
+                    ? $"- Initial response: {diagnostic.Error}"
+                    : diagnostic.Cycle <= 1
+                        ? $"- Automatic repair {diagnostic.AttemptNumber}: {diagnostic.Error}"
+                        : $"- Retry cycle {diagnostic.Cycle}, automatic repair {diagnostic.AttemptNumber}: " +
+                          diagnostic.Error));
         var details =
             $"Plan: {payload.PlanId}{Environment.NewLine}" +
             $"Base revision: {payload.BaseRevision}{Environment.NewLine}" +
-            $"Proposed change: {payload.Summary}{Environment.NewLine}" +
+            $"Saved proposal: {payload.Summary}{Environment.NewLine}" +
             $"Operations preserved: {payload.Operations?.Count ?? 0}{Environment.NewLine}" +
             $"Operations: {(operationSummary.Length == 0 ? "none" : operationSummary)}{Environment.NewLine}" +
-            $"Repair attempts: {recovery.RepairAttempts}{Environment.NewLine}" +
+            $"Recorded automatic repair attempts: {recordedAutomaticAttempts}{Environment.NewLine}" +
             $"Rejected at: {recovery.RejectedAt.LocalDateTime:g}{Environment.NewLine}" +
-            $"Last schema error: {recovery.LastError}";
+            $"Failure history:{Environment.NewLine}{diagnosticSummary}";
 
         return new PlanRevisionRecoveryPresentation(
             isCurrent,
@@ -154,6 +198,30 @@ internal static class PlanRevisionRecoveryPolicy
             PlanLifecycleStatus.Interrupted or PlanLifecycleStatus.Blocked or PlanLifecycleStatus.Executing;
 }
 
+internal static class PlanRevisionRepairCorrelationPolicy
+{
+    internal static bool MatchesIdentity(
+        PlanRevisionProposalPayload expected,
+        PlanRevisionProposalPayload candidate) =>
+        string.Equals(expected.PlanId, candidate.PlanId, StringComparison.Ordinal) &&
+        string.Equals(expected.BaseRevision, candidate.BaseRevision, StringComparison.Ordinal);
+}
+
+internal sealed record PlanRevisionProposalParseResult(
+    bool IsProtocolResponse,
+    bool UsedMarkerlessRepairFallback,
+    PlanRevisionProposalPayload? Payload,
+    PlanRevisionProposalPayload? DecodedCandidate,
+    StructuredJsonBlockExtraction<PlanRevisionProposalPayload>? Extraction,
+    string? Error);
+
+internal static class PlanRevisionRepairTranscriptNormalizer
+{
+    internal static string BuildCanonicalProtocolText(
+        StructuredJsonBlockExtraction<PlanRevisionProposalPayload> extraction) =>
+        PlanRevisionProposalParser.Marker + Environment.NewLine + extraction.JsonText;
+}
+
 internal static class PlanRevisionProposalParser
 {
     internal const string Marker = "PLAN_REVISION_JSON:";
@@ -172,26 +240,67 @@ internal static class PlanRevisionProposalParser
         out PlanRevisionProposalPayload? proposal,
         out string? error)
     {
-        proposal = null;
-        error = null;
-        if (text?.Contains(Marker, StringComparison.Ordinal) != true)
-            return false;
-        if (CountOccurrences(text, Marker) != 1)
-        {
-            error = "Return exactly one PLAN_REVISION_JSON object.";
-            return false;
-        }
+        var result = Parse(text, allowMarkerlessRepairFallback: false);
+        proposal = result.Payload;
+        error = result.Error;
+        return result.Payload is not null;
+    }
 
-        if (!StructuredJsonBlockParser.TryExtractObject<PlanRevisionProposalPayload>(
-                text, Marker, out var extraction, out var parseError) || extraction is null)
+    internal static PlanRevisionProposalParseResult Parse(
+        string? text,
+        bool allowMarkerlessRepairFallback)
+    {
+        var protocolText = ToolTranscriptFormatter.StripSystemNotifications(text);
+        var usedMarkerlessFallback = false;
+        StructuredJsonBlockExtraction<PlanRevisionProposalPayload>? extraction;
+        if (!StructuredJsonBlockParser.TryExtractSingleMarkedProtocolObject<PlanRevisionProposalPayload>(
+                protocolText,
+                Marker,
+                out extraction,
+                out var envelopeCount,
+                out var parseError) || extraction is null)
         {
-            error = string.IsNullOrWhiteSpace(parseError)
-                ? "The PLAN_REVISION_JSON object was missing or was not valid JSON."
-                : $"The PLAN_REVISION_JSON object was invalid: {parseError}";
-            return false;
+            if (envelopeCount > 1)
+            {
+                return new PlanRevisionProposalParseResult(
+                    true,
+                    false,
+                    null,
+                    null,
+                    null,
+                    $"Return exactly one PLAN_REVISION_JSON object; found {envelopeCount} protocol blocks.");
+            }
+
+            if (envelopeCount == 1)
+            {
+                return new PlanRevisionProposalParseResult(
+                    true,
+                    false,
+                    null,
+                    null,
+                    null,
+                    string.IsNullOrWhiteSpace(parseError)
+                        ? "The PLAN_REVISION_JSON object was missing or was not valid JSON."
+                        : $"The PLAN_REVISION_JSON object was invalid: {parseError}");
+            }
+
+            if (!allowMarkerlessRepairFallback ||
+                !StructuredJsonBlockParser.TryExtractSingleObject<PlanRevisionProposalPayload>(
+                    protocolText, out extraction) || extraction is null)
+            {
+                return new PlanRevisionProposalParseResult(false, false, null, null, null, null);
+            }
+
+            usedMarkerlessFallback = true;
         }
 
         var payload = extraction.Payload;
+        var decodedCandidate = payload with
+        {
+            PlanId = payload.PlanId?.Trim() ?? string.Empty,
+            BaseRevision = payload.BaseRevision?.Trim() ?? string.Empty,
+            Summary = payload.Summary?.Trim() ?? string.Empty,
+        };
         var schemaErrors = new List<string>();
         if (string.IsNullOrWhiteSpace(payload.PlanId)) schemaErrors.Add("planId is required.");
         if (string.IsNullOrWhiteSpace(payload.BaseRevision)) schemaErrors.Add("baseRevision is required.");
@@ -215,16 +324,18 @@ internal static class PlanRevisionProposalParser
         }
         if (schemaErrors.Count > 0)
         {
-            error = "Plan revision schema errors:" + Environment.NewLine +
-                    string.Join(Environment.NewLine, schemaErrors.Select(item => "- " + item));
-            return false;
+            return new PlanRevisionProposalParseResult(
+                true,
+                usedMarkerlessFallback,
+                null,
+                decodedCandidate,
+                extraction,
+                "Plan revision schema errors:" + Environment.NewLine +
+                string.Join(Environment.NewLine, schemaErrors.Select(item => "- " + item)));
         }
 
-        proposal = payload with
+        var proposal = decodedCandidate with
         {
-            PlanId = payload.PlanId.Trim(),
-            BaseRevision = payload.BaseRevision.Trim(),
-            Summary = payload.Summary.Trim(),
             ReopenTaskIds = null,
             RevisedPlan = null,
             Operations = payload.Operations!.Select(operation => operation with
@@ -235,25 +346,18 @@ internal static class PlanRevisionProposalParser
                 Path = string.IsNullOrWhiteSpace(operation.Path) ? null : operation.Path.Trim(),
             }).ToArray(),
         };
-        return true;
-    }
-
-    private static int CountOccurrences(string text, string value)
-    {
-        var count = 0;
-        var index = 0;
-        while ((index = text.IndexOf(value, index, StringComparison.Ordinal)) >= 0)
-        {
-            count++;
-            index += value.Length;
-        }
-        return count;
+        return new PlanRevisionProposalParseResult(
+            true,
+            usedMarkerlessFallback,
+            proposal,
+            decodedCandidate,
+            extraction,
+            null);
     }
 
     internal static string BuildRepairPrompt(
         string validationError,
-        PlanRevisionProposalPayload? proposal = null,
-        bool includeSavedCandidate = false)
+        PlanRevisionProposalPayload? proposal = null)
     {
         var intent = proposal is null
             ? "Preserve the user's requested plan change."
@@ -261,7 +365,7 @@ internal static class PlanRevisionProposalParser
         var identity = proposal is null
             ? "Use the exact planId and baseRevision from the original revision request."
             : $"Use planId {proposal.PlanId} and baseRevision {proposal.BaseRevision}.";
-        var savedCandidate = includeSavedCandidate && proposal is not null
+        var savedCandidate = proposal is not null
             ? $$"""
 
                 Repair this saved candidate (it may no longer be present in recent conversation context):
@@ -285,7 +389,8 @@ internal static class PlanRevisionProposalParser
             Correct only the listed validation errors. Preserve every unaffected operation, field, and value from
             the saved or immediately preceding PLAN_REVISION_JSON. Do not introduce new plan changes. If an error requires
             combining duplicate operations, preserve their complete combined intent.
-            Return exactly one corrected PLAN_REVISION_JSON block. Do not add commentary, return a complete plan, or make source changes.
+            Return exactly one corrected PLAN_REVISION_JSON block. Its first non-whitespace line must be exactly
+            PLAN_REVISION_JSON:. Do not add commentary, return a complete plan, or make source changes.
             The object must contain planId, baseRevision, summary, and a non-empty operations array.
             Use only these delta operations: updatePlan, editPlanText, reopenTask, updateTask,
             editTaskText, addTask, removeTask,

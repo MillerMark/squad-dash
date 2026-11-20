@@ -20,16 +20,20 @@ internal static class StagedPlanRevisionProposalParser
     {
         proposal = null;
         error = null;
-        if (text?.Contains(Marker, StringComparison.Ordinal) != true)
-            return false;
-        if (CountOccurrences(text, Marker) != 1)
+        if (!StructuredJsonBlockParser.TryExtractSingleMarkedProtocolObject<StagedPlanRevisionProposalPayload>(
+                text,
+                Marker,
+                out var extraction,
+                out var envelopeCount,
+                out var parseError) || extraction is null)
         {
-            error = "Return exactly one STAGED_PLAN_REVISION_JSON object.";
-            return false;
-        }
-        if (!StructuredJsonBlockParser.TryExtractObject<StagedPlanRevisionProposalPayload>(
-                text, Marker, out var extraction, out var parseError) || extraction is null)
-        {
+            if (envelopeCount == 0)
+                return false;
+            if (envelopeCount > 1)
+            {
+                error = $"Return exactly one STAGED_PLAN_REVISION_JSON object; found {envelopeCount} protocol blocks.";
+                return false;
+            }
             error = string.IsNullOrWhiteSpace(parseError)
                 ? "The STAGED_PLAN_REVISION_JSON object was missing or was not valid JSON."
                 : $"The STAGED_PLAN_REVISION_JSON object was invalid: {parseError}";
@@ -129,18 +133,6 @@ internal static class StagedPlanRevisionProposalParser
 
             {{PlanRevisionProposalParser.PatchFieldGuidance}}
             """;
-    }
-
-    private static int CountOccurrences(string text, string value)
-    {
-        var count = 0;
-        var index = 0;
-        while ((index = text.IndexOf(value, index, StringComparison.Ordinal)) >= 0)
-        {
-            count++;
-            index += value.Length;
-        }
-        return count;
     }
 }
 

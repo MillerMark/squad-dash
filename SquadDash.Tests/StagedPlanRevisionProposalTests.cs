@@ -127,6 +127,23 @@ internal sealed class StagedPlanRevisionProposalTests
     }
 
     [Test]
+    public void Parser_IgnoresMarkerTextInsideSystemNotification()
+    {
+        var pending = MakePending();
+        var text = Serialize(new StagedPlanRevisionProposalPayload(
+            pending.Group.GroupId,
+            pending.Revision,
+            "Update one title",
+            [new PlanRevisionOperation("updateTask", Id("001"), Patch("""{"title":"Updated"}"""))])) +
+            "\n<system_notification>{\"notification\":\"Corrected STAGED_PLAN_REVISION_JSON: response\"}</system_notification>";
+
+        Assert.That(
+            StagedPlanRevisionProposalParser.TryParse(text, out _, out var error),
+            Is.True,
+            error);
+    }
+
+    [Test]
     public void Parser_RejectsReopenTaskForUnapprovedProposal()
     {
         var pending = MakePending();
