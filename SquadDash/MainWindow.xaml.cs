@@ -48896,11 +48896,11 @@ public partial class MainWindow : Window
             }
             else
             {
-                // Plan actions answer only the immediately preceding response. A newer turn makes
-                // the Inbox reminder the durable action surface, while the transcript link remains.
+                // Approval actions answer only the immediately preceding response. Interrupted-plan
+                // recovery is different: its card projects durable plan state and must survive
+                // unrelated queued/system turns until an explicit plan transition retires it.
                 RetireHistoricalApprovalTranscriptCards();
                 RemovePendingDecomposeApprovalButtons();
-                TranscriptQuickReplyFactory.RemoveDecomposeRecoveryContainers(CoordinatorThread.Document.Blocks);
                 TranscriptQuickReplyFactory.RemoveProtocolJsonIndicators(CoordinatorThread.Document.Blocks);
                 var isOrdinaryUserTurn = !_pendingPromptIsSystemInjected &&
                                          !_decomposeRepairPending &&

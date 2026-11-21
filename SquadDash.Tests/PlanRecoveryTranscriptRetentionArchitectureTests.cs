@@ -1,0 +1,72 @@
+namespace SquadDash.Tests;
+
+[TestFixture]
+internal sealed class PlanRecoveryTranscriptRetentionArchitectureTests
+{
+    [Test]
+    public void CoordinatorTurnStart_DoesNotRetireDurableInterruptedPlanRecoveryCard()
+    {
+        var source = ReadSource("MainWindow.xaml.cs");
+        var turnStart = SourceRegion(
+            source,
+            "private TranscriptTurnView BeginTranscriptTurn(TranscriptThreadState thread, string? prompt",
+            "private TranscriptTurnView CreateTranscriptTurnView(");
+
+        Assert.That(turnStart, Does.Not.Contain("RemoveDecomposeRecoveryContainers"),
+            "An unrelated queued or system turn must not erase the actionable recovery card.");
+    }
+
+    [Test]
+    public void ExplicitRecoveryResolution_RetiresInterruptedPlanRecoveryCard()
+    {
+        var source = ReadSource("MainWindow.xaml.cs");
+        var resolution = SourceRegion(
+            source,
+            "private void ResolveRecoveryTranscript(string outcome)",
+            "private bool ReplaceLatestRenderedRecoveryStatus(");
+
+        Assert.That(resolution, Does.Contain("RemoveDecomposeRecoveryContainers"),
+            "The recovery card must be retired once an explicit recovery transition resolves it.");
+    }
+
+    [Test]
+    public void WorkspaceRestoration_ReconstructsInterruptedPlanRecoveryCardFromDurableState()
+    {
+        var source = ReadSource("MainWindow.xaml.cs");
+        var restoration = SourceRegion(
+            source,
+            "private void RestoreInterruptedPlanRecoverySurfaces()",
+            "private async Task RestoreWaitingForCleanWorktreeRecoverySurfaceAsync()");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(restoration, Does.Contain("ResolvePlanRecoverySurfaceOwner(plan)"));
+            Assert.That(restoration, Does.Contain("owner != PlanRecoverySurfaceOwner.InterruptedPlan"));
+            Assert.That(restoration, Does.Contain("AppendDecomposeRecoveryActions(pendingPlan, taskId)"),
+                "Hydration must rebuild the live controls when the durable interruption remains actionable.");
+        });
+    }
+
+    private static string ReadSource(string fileName)
+    {
+        var root = TestContext.CurrentContext.TestDirectory;
+        while (!string.IsNullOrEmpty(root))
+        {
+            var candidate = Path.Combine(root, "SquadDash", fileName);
+            if (File.Exists(candidate))
+                return File.ReadAllText(candidate);
+            root = Path.GetDirectoryName(root)!;
+        }
+
+        throw new FileNotFoundException($"Could not locate {fileName} under repository root.");
+    }
+
+    private static string SourceRegion(string source, string startMarker, string endMarker)
+    {
+        var start = source.IndexOf(startMarker, StringComparison.Ordinal);
+        Assert.That(start, Is.GreaterThanOrEqualTo(0), $"Missing start marker: {startMarker}");
+        var end = source.IndexOf(endMarker, start, StringComparison.Ordinal);
+        Assert.That(end, Is.GreaterThan(start), $"Missing end marker: {endMarker}");
+        return source[start..end];
+    }
+}
