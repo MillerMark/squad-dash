@@ -151,6 +151,11 @@ internal sealed record StepResultRejectedEvent(
     string SendId, string TaskId, string RepairKind, string Message)
     : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
 
+internal sealed record CompletedAutomatedReviewRecoveryUnavailableEvent(
+    string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
+    string TaskId, string RepairKind, string Message)
+    : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
+
 internal sealed record ApproveGateCommand(
     string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
     string GateId)
@@ -174,6 +179,7 @@ internal static class PlanRuntimeEffectKind
     internal const string RetractQueuedPlanTurns = "retract-queued-plan-turns";
     internal const string RetryProviderSend = "retry-provider-send";
     internal const string RequestResultRepair = "request-result-repair";
+    internal const string RecoverCompletedAutomatedReview = "recover-completed-automated-review";
     internal const string RetractRecoveredVerificationRelay = "retract-recovered-verification-relay";
     internal const string BeginRecoveredVerificationRework = "begin-recovered-verification-rework";
     internal const string StopExecution = "stop-execution";
@@ -279,6 +285,8 @@ internal sealed class PlanStateMachine
             StepResultReceivedEvent evt => ApplyStepResult(plan, state, evt),
             VerificationResultReceivedEvent evt => ApplyVerificationResult(plan, state, evt),
             StepResultRejectedEvent evt => ApplyStepResultRejected(plan, state, evt),
+            CompletedAutomatedReviewRecoveryUnavailableEvent evt =>
+                ApplyCompletedAutomatedReviewRecoveryUnavailable(plan, state, evt),
             RepairFailedEvent evt => ApplyRepairFailed(plan, state, evt),
             ApproveGateCommand command => ApplyGateApproved(plan, state, command),
             AbortPlanCommand command => ApplyAbort(plan, state, command),
@@ -565,16 +573,23 @@ internal sealed class PlanStateMachine
         {
             InterruptionData = null,
         };
+        var accepted = nextAction == PlanTaskVerificationNextAction.Accept;
         var operation = new PlanRuntimeOperation(
             input.OperationId,
-            PlanRuntimeOperationKind.RecoverAutomatedReviewResult,
-            PlanRuntimeOperationStatus.Completed,
+            accepted
+                ? PlanRuntimeOperationKind.CompleteAcceptedReview
+                : PlanRuntimeOperationKind.RecoverAutomatedReviewResult,
+            accepted
+                ? PlanRuntimeOperationStatus.Pending
+                : PlanRuntimeOperationStatus.Completed,
             input.OccurredAt,
             input.TaskId,
-            input.OccurredAt);
+            accepted ? null : input.OccurredAt);
         var updatedState = state with
         {
-            Phase = reviewed.LifecycleStatus == PlanLifecycleStatus.AwaitingApproval
+            Phase = accepted
+                ? PlanRuntimePhase.Recovering
+                : reviewed.LifecycleStatus == PlanLifecycleStatus.AwaitingApproval
                 ? PlanRuntimePhase.AwaitingApproval
                 : PlanRuntimePhase.Executing,
             CurrentOperation = operation,
@@ -591,12 +606,30 @@ internal sealed class PlanStateMachine
                 VerificationEnvelopeRepairRequests = 0,
                 VerificationResultRecoveryRequests = 0,
             },
+            Verification = accepted
+                ? new PlanRuntimeVerificationState(
+                    input.OperationId,
+                    input.TaskId,
+                    plan.Revision,
+                    PlanRuntimeVerificationStatus.PreparingCompletion,
+                    candidateCommit!,
+                    Math.Max(0, plan.InterruptionData?.LoopIteration ?? 0))
+                : state.Verification,
         };
         var retractRelay = new PlanRuntimeEffect(
             PlanRuntimeEffectKind.RetractRecoveredVerificationRelay,
             input.OperationId,
             Context: new PlanRuntimeEffectContext(TaskId: input.TaskId));
-        return nextAction == PlanTaskVerificationNextAction.AutomaticRework
+        return accepted
+            ? Apply(
+                reviewed,
+                updatedState,
+                input,
+                retractRelay,
+                new PlanRuntimeEffect(
+                    PlanRuntimeEffectKind.PrepareAcceptedReviewCandidate,
+                    input.OperationId))
+            : nextAction == PlanTaskVerificationNextAction.AutomaticRework
             ? Apply(
                 reviewed,
                 updatedState,
@@ -1611,6 +1644,32 @@ internal sealed class PlanStateMachine
             InterruptionData = interruption,
             Timestamps = plan.Timestamps with { InterruptedAt = input.OccurredAt },
         };
+        if (verificationContractFailure)
+        {
+            var recoveringState = updatedState with
+            {
+                Phase = PlanRuntimePhase.Recovering,
+                CurrentSend = null,
+                CurrentOperation = updatedState.CurrentOperation! with
+                {
+                    Status = PlanRuntimeOperationStatus.Active,
+                    CompletedAt = null,
+                },
+            };
+            return Apply(
+                stopped,
+                recoveringState,
+                input,
+                new PlanRuntimeEffect(
+                    PlanRuntimeEffectKind.RecoverCompletedAutomatedReview,
+                    input.OperationId,
+                    input.SendId,
+                    Context: new PlanRuntimeEffectContext(
+                        TaskId: input.TaskId,
+                        RepairKind: input.RepairKind,
+                        Message: input.Message)));
+        }
+
         return Apply(
             stopped,
             updatedState,
@@ -1620,6 +1679,68 @@ internal sealed class PlanStateMachine
                 PlanRuntimeEffectKind.PublishTerminalDiagnostics,
                 input.OperationId,
                 input.SendId,
+                Context: new PlanRuntimeEffectContext(
+                    TaskId: input.TaskId,
+                    RepairKind: input.RepairKind,
+                    Message: input.Message)));
+    }
+
+    private static PlanRuntimeDecision ApplyCompletedAutomatedReviewRecoveryUnavailable(
+        Plan plan,
+        PlanRuntimeState state,
+        CompletedAutomatedReviewRecoveryUnavailableEvent input)
+    {
+        var ownsPendingRecovery = (state.PendingEffects ?? []).Any(effect =>
+            string.Equals(effect.Kind, PlanRuntimeEffectKind.RecoverCompletedAutomatedReview, StringComparison.Ordinal) &&
+            string.Equals(effect.OperationId, input.OperationId, StringComparison.Ordinal));
+        if (!OperationMatches(state, input.OperationId) ||
+            !string.Equals(state.CurrentOperation?.TaskId, input.TaskId, StringComparison.Ordinal) ||
+            plan.LifecycleStatus != PlanLifecycleStatus.Interrupted ||
+            state.Phase != PlanRuntimePhase.Recovering ||
+            state.CurrentFailure?.Disposition != PlanRuntimeFailureDisposition.Terminal ||
+            !ownsPendingRecovery)
+            return RecordSuperseded(
+                plan,
+                state,
+                input,
+                "A stale completed-review recovery result was ignored.");
+
+        var interruptedPlan = plan with
+        {
+            InterruptionData = plan.InterruptionData is null
+                ? new PlanInterruptionData(
+                    input.Message,
+                    PlanRecoveryState.PendingRecovery,
+                    LoopIteration: 0,
+                    InterruptedTaskId: input.TaskId,
+                    AttentionCategory: PlanAttentionCategory.AutomatedReviewIncomplete,
+                    AttentionSummary: PlanAutomatedReviewInterruptionPolicy.BuildCompletedOutputSearchSummary(
+                        input.RepairKind))
+                : plan.InterruptionData with
+                {
+                    AttentionCategory = PlanAttentionCategory.AutomatedReviewIncomplete,
+                    AttentionSummary = PlanAutomatedReviewInterruptionPolicy.BuildCompletedOutputSearchSummary(
+                        input.RepairKind),
+                },
+        };
+        var interruptedState = state with
+        {
+            Phase = PlanRuntimePhase.Interrupted,
+            CurrentSend = null,
+            CurrentOperation = state.CurrentOperation! with
+            {
+                Status = PlanRuntimeOperationStatus.Failed,
+                CompletedAt = input.OccurredAt,
+            },
+        };
+        return Apply(
+            interruptedPlan,
+            interruptedState,
+            input,
+            new PlanRuntimeEffect(PlanRuntimeEffectKind.StopExecution, input.OperationId),
+            new PlanRuntimeEffect(
+                PlanRuntimeEffectKind.PublishTerminalDiagnostics,
+                input.OperationId,
                 Context: new PlanRuntimeEffectContext(
                     TaskId: input.TaskId,
                     RepairKind: input.RepairKind,

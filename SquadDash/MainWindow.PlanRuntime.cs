@@ -3,6 +3,7 @@ namespace SquadDash;
 public partial class MainWindow
 {
     private PlanExecutionWpfHost? _planExecutionWpfHost;
+    private PlanCompletedAutomatedReviewRecoveryHost? _completedAutomatedReviewRecoveryHost;
 
     private PlanProviderResponseCaptureHost CreatePlanProviderResponseCaptureHost() =>
         new(new PlanProviderResponseCapturePorts(
@@ -51,6 +52,7 @@ public partial class MainWindow
             RestorePlanApprovalSurfaceHostAsync,
             PresentWorkspaceBlockHostAsync,
             RetryPlanProviderSendHostAsync,
+            GetCompletedAutomatedReviewRecoveryHost().RecoverAsync,
             StopPlanRuntimeExecutionHostAsync,
             PublishVerificationTerminalHostAsync,
             PublishGenericPlanRuntimeTerminalDiagnosticsHostAsync,
@@ -66,6 +68,15 @@ public partial class MainWindow
             ContinueAfterAutomatedReviewAcceptedStepHostAsync,
             () => _conversationManager.ConversationState.ActiveLoopExecution));
     }
+
+    private PlanCompletedAutomatedReviewRecoveryHost GetCompletedAutomatedReviewRecoveryHost() =>
+        _completedAutomatedReviewRecoveryHost ??= new PlanCompletedAutomatedReviewRecoveryHost(
+            () => PlanCompletedAutomatedReviewRecoverySourceCapture.Capture(
+                CoordinatorThread,
+                _agentThreadRegistry.ThreadOrder,
+                _promptQueue.Items),
+            input => _planRuntimeCoordinator?.HandleAsync(input)
+                ?? throw new InvalidOperationException("The authoritative plan runtime is unavailable."));
 
     private PlanExecutionWpfHost GetPlanExecutionWpfHost() =>
         _planExecutionWpfHost ??= new PlanExecutionWpfHost(new PlanExecutionWpfHostPorts(

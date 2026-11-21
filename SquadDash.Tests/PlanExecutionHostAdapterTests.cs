@@ -20,6 +20,7 @@ internal sealed class PlanExecutionHostAdapterTests
             PlanRuntimeEffectKind.RestoreApprovalSurface,
             PlanRuntimeEffectKind.PresentWorkspaceBlock,
             PlanRuntimeEffectKind.RetryProviderSend,
+            PlanRuntimeEffectKind.RecoverCompletedAutomatedReview,
             PlanRuntimeEffectKind.StopExecution,
             PlanRuntimeEffectKind.RetractQueuedPlanTurns,
             PlanRuntimeEffectKind.PrepareAutomatedReviewCandidate,
@@ -42,7 +43,7 @@ internal sealed class PlanExecutionHostAdapterTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(adapter.Handlers, Has.Count.EqualTo(16));
+            Assert.That(adapter.Handlers, Has.Count.EqualTo(17));
             Assert.That(observed, Is.EqualTo(directKinds));
         });
     }
@@ -140,6 +141,7 @@ internal sealed class PlanExecutionHostAdapterTests
         return new PlanExecutionHostPorts(
             directPort,
             begin,
+            directPort,
             directPort,
             directPort,
             directPort,

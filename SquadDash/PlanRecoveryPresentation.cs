@@ -57,6 +57,14 @@ internal static class PlanAutomatedReviewInterruptionPolicy
     internal const string UnreadableDecisionOnRetrySummary =
         "The automated reviewer returned a decision, but SquadDash could not read its structured response after the " +
         "bounded format-repair attempt. It preserved the candidate instead of guessing at the verdict.";
+    internal const string NoDecisionAfterCompletedOutputSearchSummary =
+        "The automated review finished, but its structured decision was still missing after two result-only requests. " +
+        "SquadDash then searched completed review outputs and found no verdict matching this plan, step, revision, and " +
+        "candidate commit. The implementation candidate remains preserved.";
+    internal const string UnreadableDecisionAfterCompletedOutputSearchSummary =
+        "The automated reviewer returned a response, but SquadDash could not read it after the bounded format repair. " +
+        "SquadDash then searched completed review outputs and found no verdict matching this plan, step, revision, and " +
+        "candidate commit. The implementation candidate remains preserved.";
     internal const string LegacyRunnerStoppedDuringReviewSummary =
         "The implementation candidate and automated-review state are preserved, but the plan runner stopped before " +
         "the review response was finalized. SquadDash did not repeat implementation or accept the step without a verdict.";
@@ -66,9 +74,38 @@ internal static class PlanAutomatedReviewInterruptionPolicy
             ? NoDecisionOnRetrySummary
             : UnreadableDecisionOnRetrySummary;
 
+    internal static string BuildCompletedOutputSearchSummary(string repairKind) =>
+        string.Equals(repairKind, PlanRuntimeRepairKind.VerificationEnvelope, StringComparison.Ordinal)
+            ? UnreadableDecisionAfterCompletedOutputSearchSummary
+            : NoDecisionAfterCompletedOutputSearchSummary;
+
+    internal static string BuildCompletedOutputSearchTechnicalReason(
+        string repairKind,
+        string? responseProblem)
+    {
+        var problem = string.IsNullOrWhiteSpace(responseProblem)
+            ? "No result was returned."
+            : responseProblem.Trim();
+        return string.Equals(repairKind, PlanRuntimeRepairKind.VerificationEnvelope, StringComparison.Ordinal)
+            ? "The automated-review response remained unreadable after one format-repair attempt. " +
+              "SquadDash also searched completed review outputs but found no verdict matching the active plan, " +
+              $"step, revision, and candidate commit. Last response problem: {problem}"
+            : "The automated review did not return its verdict after two result-only requests. " +
+              "SquadDash also searched completed review outputs but found no verdict matching the active plan, " +
+              $"step, revision, and candidate commit. Last response problem: {problem}";
+    }
+
+    internal static bool CompletedOutputSearchWasExhausted(Plan plan) =>
+        plan.InterruptionData?.AttentionSummary is
+            NoDecisionAfterCompletedOutputSearchSummary or
+            UnreadableDecisionAfterCompletedOutputSearchSummary;
+
     internal static string ResolveAttentionSummary(Plan plan) =>
         plan.InterruptionData?.AttentionSummary is
-            NoDecisionOnRetrySummary or UnreadableDecisionOnRetrySummary
+            NoDecisionOnRetrySummary or
+            UnreadableDecisionOnRetrySummary or
+            NoDecisionAfterCompletedOutputSearchSummary or
+            UnreadableDecisionAfterCompletedOutputSearchSummary
                 ? plan.InterruptionData.AttentionSummary
                 : IsLegacyRunnerStoppedDuringReview(plan)
                     ? LegacyRunnerStoppedDuringReviewSummary
@@ -122,6 +159,49 @@ internal static class PlanAutomatedReviewInterruptionPolicy
                PlanRuntimeVerificationPolicy.BuildCandidateCommitEvidence(
                    plan,
                    interruptedTask.TaskId) is not null;
+    }
+}
+
+internal sealed record PlanAutomatedReviewTerminalPresentation(
+    string TaskId,
+    string Reason,
+    string AttentionSummary,
+    PlanTaskCommitEvidence? CommitEvidence);
+
+/// <summary>
+/// Reconstructs the automated-review failure card exclusively from durable plan/effect state when
+/// the live loop envelope is unavailable (for example, after a restart).
+/// </summary>
+internal static class PlanAutomatedReviewTerminalPresentationPolicy
+{
+    internal static bool TryBuild(
+        Plan plan,
+        PlanRuntimeEffect effect,
+        out PlanAutomatedReviewTerminalPresentation? presentation)
+    {
+        presentation = null;
+        var repairKind = effect.Context?.RepairKind;
+        if (repairKind is not (
+                PlanRuntimeRepairKind.VerificationEnvelope or
+                PlanRuntimeRepairKind.VerificationNoResult))
+            return false;
+
+        var taskId = effect.Context?.TaskId ?? plan.InterruptionData?.InterruptedTaskId;
+        if (string.IsNullOrWhiteSpace(taskId) ||
+            !plan.Tasks.Any(task => string.Equals(task.TaskId, taskId, StringComparison.Ordinal)))
+            return false;
+
+        var evidence = plan.InterruptionData?.TaskCommitEvidence;
+        if (!string.Equals(evidence?.TaskId, taskId, StringComparison.Ordinal))
+            evidence = PlanRuntimeVerificationPolicy.BuildCandidateCommitEvidence(plan, taskId);
+        presentation = new PlanAutomatedReviewTerminalPresentation(
+            taskId,
+            PlanAutomatedReviewInterruptionPolicy.BuildCompletedOutputSearchTechnicalReason(
+                repairKind,
+                effect.Context?.Message ?? plan.RuntimeState?.CurrentFailure?.Message),
+            PlanAutomatedReviewInterruptionPolicy.BuildCompletedOutputSearchSummary(repairKind),
+            evidence);
+        return true;
     }
 }
 
@@ -509,10 +589,16 @@ internal static class PlanRecoveryActionSetBuilder
         var hasDurableCorrection = plan.InterruptionData?.RecoveryCorrection is not null;
         if (category == PlanAttentionCategory.AutomatedReviewIncomplete)
         {
+            var completedOutputSearchExhausted =
+                PlanAutomatedReviewInterruptionPolicy.CompletedOutputSearchWasExhausted(plan);
             actions.Add(new PlanRecoverySurfaceActionPresentation(
                 PlanRecoverySurfaceActionKind.ResumeVerification,
-                "Continue Automated Review",
-                $"Recover a saved verdict when available; otherwise run automated review again for the preserved {stepLabel} work.",
+                completedOutputSearchExhausted
+                    ? "Run Automated Review Again"
+                    : "Continue Automated Review",
+                completedOutputSearchExhausted
+                    ? $"Run one fresh independent review for the preserved {stepLabel} candidate. Implementation work will not be repeated."
+                    : $"Recover a saved verdict when available; otherwise run automated review again for the preserved {stepLabel} work.",
                 "resume-verification",
                 PrimaryKind: PlanRecoveryPrimaryActionKind.ResumeVerification));
             if (PlanRecoveryActionPresentationBuilder.HasExactTaskEvidenceWithAncestry(
@@ -531,8 +617,12 @@ internal static class PlanRecoveryActionSetBuilder
 
             return new PlanRecoveryActionSetPresentation(
                 actions.Count > 1
-                    ? "Choose whether to continue automated review or continue without it."
-                    : $"Continue automated review for the preserved {stepLabel} candidate.",
+                    ? completedOutputSearchExhausted
+                        ? "Choose whether to run independent review again or explicitly continue without its verdict."
+                        : "Choose whether to continue automated review or continue without it."
+                    : completedOutputSearchExhausted
+                        ? $"Run independent review again for the preserved {stepLabel} candidate; implementation will not repeat."
+                        : $"Continue automated review for the preserved {stepLabel} candidate.",
                 actions);
         }
 

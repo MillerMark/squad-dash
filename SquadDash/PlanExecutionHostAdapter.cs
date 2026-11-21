@@ -19,6 +19,9 @@ internal sealed class PlanExecutionHostAdapter
             Handler(PlanRuntimeEffectKind.RestoreApprovalSurface, ports.RestoreApprovalSurfaceAsync),
             Handler(PlanRuntimeEffectKind.PresentWorkspaceBlock, ports.PresentWorkspaceBlockAsync),
             Handler(PlanRuntimeEffectKind.RetryProviderSend, ports.RetryProviderSendAsync),
+            Handler(
+                PlanRuntimeEffectKind.RecoverCompletedAutomatedReview,
+                ports.RecoverCompletedAutomatedReviewAsync),
             Handler(PlanRuntimeEffectKind.StopExecution, ports.StopExecutionAsync),
             Handler(PlanRuntimeEffectKind.PublishTerminalDiagnostics, PublishTerminalDiagnosticsAsync),
             Handler(PlanRuntimeEffectKind.RetractQueuedPlanTurns, ports.RetractQueuedPlanTurnsAsync),
@@ -169,6 +172,7 @@ internal sealed record PlanExecutionHostPorts(
     Func<Plan, PlanRuntimeEffect, Task<PlanRuntimeDecision>> RestoreApprovalSurfaceAsync,
     Func<Plan, PlanRuntimeEffect, Task<PlanRuntimeDecision>> PresentWorkspaceBlockAsync,
     Func<Plan, PlanRuntimeEffect, Task<PlanRuntimeDecision>> RetryProviderSendAsync,
+    Func<Plan, PlanRuntimeEffect, Task<PlanRuntimeDecision>> RecoverCompletedAutomatedReviewAsync,
     Func<Plan, PlanRuntimeEffect, Task<PlanRuntimeDecision>> StopExecutionAsync,
     Func<Plan, PlanRuntimeEffect, Task<PlanRuntimeDecision>> PublishVerificationTerminalAsync,
     Func<Plan, Task<PlanRuntimeDecision>> PublishGenericTerminalDiagnosticsAsync,

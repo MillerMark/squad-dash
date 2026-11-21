@@ -1357,6 +1357,83 @@ internal sealed class PlanRecoveryPresentationTests
             Is.EqualTo(expected));
     }
 
+    [TestCase(
+        PlanRuntimeRepairKind.VerificationNoResult,
+        "after two result-only requests",
+        "searched completed review outputs")]
+    [TestCase(
+        PlanRuntimeRepairKind.VerificationEnvelope,
+        "after one format-repair attempt",
+        "searched completed review outputs")]
+    public void AutomatedReviewIncompleteTechnicalReason_ExplainsRepairAndExactSearchMiss(
+        string repairKind,
+        string expectedRepair,
+        string expectedSearch)
+    {
+        var reason = PlanAutomatedReviewInterruptionPolicy
+            .BuildCompletedOutputSearchTechnicalReason(repairKind, "Parser rejected the response.");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(reason, Does.Contain(expectedRepair));
+            Assert.That(reason, Does.Contain(expectedSearch));
+            Assert.That(reason, Does.Contain("plan, step, revision, and candidate commit"));
+            Assert.That(reason, Does.EndWith("Parser rejected the response."));
+        });
+    }
+
+    [Test]
+    public void AutomatedReviewTerminalPresentation_RebuildsCardFromDurablePlanWithoutLiveExecution()
+    {
+        const string baseline = "300baebabd377af8f47d10fa02c35512323b53ca";
+        const string commit = "ba178610112bf6d7cbc8237eabbaad21465bdfd3";
+        var task = new PlanTask(
+            "PLAN-001", "Verify implementation", "Verify implementation", [], "high",
+            PlanTaskStatus.Verifying,
+            Handoff: new PlanTaskHandoff(
+                commit,
+                "Implemented the change.",
+                ["Feature.cs"],
+                new DecomposeStepVerification("passed", "dotnet test", "Tests passed."),
+                DateTimeOffset.UtcNow,
+                BaselineCommit: baseline),
+            DisplayStepLabel: "3");
+        var seed = TestPlan(null);
+        var plan = seed with
+        {
+            Tasks = [task],
+            InterruptionData = seed.InterruptionData! with
+            {
+                InterruptedTaskId = task.TaskId,
+                AttentionCategory = PlanAttentionCategory.AutomatedReviewIncomplete,
+            },
+        };
+        var effect = new PlanRuntimeEffect(
+            PlanRuntimeEffectKind.PublishTerminalDiagnostics,
+            "operation-1",
+            Context: new PlanRuntimeEffectContext(
+                TaskId: task.TaskId,
+                RepairKind: PlanRuntimeRepairKind.VerificationNoResult,
+                Message: "No result was returned."));
+
+        var built = PlanAutomatedReviewTerminalPresentationPolicy.TryBuild(
+            plan,
+            effect,
+            out var presentation);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(built, Is.True);
+            Assert.That(presentation?.TaskId, Is.EqualTo(task.TaskId));
+            Assert.That(presentation?.CommitEvidence?.BaselineCommit, Is.EqualTo(baseline));
+            Assert.That(presentation?.CommitEvidence?.Commit, Is.EqualTo(commit));
+            Assert.That(presentation?.Reason, Does.Contain("searched completed review outputs"));
+            Assert.That(presentation?.AttentionSummary,
+                Is.EqualTo(
+                    PlanAutomatedReviewInterruptionPolicy.NoDecisionAfterCompletedOutputSearchSummary));
+        });
+    }
+
     [Test]
     public void AttentionCard_LegacyMissingVerificationResultUsesAutomatedReviewIncompleteCopy()
     {
@@ -1733,6 +1810,76 @@ internal sealed class PlanRecoveryPresentationTests
                 Is.EqualTo("Continue automated review for the preserved Step 3 candidate."));
             Assert.That(unrelatedPresentation.Actions.Select(action => action.Kind),
                 Is.EqualTo(new[] { PlanRecoverySurfaceActionKind.ResumeVerification }));
+        });
+    }
+
+    [Test]
+    public void RecoveryActionSet_CompletedOutputSearchMissExplainsFreshReviewAndRealChoice()
+    {
+        const string commit = "ba178610112bf6d7cbc8237eabbaad21465bdfd3";
+        var verification = new DecomposeStepVerification(
+            "passed", "dotnet test", "Tests passed.");
+        var task = new PlanTask(
+            "PLAN-001", "Verify implementation", "Verify implementation", [], "high",
+            PlanTaskStatus.Verifying,
+            Handoff: new PlanTaskHandoff(
+                commit,
+                "Implemented the change.",
+                ["Feature.cs"],
+                verification,
+                DateTimeOffset.UtcNow),
+            DisplayStepLabel: "3");
+        var evidence = new PlanTaskCommitEvidence(
+            task.TaskId,
+            "attempt-1",
+            "300baebabd377af8f47d10fa02c35512323b53ca",
+            commit,
+            "Implemented the change.",
+            verification,
+            ChangedFiles: ["Feature.cs"]);
+        var seed = TestPlan(evidence);
+        var plan = seed with
+        {
+            Tasks = [task],
+            InterruptionData = seed.InterruptionData! with
+            {
+                AttentionCategory = PlanAttentionCategory.AutomatedReviewIncomplete,
+                AttentionSummary =
+                    PlanAutomatedReviewInterruptionPolicy.NoDecisionAfterCompletedOutputSearchSummary,
+            },
+        };
+
+        var withAcceptance = PlanRecoveryActionSetBuilder.Build(
+            plan,
+            task.TaskId,
+            currentHead: commit,
+            isAncestor: (_, _) => true);
+        var reviewOnly = PlanRecoveryActionSetBuilder.Build(
+            plan,
+            task.TaskId,
+            currentHead: commit,
+            isAncestor: (_, _) => false);
+        var card = PlanAttentionCardPresentationBuilder.Build(
+            plan,
+            task.TaskId,
+            humanReview: null,
+            hasHumanChecklist: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(card.RecordedReason, Does.Contain("searched completed review outputs"));
+            Assert.That(withAcceptance.DecisionPrompt,
+                Is.EqualTo(
+                    "Choose whether to run independent review again or explicitly continue without its verdict."));
+            Assert.That(withAcceptance.Actions.Select(action => action.Label), Is.EqualTo(new[]
+            {
+                "Run Automated Review Again",
+                "Continue Without Review",
+            }));
+            Assert.That(reviewOnly.DecisionPrompt,
+                Is.EqualTo(
+                    "Run independent review again for the preserved Step 3 candidate; implementation will not repeat."));
+            Assert.That(reviewOnly.Actions.Single().Label, Is.EqualTo("Run Automated Review Again"));
         });
     }
 

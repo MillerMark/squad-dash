@@ -879,7 +879,7 @@ internal sealed class PlanStateMachineTests
     }
 
     [Test]
-    public void VerificationEnvelopeRepair_IsBoundedToOneAndThenStopsAuthoritatively()
+    public void VerificationEnvelopeRepair_ExhaustionSearchesCompletedOutputsBeforeStopping()
     {
         var plan = BeginSend(MakePlan(PlanLifecycleStatus.Executing));
         plan = _machine.Decide(plan, new StepResultRejectedEvent(
@@ -899,14 +899,16 @@ internal sealed class PlanStateMachineTests
                 Is.EqualTo(2));
             Assert.That(exhausted.Plan.RuntimeState.CurrentFailure!.Disposition,
                 Is.EqualTo(PlanRuntimeFailureDisposition.Terminal));
-            Assert.That(exhausted.Effects.Select(effect => effect.Kind), Is.EqualTo(new[]
-            {
-                PlanRuntimeEffectKind.StopExecution,
-                PlanRuntimeEffectKind.PublishTerminalDiagnostics,
-            }));
-            Assert.That(exhausted.Effects.Last().Context!.RepairKind,
+            Assert.That(exhausted.Plan.RuntimeState.Phase,
+                Is.EqualTo(PlanRuntimePhase.Recovering));
+            Assert.That(exhausted.Plan.RuntimeState.CurrentOperation!.Status,
+                Is.EqualTo(PlanRuntimeOperationStatus.Active));
+            Assert.That(exhausted.Plan.RuntimeState.CurrentSend, Is.Null);
+            Assert.That(exhausted.Effects.Single().Kind,
+                Is.EqualTo(PlanRuntimeEffectKind.RecoverCompletedAutomatedReview));
+            Assert.That(exhausted.Effects.Single().Context!.RepairKind,
                 Is.EqualTo(PlanRuntimeRepairKind.VerificationEnvelope));
-            Assert.That(exhausted.Effects.Last().Context!.TaskId,
+            Assert.That(exhausted.Effects.Single().Context!.TaskId,
                 Is.EqualTo("PLAN-001-001"));
         });
     }
@@ -978,7 +980,7 @@ internal sealed class PlanStateMachineTests
     }
 
     [Test]
-    public void EmptyVerificationResult_StopsAfterTwoCheapRecoveryRequests()
+    public void EmptyVerificationResult_SearchesCompletedOutputsAfterTwoCheapRecoveryRequests()
     {
         var plan = BeginSend(MakePlan(PlanLifecycleStatus.Executing));
         for (var attempt = 1; attempt <= 2; attempt++)
@@ -1003,11 +1005,90 @@ internal sealed class PlanStateMachineTests
                 Is.EqualTo(3));
             Assert.That(stopped.Plan.RuntimeState.CurrentFailure!.Disposition,
                 Is.EqualTo(PlanRuntimeFailureDisposition.Terminal));
-            Assert.That(stopped.Effects.Select(effect => effect.Kind), Is.EqualTo(new[]
+            Assert.That(stopped.Effects.Single().Kind,
+                Is.EqualTo(PlanRuntimeEffectKind.RecoverCompletedAutomatedReview));
+        });
+    }
+
+    [Test]
+    public void CompletedAutomatedReviewRecovery_ConfirmedMissThenStopsAndPublishesCard()
+    {
+        var plan = BeginSend(MakePlan(PlanLifecycleStatus.Executing));
+        for (var attempt = 1; attempt <= 3; attempt++)
+        {
+            plan = _machine.Decide(plan, new StepResultRejectedEvent(
+                $"empty-review-miss-{attempt}", "operation-1", plan.PlanId, plan.Revision,
+                Now.AddSeconds(attempt + 1), "send-1", "PLAN-001-001",
+                PlanRuntimeRepairKind.VerificationNoResult,
+                "Automated review returned no response.")).Plan;
+        }
+
+        var missed = _machine.Decide(plan, new CompletedAutomatedReviewRecoveryUnavailableEvent(
+            "saved-review-missing", "operation-1", plan.PlanId, plan.Revision,
+            Now.AddSeconds(5), "PLAN-001-001", PlanRuntimeRepairKind.VerificationNoResult,
+            "Automated review returned no response."));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(missed.Plan.RuntimeState!.Phase,
+                Is.EqualTo(PlanRuntimePhase.Interrupted));
+            Assert.That(missed.Plan.RuntimeState.CurrentOperation!.Status,
+                Is.EqualTo(PlanRuntimeOperationStatus.Failed));
+            Assert.That(missed.Effects.Select(effect => effect.Kind), Is.EqualTo(new[]
             {
                 PlanRuntimeEffectKind.StopExecution,
                 PlanRuntimeEffectKind.PublishTerminalDiagnostics,
             }));
+            Assert.That(missed.Effects.Last().Context!.RepairKind,
+                Is.EqualTo(PlanRuntimeRepairKind.VerificationNoResult));
+            Assert.That(missed.Plan.InterruptionData!.AttentionSummary,
+                Is.EqualTo(
+                    PlanAutomatedReviewInterruptionPolicy.NoDecisionAfterCompletedOutputSearchSummary));
+        });
+    }
+
+    [Test]
+    public void CompletedAutomatedReviewRecovery_LateMissCannotOverwriteRecoveredVerdict()
+    {
+        var source = MakeAutomatedReviewFailurePlan();
+        var result = new PlanTaskVerificationResult(
+            source.PlanId,
+            "PLAN-001-001",
+            source.Revision,
+            "abcdef1234567890",
+            PlanTaskVerificationVerdict.ReworkRequired,
+            "A correction is required.",
+            [],
+            ["One artifact is missing."],
+            "Tests passed.",
+            ["Add the missing artifact."]);
+        var recovered = _machine.Decide(source, new RecoverAutomatedReviewResultCommand(
+            "recover-before-late-miss",
+            "operation-1",
+            source.PlanId,
+            source.Revision,
+            Now,
+            "PLAN-001-001",
+            JsonSerializer.Serialize(result)));
+
+        var lateMiss = _machine.Decide(
+            recovered.Plan,
+            new CompletedAutomatedReviewRecoveryUnavailableEvent(
+                "late-saved-review-missing",
+                "operation-1",
+                source.PlanId,
+                source.Revision,
+                Now.AddSeconds(1),
+                "PLAN-001-001",
+                PlanRuntimeRepairKind.VerificationNoResult,
+                "No result was returned."));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(lateMiss.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Executing));
+            Assert.That(lateMiss.Plan.Tasks.Single().Status, Is.EqualTo(PlanTaskStatus.Reworking));
+            Assert.That(lateMiss.Plan.RuntimeState!.LastSupersededFailure, Is.Not.Null);
+            Assert.That(lateMiss.Effects, Is.Empty);
         });
     }
 
@@ -1172,13 +1253,18 @@ internal sealed class PlanStateMachineTests
             Assert.That(recovered.Plan.Tasks.Single().VerificationHistory!.Last().Verdict,
                 Is.EqualTo(PlanTaskVerificationVerdict.Accepted));
             Assert.That(recovered.Plan.RuntimeState!.CurrentOperation!.Kind,
-                Is.EqualTo(PlanRuntimeOperationKind.RecoverAutomatedReviewResult));
+                Is.EqualTo(PlanRuntimeOperationKind.CompleteAcceptedReview));
+            Assert.That(recovered.Plan.RuntimeState.CurrentOperation.Status,
+                Is.EqualTo(PlanRuntimeOperationStatus.Pending));
             Assert.That(recovered.Plan.RuntimeState.CurrentSend, Is.Null);
             Assert.That(PlanAggregateInvariantValidator.Validate(recovered.Plan), Is.Empty);
             Assert.That(recovered.Plan.RuntimeState.Recovery!.AutomatedReviewAttempts,
                 Is.EqualTo(2));
-            Assert.That(recovered.Effects.Single().Kind,
-                Is.EqualTo(PlanRuntimeEffectKind.RetractRecoveredVerificationRelay));
+            Assert.That(recovered.Effects.Select(effect => effect.Kind), Is.EqualTo(new[]
+            {
+                PlanRuntimeEffectKind.RetractRecoveredVerificationRelay,
+                PlanRuntimeEffectKind.PrepareAcceptedReviewCandidate,
+            }));
         });
     }
 

@@ -18796,25 +18796,35 @@ public partial class MainWindow : Window
                 effect.Context?.TaskId ?? plan.RuntimeState?.CurrentOperation?.TaskId,
                 StringComparison.Ordinal))
         {
+            if (PlanAutomatedReviewTerminalPresentationPolicy.TryBuild(
+                    plan,
+                    effect,
+                    out var durablePresentation) &&
+                durablePresentation is not null)
+            {
+                StopAndOfferDecomposeRecovery(
+                    plan.PlanId,
+                    durablePresentation.TaskId,
+                    plan.Revision,
+                    durablePresentation.Reason,
+                    durablePresentation.CommitEvidence,
+                    attentionCategory: PlanAttentionCategory.AutomatedReviewIncomplete,
+                    attentionSummary: durablePresentation.AttentionSummary);
+                return Task.FromResult(new PlanRuntimeDecision(plan, [], Applied: true));
+            }
+
             SquadDashTrace.Write(
                 "PlanRuntime",
                 $"Verification terminal effect could not restore its execution envelope plan={plan.PlanId} operation={effect.OperationId}.");
             return PublishGenericPlanRuntimeTerminalDiagnosticsHostAsync(plan);
         }
 
-        var retryKind = string.Equals(
-            effect.Context?.RepairKind,
-            PlanRuntimeRepairKind.VerificationEnvelope,
-            StringComparison.Ordinal)
-            ? PlanTaskVerificationRetryKind.EnvelopeRepair
-            : PlanTaskVerificationRetryKind.MissingResultRecovery;
         return PublishVerificationTerminalHostAsync(
             plan,
             effect,
             activeExecution,
             pending,
             candidate,
-            retryKind,
             effect.Context?.Message ?? plan.RuntimeState?.CurrentFailure?.Message);
     }
 
@@ -18824,11 +18834,10 @@ public partial class MainWindow : Window
         ActiveLoopExecutionState activeExecution,
         PendingTaskVerification pending,
         DecomposeStepResult candidate,
-        PlanTaskVerificationRetryKind retryKind,
         string? verificationError)
     {
-        var attentionSummary = PlanAutomatedReviewInterruptionPolicy.BuildAttentionSummary(
-            _capturedTaskVerificationRawResponse);
+        var attentionSummary = PlanAutomatedReviewInterruptionPolicy.BuildCompletedOutputSearchSummary(
+            effect.Context?.RepairKind ?? PlanRuntimeRepairKind.VerificationNoResult);
         _capturedTaskVerificationRawResponse = null;
         _conversationManager.UpdateActiveLoopExecutionState(
             activeExecution with
@@ -18836,12 +18845,10 @@ public partial class MainWindow : Window
                 ActiveVerificationTaskId = null,
                 VerificationEnvelopeRepairCount = 0,
             });
-        var unavailableResultReason = retryKind == PlanTaskVerificationRetryKind.MissingResultRecovery
-            ? "Automated review result recovery was exhausted without receiving the existing verdict. " +
-              "SquadDash did not repeat the full review. Response problem: " +
-              (verificationError ?? "No result was returned.")
-            : "Automated review failed after one envelope repair. Last response problem: " +
-              (verificationError ?? "No result was returned.");
+        var unavailableResultReason =
+            PlanAutomatedReviewInterruptionPolicy.BuildCompletedOutputSearchTechnicalReason(
+                effect.Context?.RepairKind ?? PlanRuntimeRepairKind.VerificationNoResult,
+                verificationError);
         var unavailableCommitEvidence = candidate.IsVerifiedNoOp
             ? null
             : new PlanTaskCommitEvidence(
@@ -25477,69 +25484,8 @@ public partial class MainWindow : Window
     private bool TryRecoverPersistedAutomatedReviewVerdict(
         Plan plan,
         string taskId,
-        out RecoveredPlanVerificationResult? recovered)
-    {
-        recovered = null;
-        if (!PlanRuntimeVerificationPolicy.TryGetRecoverableResultCandidate(
-                plan,
-                taskId,
-                out _,
-                out var candidateCommit,
-                out _) ||
-            string.IsNullOrWhiteSpace(candidateCommit))
-            return false;
-
-        var candidates = CoordinatorThread.SavedTurns
-            .OrderBy(turn => turn.StartedAt)
-            .SelectMany(turn => turn.Tools)
-            .Select(tool => new PlanTurnResultCandidate(
-                tool.ToolCallId ?? string.Empty,
-                tool.Descriptor.ToolName,
-                tool.OutputText,
-                tool.IsCompleted,
-                tool.Success));
-        if (PlanTurnResultResolver.TryRecoverVerification(
-                candidates,
-                plan.PlanId,
-                taskId,
-                plan.Revision,
-                candidateCommit,
-                out recovered))
-            return true;
-
-        var delegatedReports = _agentThreadRegistry.ThreadOrder.SelectMany(thread =>
-            thread.SavedTurns
-                .Select(turn => turn.ResponseText)
-                .Append(thread.LatestResponse)
-                .Append(thread.LastCoordinatorAnnouncedResponse)
-                .Where(report => !string.IsNullOrWhiteSpace(report))
-                .Distinct(StringComparer.Ordinal)
-                .Select(report => new PlanDelegatedVerificationReportCandidate(
-                    thread.ThreadId,
-                    thread.PlanId,
-                    thread.PlanWorkItemKind,
-                    thread.PlanWorkItemId,
-                    report)));
-        if (PlanTurnResultResolver.TryRecoverVerificationFromAgentReports(
-                delegatedReports,
-                plan.PlanId,
-                taskId,
-                plan.Revision,
-                candidateCommit,
-                out recovered))
-            return true;
-
-        return PlanVerificationRelayQueuePolicy.TryRecoverVerification(
-            _promptQueue.Items.Select(item => new PlanVerificationRelayQueueItem(
-                item.Id,
-                item.IsSystemInjected,
-                item.Text)),
-            plan.PlanId,
-            taskId,
-            plan.Revision,
-            candidateCommit,
-            out recovered);
-    }
+        out RecoveredPlanVerificationResult? recovered) =>
+        GetCompletedAutomatedReviewRecoveryHost().TryRecover(plan, taskId, out recovered);
 
     private async Task<PlanRuntimeDecision> PrepareAutomatedReviewCandidateHostAsync(
         Plan plan,
