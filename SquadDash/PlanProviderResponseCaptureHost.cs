@@ -39,17 +39,22 @@ internal sealed class PlanProviderResponseCaptureHost
     internal PlanProviderResponseCaptureHost(PlanProviderResponseCapturePorts ports) =>
         _ports = ports;
 
+    internal bool IsPlanProtocolTurn()
+    {
+        var dispatch = _ports.GetDispatchContext();
+        return PlanRepairReplayPolicy.ShouldCaptureTurnResponse(
+            _ports.GetActiveExecution(),
+            activePlanRuntime: _ports.GetActivePlanId() is not null,
+            hasDispatchedQueueItem: dispatch.IsPresent,
+            dispatchedItemIsSystemInjected: dispatch.IsSystemInjected,
+            dispatchedItemSourceTag: dispatch.SourceTag);
+    }
+
     internal bool Capture(string? rawResponse)
     {
         var activeExecution = _ports.GetActiveExecution();
-        var dispatch = _ports.GetDispatchContext();
         var activePlanId = _ports.GetActivePlanId();
-        if (!PlanRepairReplayPolicy.ShouldCaptureTurnResponse(
-                activeExecution,
-                activePlanRuntime: activePlanId is not null,
-                hasDispatchedQueueItem: dispatch.IsPresent,
-                dispatchedItemIsSystemInjected: dispatch.IsSystemInjected,
-                dispatchedItemSourceTag: dispatch.SourceTag))
+        if (!IsPlanProtocolTurn())
             return false;
         if (activePlanId is not null &&
             activeExecution?.DecomposeGroupId is not null &&

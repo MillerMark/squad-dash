@@ -47,39 +47,48 @@ internal static class StructuredJsonBlockParser
             return false;
 
         var normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
-        var markerIdx = normalized.LastIndexOf(marker, StringComparison.Ordinal);
-        if (markerIdx < 0)
-            return false;
-
-        var braceStart = normalized.IndexOf('{', markerIdx + marker.Length);
-        if (braceStart < 0 || !TryFindJsonObjectEnd(normalized, braceStart, out var braceEnd))
-            return false;
-
-        var jsonText = normalized[braceStart..(braceEnd + 1)];
-        try
+        var envelopes = FindMarkedProtocolEnvelopes(normalized, marker);
+        foreach (var envelope in envelopes.Reverse())
         {
-            var payload = JsonSerializer.Deserialize<T>(jsonText, ParseOptions);
-            if (payload is null)
-                return false;
+            var braceStart = FindProtocolJsonStart(
+                normalized,
+                envelope.JsonSearchStart,
+                out _);
+            if (braceStart < 0 || !TryFindJsonObjectEnd(normalized, braceStart, out var braceEnd))
+            {
+                parseError ??= "The protocol marker was not followed by one complete JSON object.";
+                continue;
+            }
 
-            var before = StripTrailingCodeFence(normalized[..markerIdx].TrimEnd());
-            var after = StripLeadingCodeFence(normalized[(braceEnd + 1)..]).Trim();
-            extraction = new StructuredJsonBlockExtraction<T>(
-                payload,
-                jsonText,
-                CombineVisibleText(before, after),
-                before,
-                after,
-                markerIdx,
-                braceStart,
-                braceEnd);
-            return true;
+            var jsonText = normalized[braceStart..(braceEnd + 1)];
+            try
+            {
+                var payload = JsonSerializer.Deserialize<T>(jsonText, ParseOptions);
+                if (payload is null)
+                    continue;
+
+                var before = StripTrailingCodeFence(normalized[..envelope.MarkerIndex].TrimEnd());
+                var after = StripLeadingCodeFence(normalized[(braceEnd + 1)..]).Trim();
+                extraction = new StructuredJsonBlockExtraction<T>(
+                    payload,
+                    jsonText,
+                    CombineVisibleText(before, after),
+                    before,
+                    after,
+                    envelope.MarkerIndex,
+                    braceStart,
+                    braceEnd);
+                return true;
+            }
+            catch (JsonException ex)
+            {
+                // A later malformed duplicate must not hide an earlier valid envelope from the
+                // same response. Preserve the newest parse error only if no envelope succeeds.
+                parseError ??= ex.Message;
+            }
         }
-        catch (JsonException ex)
-        {
-            parseError = ex.Message;
-            return false;
-        }
+
+        return false;
     }
 
     /// <summary>

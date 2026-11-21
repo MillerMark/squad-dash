@@ -76,6 +76,39 @@ internal static class PlanRuntimeVerificationPolicy
     }
 
     /// <summary>
+    /// Projects the already host-accepted worker handoff into interruption evidence when the
+    /// independent-review transport fails. This is attribution evidence, not acceptance: the
+    /// task remains incomplete until a verifier or human explicitly accepts it.
+    /// </summary>
+    internal static PlanTaskCommitEvidence? BuildCandidateCommitEvidence(
+        Plan plan,
+        string taskId)
+    {
+        var task = plan.Tasks.FirstOrDefault(candidate =>
+            string.Equals(candidate.TaskId, taskId, StringComparison.Ordinal));
+        var handoff = task?.Handoff;
+        if (task is null || handoff is null ||
+            string.Equals(
+                handoff.CompletionKind,
+                DecomposeStepCompletionKind.VerifiedNoOp,
+                StringComparison.Ordinal) ||
+            !IsSafeGitCommitIdentifier(handoff.Commit) ||
+            !IsSafeGitCommitIdentifier(handoff.BaselineCommit))
+        {
+            return null;
+        }
+
+        return new PlanTaskCommitEvidence(
+            taskId,
+            ExecutionAttemptId: null,
+            handoff.BaselineCommit!,
+            handoff.Commit!,
+            handoff.Summary,
+            handoff.Verification,
+            ChangedFiles: handoff.ChangedFiles);
+    }
+
+    /// <summary>
     /// Admits an exact saved verifier result after interruption. Unlike retry admission, this
     /// does not require a synthesized human-review failure: an interrupted running verification
     /// may already have completed in the delegated workstream before the host stopped.

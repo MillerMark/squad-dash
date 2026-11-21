@@ -341,7 +341,12 @@ internal static class DecomposePlanInbox
         else
             body += $"\nSquadDash does not have exact task-owned commit attribution. Review the repository changes, then explicitly mark {stepLabel} complete or continue working.\n";
 
-        body += "\nChoose an action.";
+        body += canonicalActions.Actions.Count switch
+        {
+            > 1 => "\nChoose an action.",
+            1 => $"\nNext action: **{canonicalActions.Actions[0].Label}**.",
+            _ => "\nSquadDash is already processing the preserved recovery state.",
+        };
 
         var attachments = new List<InboxAttachment>
         {

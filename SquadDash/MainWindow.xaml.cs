@@ -7014,7 +7014,9 @@ public partial class MainWindow : Window
                             "PlanRuntime",
                             $"Recovered current-turn plan protocol result from delegated tool call {planResult.ToolCallId}.");
                     }
-                    CreatePlanProviderResponseCaptureHost().Capture(planResult.Text);
+                    var planCaptureHost = CreatePlanProviderResponseCaptureHost();
+                    var planProtocolTurn = planCaptureHost.IsPlanProtocolTurn();
+                    planCaptureHost.Capture(planResult.Text);
                     var squadashPayload = PushNotificationService.ExtractSquadashPayload(rawResponse);
                     var notifSummary = (squadashPayload?.Notification is { Length: > 0 } sn ? sn : null)
                         ?? PushNotificationService.ExtractNotificationJson(rawResponse)
@@ -7259,12 +7261,19 @@ public partial class MainWindow : Window
 
                     // Handle SquadDash loop commands embedded in the AI response.
                     if (squadashPayload?.Command is string cmd)
-                        HandleSquadashCommand(cmd);
+                        PlanProtocolHostCommandRouter.RouteLegacyCommand(
+                            cmd,
+                            planProtocolTurn,
+                            HandleSquadashCommand);
                     if (_hostCommandExecutor is not null && rawResponse is not null)
                     {
-                        var rawForCommandParsing = ToolTranscriptFormatter.StripSystemNotifications(rawResponse);
-                        var commandResults = _hostCommandExecutor.TryParseAndExecute(
-                            rawForCommandParsing, _hostCommandRegistry, _currentWorkspace?.FolderPath, out _);
+                        var routedCommands = PlanProtocolHostCommandRouter.Route(
+                            rawResponse,
+                            planProtocolTurn,
+                            _hostCommandExecutor,
+                            _hostCommandRegistry,
+                            _currentWorkspace?.FolderPath);
+                        var commandResults = routedCommands.CommandResults;
                         if (commandResults is not null)
                         {
                             foreach (var (invocation, descriptor, result) in commandResults)
@@ -24450,22 +24459,9 @@ public partial class MainWindow : Window
                 recoveryHead,
                 (ancestor, descendant) => IsCachedRecoveryAncestor(ancestor, descendant),
                 correctionActivity);
-        var decisionPrompt = attentionCard.Category switch
-        {
-            PlanAttentionCategory.ReadyToResume => recoveryActionSet?.DecisionPrompt ??
-                "The previous step is complete. Resume the plan to start the next step.",
-            PlanAttentionCategory.HumanVerificationRequired =>
-                "Verify this step is complete to continue the plan.",
-            PlanAttentionCategory.HumanInputRequired =>
-                recoveryActionSet?.DecisionPrompt ??
-                "Provide the requested human input, then check this step again.",
-            PlanAttentionCategory.AutomaticWorkExhausted or
-                PlanAttentionCategory.AutomatedReviewIncomplete or
-                PlanAttentionCategory.UnexpectedState
-                when recoveryActionSet is not null =>
-                recoveryActionSet.DecisionPrompt,
-            _ => "Choose how to continue from the preserved plan state.",
-        };
+        var decisionPrompt = PlanRecoveryDecisionPromptResolver.Resolve(
+            attentionCard,
+            recoveryActionSet);
         var decisionParagraph = CreateTranscriptParagraph(bottomMargin: 10);
         decisionParagraph.Margin = new Thickness(0, 9, 0, 10);
         var decisionRun = new Run(decisionPrompt);
@@ -57704,9 +57700,7 @@ public partial class MainWindow : Window
         var store = _planStore;
         var version = _recoveryGitPresentationCache.BeginRefresh(workspace, refreshSurfaces);
         if (workspace is null || store is null) return;
-        var commits = store.LoadAll()
-            .Select(plan => plan.InterruptionData?.TaskCommitEvidence?.Commit)
-            .OfType<string>().ToArray();
+        var commits = PlanRecoveryGitPresentationPolicy.CollectRelevantCommits(store.LoadAll());
         using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var snapshot = await PlanRecoveryGit.ReadSnapshotAsync(workspace, commits, budget.Token);
         if (!ReferenceEquals(store, _planStore) ||

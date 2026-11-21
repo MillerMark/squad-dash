@@ -54,6 +54,95 @@ internal sealed class PlanTaskVerificationResponseCaptureTests
     }
 
     [Test]
+    public void Capture_ValidVerdictSurvivesNormalTranscriptAdjuncts()
+    {
+        var result = new PlanTaskVerificationResult(
+            "PLAN-001",
+            "PLAN-001-001",
+            "revision-1",
+            "abcdef1234567890",
+            PlanTaskVerificationVerdict.Accepted,
+            "Accepted.",
+            [],
+            [],
+            "Tests passed.",
+            []);
+        var raw = $$"""
+            PLAN_TASK_VERIFICATION_JSON:
+            {{JsonSerializer.Serialize(result)}}
+
+            <system_notification>{"notification":"Verification recovered."}</system_notification>
+
+            HOST_COMMAND_JSON:
+            [{"command":"stop_loop"}]
+            """;
+
+        var captured = PlanTaskVerificationResponseCapture.Capture(
+            raw,
+            new PlanTaskVerificationResponseCaptureState(null, null, null));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(captured.Result, Is.EqualTo(result));
+            Assert.That(captured.Error, Is.Null);
+        });
+    }
+
+    [Test]
+    public void Capture_LaterQuotedMarkerTextDoesNotHideEarlierValidVerdict()
+    {
+        var result = new PlanTaskVerificationResult(
+            "PLAN-001",
+            "PLAN-001-001",
+            "revision-1",
+            "abcdef1234567890",
+            PlanTaskVerificationVerdict.Accepted,
+            "Accepted.",
+            [],
+            [],
+            "Tests passed.",
+            []);
+        var raw = PlanTaskVerificationResultParser.Marker + "\n" +
+                  JsonSerializer.Serialize(result) + "\n\n" +
+                  "The literal `PLAN_TASK_VERIFICATION_JSON:` marker was returned above.";
+
+        var captured = PlanTaskVerificationResponseCapture.Capture(
+            raw,
+            new PlanTaskVerificationResponseCaptureState(null, null, null));
+
+        Assert.That(captured.Result, Is.EqualTo(result));
+    }
+
+    [Test]
+    public void Capture_LaterMalformedDuplicateDoesNotHideEarlierValidVerdict()
+    {
+        var result = new PlanTaskVerificationResult(
+            "PLAN-001",
+            "PLAN-001-001",
+            "revision-1",
+            "abcdef1234567890",
+            PlanTaskVerificationVerdict.Accepted,
+            "Accepted.",
+            [],
+            [],
+            "Tests passed.",
+            []);
+        var raw = PlanTaskVerificationResultParser.Marker + "\n" +
+                  JsonSerializer.Serialize(result) + "\n\n" +
+                  PlanTaskVerificationResultParser.Marker + "\n{\"planId\":\"truncated\"";
+
+        var captured = PlanTaskVerificationResponseCapture.Capture(
+            raw,
+            new PlanTaskVerificationResponseCaptureState(null, null, null));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(captured.Result, Is.EqualTo(result));
+            Assert.That(captured.Error, Is.Null);
+        });
+    }
+
+    [Test]
     public void DelegatedVerificationCompletion_CapturesBareScopedVerdictDirectly()
     {
         var result = new PlanTaskVerificationResult(

@@ -360,7 +360,21 @@ internal static class TranscriptTextUtilities
     {
         if (HostCommandParser.TryExtract(text, out var body, out _))
             return body;
-        return text;
+
+        const string marker = "HOST_COMMAND_JSON:";
+        var markerIndex = FindTopLevelSentinelIndex(text, marker);
+        if (markerIndex < 0)
+            return text;
+
+        var arrayStart = text.IndexOf('[', markerIndex + marker.Length);
+        if (arrayStart < 0 || !TryFindBalancedJsonArrayEnd(text, arrayStart, out var arrayEnd))
+            return text[..markerIndex].TrimEnd();
+
+        var before = text[..markerIndex].TrimEnd();
+        var after = text[(arrayEnd + 1)..].TrimStart();
+        if (before.Length == 0) return after;
+        if (after.Length == 0) return before;
+        return before + "\n\n" + after;
     }
 
     private static string StripInboxMessageBlock(string text)
@@ -431,10 +445,27 @@ internal static class TranscriptTextUtilities
             // Hidden envelopes are never user-facing content. Accept the same fenced variation as
             // the protocol parser so a successfully consumed payload cannot leak after streaming
             // or transcript hydration merely because the model wrapped it in Markdown.
-            var markerIndex = text.LastIndexOf(marker, StringComparison.Ordinal);
-            if (markerIndex < 0)
-                markerIndex = FindProtocolNamedFenceSentinelIndex(text, marker);
-            text = StripJsonBlockAt(text, marker, markerIndex);
+            while (StructuredJsonBlockParser.TryExtractObject<JsonElement>(
+                       text,
+                       marker,
+                       out var extraction) &&
+                   extraction is not null &&
+                   !string.Equals(text, extraction.VisibleText, StringComparison.Ordinal))
+            {
+                text = extraction.VisibleText;
+            }
+
+            int fencedMarkerIndex;
+            while ((fencedMarkerIndex = FindCompleteHiddenJsonSentinelIndex(text, marker)) >= 0)
+                text = StripJsonBlockAt(text, marker, fencedMarkerIndex);
+
+            // While a response streams there may not be a complete object yet. Hide only a real
+            // top-level or protocol-named-fence marker; a later marker mention in prose or inline
+            // code must never redirect sanitation away from an earlier valid envelope.
+            var incompleteMarkerIndex = FindTopLevelSentinelIndex(text, marker);
+            if (incompleteMarkerIndex < 0)
+                incompleteMarkerIndex = FindProtocolNamedFenceSentinelIndex(text, marker);
+            text = StripJsonBlockAt(text, marker, incompleteMarkerIndex);
         }
         return text;
     }
@@ -616,27 +647,63 @@ internal static class TranscriptTextUtilities
     }
 
     private static bool TryFindBalancedJsonObjectEnd(string text, int braceStart, out int braceEnd)
+        => TryFindBalancedJsonContainerEnd(text, braceStart, '{', '}', out braceEnd);
+
+    private static bool TryFindBalancedJsonArrayEnd(string text, int bracketStart, out int bracketEnd)
+        => TryFindBalancedJsonContainerEnd(text, bracketStart, '[', ']', out bracketEnd);
+
+    private static bool TryFindBalancedJsonContainerEnd(
+        string text,
+        int containerStart,
+        char open,
+        char close,
+        out int containerEnd)
     {
         var depth = 0;
         var inString = false;
         var escaped = false;
-        for (var index = braceStart; index < text.Length; index++)
+        for (var index = containerStart; index < text.Length; index++)
         {
             var ch = text[index];
             if (escaped) { escaped = false; continue; }
             if (ch == '\\' && inString) { escaped = true; continue; }
             if (ch == '"') { inString = !inString; continue; }
             if (inString) continue;
-            if (ch == '{') depth++;
-            else if (ch == '}' && --depth == 0)
+            if (ch == open) depth++;
+            else if (ch == close && --depth == 0)
             {
-                braceEnd = index;
+                containerEnd = index;
                 return true;
             }
         }
 
-        braceEnd = -1;
+        containerEnd = -1;
         return false;
+    }
+
+    private static int FindCompleteHiddenJsonSentinelIndex(string text, string sentinel)
+    {
+        var searchStart = 0;
+        while (searchStart < text.Length)
+        {
+            var markerIndex = text.IndexOf(sentinel, searchStart, StringComparison.Ordinal);
+            if (markerIndex < 0)
+                return -1;
+
+            var lineStart = markerIndex == 0 ? 0 : text.LastIndexOf('\n', markerIndex - 1) + 1;
+            var prefix = text[lineStart..markerIndex];
+            var markerOwnsLine = string.IsNullOrWhiteSpace(prefix);
+            if (markerOwnsLine)
+            {
+                var braceStart = text.IndexOf('{', markerIndex + sentinel.Length);
+                if (braceStart >= 0 && TryFindBalancedJsonObjectEnd(text, braceStart, out _))
+                    return markerIndex;
+            }
+
+            searchStart = markerIndex + sentinel.Length;
+        }
+
+        return -1;
     }
 
     private static int FindTopLevelSentinelIndex(string text, string sentinel)

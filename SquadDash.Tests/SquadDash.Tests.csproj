@@ -134,6 +134,8 @@
     <Compile Include="..\SquadDash\PlanTaskVerificationResult.cs" Link="Source\PlanTaskVerificationResult.cs" />
     <Compile Include="..\SquadDash\PlanTaskVerificationResponseCapture.cs" Link="Source\PlanTaskVerificationResponseCapture.cs" />
     <Compile Include="..\SquadDash\PlanProviderResponseCaptureHost.cs" Link="Source\PlanProviderResponseCaptureHost.cs" />
+    <Compile Include="..\SquadDash\PlanProtocolHostCommandPolicy.cs" Link="Source\PlanProtocolHostCommandPolicy.cs" />
+    <Compile Include="..\SquadDash\PlanProtocolHostCommandRouter.cs" Link="Source\PlanProtocolHostCommandRouter.cs" />
     <Compile Include="..\SquadDash\PlanTurnResultResolver.cs" Link="Source\PlanTurnResultResolver.cs" />
     <Compile Include="..\SquadDash\PlanVerificationRelayQueuePolicy.cs" Link="Source\PlanVerificationRelayQueuePolicy.cs" />
     <Compile Include="..\SquadDash\JumpListLaunchPathResolver.cs" Link="Source\JumpListLaunchPathResolver.cs" />

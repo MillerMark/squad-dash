@@ -912,6 +912,29 @@ internal sealed class PlanStateMachineTests
     }
 
     [Test]
+    public void ImplementationEnvelopeExhaustion_DoesNotInventReviewAttentionMetadata()
+    {
+        var plan = BeginSend(MakePlan(PlanLifecycleStatus.Executing));
+        for (var attempt = 1; attempt <= 4; attempt++)
+        {
+            plan = _machine.Decide(plan, new StepResultRejectedEvent(
+                $"reject-implementation-{attempt}", "operation-1", plan.PlanId, plan.Revision,
+                Now.AddSeconds(attempt + 1), "send-1", "PLAN-001-001",
+                PlanRuntimeRepairKind.StepResultEnvelope,
+                "Missing implementation result envelope.")).Plan;
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Interrupted));
+            Assert.That(plan.InterruptionData?.Reason,
+                Is.EqualTo("Missing implementation result envelope."));
+            Assert.That(plan.InterruptionData?.AttentionCategory, Is.Null);
+            Assert.That(plan.InterruptionData?.AttentionSummary, Is.Null);
+        });
+    }
+
+    [Test]
     public void RepairFailed_DoesNotMasqueradeAsProviderSendFailure()
     {
         var plan = BeginSend(MakePlan(PlanLifecycleStatus.Executing));
@@ -985,6 +1008,51 @@ internal sealed class PlanStateMachineTests
                 PlanRuntimeEffectKind.StopExecution,
                 PlanRuntimeEffectKind.PublishTerminalDiagnostics,
             }));
+        });
+    }
+
+    [Test]
+    public void ExhaustedVerificationRecovery_PreservesSpecificCauseAndCandidateEvidence()
+    {
+        const string baseline = "1111111111111111111111111111111111111111";
+        const string commit = "2222222222222222222222222222222222222222";
+        var source = MakePlan(PlanLifecycleStatus.Executing) with
+        {
+            Tasks =
+            [
+                MakePlan(PlanLifecycleStatus.Executing).Tasks.Single() with
+                {
+                    Status = PlanTaskStatus.Verifying,
+                    Handoff = new PlanTaskHandoff(
+                        commit,
+                        "Implemented the candidate.",
+                        ["Feature.cs"],
+                        new DecomposeStepVerification("passed", "dotnet test", "Passed."),
+                        Now,
+                        BaselineCommit: baseline,
+                        CompletionKind: DecomposeStepCompletionKind.Changed),
+                },
+            ],
+        };
+        var plan = BeginSend(source);
+        for (var attempt = 1; attempt <= 3; attempt++)
+        {
+            plan = _machine.Decide(plan, new StepResultRejectedEvent(
+                $"empty-review-evidence-{attempt}", "operation-1", plan.PlanId, plan.Revision,
+                Now.AddSeconds(attempt + 1), "send-1", "PLAN-001-001",
+                PlanRuntimeRepairKind.VerificationNoResult,
+                "No verification result was returned.")).Plan;
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(plan.InterruptionData?.AttentionCategory,
+                Is.EqualTo(PlanAttentionCategory.AutomatedReviewIncomplete));
+            Assert.That(plan.InterruptionData?.AttentionSummary,
+                Is.EqualTo(PlanAutomatedReviewInterruptionPolicy.NoDecisionOnRetrySummary));
+            Assert.That(plan.InterruptionData?.TaskCommitEvidence?.BaselineCommit, Is.EqualTo(baseline));
+            Assert.That(plan.InterruptionData?.TaskCommitEvidence?.Commit, Is.EqualTo(commit));
+            Assert.That(plan.InterruptionData?.AffectedPaths, Is.EqualTo(new[] { "Feature.cs" }));
         });
     }
 

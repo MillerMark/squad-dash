@@ -17,6 +17,7 @@ internal sealed class PlanProviderResponseCaptureHostTests
 
         Assert.Multiple(() =>
         {
+            Assert.That(host.IsPlanProtocolTurn(), Is.False);
             Assert.That(captured, Is.False);
             Assert.That(snapshot, Is.Null);
         });
@@ -45,6 +46,7 @@ internal sealed class PlanProviderResponseCaptureHostTests
 
         Assert.Multiple(() =>
         {
+            Assert.That(host.IsPlanProtocolTurn(), Is.True);
             Assert.That(captured, Is.True);
             Assert.That(snapshot, Is.Not.Null);
             Assert.That(snapshot!.VerificationRawResponse, Is.EqualTo(raw));
@@ -53,14 +55,35 @@ internal sealed class PlanProviderResponseCaptureHostTests
         });
     }
 
+    [Test]
+    public void StalePlanResponse_IsStillClassifiedAsPlanProtocolButIsNotCapturedIntoCurrentPlan()
+    {
+        PlanProviderResponseCaptureSnapshot? snapshot = null;
+        var host = CreateHost(
+            apply: value => snapshot = value,
+            executionPlanId: "PLAN-OLD",
+            activePlanId: "PLAN-CURRENT");
+
+        var captured = host.Capture("stale plan response");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(host.IsPlanProtocolTurn(), Is.True);
+            Assert.That(captured, Is.False);
+            Assert.That(snapshot, Is.Null);
+        });
+    }
+
     private static PlanProviderResponseCaptureHost CreateHost(
         PlanProviderDispatchContext? dispatch = null,
-        Action<PlanProviderResponseCaptureSnapshot>? apply = null)
+        Action<PlanProviderResponseCaptureSnapshot>? apply = null,
+        string executionPlanId = "PLAN-001",
+        string? activePlanId = "PLAN-001")
     {
         ActiveLoopExecutionState? execution = new(
             "loop.md",
-            "PLAN-001",
-            "PLAN-001",
+            executionPlanId,
+            executionPlanId,
             "revision-1",
             RecoveryTaskId: "PLAN-001-001",
             ActiveVerificationTaskId: "PLAN-001-001");
@@ -68,7 +91,7 @@ internal sealed class PlanProviderResponseCaptureHostTests
             () => execution,
             value => execution = value,
             () => dispatch ?? new PlanProviderDispatchContext(false, false, null),
-            () => "PLAN-001",
+            () => activePlanId,
             () => "PLAN-001-001",
             () => "revision-1",
             _ => (false, null),

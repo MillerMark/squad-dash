@@ -364,6 +364,41 @@ internal sealed class TranscriptTextUtilitiesTests {
     }
 
     [Test]
+    public void SanitizeResponseText_HiddenVerdictSurvivesAdjacentChannelsAndLaterMarkerMention()
+    {
+        var text = "Review recovered.\n\n" +
+                   "PLAN_TASK_VERIFICATION_JSON:\n" +
+                   "{\"planId\":\"PLAN-001\",\"verdict\":\"accepted\"}\n\n" +
+                   "<system_notification>{\"notification\":\"Recovered.\"}</system_notification>\n\n" +
+                   "HOST_COMMAND_JSON:\n[{\"command\":\"stop_loop\"}]\n\n" +
+                   "The literal `PLAN_TASK_VERIFICATION_JSON:` marker was used above.";
+
+        var sanitized = TranscriptTextUtilities.SanitizeResponseText(text);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(sanitized, Does.Contain("Review recovered."));
+            Assert.That(sanitized, Does.Contain("literal `PLAN_TASK_VERIFICATION_JSON:` marker"));
+            Assert.That(sanitized, Does.Not.Contain("\"planId\""));
+            Assert.That(sanitized, Does.Not.Contain("HOST_COMMAND_JSON"));
+            Assert.That(sanitized, Does.Not.Contain("system_notification"));
+        });
+    }
+
+    [Test]
+    public void SanitizeResponseText_LaterMalformedDuplicateDoesNotExposeEarlierHiddenVerdict()
+    {
+        var text = "Review recovered.\n\n" +
+                   "PLAN_TASK_VERIFICATION_JSON:\n" +
+                   "{\"planId\":\"PLAN-001\",\"verdict\":\"accepted\"}\n\n" +
+                   "PLAN_TASK_VERIFICATION_JSON:\n{\"planId\":\"truncated\"";
+
+        var sanitized = TranscriptTextUtilities.SanitizeResponseText(text);
+
+        Assert.That(sanitized, Is.EqualTo("Review recovered."));
+    }
+
+    [Test]
     public void FormatThinkingText_PreservesParagraphsListsAndIndentation() {
         const string text = "First paragraph.\r\n\r\nI need to add:\r\n  - `afterTaskIds`: value\r\n  - `beforeTaskIds`: value";
 

@@ -45,15 +45,21 @@ internal sealed record PlanAttentionCardPresentation(
 
 internal static class PlanAutomatedReviewInterruptionPolicy
 {
+    internal const string GenericUnacceptedStopReason =
+        "Plan execution stopped before the current task was accepted.";
     internal const string AttentionSummary =
-        "Automated review failed twice. Without confirmation that this step is complete or needs more work, " +
-        "SquadDash paused the plan.";
+        "Automated review did not deliver a usable structured decision within its bounded recovery attempts. " +
+        "SquadDash preserved the implementation candidate instead of repeating work or accepting it without review.";
     internal const string NoDecisionOnRetrySummary =
-        "The automated reviewer's retry response contained no text. Without confirmation that this step is complete " +
-        "or needs more work, SquadDash paused the plan.";
+        "The implementation and automated review finished, but SquadDash could not recover the reviewer's structured " +
+        "decision after two result-only requests. It preserved the candidate instead of repeating implementation or " +
+        "accepting the step without a verdict.";
     internal const string UnreadableDecisionOnRetrySummary =
-        "SquadDash could not read the automated reviewer's decision on the retry. Without confirmation that this " +
-        "step is complete or needs more work, SquadDash paused the plan.";
+        "The automated reviewer returned a decision, but SquadDash could not read its structured response after the " +
+        "bounded format-repair attempt. It preserved the candidate instead of guessing at the verdict.";
+    internal const string LegacyRunnerStoppedDuringReviewSummary =
+        "The implementation candidate and automated-review state are preserved, but the plan runner stopped before " +
+        "the review response was finalized. SquadDash did not repeat implementation or accept the step without a verdict.";
 
     internal static string BuildAttentionSummary(string? retryResponse) =>
         string.IsNullOrWhiteSpace(retryResponse)
@@ -64,12 +70,17 @@ internal static class PlanAutomatedReviewInterruptionPolicy
         plan.InterruptionData?.AttentionSummary is
             NoDecisionOnRetrySummary or UnreadableDecisionOnRetrySummary
                 ? plan.InterruptionData.AttentionSummary
-                : AttentionSummary;
+                : IsLegacyRunnerStoppedDuringReview(plan)
+                    ? LegacyRunnerStoppedDuringReviewSummary
+                    : AttentionSummary;
 
     internal static bool IsMatch(Plan plan)
     {
         var interruption = plan.InterruptionData;
         if (interruption?.AttentionCategory == PlanAttentionCategory.AutomatedReviewIncomplete)
+            return true;
+
+        if (IsLegacyRunnerStoppedDuringReview(plan))
             return true;
 
         // Compatibility for plans stopped by builds that represented this transport failure as
@@ -86,6 +97,31 @@ internal static class PlanAutomatedReviewInterruptionPolicy
                    task.Status == PlanTaskStatus.HumanReviewRequired &&
                    PlanRuntimeVerificationPolicy.TryGetRetryCandidate(
                        plan, task.TaskId, out _, out _, out _));
+    }
+
+    internal static bool IsGenericUnacceptedStop(string? reason) =>
+        string.Equals(
+            reason?.Trim(),
+            GenericUnacceptedStopReason,
+            StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsLegacyRunnerStoppedDuringReview(Plan plan)
+    {
+        var interruption = plan.InterruptionData;
+        var interruptedTask = plan.Tasks.FirstOrDefault(task => string.Equals(
+            task.TaskId,
+            interruption?.InterruptedTaskId,
+            StringComparison.Ordinal));
+        var recovery = plan.RuntimeState?.Recovery;
+        var reviewRecoveryStarted = recovery is not null &&
+            (recovery.VerificationResultRecoveryRequests > 0 ||
+             recovery.VerificationEnvelopeRepairRequests > 0);
+        return IsGenericUnacceptedStop(interruption?.Reason) &&
+               interruptedTask?.Status == PlanTaskStatus.Verifying &&
+               reviewRecoveryStarted &&
+               PlanRuntimeVerificationPolicy.BuildCandidateCommitEvidence(
+                   plan,
+                   interruptedTask.TaskId) is not null;
     }
 }
 
@@ -225,6 +261,14 @@ internal static class PlanAttentionCardPresentationBuilder
                     "SquadDash found the preserved plan state, but no active plan runner was attached after restart. No work was discarded.",
                     "Review the preserved step, then choose how the plan should continue.",
                     ShowDiagnosticsActions: true),
+            _ when PlanAutomatedReviewInterruptionPolicy.IsGenericUnacceptedStop(recordedReason) =>
+                new PlanAttentionCardPresentation(
+                    PlanAttentionCategory.UnexpectedState,
+                    "Plan Runner Stopped Unexpectedly",
+                    "SquadDash ended the plan runner while this step still had unaccepted work. " +
+                    "This is an execution-state failure; it does not mean the implementation failed.",
+                    "No specific lower-level cause was preserved. The candidate and task state remain available for recovery.",
+                    ShowDiagnosticsActions: true),
             _ => new PlanAttentionCardPresentation(
                 PlanAttentionCategory.UnexpectedState,
                 IsInterruptedWorkspacePreflight(recordedReason)
@@ -323,6 +367,28 @@ internal sealed record PlanRecoveryActionSetPresentation(
             PlanRecoverySurfaceActionKind.ResumePlan or
             PlanRecoverySurfaceActionKind.ResumeVerification or
             PlanRecoverySurfaceActionKind.ContinueWorking);
+}
+
+internal static class PlanRecoveryDecisionPromptResolver
+{
+    internal static string Resolve(
+        PlanAttentionCardPresentation attention,
+        PlanRecoveryActionSetPresentation? actions)
+    {
+        if (actions is not null)
+            return actions.DecisionPrompt;
+
+        return attention.Category switch
+        {
+            PlanAttentionCategory.ReadyToResume =>
+                "The previous step is complete. Resume the plan to start the next step.",
+            PlanAttentionCategory.HumanVerificationRequired =>
+                "Verify this step is complete to continue the plan.",
+            PlanAttentionCategory.HumanInputRequired =>
+                "Provide the requested human input, then check this step again.",
+            _ => "The plan state is preserved, but no continuation action is currently available.",
+        };
+    }
 }
 
 /// <summary>
@@ -449,18 +515,18 @@ internal static class PlanRecoveryActionSetBuilder
                 $"Recover a saved verdict when available; otherwise run automated review again for the preserved {stepLabel} work.",
                 "resume-verification",
                 PrimaryKind: PlanRecoveryPrimaryActionKind.ResumeVerification));
-            if (primary.Kind is
-                    PlanRecoveryPrimaryActionKind.AcceptStep or
-                    PlanRecoveryPrimaryActionKind.AcceptUnattributedStep or
-                    PlanRecoveryPrimaryActionKind.AcceptRejectedNoOp or
-                    PlanRecoveryPrimaryActionKind.ApproveAmendment)
+            if (PlanRecoveryActionPresentationBuilder.HasExactTaskEvidenceWithAncestry(
+                    plan,
+                    taskId,
+                    currentHead,
+                    isAncestor))
             {
                 actions.Add(new PlanRecoverySurfaceActionPresentation(
                     PlanRecoverySurfaceActionKind.AcceptStep,
                     "Continue Without Review",
-                    $"Accept the preserved {stepLabel} work without an automated review decision and continue the plan.",
+                    $"After reviewing the preserved commit, explicitly accept {stepLabel} without an automated-review verdict and continue the plan.",
                     "accept-step-complete",
-                    PrimaryKind: primary.Kind));
+                    PrimaryKind: PlanRecoveryPrimaryActionKind.AcceptStep));
             }
 
             return new PlanRecoveryActionSetPresentation(
@@ -539,9 +605,28 @@ internal static class PlanRecoveryActionSetBuilder
             ? $"A preserved repair for {stepLabel} was interrupted. Continue that repair without repeating completed work."
             : category == PlanAttentionCategory.AutomaticWorkExhausted && hasCurrentEvidence && !hasAcceptedReview
                 ? $"The preserved work for {stepLabel} still needs current verification."
-                : "Choose how to continue from the preserved plan state.";
+                : actions.Count > 1
+                    ? "Choose how to continue from the preserved plan state."
+                    : BuildSingleActionPrompt(actions.SingleOrDefault(), stepLabel);
         return new PlanRecoveryActionSetPresentation(prompt, actions);
     }
+
+    private static string BuildSingleActionPrompt(
+        PlanRecoverySurfaceActionPresentation? action,
+        string stepLabel) => action?.Kind switch
+        {
+            PlanRecoverySurfaceActionKind.ResumeVerification =>
+                $"Automatic result recovery is exhausted. Resume independent verification for the preserved {stepLabel} candidate; implementation will not repeat.",
+            PlanRecoverySurfaceActionKind.ResumePlan =>
+                $"Resume the preserved plan to start {stepLabel}.",
+            PlanRecoverySurfaceActionKind.ContinueWorking =>
+                $"Continue {stepLabel} from its preserved repository state.",
+            PlanRecoverySurfaceActionKind.AcceptStep =>
+                $"Review and explicitly accept the preserved {stepLabel} work to continue.",
+            PlanRecoverySurfaceActionKind.RepairReviewInstructions =>
+                "Repair the incomplete review instructions before this checkpoint can continue.",
+            _ => "The plan remains preserved, but no automatic continuation is currently available.",
+        };
 }
 
 internal static class PlanRecoveryLifecycleControlPolicy
@@ -595,6 +680,36 @@ internal static class PlanAmendmentGateAcceptancePolicy
 /// </summary>
 internal static class PlanRecoveryActionPresentationBuilder
 {
+    internal static bool HasExactTaskEvidence(
+        Plan plan,
+        string taskId,
+        string? currentHead)
+    {
+        var evidence = plan.InterruptionData?.TaskCommitEvidence ??
+                       PlanRuntimeVerificationPolicy.BuildCandidateCommitEvidence(plan, taskId);
+        return evidence is not null &&
+               string.Equals(evidence.TaskId, taskId, StringComparison.Ordinal) &&
+               !string.IsNullOrWhiteSpace(evidence.Commit) &&
+               !string.IsNullOrWhiteSpace(evidence.BaselineCommit) &&
+               !string.IsNullOrWhiteSpace(currentHead) &&
+               string.Equals(evidence.Commit, currentHead, StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool HasExactTaskEvidenceWithAncestry(
+        Plan plan,
+        string taskId,
+        string? currentHead,
+        Func<string, string, bool>? isAncestor)
+    {
+        if (!HasExactTaskEvidence(plan, taskId, currentHead) || isAncestor is null)
+            return false;
+
+        var evidence = plan.InterruptionData?.TaskCommitEvidence ??
+                       PlanRuntimeVerificationPolicy.BuildCandidateCommitEvidence(plan, taskId);
+        return evidence is not null &&
+               isAncestor(evidence.BaselineCommit, evidence.Commit);
+    }
+
     internal static PlanRecoveryPrimaryActionPresentation Build(
         Plan plan,
         string taskId,
@@ -609,12 +724,7 @@ internal static class PlanRecoveryActionPresentationBuilder
             task?.DisplayStepLabel ?? (taskIndex >= 0 ? (taskIndex + 1).ToString() : null),
             task?.Title ?? task?.Description ?? taskId);
         var evidence = plan.InterruptionData?.TaskCommitEvidence;
-        var hasExactTaskEvidence = evidence is not null &&
-                                    string.Equals(evidence.TaskId, taskId, StringComparison.Ordinal) &&
-                                    !string.IsNullOrWhiteSpace(evidence.Commit) &&
-                                    !string.IsNullOrWhiteSpace(evidence.BaselineCommit) &&
-                                    !string.IsNullOrWhiteSpace(currentHead) &&
-                                    string.Equals(evidence.Commit, currentHead, StringComparison.OrdinalIgnoreCase);
+        var hasExactTaskEvidence = HasExactTaskEvidence(plan, taskId, currentHead);
         var hasAdvancedSinceEvidence = evidence is not null &&
                                        string.Equals(evidence.TaskId, taskId, StringComparison.Ordinal) &&
                                        !string.IsNullOrWhiteSpace(evidence.Commit) &&

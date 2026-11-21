@@ -768,6 +768,9 @@ internal sealed class PlanRecoveryPresentationTests
             Assert.That(actionSet.Actions,
                 Has.None.Matches<PlanRecoverySurfaceActionPresentation>(candidate =>
                     candidate.Kind == PlanRecoverySurfaceActionKind.AcceptStep));
+            Assert.That(actionSet.DecisionPrompt,
+                Is.EqualTo(
+                    "Automatic result recovery is exhausted. Resume independent verification for the preserved Step 4 candidate; implementation will not repeat."));
         });
     }
 
@@ -1263,6 +1266,61 @@ internal sealed class PlanRecoveryPresentationTests
     }
 
     [Test]
+    public void LegacyGenericStop_DuringVerificationRecovery_IsClassifiedFromDurableState()
+    {
+        const string baseline = "300baebabd377af8f47d10fa02c35512323b53ca";
+        const string commit = "ba178610112bf6d7cbc8237eabbaad21465bdfd3";
+        var task = new PlanTask(
+            "PLAN-001", "Verify implementation", "Verify implementation", [], "high",
+            PlanTaskStatus.Verifying,
+            Handoff: new PlanTaskHandoff(
+                commit,
+                "Implemented the change.",
+                ["Feature.cs"],
+                new DecomposeStepVerification("passed", "dotnet test", "Tests passed."),
+                DateTimeOffset.UtcNow,
+                BaselineCommit: baseline),
+            DisplayStepLabel: "4");
+        var seed = TestPlan(null);
+        var plan = seed with
+        {
+            Tasks = [task],
+            InterruptionData = seed.InterruptionData! with
+            {
+                Reason = PlanAutomatedReviewInterruptionPolicy.GenericUnacceptedStopReason,
+                AttentionCategory = PlanAttentionCategory.UnexpectedState,
+                AttentionSummary = PlanAutomatedReviewInterruptionPolicy.GenericUnacceptedStopReason,
+            },
+            RuntimeState = PlanRuntimeState.FromLegacy(seed) with
+            {
+                Recovery = new PlanRuntimeRecoveryState(
+                    VerificationResultRecoveryRequests: 2,
+                    MaxVerificationResultRecoveryRequests: 2),
+            },
+        };
+
+        var card = PlanAttentionCardPresentationBuilder.Build(
+            plan, task.TaskId, humanReview: null, hasHumanChecklist: false);
+        var actions = PlanRecoveryActionSetBuilder.Build(
+            plan, task.TaskId, currentHead: commit, isAncestor: (_, _) => true);
+        var recoveryGitCommits = PlanRecoveryGitPresentationPolicy.CollectRelevantCommits([plan]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(card.Category, Is.EqualTo(PlanAttentionCategory.AutomatedReviewIncomplete));
+            Assert.That(card.Title, Is.EqualTo("Automated Review Incomplete"));
+            Assert.That(card.RecordedReason,
+                Is.EqualTo(PlanAutomatedReviewInterruptionPolicy.LegacyRunnerStoppedDuringReviewSummary));
+            Assert.That(actions.Actions.Select(action => (action.Kind, action.Label)), Is.EqualTo(new[]
+            {
+                (PlanRecoverySurfaceActionKind.ResumeVerification, "Continue Automated Review"),
+                (PlanRecoverySurfaceActionKind.AcceptStep, "Continue Without Review"),
+            }));
+            Assert.That(recoveryGitCommits, Is.EquivalentTo(new[] { baseline, commit }));
+        });
+    }
+
+    [Test]
     public void AttentionCard_MissingRunnerAfterRestartExplainsPreservationAndNextDecision()
     {
         var plan = TestPlan(null) with
@@ -1614,7 +1672,7 @@ internal sealed class PlanRecoveryPresentationTests
     }
 
     [Test]
-    public void RecoveryActionSet_AutomatedReviewIncompleteRetriesReviewWithoutContinuingImplementation()
+    public void RecoveryActionSet_AutomatedReviewIncompleteOffersReviewOrExplicitAcceptanceWithoutRepeatingImplementation()
     {
         const string commit = "ba178610112bf6d7cbc8237eabbaad21465bdfd3";
         var verification = new DecomposeStepVerification(
@@ -1653,18 +1711,28 @@ internal sealed class PlanRecoveryPresentationTests
             task.TaskId,
             currentHead: commit,
             isAncestor: (_, _) => true);
+        var unrelatedPresentation = PlanRecoveryActionSetBuilder.Build(
+            plan,
+            task.TaskId,
+            currentHead: commit,
+            isAncestor: (_, _) => false);
 
         Assert.Multiple(() =>
         {
             Assert.That(presentation.DecisionPrompt,
-                Is.EqualTo("Continue automated review for the preserved Step 3 candidate."));
+                Is.EqualTo("Choose whether to continue automated review or continue without it."));
             Assert.That(presentation.Actions.Select(action => (action.Kind, action.Label)), Is.EqualTo(new[]
             {
                 (PlanRecoverySurfaceActionKind.ResumeVerification, "Continue Automated Review"),
+                (PlanRecoverySurfaceActionKind.AcceptStep, "Continue Without Review"),
             }));
             Assert.That(presentation.Actions,
                 Has.None.Matches<PlanRecoverySurfaceActionPresentation>(action =>
                     action.Kind == PlanRecoverySurfaceActionKind.ContinueWorking));
+            Assert.That(unrelatedPresentation.DecisionPrompt,
+                Is.EqualTo("Continue automated review for the preserved Step 3 candidate."));
+            Assert.That(unrelatedPresentation.Actions.Select(action => action.Kind),
+                Is.EqualTo(new[] { PlanRecoverySurfaceActionKind.ResumeVerification }));
         });
     }
 
@@ -1683,6 +1751,50 @@ internal sealed class PlanRecoveryPresentationTests
                     actions),
                 Is.True);
         });
+    }
+
+    [Test]
+    public void DecisionPrompt_AlwaysUsesCanonicalSingleActionPromptAcrossAttentionCategories()
+    {
+        var attention = new PlanAttentionCardPresentation(
+            PlanAttentionCategory.UncommittedChangesNeedReview,
+            "Uncommitted Changes Need Review",
+            "Work is preserved.",
+            "Review the files.",
+            ShowDiagnosticsActions: false);
+        var actions = new PlanRecoveryActionSetPresentation(
+            "Review the uncommitted changes before continuing this step.",
+            [
+                new PlanRecoverySurfaceActionPresentation(
+                    PlanRecoverySurfaceActionKind.ContinueWorking,
+                    "Review & Continue Step 4",
+                    "Review first.",
+                    "continue-working"),
+            ]);
+
+        var prompt = PlanRecoveryDecisionPromptResolver.Resolve(attention, actions);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(prompt, Is.EqualTo(actions.DecisionPrompt));
+            Assert.That(prompt, Does.Not.Contain("Choose").IgnoreCase);
+        });
+    }
+
+    [Test]
+    public void DecisionPrompt_WithoutActions_DoesNotClaimTheUserHasAChoice()
+    {
+        var attention = new PlanAttentionCardPresentation(
+            PlanAttentionCategory.UnexpectedState,
+            "Unexpected State",
+            "Work is preserved.",
+            "No action available.",
+            ShowDiagnosticsActions: true);
+
+        var prompt = PlanRecoveryDecisionPromptResolver.Resolve(attention, actions: null);
+
+        Assert.That(prompt,
+            Is.EqualTo("The plan state is preserved, but no continuation action is currently available."));
     }
 
     [Test]

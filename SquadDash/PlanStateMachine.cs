@@ -1568,17 +1568,42 @@ internal sealed class PlanStateMachine
                         RepairKind: input.RepairKind,
                         Message: input.Message)));
 
+        var verificationContractFailure = verificationRepair || verificationNoResult;
+        var candidateEvidence = verificationContractFailure
+            ? PlanRuntimeVerificationPolicy.BuildCandidateCommitEvidence(plan, input.TaskId)
+            : null;
+        var attentionSummary = verificationNoResult
+            ? PlanAutomatedReviewInterruptionPolicy.NoDecisionOnRetrySummary
+            : verificationRepair
+                ? PlanAutomatedReviewInterruptionPolicy.UnreadableDecisionOnRetrySummary
+                : null;
         var interruption = plan.InterruptionData is null
             ? new PlanInterruptionData(
                 input.Message,
                 PlanRecoveryState.PendingRecovery,
                 LoopIteration: 0,
-                InterruptedTaskId: input.TaskId)
+                InterruptedTaskId: input.TaskId,
+                AffectedPaths: candidateEvidence?.ChangedFiles,
+                PartialWorkEvidence: candidateEvidence?.Summary,
+                TaskCommitEvidence: candidateEvidence,
+                AttentionCategory: verificationContractFailure
+                    ? PlanAttentionCategory.AutomatedReviewIncomplete
+                    : null,
+                AttentionSummary: attentionSummary)
             : plan.InterruptionData with
             {
                 Reason = input.Message,
                 RecoveryState = PlanRecoveryState.PendingRecovery,
                 InterruptedTaskId = input.TaskId,
+                AffectedPaths = candidateEvidence?.ChangedFiles ?? plan.InterruptionData.AffectedPaths,
+                PartialWorkEvidence = candidateEvidence?.Summary ?? plan.InterruptionData.PartialWorkEvidence,
+                TaskCommitEvidence = candidateEvidence ?? plan.InterruptionData.TaskCommitEvidence,
+                AttentionCategory = verificationContractFailure
+                    ? PlanAttentionCategory.AutomatedReviewIncomplete
+                    : plan.InterruptionData.AttentionCategory,
+                AttentionSummary = verificationContractFailure
+                    ? attentionSummary
+                    : plan.InterruptionData.AttentionSummary,
             };
         var stopped = plan with
         {

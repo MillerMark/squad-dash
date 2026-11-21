@@ -176,6 +176,30 @@ internal sealed class PlanRecoveryGitQuery
     }
 }
 
+internal static class PlanRecoveryGitPresentationPolicy
+{
+    internal static IReadOnlyList<string> CollectRelevantCommits(IEnumerable<Plan> plans)
+    {
+        var commits = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var plan in plans)
+        {
+            var taskId = plan.InterruptionData?.InterruptedTaskId;
+            var evidence = plan.InterruptionData?.TaskCommitEvidence;
+            if (evidence is null && !string.IsNullOrWhiteSpace(taskId))
+                evidence = PlanRuntimeVerificationPolicy.BuildCandidateCommitEvidence(plan, taskId);
+            if (evidence is null)
+                continue;
+
+            if (!string.IsNullOrWhiteSpace(evidence.BaselineCommit))
+                commits.Add(evidence.BaselineCommit);
+            if (!string.IsNullOrWhiteSpace(evidence.Commit))
+                commits.Add(evidence.Commit);
+        }
+
+        return commits.ToArray();
+    }
+}
+
 internal sealed record PlanRecoveryGitSnapshot(
     string? Workspace, string? Head, IReadOnlySet<string> Ancestors)
 {
