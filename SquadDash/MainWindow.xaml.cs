@@ -25884,6 +25884,13 @@ public partial class MainWindow : Window
                 $"SquadDash could not resume independent verification for {verification.TaskId}.");
         }
 
+        // The durable plan is executing again, so the interrupted-plan card no longer owns a
+        // decision. Retire the whole card only after review startup succeeds; removing only its
+        // buttons leaves stale instructions visible beside active work.
+        TranscriptQuickReplyFactory.RemoveDecomposeRecoveryContainers(
+            CoordinatorThread.Document.Blocks,
+            plan.PlanId);
+
         return new PlanRuntimeDecision(
             _planStore?.Load(plan.PlanId) ?? plan,
             [],

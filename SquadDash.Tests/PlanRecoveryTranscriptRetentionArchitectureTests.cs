@@ -30,6 +30,29 @@ internal sealed class PlanRecoveryTranscriptRetentionArchitectureTests
     }
 
     [Test]
+    public void SuccessfulAutomatedReviewRestart_RetiresInterruptedPlanRecoveryCard()
+    {
+        var source = ReadSource("MainWindow.xaml.cs");
+        var reviewStart = SourceRegion(
+            source,
+            "private async Task<PlanRuntimeDecision> BeginAutomatedReviewHostAsync(",
+            "private async Task<string> ResolvePlanRecoveryBaselineAsync(");
+        var startup = reviewStart.IndexOf("await StartDecomposeLoopAsync(", StringComparison.Ordinal);
+        var retirement = reviewStart.IndexOf(
+            "TranscriptQuickReplyFactory.RemoveDecomposeRecoveryContainers(",
+            StringComparison.Ordinal);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(startup, Is.GreaterThanOrEqualTo(0));
+            Assert.That(retirement, Is.GreaterThan(startup),
+                "The old recovery card must remain available unless automated-review startup succeeds.");
+            Assert.That(reviewStart[retirement..], Does.Contain("plan.PlanId"),
+                "Only the resumed plan's recovery card should be retired.");
+        });
+    }
+
+    [Test]
     public void WorkspaceRestoration_ReconstructsInterruptedPlanRecoveryCardFromDurableState()
     {
         var source = ReadSource("MainWindow.xaml.cs");
