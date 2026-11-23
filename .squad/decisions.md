@@ -1,4 +1,4 @@
-﻿# Squad Decisions
+# Squad Decisions
 
 ## Active Decisions
 
@@ -3309,3 +3309,33 @@ Without a written contract, individual features choose storage locations ad-hoc,
 Explicit folder roots eliminate ambiguity. Every feature author can answer "where does this file live?" by looking up the data type in the table above and following the `DataScope` to the right root. The `DataScope` enum gives the compiler a place to enforce the convention programmatically as the codebase grows.
 
 **Scope:** All agents. Applies to any new feature that reads or writes persistent data.
+
+---
+
+### 2026-11-23 — SquadDash build command: always use solution file (BUILD-20261123-001)
+
+**Status:** Active workflow decision. Lead: @MillerMark.
+
+**Problem:** Building individual project files (e.g., dotnet build SquadDash\SquadDash.csproj) produces binary output but does not trigger the app reload mechanism. Visual Studio's solution-wide build (Ctrl+Shift+B) works correctly.
+
+**Decision:** Always build the solution file squad-dash.slnx, not individual project files. Use this exact command:
+
+```bash
+dotnet build squad-dash.slnx -p:EnableRunSlotDeployment=false --no-restore
+```
+
+**Rationale:** The reload watcher depends on the full solution build chain completing. Individual project builds bypass this chain and appear to succeed (binaries are written), but the reload detection fails silently.
+
+---
+
+### 2026-11-23 — Always commit changes immediately (COMMIT-20261123-001)
+
+**Status:** Active workflow decision. Lead: @MillerMark.
+
+**Decision:** Whenever the Coordinator makes file edits (using the edit tool), create a git commit immediately after. This ensures:
+- An audit trail persists even if the transcript is cleared
+- The user can review what changed via git history
+- Coordinated work is never lost
+
+Commit messages should be descriptive and reference what was changed. Include the Co-authored-by trailer as configured.
+
