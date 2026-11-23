@@ -25,8 +25,7 @@ internal sealed class ContextPressureIndicator : Button {
         Background = Brushes.Transparent;
         Foreground = Brushes.Transparent;
         VerticalAlignment = VerticalAlignment.Stretch;
-        // A horizontal StackPanel measures the auto-width track with infinity,
-        // leaving it at zero width; a Grid gives it the presenter's finite width.
+        // Overlay the track and hidden label so they share the same line metrics.
         var panel = new Grid {
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Stretch
@@ -75,6 +74,8 @@ internal sealed class ContextPressureIndicator : Button {
     }
     
     private void UpdateTrackBaseline() {
+        // Preserve the 122-DIP track at the largest system font (13 * 1.6).
+        _track.Width = 122 * _label.FontSize / 20.8;
         double trackHeight = _label.FontSize * 0.35;
         _track.Height = trackHeight;
         _track.Margin = new Thickness(0, Math.Max(0, _label.BaselineOffset - trackHeight), 0, 0);

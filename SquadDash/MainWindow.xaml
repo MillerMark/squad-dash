@@ -3972,7 +3972,7 @@
 
         <!-- SquadDash version — left of Squad version -->
         <local:ContextPressureIndicator x:Name="ContextIndicator"
-                                        Width="142" Margin="0,0,20,0"
+                                        Margin="0,0,20,0"
                                         VerticalAlignment="Center"
                                         shell:WindowChrome.IsHitTestVisibleInChrome="True" />
         <TextBlock x:Name="SquadDashVersionTextBlock"

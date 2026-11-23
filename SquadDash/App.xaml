@@ -283,16 +283,13 @@
                 <Setter Property="Margin" Value="4,2,4,2"/>
             </Style>
 
-            <!-- Transcript action button (agent launch / report viewer).
-                 Faint blue tint at rest so it reads as a button; hover deepens the tint.
-                 No text decoration — used for both the tool-transcript "Transcript" chip
-                 and the agent-report "📋 … report" button. -->
+            <!-- Link-styled transcript action retains button navigation and keyboard behavior. -->
             <Style x:Key="TranscriptActionButtonStyle" TargetType="Button">
-                <Setter Property="Background"       Value="{DynamicResource TranscriptActionSurface}"/>
-                <Setter Property="Foreground"       Value="{DynamicResource TranscriptActionText}"/>
-                <Setter Property="BorderBrush"      Value="{DynamicResource TranscriptActionBorder}"/>
-                <Setter Property="BorderThickness"  Value="1"/>
-                <Setter Property="Padding"          Value="6,2"/>
+                <Setter Property="Background"       Value="Transparent"/>
+                <Setter Property="Foreground"       Value="{DynamicResource DocumentLinkText}"/>
+                <Setter Property="FontSize"         Value="{DynamicResource FontSizeBody}"/>
+                <Setter Property="BorderThickness"  Value="0"/>
+                <Setter Property="Padding"          Value="0"/>
                 <Setter Property="Cursor"           Value="Hand"/>
                 <Setter Property="Template">
                     <Setter.Value>
@@ -303,14 +300,17 @@
                                     BorderThickness="{TemplateBinding BorderThickness}"
                                     CornerRadius="3"
                                     Padding="{TemplateBinding Padding}">
-                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                <TextBlock Text="{TemplateBinding Content}"
+                                           TextDecorations="Underline"
+                                           HorizontalAlignment="Center"
+                                           VerticalAlignment="Center"/>
                             </Border>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter TargetName="border" Property="Background" Value="{DynamicResource TranscriptActionHoverSurface}"/>
+                                    <Setter TargetName="border" Property="Background" Value="{DynamicResource TranscriptLinkHoverSurface}"/>
                                 </Trigger>
                                 <Trigger Property="IsPressed" Value="True">
-                                    <Setter TargetName="border" Property="Background" Value="{DynamicResource TranscriptActionHoverSurface}"/>
+                                    <Setter TargetName="border" Property="Background" Value="{DynamicResource TranscriptLinkHoverSurface}"/>
                                     <Setter TargetName="border" Property="Opacity" Value="0.8"/>
                                 </Trigger>
                                 <Trigger Property="IsEnabled" Value="False">

@@ -50624,8 +50624,12 @@ public partial class MainWindow : Window
         if (!string.IsNullOrWhiteSpace(report.ThreadId))
         {
             para.Inlines.Add(new Run(" · "));
-            var transcriptLink = new Hyperlink(new Run("Transcript"))
+            var transcriptRun = new Run("Transcript") { BaselineAlignment = BaselineAlignment.Baseline };
+            transcriptRun.SetResourceReference(TextElement.FontSizeProperty, "FontSizeBody");
+            var transcriptLink = new Hyperlink(transcriptRun)
             {
+                BaselineAlignment = BaselineAlignment.Baseline,
+                TextDecorations = TextDecorations.Underline,
                 Tag = report.ThreadId,
                 ToolTip = MakeThemedToolTip("Open this agent's transcript"),
                 Cursor = Cursors.Hand,
@@ -53655,7 +53659,6 @@ public partial class MainWindow : Window
             Content = "Transcript",
             Visibility = Visibility.Collapsed,
             Margin = new Thickness(10, 0, 0, 0),
-            Padding = new Thickness(8, 2, 8, 2),
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Center,
         };

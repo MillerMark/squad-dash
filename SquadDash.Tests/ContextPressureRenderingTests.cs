@@ -26,25 +26,28 @@ internal sealed class ContextPressureRenderingTests {
     [TestCase("Light", 100)]
     public void LoadedIndicator_RendersTrackAndProportionalFill(string theme, double score) {
         var indicator = new P.ContextPressureIndicator {
-            Width = 142, Margin = new Thickness(0, 0, 20, 0),
+            Margin = new Thickness(0, 0, 20, 0),
             VerticalAlignment = VerticalAlignment.Center
         };
         var row = new StackPanel {
-            Orientation = Orientation.Horizontal, Height = 40, VerticalAlignment = VerticalAlignment.Top
+            Orientation = Orientation.Horizontal, Height = 40, VerticalAlignment = VerticalAlignment.Top,
+            HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 0, 114, 0)
         };
         row.Children.Add(indicator);
         var title = new TextBlock { Text = "SquadDash 1.0", VerticalAlignment = VerticalAlignment.Center };
         title.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeBody");
         title.SetResourceReference(TextBlock.ForegroundProperty, "BodyText");
         row.Children.Add(title);
+        var host = new Grid();
+        host.Children.Add(row);
         var window = new Window {
-            Content = row, Width = 360, Height = 100,
+            Content = host, Width = 640, Height = 100,
             ShowActivated = false, ShowInTaskbar = false, Left = -10000, Top = -10000
         };
         window.Resources.MergedDictionaries.Add(new ResourceDictionary {
             Source = new Uri($"pack://application:,,,/SquadDash.App;component/Themes/{theme}.xaml")
         });
-        window.Resources["FontSizeBody"] = 18.0;
+        window.Resources["FontSizeBody"] = 20.8;
         row.SetResourceReference(Panel.BackgroundProperty, "AppSurface");
         var now = DateTimeOffset.UtcNow;
         var state = P.WorkspaceConversationState.Empty with {
@@ -61,8 +64,13 @@ internal sealed class ContextPressureRenderingTests {
                 var origin = track.TranslatePoint(new Point(), row);
                 Assert.Multiple(() => {
                     Assert.That(indicator.IsAncestorOf(indicator.Fill), Is.True, "Fill must be in the rendered visual tree.");
-                    Assert.That(track.ActualWidth, Is.EqualTo(indicator.Width - 20).Within(0.01));
+                    Assert.That(track.ActualWidth, Is.EqualTo(122 * title.FontSize / 20.8).Within(0.01));
+                    Assert.That(indicator.ActualWidth, Is.EqualTo(track.ActualWidth + 20).Within(0.01));
                     Assert.That(track.ActualHeight, Is.EqualTo(title.FontSize * .35).Within(0.01));
+                    Assert.That(row.TranslatePoint(new Point(row.ActualWidth, 0), host).X,
+                        Is.EqualTo(host.ActualWidth - 114).Within(0.01));
+                    Assert.That(origin.X + track.ActualWidth,
+                        Is.EqualTo(title.TranslatePoint(new Point(), row).X - 30).Within(0.01));
                     Assert.That(track.Background, Is.SameAs(window.FindResource("SubtleBorder")));
                     Assert.That(indicator.Fill.Width, Is.EqualTo(track.ActualWidth * expectedScore / 100).Within(0.01));
                     Assert.That(indicator.Fill.ActualWidth, Is.EqualTo(indicator.Fill.Width).Within(0.01));
@@ -73,16 +81,17 @@ internal sealed class ContextPressureRenderingTests {
                     Assert.That(origin.Y, Is.GreaterThanOrEqualTo(0));
                     Assert.That(origin.Y + track.ActualHeight, Is.LessThanOrEqualTo(row.ActualHeight));
                 });
+                var renderOrigin = track.TranslatePoint(new Point(), host);
                 foreach (var dpi in new[] { 96.0, 144.0, 192.0 }) {
-                    var bitmap = Render(row, dpi);
-                    Save(bitmap, $"{theme}-{expectedScore}-font{title.FontSize}-width{indicator.Width}-dpi{dpi}");
+                    var bitmap = Render(host, dpi);
+                    Save(bitmap, $"{theme}-{expectedScore}-font{title.FontSize}-width{indicator.ActualWidth}-dpi{dpi}");
                     var scale = dpi / 96;
-                    var y = (int)((origin.Y + track.ActualHeight / 2) * scale);
+                    var y = (int)((renderOrigin.Y + track.ActualHeight / 2) * scale);
                     if (expectedScore < 100)
-                        AssertPixel(bitmap, (int)((origin.X + track.ActualWidth * (1 + expectedScore / 100) / 2) * scale), y,
+                        AssertPixel(bitmap, (int)((renderOrigin.X + track.ActualWidth * (1 + expectedScore / 100) / 2) * scale), y,
                             ((SolidColorBrush)track.Background).Color);
                     if (expectedScore > 0)
-                        AssertPixel(bitmap, (int)((origin.X + indicator.Fill.ActualWidth / 2) * scale), y,
+                        AssertPixel(bitmap, (int)((renderOrigin.X + indicator.Fill.ActualWidth / 2) * scale), y,
                             ((SolidColorBrush)indicator.Fill.Background).Color);
                 }
             }
@@ -92,10 +101,12 @@ internal sealed class ContextPressureRenderingTests {
                 indicator.Update(state, new P.ContextPressureResult(nextScore, nextScore, P.ContextPressureBand.Green, null), now);
                 AssertRendering(nextScore);
             }
-            foreach (var (width, fontSize) in new[] { (202.0, 13.0), (100.0, 26.0), (142.0, 18.0) }) {
-                indicator.Width = width;
-                window.Resources["FontSizeBody"] = fontSize;
-                AssertRendering(score);
+            foreach (var width in new[] { 640.0, 800.0 }) {
+                window.Width = width;
+                foreach (var scale in new[] { .75, .875, 1.0, 1.125, 1.25, 1.4, 1.6 }) {
+                    window.Resources["FontSizeBody"] = 13 * scale;
+                    AssertRendering(score);
+                }
             }
             indicator.Visibility = Visibility.Collapsed;
             Drain(window);
@@ -105,11 +116,11 @@ internal sealed class ContextPressureRenderingTests {
             // Drive WPF's hover property without moving the user's physical pointer.
             var hoverKey = (DependencyPropertyKey)typeof(UIElement)
                 .GetField("IsMouseOverPropertyKey", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
-            var beforeHover = Pixels(Render(row, 96));
+            var beforeHover = Pixels(Render(host, 96));
             indicator.SetValue(hoverKey, true);
             Drain(window);
             Assert.That(indicator.GetValue(UIElement.IsMouseOverProperty), Is.True);
-            Assert.That(Pixels(Render(row, 96)), Is.EqualTo(beforeHover), "Hover must not recolor the gauge.");
+            Assert.That(Pixels(Render(host, 96)), Is.EqualTo(beforeHover), "Hover must not recolor the gauge.");
             indicator.SetValue(hoverKey, false);
             Dump(indicator);
         }
