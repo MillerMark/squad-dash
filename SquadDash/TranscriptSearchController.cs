@@ -1063,11 +1063,9 @@ internal sealed class TranscriptSearchController
     {
         if (thread.Kind == TranscriptThreadKind.Coordinator && match.Thread is null)
         {
-            var startedAt = _conversationManager.GetCoordinatorTurnStartedAt(match.TurnIndex);
-            if (!startedAt.HasValue) return null;
-            var entry = _getCoordinatorThread().PromptParagraphs.FirstOrDefault(e => e.Timestamp == startedAt.Value);
-            if (entry is null) return null;
-            return match.TurnRole == "assistant" ? entry.Paragraph.ContentEnd : entry.Paragraph.ContentStart;
+            return _conversationManager.GetCoordinatorSearchPointer(
+                match.TurnIndex,
+                afterPrompt: match.TurnRole == "assistant");
         }
         else if (thread.Kind == TranscriptThreadKind.Coordinator)
         {

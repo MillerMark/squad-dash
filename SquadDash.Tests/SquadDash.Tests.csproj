@@ -484,6 +484,7 @@
     <Compile Include="..\SquadDash\TranscriptTitleContextScanner.cs" Link="Source\TranscriptTitleContextScanner.cs" />
     <Compile Include="..\SquadDash\ToolTranscriptEntry.cs" Link="Source\ToolTranscriptEntry.cs" />
     <Compile Include="..\SquadDash\ToolEventRoutingPolicy.cs" Link="Source\ToolEventRoutingPolicy.cs" />
+    <Compile Include="..\SquadDash\AgentDelegationToolPolicy.cs" Link="Source\AgentDelegationToolPolicy.cs" />
     <Compile Include="..\SquadDash\HostCommandDescriptor.cs" Link="Source\HostCommandDescriptor.cs" />
     <Compile Include="..\SquadDash\HostCommandInvocation.cs" Link="Source\HostCommandInvocation.cs" />
     <Compile Include="..\SquadDash\HostCommandResult.cs" Link="Source\HostCommandResult.cs" />

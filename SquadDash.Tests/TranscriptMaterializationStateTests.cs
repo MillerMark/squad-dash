@@ -173,6 +173,191 @@ internal sealed class TranscriptMaterializationStateTests
     }
 
     [Test]
+    public void Reset_WhenLegacyPersistedPromptWasTrimmed_AdoptsMutableBlocksWithoutDuplicateRender()
+    {
+        var started = DateTimeOffset.UtcNow;
+        var thread = new TranscriptThreadState(
+            "coordinator", TranscriptThreadKind.Coordinator, "Squad", started);
+        var liveSection = new Section(new Paragraph(new Run("live prompt"))) { Tag = "live" };
+        thread.Document.Blocks.Add(liveSection);
+        thread.CurrentTurn = new TranscriptTurnView(
+            thread, "  live prompt  ", started, liveSection, [liveSection]);
+        var record = MakeRecord(started, 0) with
+        {
+            MaterializationId = null,
+            Prompt = "live prompt"
+        };
+        var state = new TranscriptMaterializationState();
+        var renders = 0;
+
+        state.Reset(thread, [record], anchorIndex: 0, viewportHeight: 100);
+        foreach (var index in state.GetImmediateIndices())
+            state.Materialize(index, (_, _, _) => renders++, allowActionableTail: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(renders, Is.Zero);
+            Assert.That(state.IsFullyMaterialized, Is.True);
+            Assert.That(thread.Document.Blocks.OfType<Section>().Single(), Is.SameAs(liveSection));
+        });
+    }
+
+    [Test]
+    public void UpdateRecords_ConflictingLegacyVariants_PreservesOrderedSlots()
+    {
+        var started = DateTimeOffset.UtcNow.AddMinutes(-2);
+        var first = MakeRecord(started, 0) with {
+            MaterializationId = null,
+            Prompt = "same prompt",
+            ResponseText = "first"
+        };
+        var second = first with { ResponseText = "second" };
+        var updatedFirst = first with { ResponseText = "first updated" };
+        var updatedSecond = second with { ResponseText = "second updated" };
+        var thread = new TranscriptThreadState(
+            "coordinator", TranscriptThreadKind.Coordinator, "Squad", started);
+        var state = new TranscriptMaterializationState();
+        state.Reset(thread, [first, second], anchorIndex: 0, viewportHeight: 100);
+
+        state.UpdateRecords([updatedFirst, updatedSecond]);
+
+        Assert.That(state.Records.Select(record => record.ResponseText),
+            Is.EqualTo(new[] { "first updated", "second updated" }));
+    }
+
+    [Test]
+    public void UpdateRecord_WithPreviousRecord_UpdatesExactConflictingLegacySlot()
+    {
+        var started = DateTimeOffset.UtcNow.AddMinutes(-2);
+        var first = MakeRecord(started, 0) with {
+            MaterializationId = null,
+            Prompt = "same prompt",
+            ResponseText = "first"
+        };
+        var second = first with { ResponseText = "second" };
+        var updatedSecond = second with { ResponseText = "second with report" };
+        var thread = new TranscriptThreadState(
+            "coordinator", TranscriptThreadKind.Coordinator, "Squad", started);
+        var state = new TranscriptMaterializationState();
+        state.Reset(thread, [first, second], anchorIndex: 0, viewportHeight: 100);
+
+        state.UpdateRecord(second, updatedSecond);
+
+        Assert.That(state.Records.Select(record => record.ResponseText),
+            Is.EqualTo(new[] { "first", "second with report" }));
+    }
+
+    [Test]
+    public void AdoptLiveTurn_ConflictingLegacyVariants_UsesViewsBoundRecord()
+    {
+        var started = DateTimeOffset.UtcNow.AddMinutes(-2);
+        var first = MakeRecord(started, 0) with {
+            MaterializationId = null,
+            Prompt = "same prompt",
+            ResponseText = "first"
+        };
+        var second = first with { ResponseText = "second" };
+        var thread = new TranscriptThreadState(
+            "coordinator", TranscriptThreadKind.Coordinator, "Squad", started);
+        var state = new TranscriptMaterializationState();
+        state.Reset(thread, [first, second], anchorIndex: 0, viewportHeight: 100);
+        var liveSection = new Section(new Paragraph(new Run("live")));
+        thread.Document.Blocks.Add(liveSection);
+        var view = new TranscriptTurnView(
+            thread, "same prompt", started, liveSection, [liveSection]) {
+            PersistedRecord = second
+        };
+        var updatedSecond = second with {
+            MaterializationId = view.CompletionId,
+            ResponseText = "second updated"
+        };
+
+        state.AdoptLiveTurn(updatedSecond, view);
+
+        Assert.Multiple(() => {
+            Assert.That(state.Records.Select(record => record.ResponseText),
+                Is.EqualTo(new[] { "first", "second updated" }));
+            Assert.That(view.PersistedRecord, Is.SameAs(updatedSecond));
+        });
+    }
+
+    [Test]
+    public void SlotIndexedPromptPointer_DisambiguatesSameTimestampLegacyVariants()
+    {
+        var started = DateTimeOffset.UtcNow.AddMinutes(-2);
+        var first = MakeRecord(started, 0) with {
+            MaterializationId = null,
+            Prompt = "same prompt",
+            ResponseText = "first"
+        };
+        var second = first with { ResponseText = "second" };
+        var thread = new TranscriptThreadState(
+            "coordinator", TranscriptThreadKind.Coordinator, "Squad", started);
+        var state = new TranscriptMaterializationState();
+        state.Reset(thread, [first, second], anchorIndex: 0, viewportHeight: 100);
+        state.Materialize(1, Render, allowActionableTail: true);
+        var secondSlotBeforeAdjacentMaterialization = state.GetPointer(1);
+        state.Materialize(0, Render, allowActionableTail: true);
+
+        var secondPrompt = state.GetPromptPointer(1, afterPrompt: false);
+
+        Assert.Multiple(() => {
+            Assert.That(secondSlotBeforeAdjacentMaterialization, Is.Not.Null);
+            Assert.That(state.FindIndex(secondSlotBeforeAdjacentMaterialization!), Is.EqualTo(1));
+            Assert.That(secondPrompt, Is.Not.Null);
+            Assert.That(state.FindIndex(secondPrompt!), Is.EqualTo(1));
+            Assert.That(state.FindIndex(state.GetPointer(1)!), Is.EqualTo(1));
+        });
+
+        void Render(TranscriptThreadState owner, TranscriptTurnRecord record, bool _)
+        {
+            var section = new Section();
+            var prompt = new Paragraph(new Run(record.ResponseText));
+            section.Blocks.Add(prompt);
+            owner.Document.Blocks.Add(section);
+            owner.PromptParagraphs.Add(new PromptEntry(prompt, record.StartedAt));
+        }
+    }
+
+    [Test]
+    public void MaterializationIdLookup_DisambiguatesSameTimestampAndPrompt()
+    {
+        var started = DateTimeOffset.UtcNow.AddMinutes(-2);
+        var firstId = Guid.NewGuid();
+        var secondId = Guid.NewGuid();
+        var first = MakeRecord(started, 0) with {
+            MaterializationId = firstId,
+            Prompt = "same prompt",
+            ResponseText = "first"
+        };
+        var second = first with { MaterializationId = secondId, ResponseText = "second" };
+        var thread = new TranscriptThreadState(
+            "coordinator", TranscriptThreadKind.Coordinator, "Squad", started);
+        var state = new TranscriptMaterializationState();
+        state.Reset(thread, [first, second], anchorIndex: 0, viewportHeight: 100);
+        state.Materialize(0, Render, allowActionableTail: true);
+        state.Materialize(1, Render, allowActionableTail: true);
+
+        Assert.Multiple(() => {
+            Assert.That(state.FindIndex(firstId), Is.EqualTo(0));
+            Assert.That(state.FindIndex(secondId), Is.EqualTo(1));
+            Assert.That(new TextRange(
+                    state.GetPromptParagraph(state.FindIndex(secondId))!.ContentStart,
+                    state.GetPromptParagraph(state.FindIndex(secondId))!.ContentEnd).Text,
+                Does.Contain("second"));
+        });
+
+        void Render(TranscriptThreadState owner, TranscriptTurnRecord record, bool _)
+        {
+            var section = new Section();
+            var prompt = new Paragraph(new Run(record.ResponseText));
+            section.Blocks.Add(prompt);
+            owner.Document.Blocks.Add(section);
+            owner.PromptParagraphs.Add(new PromptEntry(prompt, record.StartedAt));
+        }
+    }
+
+    [Test]
     public void Reset_InvalidatesOldPlaceholders_AndKeepsReplacementWorkstreamIsolated()
     {
         var started = DateTimeOffset.UtcNow.AddMinutes(-5);

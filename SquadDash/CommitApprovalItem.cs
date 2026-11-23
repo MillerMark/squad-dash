@@ -11,7 +11,8 @@ internal sealed record CommitApprovalItem(
     string?        OriginalPrompt = null,  // Full prompt text; null for entries from older versions
     bool           IsRejected        = false, // true = rejected; mutually exclusive with IsApproved
     bool           TouchesDecisionsFile = false, // true = commit modifies .squad/decisions.md
-    string?        FeatureGroup      = null  // Feature group declared in commit trailer
+    string?        FeatureGroup      = null, // Feature group declared in commit trailer
+    Guid?          TurnMaterializationId = null // Stable turn identity; timestamp is legacy fallback
 ) {
     public static CommitApprovalItem Create(
         string         sha,
@@ -21,8 +22,10 @@ internal sealed record CommitApprovalItem(
         string?        turnPromptHint,
         string?        originalPrompt,
         bool           touchesDecisionsFile = false,
-        string?        featureGroup = null)
+        string?        featureGroup = null,
+        Guid?          turnMaterializationId = null)
         => new(Guid.NewGuid().ToString("N"), sha, url, description,
                turnStartedAt, turnPromptHint, IsApproved: false, originalPrompt,
-               TouchesDecisionsFile: touchesDecisionsFile, FeatureGroup: featureGroup);
+               TouchesDecisionsFile: touchesDecisionsFile, FeatureGroup: featureGroup,
+               TurnMaterializationId: turnMaterializationId);
 }

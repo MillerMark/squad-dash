@@ -10,7 +10,7 @@ namespace SquadDash;
 /// Stores and manages per-workspace agent report files.
 /// Each completed background agent report is written to
 /// {workspace-state-dir}/reports/{sanitized-name}-{timestamp}.md
-/// Reports older than <see cref="DefaultMaxAge"/> are pruned automatically.
+/// Unreferenced reports older than <see cref="DefaultMaxAge"/> are pruned automatically.
 /// </summary>
 internal static class AgentReportStore
 {
@@ -30,7 +30,6 @@ internal static class AgentReportStore
         Directory.CreateDirectory(reportsDir);
         var sanitized = SanitizeForFileName(agentLabel);
         var ts        = timestamp.ToUnixTimeMilliseconds();
-        var filePath  = Path.Combine(reportsDir, $"{sanitized}-{ts}.md");
 
         var sb = new StringBuilder();
         sb.AppendLine($"# {FormatReportTitle(agentLabel)}");
@@ -43,20 +42,58 @@ internal static class AgentReportStore
             sb.AppendLine();
         }
         sb.Append(body.TrimEnd());
-        File.WriteAllText(filePath, sb.ToString(), Encoding.UTF8);
-        return filePath;
+        var content = Encoding.UTF8.GetBytes(sb.ToString());
+        for (var suffix = 1; ; suffix++)
+        {
+            var collisionSuffix = suffix == 1 ? string.Empty : $"-{suffix}";
+            var filePath = Path.Combine(reportsDir, $"{sanitized}-{ts}{collisionSuffix}.md");
+            try
+            {
+                using var stream = new FileStream(
+                    filePath,
+                    FileMode.CreateNew,
+                    FileAccess.Write,
+                    FileShare.Read);
+                stream.Write(content);
+                return filePath;
+            }
+            catch (IOException) when (File.Exists(filePath))
+            {
+                // A second same-label report may complete in the same millisecond.
+                // Keep both files; never let one completion overwrite another.
+            }
+        }
     }
 
-    /// <summary>Deletes reports whose file write-time exceeds <paramref name="maxAge"/>.</summary>
-    internal static void PruneOld(string reportsDir, TimeSpan? maxAge = null)
+    /// <summary>
+    /// Deletes unreferenced reports whose file write-time exceeds <paramref name="maxAge"/>.
+    /// Durable transcript references are protected regardless of age so a persisted report
+    /// link never turns into a dead link merely because the application restarted later.
+    /// </summary>
+    internal static void PruneOld(
+        string reportsDir,
+        TimeSpan? maxAge = null,
+        IEnumerable<string>? protectedPaths = null)
     {
         if (!Directory.Exists(reportsDir)) return;
         var cutoff = DateTimeOffset.UtcNow - (maxAge ?? DefaultMaxAge);
+        HashSet<string>? protectedSet = null;
+        if (protectedPaths is not null)
+        {
+            protectedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var path in protectedPaths)
+            {
+                if (string.IsNullOrWhiteSpace(path)) continue;
+                try { protectedSet.Add(Path.GetFullPath(path)); }
+                catch { /* ignore malformed legacy references */ }
+            }
+        }
         foreach (var file in Directory.EnumerateFiles(reportsDir, "*.md"))
         {
             try
             {
-                if (File.GetLastWriteTimeUtc(file) < cutoff.UtcDateTime)
+                if (protectedSet?.Contains(Path.GetFullPath(file)) != true &&
+                    File.GetLastWriteTimeUtc(file) < cutoff.UtcDateTime)
                     File.Delete(file);
             }
             catch { /* best effort */ }

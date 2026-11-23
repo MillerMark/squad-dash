@@ -86,10 +86,12 @@ internal sealed class CommitApprovalStoreTests {
     [Test]
     public void Save_ThenLoad_RoundTripsItems() {
         var turnAt = new DateTimeOffset(2024, 6, 1, 12, 0, 0, TimeSpan.Zero);
+        var materializationId = Guid.NewGuid();
         var item = new CommitApprovalItem(
             "idabc", "deadbeef", "https://example.com",
             "Refactor", turnAt, "hint text", IsApproved: true,
-            "original prompt", IsRejected: false);
+            "original prompt", IsRejected: false,
+            TurnMaterializationId: materializationId);
 
         _store.Save([item]);
         var result = _store.Load();
@@ -104,6 +106,7 @@ internal sealed class CommitApprovalStoreTests {
             Assert.That(result[0].TurnPromptHint, Is.EqualTo("hint text"));
             Assert.That(result[0].IsApproved, Is.True);
             Assert.That(result[0].OriginalPrompt, Is.EqualTo("original prompt"));
+            Assert.That(result[0].TurnMaterializationId, Is.EqualTo(materializationId));
         });
     }
 

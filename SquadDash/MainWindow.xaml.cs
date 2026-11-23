@@ -850,6 +850,7 @@ public partial class MainWindow : Window
         TranscriptThreadState Thread,
         TextPointer Pointer,
         DateTimeOffset? TurnStartedAt,
+        int? CoordinatorTurnIndex,
         double ViewportY,
         double PreviousVerticalOffset,
         double PreviousViewportHeight,
@@ -1269,7 +1270,7 @@ public partial class MainWindow : Window
                                                   _pec.ToolCompleteCount),
             agentActiveDisplayLinger: AgentActiveDisplayLinger,
             dynamicAgentHistoryRetention: DynamicAgentHistoryRetention,
-            appendAgentReport: (agentLabel, header, body) => AppendAgentReport(agentLabel, header, body),
+            appendAgentReport: (sourceThread, header, body) => AppendAgentReport(sourceThread, header, body),
             hasVisibleOrPersistedAgentReport: thread => HasVisibleOrPersistedAgentReport(thread),
             shouldRecoverMissingAgentReport: thread => _conversationManager.ShouldRecoverMissingAgentReportForLatestCoordinatorTurn(thread));
         _conversationManager = new TranscriptConversationManager(
@@ -7094,7 +7095,8 @@ public partial class MainWindow : Window
                                                                       turnStartedAt, hint,
                                                                       originalPrompt: doneCurrentTurn?.Prompt?.Trim(),
                                                                       touchesDecisionsFile: touchesDecisionsFile,
-                                                                      featureGroup: featureGroup);
+                                                                      featureGroup: featureGroup,
+                                                                      turnMaterializationId: doneCurrentTurn?.CompletionId);
                         if (featureGroup is not null)
                             _featureGroupStore?.EnsureGroup(featureGroup);
                         // Guard: never add a duplicate SHA — a stale agent CurrentTurn or context
@@ -28489,11 +28491,13 @@ public partial class MainWindow : Window
         if (!ReferenceEquals(_selectedTranscriptThread, CoordinatorThread))
             SelectTranscriptThread(CoordinatorThread);
 
-        var entry = CoordinatorThread.PromptParagraphs
-            .FirstOrDefault(e => e.Timestamp == turnStartedAt);
-        if (entry is not null)
+        var turnIndex = _conversationManager.FindCoordinatorTurnIndex(
+            item.TurnMaterializationId,
+            turnStartedAt);
+        var promptParagraph = _conversationManager.GetCoordinatorPromptParagraph(turnIndex);
+        if (promptParagraph is not null)
         {
-            ScrollToPromptParagraph(entry.Paragraph);
+            ScrollToPromptParagraph(promptParagraph);
             return;
         }
 
@@ -28502,15 +28506,13 @@ public partial class MainWindow : Window
         // it becomes visible, then scroll to it.
         _ = Dispatcher.BeginInvoke(async () =>
         {
-            var turnIndex = _conversationManager.FindCoordinatorTurnIndexByTimestamp(turnStartedAt);
             if (turnIndex >= 0)
             {
                 await _conversationManager.EnsureTurnRenderedAsync(turnIndex);
-                var retryEntry = CoordinatorThread.PromptParagraphs
-                    .FirstOrDefault(e => e.Timestamp == turnStartedAt);
-                if (retryEntry is not null)
+                var retryParagraph = _conversationManager.GetCoordinatorPromptParagraph(turnIndex);
+                if (retryParagraph is not null)
                 {
-                    ScrollToPromptParagraph(retryEntry.Paragraph);
+                    ScrollToPromptParagraph(retryParagraph);
                     return;
                 }
             }
@@ -30465,7 +30467,11 @@ public partial class MainWindow : Window
 
             foreach (var para in blocks.OfType<Paragraph>())
             {
-                if (para.Tag is string headingTag)
+                if (Equals(para.Tag, AgentReportParagraphTag))
+                {
+                    para.FontSize = _transcriptFontSize * AgentReportFontScale;
+                }
+                else if (para.Tag is string headingTag)
                 {
                     var level = headingTag switch { "h1" => 1, "h2" => 2, _ => 3 };
                     para.FontSize = MarkdownDocumentRenderer.HeadingFontSize(level, _transcriptFontSize);
@@ -44986,11 +44992,15 @@ public partial class MainWindow : Window
         await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Background);
         SquadDashTrace.Write(TraceCategory.Performance, "PANEL_INIT_RESUME: transcript render yielded, resuming panel init");
 
-        // Prune agent reports older than 2 weeks on each workspace load.
+        // Reports are stored at workspace scope while their durable references belong
+        // to individual workstreams. Do not age-prune here using only the active
+        // workstream's references: that would break links in inactive workstreams.
+        // These files are tiny; pruning can return when ownership is per-workstream or
+        // backed by a workspace-global reference index.
         var reportStateDir = _conversationManager.ConversationStore.GetWorkspaceStateDirectory(_currentWorkspace?.FolderPath ?? string.Empty);
         var reportsDir = AgentReportStore.GetReportsDir(reportStateDir);
-        AgentReportStore.PruneOld(reportsDir);
-        // Render buttons for any .md files not referenced by a persisted turn (e.g. app crashed mid-turn).
+        // Diagnose unowned files, but never guess their transcript position. The agent
+        // transcript remains authoritative when a crash prevented exact attachment.
         RenderOrphanedAgentReports(reportsDir);
 
         // Fire-and-forget: prune expired pasted images for this workspace.
@@ -45976,12 +45986,16 @@ public partial class MainWindow : Window
         SquadDashTrace.Write(TraceCategory.Performance,
             $"TRANSCRIPT_VIEWPORT_ANCHOR_CAPTURE reason={reason} thread={thread.ThreadId} " +
             $"offset={sv.VerticalOffset:0.#} viewportY={viewportY:0.#} viewportH={sv.ViewportHeight:0.#} width={box.ActualWidth:0.#}");
+        var coordinatorTurnIndex = ReferenceEquals(thread, CoordinatorThread)
+            ? _conversationManager.FindCoordinatorTurnIndex(pointer)
+            : -1;
         return new TranscriptViewportAnchor(
             thread,
             pointer,
             ReferenceEquals(thread, CoordinatorThread)
                 ? _conversationManager.FindCoordinatorTurnStartedAt(pointer)
                 : FindTurnStartedAtForPointer(thread, pointer),
+            coordinatorTurnIndex >= 0 ? coordinatorTurnIndex : null,
             viewportY,
             sv.VerticalOffset,
             sv.ViewportHeight,
@@ -46049,12 +46063,21 @@ public partial class MainWindow : Window
                 restorePointer = null;
                 rect = Rect.Empty;
             }
-            if ((restorePointer is null || rect.IsEmpty) && anchor.TurnStartedAt is { } startedAt)
+            if (restorePointer is null || rect.IsEmpty)
             {
-                restorePointer = ReferenceEquals(anchor.Thread, CoordinatorThread)
-                    ? _conversationManager.GetCoordinatorTurnPointer(startedAt)
-                    : anchor.Thread.PromptParagraphs
-                        .FirstOrDefault(entry => entry.Timestamp == startedAt)?.Paragraph.ContentStart;
+                if (ReferenceEquals(anchor.Thread, CoordinatorThread))
+                {
+                    restorePointer = anchor.CoordinatorTurnIndex is { } turnIndex
+                        ? _conversationManager.GetCoordinatorTurnPointer(turnIndex)
+                        : anchor.TurnStartedAt is { } coordinatorStartedAt
+                            ? _conversationManager.GetCoordinatorTurnPointer(coordinatorStartedAt)
+                            : null;
+                }
+                else if (anchor.TurnStartedAt is { } agentStartedAt)
+                {
+                    restorePointer = anchor.Thread.PromptParagraphs
+                        .FirstOrDefault(entry => entry.Timestamp == agentStartedAt)?.Paragraph.ContentStart;
+                }
                 if (restorePointer is not null)
                     rect = restorePointer.GetCharacterRect(LogicalDirection.Forward);
             }
@@ -48719,7 +48742,15 @@ public partial class MainWindow : Window
     {
         var card = FindAgentCardForThread(thread);
         if (card is null)
+        {
+            // Historical temporary-agent cards age out, but their restored transcript
+            // remains durable. Open it in the primary transcript host instead of making
+            // an old Transcript hyperlink silently do nothing.
+            if (!_mainTranscriptVisible)
+                ShowMainTranscript();
+            SelectTranscriptThread(thread, scrollToStart);
             return;
+        }
 
         OpenSecondaryPanel(card, thread, isAutoOpenedInMultiMode: false);
     }
@@ -48906,7 +48937,8 @@ public partial class MainWindow : Window
         DateTimeOffset startedAt,
         bool thinkingExpanded,
         bool isSystemInjected = false,
-        bool suppressTurnHeader = false)
+        bool suppressTurnHeader = false,
+        Guid? completionId = null)
     {
         var topLevelBlocks = new List<Block>();
 
@@ -49038,9 +49070,11 @@ public partial class MainWindow : Window
             startedAt,
             narrativeSection,
             topLevelBlocks) {
+            CompletionId = completionId ?? Guid.NewGuid(),
             IsSystemInjected = promptIsSystemInjected,
             SuppressTranscript = suppressTranscript,
         };
+        narrativeSection.Tag = view;
         if (suppressTranscript)
         {
             foreach (var block in topLevelBlocks.ToArray())
@@ -49253,7 +49287,9 @@ public partial class MainWindow : Window
             turn.Prompt,
             turn.StartedAt,
             thinkingExpanded: !turn.ThinkingCollapsed,
-            isSystemInjected: turn.IsSystemInjected);
+            isSystemInjected: turn.IsSystemInjected,
+            completionId: turn.MaterializationId);
+        view.PersistedRecord = turn;
         var renderedStructuredNarrative = RenderStructuredPersistedNarrative(view, turn, isLastTurn);
         if (!renderedStructuredNarrative)
             RenderLegacyPersistedNarrative(view, turn, isLastTurn);
@@ -49315,7 +49351,7 @@ public partial class MainWindow : Window
         {
                 foreach (var report in turn.AgentReports.Where(report =>
                              !renderedStructuredNarrative || !report.Sequence.HasValue))
-                    AppendAgentReportButton(report.AgentLabel, report.ReportPath, view);
+                    AppendAgentReportLink(report, view);
         }
 
         TraceSlowPersistedTurnRender(thread, turn, renderSw, isSessionBoundary: false);
@@ -49431,7 +49467,7 @@ public partial class MainWindow : Window
         items.AddRange((turn.AgentReports ?? []).Where(report => report.Sequence.HasValue).Select(report => (
             report.Sequence!.Value,
             3,
-            (Action)(() => AppendAgentReportButton(report.AgentLabel, report.ReportPath, view)))));
+            (Action)(() => AppendAgentReportLink(report, view)))));
 
         foreach (var item in items.OrderBy(entry => entry.Sequence).ThenBy(entry => entry.SortOrder))
             item.Render();
@@ -50373,9 +50409,12 @@ public partial class MainWindow : Window
         return container;
     }
 
-    // ── Agent report button ───────────────────────────────────────────────────
+    // ── Agent report links ────────────────────────────────────────────────────
 
-    private bool AppendAgentReport(string agentLabel, string header, string body)
+    private const string AgentReportParagraphTag = "agent-report-link";
+    private const double AgentReportFontScale = 0.8;
+
+    private bool AppendAgentReport(TranscriptThreadState sourceThread, string header, string body)
     {
         if (_currentWorkspace is null)
         {
@@ -50383,32 +50422,72 @@ public partial class MainWindow : Window
             return true;
         }
 
+        if (!_conversationManager.TryResolveAgentReportTarget(sourceThread.ToolCallId, out var target))
+        {
+            // The agent transcript already owns the full response. Do not create a
+            // coordinator marker when its exact source turn cannot be proven.
+            SquadDashTrace.Write(
+                "Agents",
+                $"AppendAgentReport suppressed thread={sourceThread.ThreadId} toolCallId={sourceThread.ToolCallId ?? "(none)"} cause=owner_not_found");
+            return true;
+        }
+
         string reportPath;
-        var occurredAt = DateTimeOffset.UtcNow;
+        var occurredAt = sourceThread.CompletedAt?.ToUniversalTime() ?? DateTimeOffset.UtcNow;
         try
         {
             var stateDir    = _conversationManager.ConversationStore.GetWorkspaceStateDirectory(_currentWorkspace.FolderPath);
             var reportsDir  = AgentReportStore.GetReportsDir(stateDir);
-            reportPath      = AgentReportStore.Store(reportsDir, agentLabel, header, body, occurredAt);
+            reportPath      = AgentReportStore.Store(reportsDir, sourceThread.Title, header, body, occurredAt);
         }
         catch (Exception ex)
         {
-            SquadDashTrace.Write("Agents", $"AppendAgentReport failed agent={agentLabel} error={ex.Message}");
+            SquadDashTrace.Write("Agents", $"AppendAgentReport failed thread={sourceThread.ThreadId} error={ex.Message}");
             return false;
         }
 
-        var currentTurn = CoordinatorThread.CurrentTurn;
-        var sequence = currentTurn is not null ? AllocateNarrativeSequence(currentTurn) : (int?)null;
-        var attached = _conversationManager.AppendAgentReportToCurrentOrLastTurn(
-            agentLabel,
+        var report = new AgentReportInfo(
+            sourceThread.Title,
             reportPath,
-            sequence,
-            occurredAt);
+            OccurredAt: occurredAt,
+            ThreadId: sourceThread.ThreadId,
+            ToolCallId: sourceThread.ToolCallId);
+        var attached = _conversationManager.AppendAgentReportToTarget(target, report, out var attachedReport);
         SquadDashTrace.Write(
             "Agents",
-            $"AppendAgentReport stored agent={agentLabel} path={reportPath} attached={attached}");
-        AppendAgentReportButton(agentLabel, reportPath);
+            $"AppendAgentReport stored thread={sourceThread.ThreadId} toolCallId={sourceThread.ToolCallId ?? "(none)"} path={reportPath} attached={attached}");
+        if (!attached)
+        {
+            try { File.Delete(reportPath); } catch { /* best effort */ }
+            return false;
+        }
+
+        var targetView = target.LiveView ?? FindMaterializedAgentReportTarget(target);
+        if (targetView is not null)
+            AppendAgentReportLink(attachedReport, targetView);
         return true;
+    }
+
+    private TranscriptTurnView? FindMaterializedAgentReportTarget(AgentReportTarget target)
+    {
+        var matches = CoordinatorThread.Document.Blocks
+            .OfType<Section>()
+            .Select(section => section.Tag)
+            .OfType<TranscriptTurnView>()
+            .Where(view =>
+                view.ToolEntries.Any(entry =>
+                    string.Equals(entry.ToolCallId, target.ToolCallId, StringComparison.OrdinalIgnoreCase)) &&
+                ((target.MaterializationId is { } id && view.CompletionId == id) ||
+                 (target.MaterializationId is null &&
+                  view.StartedAt.ToUniversalTime() == target.StartedAt.ToUniversalTime() &&
+                  string.Equals(view.Prompt.Trim(), target.Prompt.Trim(), StringComparison.Ordinal))))
+            .Take(2)
+            .ToArray();
+
+        // Conflicting legacy variants can share the timestamp/prompt fallback.
+        // Persist to the exact tool-owning record, but avoid guessing which live
+        // section should receive an immediate link when more than one matches.
+        return matches.Length == 1 ? matches[0] : null;
     }
 
     private void ApplyFeatureCategoryMerges(IReadOnlyList<(string Source, string Target)> merges)
@@ -50477,25 +50556,7 @@ public partial class MainWindow : Window
         AddReportLabelCandidate(labels, thread.AgentDisplayName);
         AddReportLabelCandidate(labels, BackgroundTaskPresenter.BuildBackgroundAgentLabel(thread));
 
-        foreach (var turn in _conversationManager.ConversationState.Turns)
-            if (turn.AgentReports is { Count: > 0 })
-                foreach (var report in turn.AgentReports)
-                    if (labels.Contains(report.AgentLabel) && File.Exists(report.ReportPath))
-                        return true;
-
-        var stateDir   = _conversationManager.ConversationStore.GetWorkspaceStateDirectory(_currentWorkspace.FolderPath);
-        var reportsDir = AgentReportStore.GetReportsDir(stateDir);
-        if (!Directory.Exists(reportsDir))
-            return false;
-
-        foreach (var file in Directory.EnumerateFiles(reportsDir, "*.md"))
-        {
-            var agentLabel = TryReadAgentLabelFromReport(file) ?? Path.GetFileNameWithoutExtension(file);
-            if (labels.Contains(agentLabel))
-                return true;
-        }
-
-        return false;
+        return _conversationManager.HasPersistedAgentReport(thread, labels);
     }
 
     private static void AddReportLabelCandidate(HashSet<string> labels, string? label)
@@ -50504,63 +50565,89 @@ public partial class MainWindow : Window
             labels.Add(label.Trim());
     }
 
-    private bool AppendAgentReportButton(string agentLabel, string reportPath, TranscriptTurnView? view = null)
+    private bool AppendAgentReportLink(AgentReportInfo report, TranscriptTurnView view)
     {
-        if (!File.Exists(reportPath))
+        var reportExists = File.Exists(report.ReportPath);
+        if (!reportExists)
         {
             SquadDashTrace.Write(
                 "Agents",
-                $"AppendAgentReportButton skipped missing report agent={agentLabel} path={reportPath}");
-            return false;
+                $"AppendAgentReportLink report file missing agent={report.AgentLabel} path={report.ReportPath}");
         }
 
-        var capturedPath  = reportPath;
-        var capturedLabel = agentLabel;
+        var capturedPath  = report.ReportPath;
+        var capturedLabel = report.AgentLabel;
+        DateTimeOffset? occurredAt = report.OccurredAt;
+        if (occurredAt is null && reportExists)
+            occurredAt = new DateTimeOffset(File.GetCreationTimeUtc(report.ReportPath), TimeSpan.Zero);
+        var relTime = occurredAt is { } timestamp
+            ? " — " + StatusTimingPresentation.FormatRelativeTimestamp(timestamp)
+            : string.Empty;
+        var label = $"📋 {(AgentReportStore.IsKnownAgent(report.AgentLabel) ? $"{report.AgentLabel}'s" : report.AgentLabel)} report{relTime}";
 
-        var fileTime = File.GetCreationTime(reportPath);
-        var relTime = StatusTimingPresentation.FormatRelativeTimestamp(new DateTimeOffset(fileTime));
-
-        var button = new Button
+        var para = new Paragraph
         {
-            Content   = $"📋 {(AgentReportStore.IsKnownAgent(agentLabel) ? $"{agentLabel}'s" : agentLabel)} report — {relTime}",
-            ToolTip   = "Click to open the full agent report",
-            Cursor    = Cursors.Hand,
-            Margin    = new Thickness(0, 0, 0, 0),
+            Margin = new Thickness(0, 4, 0, 6),
+            FontSize = _transcriptFontSize * AgentReportFontScale,
+            Tag = AgentReportParagraphTag,
         };
-        button.SetResourceReference(Control.StyleProperty, "TranscriptActionButtonStyle");
-        button.Click += (_, _) =>
+        if (reportExists)
         {
-            if (File.Exists(capturedPath))
-                MarkdownDocumentWindow.Show(
-                    CanShowOwnedWindow() ? this : null,
-                    AgentReportStore.FormatReportTitle(capturedLabel),
-                    capturedPath);
-            else
-                MessageBox.Show(
-                    "This report is no longer available.",
-                    "Report not found",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Information);
-        };
-
-        var para = new Paragraph { Margin = new Thickness(0, 4, 0, 6) };
-        para.Inlines.Add(new InlineUIContainer(button) { BaselineAlignment = BaselineAlignment.Center });
-
-        // Scope the link to the owning turn's NarrativeSection so it stays
-        // with the turn both during live streaming and on transcript reload.
-        var targetView = view ?? CoordinatorThread.CurrentTurn;
-        if (targetView is not null)
-            targetView.NarrativeSection.Blocks.Add(para);
+            var reportLink = new Hyperlink(new Run(label))
+            {
+                ToolTip = MakeThemedToolTip("Open the full agent report"),
+                Cursor = Cursors.Hand,
+            };
+            reportLink.SetResourceReference(TextElement.ForegroundProperty, "DocumentLinkText");
+            reportLink.Click += (_, _) =>
+            {
+                if (File.Exists(capturedPath))
+                    MarkdownDocumentWindow.Show(
+                        CanShowOwnedWindow() ? this : null,
+                        AgentReportStore.FormatReportTitle(capturedLabel),
+                        capturedPath);
+                else
+                    MessageBox.Show(
+                        "This report is no longer available.",
+                        "Report not found",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Information);
+            };
+            para.Inlines.Add(reportLink);
+        }
         else
-            CoordinatorThread.Document.Blocks.Add(para);
+        {
+            var unavailable = new Run(label + " (unavailable)");
+            unavailable.SetResourceReference(TextElement.ForegroundProperty, "SubtleText");
+            para.Inlines.Add(unavailable);
+        }
+        if (!string.IsNullOrWhiteSpace(report.ThreadId))
+        {
+            para.Inlines.Add(new Run(" · "));
+            var transcriptLink = new Hyperlink(new Run("Transcript"))
+            {
+                Tag = report.ThreadId,
+                ToolTip = MakeThemedToolTip("Open this agent's transcript"),
+                Cursor = Cursors.Hand,
+            };
+            transcriptLink.SetResourceReference(TextElement.ForegroundProperty, "DocumentLinkText");
+            transcriptLink.Click += TranscriptHyperlink_Click;
+            para.Inlines.Add(transcriptLink);
+        }
+
+        if (!reportExists && string.IsNullOrWhiteSpace(report.ThreadId))
+            return false;
+
+        // Scope the links to the proven owning turn. They must never become an
+        // unmanaged document-tail block during transcript materialization.
+        view.NarrativeSection.Blocks.Add(para);
         return true;
     }
 
     /// <summary>
-    /// Renders buttons for any agent-report <c>.md</c> files in <paramref name="reportsDir"/>
-    /// that are not already referenced by a persisted coordinator turn.  This recovers buttons
-    /// that were lost because the app closed before the active turn completed and was saved.
-    /// Must be called on the UI thread after the conversation transcript has been rendered.
+    /// Diagnoses report files that are not referenced by a persisted turn. Their
+    /// source position is unknowable, so they remain searchable on disk and are not
+    /// injected at the coordinator transcript tail.
     /// </summary>
     private void RenderOrphanedAgentReports(string reportsDir)
     {
@@ -50573,51 +50660,13 @@ public partial class MainWindow : Window
                 foreach (var r in turn.AgentReports)
                     referencedPaths.Add(r.ReportPath);
 
-        // Only recover reports newer than the oldest persisted turn.
-        // Older reports belonged to turns that were trimmed by the 200-turn cap —
-        // they are not crash-orphaned and should not re-appear as buttons.
-        var oldestTurnTime = _conversationManager.ConversationState.Turns.Count > 0
-            ? _conversationManager.ConversationState.Turns[0].Timestamp
-            : DateTimeOffset.MaxValue;
-
-        var renderedCount = 0;
-        foreach (var file in Directory.EnumerateFiles(reportsDir, "*.md"))
-        {
-            if (referencedPaths.Contains(file))
-                continue;
-            var fileTime = new DateTimeOffset(File.GetCreationTimeUtc(file), TimeSpan.Zero);
-            if (fileTime < oldestTurnTime)
-                continue;
-            var agentLabel = TryReadAgentLabelFromReport(file) ?? Path.GetFileNameWithoutExtension(file);
-            AppendAgentReportButton(agentLabel, file);
-            renderedCount++;
-        }
-
-        if (renderedCount > 0)
-            SquadDashTrace.Write("Agents", $"RenderOrphanedAgentReports rendered={renderedCount}");
+        var orphanedCount = Directory.EnumerateFiles(reportsDir, "*.md")
+            .Count(file => !referencedPaths.Contains(file));
+        if (orphanedCount > 0)
+            SquadDashTrace.Write("Agents", $"RenderOrphanedAgentReports suppressed={orphanedCount} cause=owner_unknown");
     }
 
-    private static string? TryReadAgentLabelFromReport(string reportPath)
-    {
-        try
-        {
-            var firstLine = File.ReadLines(reportPath).FirstOrDefault();
-            const string possessiveSuffix = "'s Report";
-            const string plainSuffix      = " Report";
-            if (firstLine?.StartsWith("# ") == true)
-            {
-                var title = firstLine[2..];
-                if (title.EndsWith(possessiveSuffix))
-                    return title[..^possessiveSuffix.Length];
-                if (title.EndsWith(plainSuffix))
-                    return title[..^plainSuffix.Length];
-            }
-        }
-        catch { /* best effort */ }
-        return null;
-    }
-
-    // ── End agent report button ───────────────────────────────────────────────
+    // ── End agent report links ────────────────────────────────────────────────
 
     private void TranscriptHyperlink_Click(object sender, RoutedEventArgs e)
     {
@@ -53530,11 +53579,7 @@ public partial class MainWindow : Window
 
     private void SyncTaskToolTranscriptLink(ToolTranscriptEntry entry)
     {
-        if (!string.Equals(entry.Descriptor.ToolName, "task", StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(
-                entry.Descriptor.ToolName,
-                "delegate_temporary_agent",
-                StringComparison.OrdinalIgnoreCase))
+        if (!AgentDelegationToolPolicy.IsAgentDelegationTool(entry.Descriptor.ToolName))
         {
             entry.TranscriptThreadId = null;
             entry.TranscriptButton.Visibility = Visibility.Collapsed;
@@ -54482,11 +54527,9 @@ public partial class MainWindow : Window
         SquadDashTrace.Write("Persistence", $"Coordinator CurrentTurn cleared reason=ClearSessionView currentTurnWasPresent={_currentTurn is not null}");
         _currentTurn = null;
         if (clearAgentReports && _currentWorkspace is not null)
-        {
-            var stateDir   = _conversationManager.ConversationStore.GetWorkspaceStateDirectory(_currentWorkspace.FolderPath);
-            var reportsDir = AgentReportStore.GetReportsDir(stateDir);
-            AgentReportStore.ClearAll(reportsDir);
-        }
+            SquadDashTrace.Write(
+                "Agents",
+                "ClearSessionView retained workspace-scoped report files so other workstream links remain valid.");
         // Reset completion-footer state on all threads before clearing documents so that
         // UpdateCompletedTimeFooters() (called indirectly by SelectTranscriptThread below)
         // does not re-inject the "Completed N minutes ago" paragraph into the now-empty doc.

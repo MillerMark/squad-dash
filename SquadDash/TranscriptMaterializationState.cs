@@ -127,15 +127,20 @@ internal sealed class TranscriptMaterializationState
         // rendering a duplicate copy during the immediate-tail pass.
         if (thread.CurrentTurn is { } liveTurn && liveBlocks.Length > 0)
         {
-            var liveSlot = _slots.FirstOrDefault(slot =>
-                (slot.Record.MaterializationId is { } id && id == liveTurn.CompletionId) ||
-                (slot.Record.MaterializationId is null &&
-                 slot.Record.StartedAt == liveTurn.StartedAt &&
-                 string.Equals(slot.Record.Prompt, liveTurn.Prompt, StringComparison.Ordinal)));
+            var liveSlot = liveTurn.PersistedRecord is { } persistedRecord
+                ? _slots.FirstOrDefault(slot => ReferenceEquals(slot.Record, persistedRecord))
+                : null;
+            liveSlot ??= _slots.FirstOrDefault(slot =>
+                TranscriptTurnIdentity.AreSame(
+                    slot.Record,
+                    liveTurn.CompletionId,
+                    liveTurn.StartedAt,
+                    liveTurn.Prompt));
             if (liveSlot is not null)
             {
                 thread.Document.Blocks.Remove(liveSlot.Placeholder);
                 liveSlot.MaterializedBlocks.AddRange(liveBlocks);
+                liveTurn.PersistedRecord = liveSlot.Record;
             }
         }
 
@@ -256,6 +261,14 @@ internal sealed class TranscriptMaterializationState
         return -1;
     }
 
+    internal int FindIndex(Guid materializationId)
+    {
+        for (var index = 0; index < _slots.Count; index++)
+            if (_slots[index].Record.MaterializationId == materializationId)
+                return index;
+        return -1;
+    }
+
     internal int FindIndex(TextPointer pointer)
     {
         for (var index = 0; index < _slots.Count; index++)
@@ -287,14 +300,43 @@ internal sealed class TranscriptMaterializationState
 
     internal TextPointer? GetPointer(DateTimeOffset timestamp)
     {
-        var index = FindIndex(timestamp);
-        if (index < 0)
+        return GetPointer(FindIndex(timestamp));
+    }
+
+    internal TextPointer? GetPointer(int index)
+    {
+        if (index < 0 || index >= _slots.Count)
             return null;
         var slot = _slots[index];
         if (ReferenceEquals(slot.Placeholder.Parent, _thread?.Document))
             return slot.Placeholder.ContentStart;
         return slot.MaterializedBlocks.FirstOrDefault(block =>
             ReferenceEquals(block.Parent, _thread?.Document))?.ContentStart;
+    }
+
+    internal TextPointer? GetPromptPointer(int index, bool afterPrompt)
+    {
+        if (index < 0 || index >= _slots.Count || _thread is null)
+            return null;
+
+        var slot = _slots[index];
+        var entry = _thread.PromptParagraphs.FirstOrDefault(candidate =>
+            FindTopLevelBlock(candidate.Paragraph) is { } block &&
+            slot.MaterializedBlocks.Contains(block));
+        if (entry is null)
+            return null;
+        return afterPrompt ? entry.Paragraph.ContentEnd : entry.Paragraph.ContentStart;
+    }
+
+    internal Paragraph? GetPromptParagraph(int index)
+    {
+        if (index < 0 || index >= _slots.Count || _thread is null)
+            return null;
+
+        var slot = _slots[index];
+        return _thread.PromptParagraphs.FirstOrDefault(candidate =>
+            FindTopLevelBlock(candidate.Paragraph) is { } block &&
+            slot.MaterializedBlocks.Contains(block))?.Paragraph;
     }
 
     internal string GetTurnText(int index)
@@ -412,18 +454,21 @@ internal sealed class TranscriptMaterializationState
         if (_thread is null || !ReferenceEquals(view.OwnerThread, _thread))
             return;
 
-        var existing = _slots.FirstOrDefault(slot =>
-            slot.Record.MaterializationId == record.MaterializationId ||
-            (slot.Record.StartedAt == record.StartedAt && string.Equals(slot.Record.Prompt, record.Prompt, StringComparison.Ordinal)));
+        var existing = view.PersistedRecord is { } persistedRecord
+            ? _slots.FirstOrDefault(slot => ReferenceEquals(slot.Record, persistedRecord))
+            : null;
+        existing ??= _slots.FirstOrDefault(slot =>
+            TranscriptTurnIdentity.AreSame(slot.Record, record));
         if (existing is not null)
         {
-            existing.Record = record;
+            SetSlotRecord(existing, record);
             if (!existing.IsMaterialized)
             {
                 _thread.Document.Blocks.Remove(existing.Placeholder);
                 existing.MaterializedBlocks.AddRange(view.TopLevelBlocks
                     .Where(block => ReferenceEquals(block.Parent, _thread.Document)));
             }
+            view.PersistedRecord = record;
             return;
         }
 
@@ -435,17 +480,72 @@ internal sealed class TranscriptMaterializationState
             slot.MaterializedBlocks.Add(block);
         _slots.Add(slot);
         _slotsByKey[slot.Key] = slot;
+        view.PersistedRecord = record;
         LastInteractiveIndex = record.IsSessionBoundary ? LastInteractiveIndex : slot.Index;
     }
 
     internal void UpdateRecord(TranscriptTurnRecord record)
     {
-        var slot = _slots.FirstOrDefault(candidate =>
-            (record.MaterializationId is not null && candidate.Record.MaterializationId == record.MaterializationId) ||
-            (candidate.Record.StartedAt == record.StartedAt &&
-             string.Equals(candidate.Record.Prompt, record.Prompt, StringComparison.Ordinal)));
-        if (slot is not null)
-            slot.Record = record;
+        var matches = _slots
+            .Where(candidate => TranscriptTurnIdentity.AreSame(candidate.Record, record))
+            .Take(2)
+            .ToArray();
+        if (matches.Length == 1)
+            SetSlotRecord(matches[0], record);
+    }
+
+    internal void UpdateRecord(TranscriptTurnRecord previousRecord, TranscriptTurnRecord updatedRecord)
+    {
+        var slot = _slots.FirstOrDefault(candidate => ReferenceEquals(candidate.Record, previousRecord));
+        if (slot is null)
+        {
+            var matches = _slots
+                .Where(candidate => TranscriptTurnIdentity.AreSame(candidate.Record, previousRecord))
+                .Take(2)
+                .ToArray();
+            if (matches.Length != 1)
+                return;
+            slot = matches[0];
+        }
+
+        SetSlotRecord(slot, updatedRecord);
+    }
+
+    internal void UpdateRecords(IReadOnlyList<TranscriptTurnRecord> records)
+    {
+        if (records.Count == _slots.Count &&
+            records.Select((record, index) => CanReplaceInPlace(_slots[index].Record, record)).All(value => value))
+        {
+            for (var index = 0; index < records.Count; index++)
+                SetSlotRecord(_slots[index], records[index]);
+            return;
+        }
+
+        // A normalized save may collapse legacy duplicates. Update only records
+        // with a unique remaining identity; never guess among conflicting slots.
+        foreach (var record in records)
+            UpdateRecord(record);
+    }
+
+    private static bool CanReplaceInPlace(TranscriptTurnRecord current, TranscriptTurnRecord replacement)
+    {
+        if (current.IsSessionBoundary || replacement.IsSessionBoundary)
+        {
+            return current.IsSessionBoundary && replacement.IsSessionBoundary &&
+                   current.Timestamp.ToUniversalTime() == replacement.Timestamp.ToUniversalTime();
+        }
+
+        return TranscriptTurnIdentity.AreSame(current, replacement);
+    }
+
+    private static void SetSlotRecord(Slot slot, TranscriptTurnRecord record)
+    {
+        slot.Record = record;
+        foreach (var view in slot.MaterializedBlocks
+                     .OfType<Section>()
+                     .Select(section => section.Tag)
+                     .OfType<TranscriptTurnView>())
+            view.PersistedRecord = record;
     }
 
     internal void Clear()

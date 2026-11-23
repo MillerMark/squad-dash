@@ -22,6 +22,304 @@ internal sealed class WorkspaceConversationStoreTests {
     [TearDown]
     public void TearDown() => _workspace.Dispose();
 
+    [Test]
+    public void SaveAndLoad_CollapsesLegacyTurnSnapshotsAndMergesReportsBeforeBoundary() {
+        var startedAt = DateTimeOffset.UtcNow.AddDays(-2);
+        var completedAt = startedAt.AddMinutes(4);
+        var firstReport = new AgentReportInfo(
+            "Temporary Agent",
+            _workspace.GetPath("reports", "first.md"),
+            7,
+            startedAt.AddMinutes(1),
+            ThreadId: "thread-temporary",
+            ToolCallId: "call-temporary");
+        var secondReport = new AgentReportInfo(
+            "Lucan Frost",
+            _workspace.GetPath("reports", "second.md"),
+            8,
+            startedAt.AddMinutes(2));
+        var partialTool = new TranscriptToolRecord(
+            "call-temporary",
+            new ToolTranscriptDescriptor("delegate_temporary_agent", DisplayText: "Temporary Agent"),
+            "{\"prompt\":\"inspect\"}",
+            startedAt.AddSeconds(5),
+            null,
+            "Working",
+            null,
+            null,
+            false,
+            false);
+        partialTool = partialTool with {
+            DetailContent = ToolTranscriptDetailContent.Build(new ToolTranscriptDetail(
+                partialTool.Descriptor,
+                partialTool.ArgsJson,
+                partialTool.OutputText,
+                partialTool.StartedAt,
+                partialTool.FinishedAt,
+                partialTool.ProgressText,
+                partialTool.IsCompleted,
+                partialTool.Success))
+        };
+        var partial = new TranscriptTurnRecord(
+            startedAt,
+            null,
+            "  prompt with saved whitespace  ",
+            "thinking",
+            "",
+            false,
+            [partialTool],
+            Thoughts: [new TranscriptThoughtRecord(
+                "Coordinator", "thinking", TranscriptThoughtPlacement.BeforeTools) { Sequence = 1 }]) {
+            AgentReports = [firstReport],
+            CommentarySegments = [new TranscriptCommentaryRecord("Still working", 2, "comment-1", "Coordinator")]
+        };
+        var richerPartial = partial with {
+            Prompt = "prompt with saved whitespace",
+            AgentReports = [firstReport, secondReport]
+        };
+        var completed = richerPartial with {
+            CompletedAt = completedAt,
+            ThinkingText = "thinking\nmore",
+            ResponseText = "completed response",
+            Tools = [partialTool with {
+                FinishedAt = completedAt.AddSeconds(-1),
+                ProgressText = "Working",
+                OutputText = "inspection complete",
+                DetailContent = "Completed: inspection complete",
+                IsCompleted = true,
+                Success = true
+            }],
+            Thoughts = [
+                new TranscriptThoughtRecord(
+                    "Coordinator", "thinking", TranscriptThoughtPlacement.BeforeTools) { Sequence = 1 },
+                new TranscriptThoughtRecord(
+                    "Coordinator", "more", TranscriptThoughtPlacement.AfterTools) { Sequence = 3 }
+            ],
+            ResponseSegments = [new TranscriptResponseSegmentRecord("completed response") { Sequence = 4 }],
+            HostNotices = [new TranscriptHostNoticeRecord("Saved", 5, completedAt)],
+            CountsTowardsContextPressure = true
+        };
+        var boundary = new TranscriptTurnRecord(
+            completedAt.AddMinutes(1), null, "", "", "", false, []) {
+            IsSessionBoundary = true,
+            SessionBoundaryStartupTime = completedAt.AddMinutes(1)
+        };
+
+        _store.Save(_workspacePath, new WorkspaceConversationState(
+            "session", completedAt, "", [], [partial, richerPartial, completed, boundary]));
+
+        var restored = _store.Load(_workspacePath);
+        Assert.Multiple(() => {
+            Assert.That(restored.Turns, Has.Count.EqualTo(2));
+            Assert.That(restored.Turns[0].ResponseText, Is.EqualTo("completed response"));
+            Assert.That(restored.Turns[0].CompletedAt, Is.EqualTo(completedAt.ToUniversalTime()));
+            Assert.That(restored.Turns[0].CountsTowardsContextPressure, Is.True);
+            Assert.That(restored.Turns[0].AgentReports, Has.Count.EqualTo(2));
+            Assert.That(restored.Turns[0].AgentReports!.Select(report => report.ReportPath),
+                Is.EqualTo(new[] { firstReport.ReportPath, secondReport.ReportPath }));
+            Assert.That(restored.Turns[0].AgentReports![0].ThreadId, Is.EqualTo("thread-temporary"));
+            Assert.That(restored.Turns[0].AgentReports![0].ToolCallId, Is.EqualTo("call-temporary"));
+            Assert.That(restored.Turns[0].Tools.Single().IsCompleted, Is.True);
+            Assert.That(restored.Turns[0].GetThoughts(), Has.Count.EqualTo(2));
+            Assert.That(restored.Turns[0].GetHostNotices().Single().Text, Is.EqualTo("Saved"));
+            Assert.That(restored.Turns[1].IsSessionBoundary, Is.True);
+        });
+    }
+
+    [Test]
+    public void SaveAndLoad_PreservesIncompleteVariantWithUniqueToolProgressAndDetail() {
+        var startedAt = DateTimeOffset.UtcNow.AddHours(-4);
+        var partialTool = new TranscriptToolRecord(
+            "call-custom",
+            new ToolTranscriptDescriptor("shell"),
+            null,
+            startedAt.AddSeconds(1),
+            null,
+            "Reached a custom checkpoint",
+            null,
+            "Operator-specific diagnostic detail",
+            false,
+            false);
+        var partial = new TranscriptTurnRecord(
+            startedAt, null, "same", "", "", false, [partialTool]);
+        var completed = partial with {
+            CompletedAt = startedAt.AddMinutes(1),
+            ResponseText = "done",
+            Tools = [partialTool with {
+                FinishedAt = startedAt.AddSeconds(10),
+                ProgressText = null,
+                OutputText = "completed output",
+                DetailContent = "completed detail",
+                IsCompleted = true,
+                Success = true
+            }]
+        };
+
+        _store.Save(_workspacePath, new WorkspaceConversationState(
+            "session", DateTimeOffset.UtcNow, "", [], [partial, completed]));
+
+        var restored = _store.Load(_workspacePath).Turns;
+        Assert.Multiple(() => {
+            Assert.That(restored, Has.Count.EqualTo(2));
+            Assert.That(restored.SelectMany(turn => turn.Tools).Select(tool => tool.ProgressText),
+                Does.Contain("Reached a custom checkpoint"));
+            Assert.That(restored.SelectMany(turn => turn.Tools).Select(tool => tool.DetailContent),
+                Does.Contain("Operator-specific diagnostic detail"));
+        });
+    }
+
+    [Test]
+    public void SaveAndLoad_DoesNotCollapseConflictingCompletedLegacyTurns() {
+        var startedAt = DateTimeOffset.UtcNow.AddHours(-1);
+        var first = new TranscriptTurnRecord(
+            startedAt, startedAt.AddMinutes(1), "same", "", "first answer", true, []);
+        var second = first with {
+            CompletedAt = startedAt.AddMinutes(2),
+            ResponseText = "different answer"
+        };
+
+        _store.Save(_workspacePath, new WorkspaceConversationState(
+            "session", DateTimeOffset.UtcNow, "", [], [first, second]));
+
+        Assert.That(_store.Load(_workspacePath).Turns, Has.Count.EqualTo(2));
+    }
+
+    [Test]
+    public void SaveAndLoad_PreservesUniqueDurableContentAcrossAmbiguousLegacyVariants() {
+        var startedAt = DateTimeOffset.UtcNow.AddHours(-2);
+        var descriptor = new ToolTranscriptDescriptor("shell");
+        var first = new TranscriptTurnRecord(
+            startedAt,
+            startedAt.AddMinutes(1),
+            "same",
+            "",
+            "same answer",
+            true,
+            [new TranscriptToolRecord(
+                "call-first", descriptor, null, startedAt, startedAt.AddSeconds(5), null,
+                "first output", "first detail", true, true)],
+            HostNotices: [new TranscriptHostNoticeRecord("first notice", 3, startedAt.AddSeconds(10))]) {
+            CommentarySegments = [new TranscriptCommentaryRecord("first commentary", 2, "first", "Coordinator")]
+        };
+        var second = first with {
+            CompletedAt = startedAt.AddMinutes(2),
+            Tools = [new TranscriptToolRecord(
+                "call-second", descriptor, null, startedAt, startedAt.AddSeconds(6), null,
+                "second output", "second detail", true, true)],
+            HostNotices = [new TranscriptHostNoticeRecord("second notice", 3, startedAt.AddSeconds(11))],
+            CommentarySegments = [new TranscriptCommentaryRecord("second commentary", 2, "second", "Coordinator")]
+        };
+
+        _store.Save(_workspacePath, new WorkspaceConversationState(
+            "session", DateTimeOffset.UtcNow, "", [], [first, second]));
+
+        var restored = _store.Load(_workspacePath).Turns;
+        Assert.Multiple(() => {
+            Assert.That(restored, Has.Count.EqualTo(2));
+            Assert.That(restored.SelectMany(turn => turn.Tools).Select(tool => tool.ToolCallId),
+                Is.EquivalentTo(new[] { "call-first", "call-second" }));
+            Assert.That(restored.SelectMany(turn => turn.GetCommentarySegments()).Select(item => item.Text),
+                Is.EquivalentTo(new[] { "first commentary", "second commentary" }));
+            Assert.That(restored.SelectMany(turn => turn.GetHostNotices()).Select(item => item.Text),
+                Is.EquivalentTo(new[] { "first notice", "second notice" }));
+        });
+    }
+
+    [Test]
+    public void SaveAndLoad_CollapsesExactCopiesWhileRetainingConflictingVariant() {
+        var startedAt = DateTimeOffset.UtcNow.AddHours(-3);
+        var first = new TranscriptTurnRecord(
+            startedAt, startedAt.AddMinutes(1), "same", "", "first answer", true, []);
+        var duplicate = first with { CompletedAt = startedAt.AddMinutes(2) };
+        var conflict = first with {
+            CompletedAt = startedAt.AddMinutes(3),
+            ResponseText = "first answer extended"
+        };
+
+        _store.Save(_workspacePath, new WorkspaceConversationState(
+            "session", DateTimeOffset.UtcNow, "", [], [first, duplicate, conflict]));
+
+        var restored = _store.Load(_workspacePath).Turns;
+        Assert.Multiple(() => {
+            Assert.That(restored, Has.Count.EqualTo(2));
+            Assert.That(restored.Select(turn => turn.ResponseText),
+                Is.EquivalentTo(new[] { "first answer", "first answer extended" }));
+            Assert.That(restored.Single(turn => turn.ResponseText == "first answer").CompletedAt,
+                Is.EqualTo(startedAt.AddMinutes(1).ToUniversalTime()));
+        });
+    }
+
+    [Test]
+    public void SaveAndLoad_SameReportPathWithConflictingOwnership_PreservesBothIdentities() {
+        var startedAt = DateTimeOffset.UtcNow.AddHours(-3);
+        var reportPath = _workspace.GetPath("reports", "shared.md");
+        var first = new TranscriptTurnRecord(
+            startedAt, startedAt.AddMinutes(1), "same", "", "answer", true, []) {
+            AgentReports = [new AgentReportInfo(
+                "Explore", reportPath, ThreadId: "thread-a", ToolCallId: "call-a")]
+        };
+        var duplicateWithConflictingOwnership = first with {
+            CompletedAt = startedAt.AddMinutes(2),
+            AgentReports = [new AgentReportInfo(
+                "Explore", reportPath, ThreadId: "thread-b", ToolCallId: "call-b")]
+        };
+
+        _store.Save(_workspacePath, new WorkspaceConversationState(
+            "session", DateTimeOffset.UtcNow, "", [], [first, duplicateWithConflictingOwnership]));
+
+        var restored = _store.Load(_workspacePath).Turns;
+        Assert.Multiple(() => {
+            Assert.That(restored, Has.Count.EqualTo(1));
+            Assert.That(restored[0].AgentReports, Has.Count.EqualTo(2));
+            Assert.That(restored[0].AgentReports!.Select(report => report.ThreadId),
+                Is.EquivalentTo(new[] { "thread-a", "thread-b" }));
+            Assert.That(restored[0].AgentReports!.Select(report => report.ToolCallId),
+                Is.EquivalentTo(new[] { "call-a", "call-b" }));
+        });
+    }
+
+    [Test]
+    public void SaveAndLoad_SameReportPathWithComplementaryPartialOwnership_DoesNotInventOwnerTuple() {
+        var startedAt = DateTimeOffset.UtcNow.AddHours(-3);
+        var reportPath = _workspace.GetPath("reports", "shared-partial.md");
+        var first = new TranscriptTurnRecord(
+            startedAt, startedAt.AddMinutes(1), "same", "", "answer", true, []) {
+            AgentReports = [new AgentReportInfo(
+                "Explore", reportPath, ThreadId: "thread-a")]
+        };
+        var duplicate = first with {
+            CompletedAt = startedAt.AddMinutes(2),
+            AgentReports = [new AgentReportInfo(
+                "Explore", reportPath, ToolCallId: "call-b")]
+        };
+
+        _store.Save(_workspacePath, new WorkspaceConversationState(
+            "session", DateTimeOffset.UtcNow, "", [], [first, duplicate]));
+
+        var reports = _store.Load(_workspacePath).Turns.Single().AgentReports!;
+        Assert.Multiple(() => {
+            Assert.That(reports, Has.Count.EqualTo(2));
+            Assert.That(reports.Any(report => report.ThreadId == "thread-a" && report.ToolCallId is null), Is.True);
+            Assert.That(reports.Any(report => report.ThreadId is null && report.ToolCallId == "call-b"), Is.True);
+            Assert.That(reports.Any(report => report.ThreadId == "thread-a" && report.ToolCallId == "call-b"), Is.False);
+        });
+    }
+
+    [Test]
+    public void SaveAndLoad_DistinctMaterializationIdsRemainDistinct() {
+        var startedAt = DateTimeOffset.UtcNow.AddHours(-1);
+        var first = new TranscriptTurnRecord(
+            startedAt, startedAt.AddMinutes(1), "same", "", "answer", true, []) {
+            MaterializationId = Guid.NewGuid()
+        };
+        var second = first with { MaterializationId = Guid.NewGuid() };
+
+        _store.Save(_workspacePath, new WorkspaceConversationState(
+            "session", DateTimeOffset.UtcNow, "", [], [first, second]));
+
+        Assert.That(_store.Load(_workspacePath).Turns, Has.Count.EqualTo(2));
+    }
+
     [TestCase(1, false, true)]
     [TestCase(4, false, true)]
     [TestCase(8, false, true)]

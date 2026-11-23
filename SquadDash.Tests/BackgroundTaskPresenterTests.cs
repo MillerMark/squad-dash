@@ -736,11 +736,13 @@ internal sealed class BackgroundTaskPresenterTests {
         thread.LatestResponse = "All tests pass.";
 
         var appendAttempts = 0;
+        TranscriptThreadState? receivedThread = null;
         var persistedThreads = new List<TranscriptThreadState>();
         var presenter = MakePresenter(
             registry,
             persistedThreads: persistedThreads,
-            appendAgentReport: (_, _, _) => {
+            appendAgentReport: (sourceThread, _, _) => {
+                receivedThread = sourceThread;
                 appendAttempts++;
                 return false;
             });
@@ -750,6 +752,7 @@ internal sealed class BackgroundTaskPresenterTests {
         Assert.Multiple(() => {
             Assert.That(promoted, Is.False);
             Assert.That(appendAttempts, Is.EqualTo(1));
+            Assert.That(receivedThread, Is.SameAs(thread));
             Assert.That(thread.LastCoordinatorAnnouncedResponse, Is.Null);
             Assert.That(persistedThreads, Is.Empty);
             Assert.That(presenter.PendingBackgroundReportPromotionCount, Is.EqualTo(1));
@@ -1030,7 +1033,7 @@ internal sealed class BackgroundTaskPresenterTests {
         TranscriptTurnView? currentTurn = null,
         List<string>? appendedLines = null,
         List<TranscriptThreadState>? persistedThreads = null,
-        Func<string, string, string, bool>? appendAgentReport = null,
+        Func<TranscriptThreadState, string, string, bool>? appendAgentReport = null,
         Func<TranscriptThreadState, bool>? hasVisibleOrPersistedAgentReport = null,
         Func<TranscriptThreadState, bool>? shouldRecoverMissingAgentReport = null) {
         registry ??= MakeRegistry();

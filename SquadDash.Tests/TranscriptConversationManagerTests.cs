@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Threading;
 
@@ -14,6 +15,47 @@ namespace SquadDash.Tests;
 
 [TestFixture]
 internal sealed class TranscriptConversationManagerTests {
+
+    [Test, Apartment(ApartmentState.STA)]
+    public async Task RepeatedSnapshotAfterStoreNormalization_ReplacesActiveTurn() {
+        using var workspace = new TestWorkspace();
+        var workspacePath = workspace.GetPath("repo");
+        Directory.CreateDirectory(workspacePath);
+        var store = new WorkspaceConversationStore(workspace.GetPath("private"));
+        var thread = new TranscriptThreadState(
+            "coordinator", TranscriptThreadKind.Coordinator, "Squad", DateTimeOffset.UtcNow);
+        var section = new Section();
+        var turn = new TranscriptTurnView(
+            thread,
+            "  prompt whose persistence form is trimmed  ",
+            DateTimeOffset.UtcNow,
+            section,
+            [section]);
+        var manager = MakeManager(
+            workspace: SessionWorkspace.Create(workspacePath),
+            coordinatorThread: thread,
+            currentTurn: turn,
+            conversationStore: store);
+        manager.ConversationState = store.Load(workspacePath);
+
+        manager.SaveWorkspaceInputState();
+        await manager.WaitForPendingSavesAsync();
+        manager.ConversationState = store.Load(workspacePath);
+        Assert.That(manager.ConversationState.Turns.Single().Prompt,
+            Is.EqualTo("prompt whose persistence form is trimmed"));
+
+        manager.SaveWorkspaceInputState();
+        await manager.WaitForPendingSavesAsync();
+        manager.SaveWorkspaceInputState();
+        await manager.WaitForPendingSavesAsync();
+
+        Assert.Multiple(() => {
+            Assert.That(manager.ConversationState.Turns, Has.Count.EqualTo(1));
+            Assert.That(store.Load(workspacePath).Turns, Has.Count.EqualTo(1));
+            Assert.That(manager.ConversationState.Turns[0].MaterializationId,
+                Is.EqualTo(turn.CompletionId));
+        });
+    }
 
     [TestCase(false)]
     [TestCase(true)]
@@ -468,6 +510,47 @@ internal sealed class TranscriptConversationManagerTests {
         });
     }
 
+    [Test, Apartment(ApartmentState.STA)]
+    public void PersistTranscriptTurnSnapshot_ConflictingLegacyVariants_UpdatesOnlyBoundRecord()
+    {
+        using var workspace = new TestWorkspace();
+        var startedAt = DateTimeOffset.UtcNow.AddMinutes(-2);
+        var thread = new TranscriptThreadState(
+            "coordinator",
+            TranscriptThreadKind.Coordinator,
+            "Squad",
+            startedAt);
+        var narrative = new Section();
+        thread.Document.Blocks.Add(narrative);
+        var turn = new TranscriptTurnView(thread, "same prompt", startedAt, narrative, [narrative]);
+        var first = new TranscriptTurnRecord(
+            startedAt, startedAt.AddMinutes(1), "same prompt", "", "first answer", true, []);
+        var second = first with {
+            CompletedAt = startedAt.AddMinutes(2),
+            ResponseText = "second answer"
+        };
+        turn.PersistedRecord = second;
+        var manager = MakeManager(
+            workspace: SessionWorkspace.Create(workspace.RootPath),
+            coordinatorThread: thread,
+            currentTurn: null);
+        manager.ConversationState = manager.ConversationState with { Turns = [first, second] };
+        var paragraph = SteeringTranscriptEntryFactory.CreateParagraph(
+            "Keep the second variant.", [], null, null, null, null);
+        SteeringTranscriptEntryFactory.Append(
+            turn, "Keep the second variant.", paragraph, DateTimeOffset.UtcNow, sequence: 1);
+
+        manager.PersistTranscriptTurnSnapshot(thread, turn, "conflicting-legacy-test");
+
+        Assert.Multiple(() => {
+            Assert.That(manager.ConversationState.Turns, Has.Count.EqualTo(2));
+            Assert.That(manager.ConversationState.Turns.Select(record => record.ResponseText),
+                Is.EqualTo(new[] { "first answer", "second answer" }));
+            Assert.That(manager.ConversationState.Turns[0].GetHostNotices(), Is.Empty);
+            Assert.That(manager.ConversationState.Turns[1].GetHostNotices(), Has.Count.EqualTo(1));
+        });
+    }
+
     // ── ResetHistoryNavigation ────────────────────────────────────────────────
 
     [Test, Apartment(ApartmentState.STA)]
@@ -874,46 +957,297 @@ internal sealed class TranscriptConversationManagerTests {
     }
 
     [Test, Apartment(ApartmentState.STA)]
-    public void AppendAgentReportToCurrentOrLastTurn_AttachesActiveTurnAndPersistsFoldedTurn() {
+    public void AppendAgentReportToTarget_AttachesExactToolOwningTurn_NotLatestTurn() {
         using var workspace = new TestWorkspace();
         var workspacePath = workspace.GetPath("workspace");
         Directory.CreateDirectory(workspacePath);
 
         var startedAt = new DateTimeOffset(2026, 7, 10, 14, 25, 11, TimeSpan.Zero);
-        var coordinatorThread = new TranscriptThreadState(
-            "coordinator",
-            TranscriptThreadKind.Coordinator,
-            "Squad",
-            startedAt);
-        var activeTurn = new TranscriptTurnView(
-            coordinatorThread,
-            "Have Vesper write tests",
+        var launchTurn = new TranscriptTurnRecord(
             startedAt,
-            new Section(),
+            startedAt.AddMinutes(2),
+            "Have Vesper write tests",
+            string.Empty,
+            "Vesper is writing test cases in the background.",
+            true,
+            [new TranscriptToolRecord(
+                "call-vesper",
+                new ToolTranscriptDescriptor("delegate_roster_agent", DisplayText: "Vesper Knox"),
+                null,
+                startedAt,
+                startedAt.AddMinutes(1),
+                null,
+                null,
+                null,
+                true,
+                true)]);
+        var laterTurn = new TranscriptTurnRecord(
+            startedAt.AddMinutes(10),
+            startedAt.AddMinutes(11),
+            "Unrelated follow-up",
+            string.Empty,
+            "Done.",
+            true,
             []);
-        activeTurn.ResponseTextBuilder.Append("Vesper is writing test cases in the background.");
 
+        var manager = MakeManager(
+            workspace: SessionWorkspace.Create(workspacePath));
+        manager.ConversationState = WorkspaceConversationState.Empty with {
+            Turns = [launchTurn, laterTurn]
+        };
+
+        var resolved = manager.TryResolveAgentReportTarget("call-vesper", out var target);
+        var attached = manager.AppendAgentReportToTarget(
+            target,
+            new AgentReportInfo(
+            "Vesper Knox",
+            @"C:\reports\vesper.md",
+                OccurredAt: startedAt.AddMinutes(1),
+                ThreadId: "thread-vesper",
+                ToolCallId: "call-vesper"),
+            out var attachedReport);
+
+        var savedLaunchTurn = manager.ConversationState.Turns[0];
+        var savedLaterTurn = manager.ConversationState.Turns[1];
+        Assert.Multiple(() => {
+            Assert.That(resolved, Is.True);
+            Assert.That(attached, Is.True);
+            Assert.That(attachedReport.Sequence, Is.EqualTo(1));
+            Assert.That(savedLaunchTurn.AgentReports, Is.Not.Null);
+            Assert.That(savedLaunchTurn.AgentReports!.Single().ReportPath, Is.EqualTo(@"C:\reports\vesper.md"));
+            Assert.That(savedLaunchTurn.AgentReports!.Single().ThreadId, Is.EqualTo("thread-vesper"));
+            Assert.That(savedLaunchTurn.AgentReports!.Single().ToolCallId, Is.EqualTo("call-vesper"));
+            Assert.That(savedLaunchTurn.AgentReports!.Single().OccurredAt,
+                Is.EqualTo(startedAt.AddMinutes(1).ToUniversalTime()));
+            Assert.That(savedLaterTurn.AgentReports, Is.Null.Or.Empty);
+        });
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void AppendAgentReportToTarget_ConflictingLegacyVariants_UsesVariantContainingLaunchTool() {
+        using var workspace = new TestWorkspace();
+        var workspacePath = workspace.GetPath("workspace");
+        Directory.CreateDirectory(workspacePath);
+        var startedAt = new DateTimeOffset(2026, 7, 10, 14, 35, 0, TimeSpan.Zero);
+        var owningVariant = new TranscriptTurnRecord(
+            startedAt,
+            startedAt.AddMinutes(1),
+            "Launch a temporary agent",
+            string.Empty,
+            "Agent launched.",
+            true,
+            [new TranscriptToolRecord(
+                "call-explore",
+                new ToolTranscriptDescriptor("task", DisplayText: "Explore"),
+                null,
+                startedAt,
+                startedAt.AddSeconds(5),
+                null,
+                null,
+                null,
+                true,
+                true)]);
+        var conflictingLaterVariant = new TranscriptTurnRecord(
+            startedAt,
+            startedAt.AddMinutes(2),
+            "Launch a temporary agent",
+            string.Empty,
+            "Conflicting restored response.",
+            true,
+            []);
+        var manager = MakeManager(workspace: SessionWorkspace.Create(workspacePath));
+        manager.ConversationState = WorkspaceConversationState.Empty with {
+            Turns = [owningVariant, conflictingLaterVariant]
+        };
+
+        var resolved = manager.TryResolveAgentReportTarget("call-explore", out var target);
+        var attached = manager.AppendAgentReportToTarget(
+            target,
+            new AgentReportInfo(
+                "Explore",
+                @"C:\reports\explore.md",
+                ThreadId: "thread-explore",
+                ToolCallId: "call-explore"),
+            out _);
+
+        Assert.Multiple(() => {
+            Assert.That(resolved, Is.True);
+            Assert.That(attached, Is.True);
+            Assert.That(manager.ConversationState.Turns[0].AgentReports, Has.Count.EqualTo(1));
+            Assert.That(manager.ConversationState.Turns[1].AgentReports, Is.Null.Or.Empty);
+        });
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public async Task AppendAgentReportToTarget_AttachesAndPersistsExactLiveOwningTurn() {
+        using var workspace = new TestWorkspace();
+        var workspacePath = workspace.GetPath("workspace");
+        Directory.CreateDirectory(workspacePath);
+        var startedAt = new DateTimeOffset(2026, 7, 10, 14, 45, 0, TimeSpan.Zero);
+        var coordinatorThread = new TranscriptThreadState(
+            "coordinator", TranscriptThreadKind.Coordinator, "Squad", startedAt);
+        var section = new Section();
+        var liveTurn = new TranscriptTurnView(
+            coordinatorThread, "Launch Vesper", startedAt, section, [section]);
+        liveTurn.NextNarrativeSequence = 2;
+        coordinatorThread.CurrentTurn = liveTurn;
+        var thinking = new TranscriptThinkingBlockView(
+            liveTurn, 1, new TextBlock(), new Expander(), new StackPanel());
+        liveTurn.ToolEntries.Add(new ToolTranscriptEntry(
+            "call-live-vesper",
+            liveTurn,
+            thinking,
+            new ToolTranscriptDescriptor("delegate_roster_agent", DisplayText: "Vesper Knox"),
+            null,
+            startedAt,
+            new Expander(),
+            new TextBlock(),
+            new System.Windows.Controls.Image(),
+            new TextBlock(),
+            new TextBox(),
+            new Button()));
+        var store = new WorkspaceConversationStore(workspace.GetPath("private"));
         var manager = MakeManager(
             workspace: SessionWorkspace.Create(workspacePath),
             coordinatorThread: coordinatorThread,
-            currentTurn: activeTurn);
+            currentTurn: liveTurn,
+            conversationStore: store);
+        manager.ConversationState = store.Load(workspacePath);
 
-        var attached = manager.AppendAgentReportToCurrentOrLastTurn(
-            "Vesper Knox",
-            @"C:\reports\vesper.md",
-            sequence: 7,
-            occurredAt: startedAt.AddMinutes(1));
+        var resolved = manager.TryResolveAgentReportTarget("call-live-vesper", out var target);
+        var attached = manager.AppendAgentReportToTarget(
+            target,
+            new AgentReportInfo(
+                "Vesper Knox",
+                @"C:\reports\live-vesper.md",
+                OccurredAt: startedAt.AddMinutes(1),
+                ThreadId: "thread-live-vesper",
+                ToolCallId: "call-live-vesper"),
+            out var attachedReport);
+        await manager.WaitForPendingSavesAsync();
 
-        var savedTurn = manager.ConversationState.Turns.Single();
         Assert.Multiple(() => {
+            Assert.That(resolved, Is.True);
+            Assert.That(target.LiveView, Is.SameAs(liveTurn));
             Assert.That(attached, Is.True);
-            Assert.That(activeTurn.AgentReports, Has.Count.EqualTo(1));
-            Assert.That(activeTurn.AgentReports[0].AgentLabel, Is.EqualTo("Vesper Knox"));
-            Assert.That(activeTurn.AgentReports[0].Sequence, Is.EqualTo(7));
-            Assert.That(savedTurn.AgentReports, Is.Not.Null);
-            Assert.That(savedTurn.AgentReports!.Single().ReportPath, Is.EqualTo(@"C:\reports\vesper.md"));
-            Assert.That(savedTurn.AgentReports!.Single().OccurredAt,
-                Is.EqualTo(startedAt.AddMinutes(1).ToUniversalTime()));
+            Assert.That(attachedReport.Sequence, Is.EqualTo(2));
+            Assert.That(liveTurn.AgentReports.Single().ToolCallId, Is.EqualTo("call-live-vesper"));
+            Assert.That(manager.ConversationState.Turns.Single().AgentReports!.Single().ThreadId,
+                Is.EqualTo("thread-live-vesper"));
+            Assert.That(store.Load(workspacePath).Turns.Single().AgentReports!.Single().ReportPath,
+                Is.EqualTo(@"C:\reports\live-vesper.md"));
+        });
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void TryResolveAgentReportTarget_DoesNotGuessLatestTurn_WhenToolOwnerIsMissing() {
+        using var workspace = new TestWorkspace();
+        var workspacePath = workspace.GetPath("workspace");
+        Directory.CreateDirectory(workspacePath);
+        var startedAt = new DateTimeOffset(2026, 7, 10, 15, 0, 0, TimeSpan.Zero);
+        var manager = MakeManager(workspace: SessionWorkspace.Create(workspacePath));
+        manager.ConversationState = WorkspaceConversationState.Empty with {
+            Turns = [new TranscriptTurnRecord(
+                startedAt,
+                startedAt.AddMinutes(1),
+                "Unrelated coordinator turn",
+                string.Empty,
+                "Done.",
+                true,
+                [])]
+        };
+
+        var resolved = manager.TryResolveAgentReportTarget("missing-tool-call", out _);
+
+        Assert.That(resolved, Is.False);
+    }
+
+    [Test]
+    public void HasPersistedAgentReport_ModernIdentityMatchesWhenMarkdownFileIsMissing() {
+        using var workspace = new TestWorkspace();
+        var workspacePath = workspace.GetPath("workspace");
+        Directory.CreateDirectory(workspacePath);
+        var startedAt = new DateTimeOffset(2026, 7, 10, 15, 5, 0, TimeSpan.Zero);
+        var manager = MakeManager(workspace: SessionWorkspace.Create(workspacePath));
+        manager.ConversationState = WorkspaceConversationState.Empty with {
+            Turns = [new TranscriptTurnRecord(
+                startedAt,
+                startedAt.AddMinutes(1),
+                "Launch agent",
+                string.Empty,
+                "Done.",
+                true,
+                []) {
+                AgentReports = [new AgentReportInfo(
+                    "Explore",
+                    workspace.GetPath("missing-report.md"),
+                    ThreadId: "thread-explore",
+                    ToolCallId: "call-explore")]
+            }]
+        };
+        var sourceThread = new TranscriptThreadState(
+            "thread-explore", TranscriptThreadKind.Agent, "Explore", startedAt) {
+            ToolCallId = "call-explore"
+        };
+
+        var found = manager.HasPersistedAgentReport(
+            sourceThread,
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Explore" });
+
+        Assert.That(found, Is.True);
+    }
+
+    [Test]
+    public void HasPersistedAgentReport_LegacySameLabelRequiresOwningToolForModernThread() {
+        using var workspace = new TestWorkspace();
+        var workspacePath = workspace.GetPath("workspace");
+        Directory.CreateDirectory(workspacePath);
+        var reportPath = workspace.GetPath("legacy-explore.md");
+        File.WriteAllText(reportPath, "legacy report");
+        var startedAt = new DateTimeOffset(2026, 7, 10, 15, 10, 0, TimeSpan.Zero);
+        TranscriptTurnRecord MakeTurn(string toolCallId, bool includeReport) =>
+            new(
+                startedAt,
+                startedAt.AddMinutes(1),
+                "Launch Explore",
+                string.Empty,
+                "Done.",
+                true,
+                [new TranscriptToolRecord(
+                    toolCallId,
+                    new ToolTranscriptDescriptor("task", DisplayText: "Explore"),
+                    null,
+                    startedAt,
+                    startedAt.AddSeconds(5),
+                    null,
+                    null,
+                    null,
+                    true,
+                    true)]) {
+                AgentReports = includeReport
+                    ? [new AgentReportInfo("Explore", reportPath)]
+                    : null
+            };
+        var manager = MakeManager(workspace: SessionWorkspace.Create(workspacePath));
+        var sourceThread = new TranscriptThreadState(
+            "thread-b", TranscriptThreadKind.Agent, "Explore", startedAt) {
+            ToolCallId = "call-b"
+        };
+        var labels = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Explore" };
+
+        manager.ConversationState = WorkspaceConversationState.Empty with {
+            Turns = [MakeTurn("call-a", includeReport: true), MakeTurn("call-b", includeReport: false)]
+        };
+        var wrongOwnerMatches = manager.HasPersistedAgentReport(sourceThread, labels);
+
+        manager.ConversationState = WorkspaceConversationState.Empty with {
+            Turns = [MakeTurn("call-a", includeReport: false), MakeTurn("call-b", includeReport: true)]
+        };
+        var exactOwnerMatches = manager.HasPersistedAgentReport(sourceThread, labels);
+
+        Assert.Multiple(() => {
+            Assert.That(wrongOwnerMatches, Is.False);
+            Assert.That(exactOwnerMatches, Is.True);
         });
     }
 

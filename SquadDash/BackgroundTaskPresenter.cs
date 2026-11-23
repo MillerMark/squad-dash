@@ -36,10 +36,12 @@ internal sealed class BackgroundTaskPresenter {
     private readonly Func<CurrentTurnStatusSnapshot>       _currentTurnSnapshot;
     private readonly TimeSpan                              _agentActiveDisplayLinger;
     private readonly TimeSpan                              _dynamicAgentHistoryRetention;
-    // Optional: if provided, stores the agent report to disk and renders a button
+    // Optional: if provided, stores the agent report to disk and renders a link
     // in the coordinator transcript instead of inlining the body text.
-    // Params: (agentLabel, announcementHeader, reportBody)
-    private readonly Func<string, string, string, bool>?   _appendAgentReport;
+    // Params: (sourceThread, announcementHeader, reportBody). The source thread
+    // carries the stable thread/tool identities needed to attach the report to
+    // the coordinator turn that launched it.
+    private readonly Func<TranscriptThreadState, string, string, bool>? _appendAgentReport;
     private readonly Func<TranscriptThreadState, bool>?    _hasVisibleOrPersistedAgentReport;
     private readonly Func<TranscriptThreadState, bool>?    _shouldRecoverMissingAgentReport;
 
@@ -91,7 +93,7 @@ internal sealed class BackgroundTaskPresenter {
         Func<CurrentTurnStatusSnapshot> currentTurnSnapshot,
         TimeSpan                        agentActiveDisplayLinger,
         TimeSpan                        dynamicAgentHistoryRetention,
-        Func<string, string, string, bool>? appendAgentReport = null,
+        Func<TranscriptThreadState, string, string, bool>? appendAgentReport = null,
         Func<TranscriptThreadState, bool>? hasVisibleOrPersistedAgentReport = null,
         Func<TranscriptThreadState, bool>? shouldRecoverMissingAgentReport = null) {
         _agentThreadRegistry          = agentThreadRegistry;
@@ -950,7 +952,7 @@ internal sealed class BackgroundTaskPresenter {
         var appended = false;
         if (_appendAgentReport is not null) {
             try {
-                appended = _appendAgentReport(thread.Title, announcement.Header, announcement.Body);
+                appended = _appendAgentReport(thread, announcement.Header, announcement.Body);
             }
             catch (Exception ex) {
                 SquadDashTrace.Write(

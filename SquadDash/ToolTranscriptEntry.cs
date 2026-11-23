@@ -39,6 +39,7 @@ internal sealed class TranscriptTurnView {
 
     public TranscriptThreadState OwnerThread { get; }
     public Guid CompletionId { get; init; } = Guid.NewGuid();
+    public TranscriptTurnRecord? PersistedRecord { get; set; }
     public string Prompt { get; }
     public bool IsSystemInjected { get; set; }
     public bool SuppressTranscript { get; set; }

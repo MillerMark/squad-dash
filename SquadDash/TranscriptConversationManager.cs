@@ -23,6 +23,15 @@ internal sealed record RestoredToolReconciliation(
     string DetailContent,
     bool Success);
 
+internal sealed record AgentReportTarget(
+    TranscriptTurnRecord Turn,
+    TranscriptTurnView? LiveView,
+    string ToolCallId) {
+    internal Guid? MaterializationId => Turn.MaterializationId;
+    internal DateTimeOffset StartedAt => Turn.StartedAt;
+    internal string Prompt => Turn.Prompt;
+}
+
 /// <summary>
 /// Owns workspace conversation state, prompt history, and all persistence operations
 /// for transcript turns, agent threads, and conversation state.
@@ -513,8 +522,7 @@ internal sealed class TranscriptConversationManager {
             return reconciliations;
 
         _conversationState = _conversationState with { Turns = turns, Threads = threads };
-        foreach (var turn in turns)
-            _coordinatorMaterialization.UpdateRecord(turn);
+        _coordinatorMaterialization.UpdateRecords(turns);
         foreach (var thread in threads)
             if (_agentThreadRegistry.ThreadsByKey.TryGetValue(thread.ThreadId, out var owner) &&
                 _pendingAgentRenders.ContainsKey(owner))
@@ -1065,11 +1073,8 @@ internal sealed class TranscriptConversationManager {
                 var viewportIndex = viewportPointer is null
                     ? -1
                     : _coordinatorMaterialization.FindIndex(viewportPointer);
-                var viewportTurnStartedAt = _coordinatorMaterialization.GetStartedAt(viewportIndex);
                 var viewportTurnY = TryGetPointerTop(
-                    viewportTurnStartedAt is { } startedAt
-                        ? _coordinatorMaterialization.GetPointer(startedAt)
-                        : null);
+                    _coordinatorMaterialization.GetPointer(viewportIndex));
                 var preservationVersion = ownsViewport
                     ? _beginMaterializationViewportPreservation()
                     : 0;
@@ -1107,13 +1112,13 @@ internal sealed class TranscriptConversationManager {
                             {
                                 _scrollToAbsoluteOffset(_getScrollableHeight());
                             }
-                            else if (viewportTurnStartedAt is { } anchorStartedAt &&
+                            else if (viewportIndex >= 0 &&
                                      viewportTurnY is { } anchorY &&
-                                     TryGetPointerTop(_coordinatorMaterialization.GetPointer(anchorStartedAt)) is { } currentY)
+                                     TryGetPointerTop(_coordinatorMaterialization.GetPointer(viewportIndex)) is { } currentY)
                             {
-                                // Anchor by stable turn identity rather than an estimated extent
-                                // delta. This remains exact when a placeholder above, below, or at
-                                // the visible turn is replaced with differently sized content.
+                                // Anchor by the exact logical slot rather than timestamp or an
+                                // estimated extent delta. Legacy conflicting variants can share
+                                // both timestamp and prompt but never share a slot index.
                                 _scrollToAbsoluteOffset(Math.Max(0, _getVerticalOffset() + currentY - anchorY));
                             }
                             else if (preserveViewport)
@@ -1710,15 +1715,16 @@ internal sealed class TranscriptConversationManager {
                 (turn.OwnerThread.Kind == TranscriptThreadKind.Coordinator &&
                  reason != "local-command-execute" && completedProviderTurn == true)
         };
-        var turns = _conversationState.Turns
-            .Where(existing =>
-                existing.StartedAt != turnRecord.StartedAt ||
-                !string.Equals(existing.Prompt, turnRecord.Prompt, StringComparison.Ordinal))
-            .ToList();
-
-        turns.Add(turnRecord);
+        var turns = _conversationState.Turns.ToList();
+        var replacementIndex = FindReplacementIndex(turns, turnRecord, turn.PersistedRecord);
+        if (replacementIndex >= 0)
+            turns[replacementIndex] = turnRecord;
+        else
+            turns.Add(turnRecord);
         if (turn.OwnerThread.Kind == TranscriptThreadKind.Coordinator)
             _coordinatorMaterialization.AdoptLiveTurn(turnRecord, turn);
+        else
+            turn.PersistedRecord = turnRecord;
         SquadDashTrace.Write(
             "Persistence",
             $"SaveTranscriptTurnToConversation: reason={reason} beforeTurns={_conversationState.Turns.Count} afterTurns={turns.Count} " +
@@ -1764,10 +1770,12 @@ internal sealed class TranscriptConversationManager {
             thread.CurrentTurn,
             completedAt,
             thread.SavedTurns);
-        thread.SavedTurns.RemoveAll(existing =>
-            existing.StartedAt == turnRecord.StartedAt &&
-            string.Equals(existing.Prompt, turnRecord.Prompt, StringComparison.Ordinal));
-        thread.SavedTurns.Add(turnRecord);
+        var replacementIndex = FindReplacementIndex(thread.SavedTurns, turnRecord, thread.CurrentTurn.PersistedRecord);
+        if (replacementIndex >= 0)
+            thread.SavedTurns[replacementIndex] = turnRecord;
+        else
+            thread.SavedTurns.Add(turnRecord);
+        thread.CurrentTurn.PersistedRecord = turnRecord;
 
         PersistConversationState(_conversationState with {
             SessionId = _currentSessionId,
@@ -1814,9 +1822,11 @@ internal sealed class TranscriptConversationManager {
 
         var state = _conversationState;
         if (thread.Kind == TranscriptThreadKind.Coordinator && !ReferenceEquals(_getCurrentTurn(), turn)) {
-            var existing = state.Turns.FirstOrDefault(candidate =>
-                candidate.StartedAt == turn.StartedAt.ToUniversalTime() &&
-                string.Equals(candidate.Prompt, turn.Prompt, StringComparison.Ordinal));
+            var existingIndex = FindReplacementIndex(
+                state.Turns,
+                BuildTranscriptTurnRecord(turn, completedAt: null),
+                turn.PersistedRecord);
+            var existing = existingIndex >= 0 ? state.Turns[existingIndex] : null;
             var snapshot = BuildTranscriptTurnRecordPreservingAgentReports(
                 turn,
                 existing?.CompletedAt ?? DateTimeOffset.UtcNow,
@@ -1826,16 +1836,20 @@ internal sealed class TranscriptConversationManager {
             var record = existing is null
                 ? snapshot
                 : existing with { HostNotices = snapshot.HostNotices };
-            var turns = state.Turns
-                .Where(candidate => !IsSameTranscriptTurn(candidate, record))
-                .ToList();
-            turns.Add(record);
+            var turns = state.Turns.ToList();
+            if (existingIndex >= 0)
+                turns[existingIndex] = record;
+            else
+                turns.Add(record);
+            turn.PersistedRecord = record;
             state = state with { Turns = turns };
         }
         else if (thread.Kind == TranscriptThreadKind.Agent && !ReferenceEquals(thread.CurrentTurn, turn)) {
-            var existing = thread.SavedTurns.FirstOrDefault(candidate =>
-                candidate.StartedAt == turn.StartedAt.ToUniversalTime() &&
-                string.Equals(candidate.Prompt, turn.Prompt, StringComparison.Ordinal));
+            var existingIndex = FindReplacementIndex(
+                thread.SavedTurns,
+                BuildTranscriptTurnRecord(turn, completedAt: null),
+                turn.PersistedRecord);
+            var existing = existingIndex >= 0 ? thread.SavedTurns[existingIndex] : null;
             var snapshot = BuildTranscriptTurnRecordPreservingAgentReports(
                 turn,
                 existing?.CompletedAt ?? DateTimeOffset.UtcNow,
@@ -1843,8 +1857,11 @@ internal sealed class TranscriptConversationManager {
             var record = existing is null
                 ? snapshot
                 : existing with { HostNotices = snapshot.HostNotices };
-            thread.SavedTurns.RemoveAll(candidate => IsSameTranscriptTurn(candidate, record));
-            thread.SavedTurns.Add(record);
+            if (existingIndex >= 0)
+                thread.SavedTurns[existingIndex] = record;
+            else
+                thread.SavedTurns.Add(record);
+            turn.PersistedRecord = record;
         }
 
         CancelScheduledAgentThreadSnapshotPersist();
@@ -1936,12 +1953,7 @@ internal sealed class TranscriptConversationManager {
         return true;
     }
 
-    /// <summary>
-    /// Attaches an agent report stub to the last saved coordinator turn so it is
-    /// re-rendered as a button when the conversation is loaded on next startup.
-    /// If there are no saved turns yet the call is a no-op (the button was already
-    /// appended live and will be gone on restart, but this is an uncommon edge case).
-    /// </summary>
+    /// <summary>Marks the latest saved coordinator turn as new-project onboarding.</summary>
     internal void TagLastTurnAsNewProjectOnboarding()
     {
         if (_getWorkspace() is null)
@@ -2000,47 +2012,132 @@ internal sealed class TranscriptConversationManager {
         };
         turns[targetIndex] = updated;
 
-        _coordinatorMaterialization.UpdateRecord(updated);
+        _coordinatorMaterialization.UpdateRecord(original, updated);
 
         PersistConversationState(_conversationState with { Turns = turns },
             "ReplaceLatestCoordinatorResponse");
         return true;
     }
 
-    internal void AppendAgentReportToLastTurn(string agentLabel, string reportPath) =>
-        AppendAgentReportToCurrentOrLastTurn(agentLabel, reportPath);
-
-    internal bool AppendAgentReportToCurrentOrLastTurn(
-        string agentLabel,
-        string reportPath,
-        int? sequence = null,
-        DateTimeOffset? occurredAt = null) {
-        if (_getWorkspace() is null)
+    internal bool TryResolveAgentReportTarget(string? toolCallId, out AgentReportTarget target) {
+        target = null!;
+        if (_getWorkspace() is null || string.IsNullOrWhiteSpace(toolCallId))
             return false;
 
-        var newReport = new AgentReportInfo(agentLabel, reportPath, sequence, occurredAt?.ToUniversalTime());
+        var normalizedToolCallId = toolCallId.Trim();
         var currentTurn = _getCurrentTurn();
-        if (currentTurn is not null) {
-            AddAgentReportToTurnView(currentTurn, newReport);
-            PersistConversationState(_conversationState, "AppendAgentReportToCurrentTurn");
+        if (currentTurn is not null && currentTurn.ToolEntries.Any(entry =>
+                string.Equals(entry.ToolCallId, normalizedToolCallId, StringComparison.OrdinalIgnoreCase))) {
+            target = new AgentReportTarget(
+                BuildTranscriptTurnRecord(currentTurn, completedAt: null),
+                currentTurn,
+                normalizedToolCallId);
             return true;
         }
 
-        var turns = _conversationState.Turns;
-        var targetIndex = FindLastInteractiveTurnIndex(turns);
+        for (var index = _conversationState.Turns.Count - 1; index >= 0; index--) {
+            var turn = _conversationState.Turns[index];
+            if (turn.IsSessionBoundary || !turn.Tools.Any(tool =>
+                    string.Equals(tool.ToolCallId, normalizedToolCallId, StringComparison.OrdinalIgnoreCase)))
+                continue;
+
+            target = new AgentReportTarget(turn, LiveView: null, normalizedToolCallId);
+            return true;
+        }
+
+        return false;
+    }
+
+    internal bool HasPersistedAgentReport(
+        TranscriptThreadState thread,
+        IReadOnlySet<string> legacyLabels) {
+        foreach (var turn in _conversationState.Turns) {
+            if (turn.AgentReports is not { Count: > 0 })
+                continue;
+
+            foreach (var report in turn.AgentReports) {
+                // Modern identity remains authoritative even if the optional Markdown
+                // file is unavailable; the persisted Transcript link is still useful,
+                // and recovery must not create a duplicate marker/file.
+                if (!string.IsNullOrWhiteSpace(report.ThreadId) &&
+                    string.Equals(report.ThreadId, thread.ThreadId, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (!string.IsNullOrWhiteSpace(report.ToolCallId) &&
+                    !string.IsNullOrWhiteSpace(thread.ToolCallId) &&
+                    string.Equals(report.ToolCallId, thread.ToolCallId, StringComparison.OrdinalIgnoreCase))
+                    return true;
+
+                // Legacy records have no stable identity. Require both the historical
+                // label match and an existing report file to avoid false ownership.
+                if (File.Exists(report.ReportPath) &&
+                    string.IsNullOrWhiteSpace(report.ThreadId) &&
+                    string.IsNullOrWhiteSpace(report.ToolCallId) &&
+                    legacyLabels.Contains(report.AgentLabel) &&
+                    (string.IsNullOrWhiteSpace(thread.ToolCallId) ||
+                     turn.Tools.Any(tool => string.Equals(
+                         tool.ToolCallId,
+                         thread.ToolCallId,
+                         StringComparison.OrdinalIgnoreCase))))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal bool AppendAgentReportToTarget(
+        AgentReportTarget target,
+        AgentReportInfo report,
+        out AgentReportInfo attachedReport) {
+        attachedReport = report;
+        if (_getWorkspace() is null)
+            return false;
+
+        var currentTurn = _getCurrentTurn();
+        if (target.LiveView is not null && ReferenceEquals(target.LiveView, currentTurn) &&
+            IsSameTranscriptTurn(target.Turn, target.LiveView) &&
+            target.LiveView.ToolEntries.Any(entry =>
+                string.Equals(entry.ToolCallId, target.ToolCallId, StringComparison.OrdinalIgnoreCase))) {
+            attachedReport = report with {
+                Sequence = report.Sequence ?? currentTurn!.NextNarrativeSequence++,
+                OccurredAt = report.OccurredAt?.ToUniversalTime(),
+            };
+            AddAgentReportToTurnView(currentTurn!, attachedReport);
+            PersistConversationState(_conversationState, "AppendAgentReportToOwningCurrentTurn");
+            return true;
+        }
+
+        var turns = _conversationState.Turns.ToList();
+        var targetIndex = turns.FindLastIndex(candidate =>
+            TranscriptTurnIdentity.AreSame(candidate, target.Turn) &&
+            candidate.Tools.Any(tool =>
+                string.Equals(tool.ToolCallId, target.ToolCallId, StringComparison.OrdinalIgnoreCase)));
         if (targetIndex < 0)
             return false;
 
         var targetTurn = turns[targetIndex];
-
-        var newTurns = turns.ToList();
-        newTurns[targetIndex] = AddAgentReportToTurnRecord(targetTurn, newReport);
-
-        PersistConversationState(_conversationState with {
-            Turns = newTurns
-        }, "AppendAgentReportToLastTurn");
+        attachedReport = report with {
+            Sequence = report.Sequence ?? NextNarrativeSequence(targetTurn),
+            OccurredAt = report.OccurredAt?.ToUniversalTime(),
+        };
+        var updated = AddAgentReportToTurnRecord(targetTurn, attachedReport);
+        turns[targetIndex] = updated;
+        _coordinatorMaterialization.UpdateRecord(targetTurn, updated);
+        PersistConversationState(
+            _conversationState with { Turns = turns },
+            "AppendAgentReportToOwningPersistedTurn");
         return true;
     }
+
+    private static int NextNarrativeSequence(TranscriptTurnRecord turn) =>
+        turn.GetThoughts().Select(entry => entry.Sequence ?? 0)
+            .Concat(turn.Tools.Select(entry => entry.ThinkingBlockSequence ?? 0))
+            .Concat(turn.GetResponseSegments().Select(entry => entry.Sequence ?? 0))
+            .Concat(turn.GetCommentarySegments().Select(entry => entry.Sequence ?? 0))
+            .Concat(turn.GetHostNotices().Select(entry => entry.Sequence ?? 0))
+            .Concat((turn.AgentReports ?? []).Select(entry => entry.Sequence ?? 0))
+            .DefaultIfEmpty(0)
+            .Max() + 1;
 
     internal void SaveWorkspaceInputState() {
         if (_getWorkspace() is null)
@@ -2179,13 +2276,14 @@ internal sealed class TranscriptConversationManager {
             currentTurn,
             completedAt: null,
             existingTurns: state.Turns);
-        var turns = state.Turns
-            .Where(existing =>
-                existing.StartedAt != partialRecord.StartedAt ||
-                !string.Equals(existing.Prompt, partialRecord.Prompt, StringComparison.Ordinal))
-            .ToList();
-        var replaced = turns.Count != state.Turns.Count;
-        turns.Add(partialRecord);
+        var turns = state.Turns.ToList();
+        var replacementIndex = FindReplacementIndex(turns, partialRecord, currentTurn.PersistedRecord);
+        var replaced = replacementIndex >= 0;
+        if (replaced)
+            turns[replacementIndex] = partialRecord;
+        else
+            turns.Add(partialRecord);
+        currentTurn.PersistedRecord = partialRecord;
 
         SquadDashTrace.Write(
             "Persistence",
@@ -2264,8 +2362,46 @@ internal sealed class TranscriptConversationManager {
                 thread.AgentId);
 
     private static bool IsSameTranscriptTurn(TranscriptTurnRecord left, TranscriptTurnRecord right) =>
-        left.StartedAt.ToUniversalTime() == right.StartedAt.ToUniversalTime() &&
-        string.Equals(left.Prompt, right.Prompt, StringComparison.Ordinal);
+        TranscriptTurnIdentity.AreSame(left, right);
+
+    private static bool IsSameTranscriptTurn(TranscriptTurnRecord record, TranscriptTurnView view) =>
+        TranscriptTurnIdentity.AreSame(
+            record,
+            view.CompletionId,
+            view.StartedAt,
+            view.Prompt);
+
+    private static int FindReplacementIndex(
+        IReadOnlyList<TranscriptTurnRecord> turns,
+        TranscriptTurnRecord candidate,
+        TranscriptTurnRecord? sourceRecord = null)
+    {
+        if (sourceRecord is not null)
+        {
+            for (var index = 0; index < turns.Count; index++)
+                if (ReferenceEquals(turns[index], sourceRecord))
+                    return index;
+        }
+
+        if (candidate.MaterializationId is { } materializationId)
+        {
+            for (var index = 0; index < turns.Count; index++)
+                if (turns[index].MaterializationId == materializationId)
+                    return index;
+        }
+
+        var legacyIndex = -1;
+        for (var index = 0; index < turns.Count; index++)
+        {
+            if (turns[index].MaterializationId is not null ||
+                !TranscriptTurnIdentity.AreSameLegacy(turns[index], candidate))
+                continue;
+            if (legacyIndex >= 0)
+                return -1;
+            legacyIndex = index;
+        }
+        return legacyIndex;
+    }
 
     private static void AddAgentReportToTurnView(TranscriptTurnView turn, AgentReportInfo report) {
         if (!ContainsAgentReport(turn.AgentReports, report))
@@ -2286,7 +2422,8 @@ internal sealed class TranscriptConversationManager {
         DateTimeOffset? completedAt,
         IReadOnlyList<TranscriptTurnRecord> existingTurns) {
         var record = BuildTranscriptTurnRecord(turn, completedAt);
-        var existingRecord = existingTurns.FirstOrDefault(existing => IsSameTranscriptTurn(existing, record));
+        var existingIndex = FindReplacementIndex(existingTurns, record, turn.PersistedRecord);
+        var existingRecord = existingIndex >= 0 ? existingTurns[existingIndex] : null;
         if (existingRecord is not null)
             record = record with {
                 CompletedAt = record.CompletedAt ?? existingRecord.CompletedAt,
@@ -2444,17 +2581,21 @@ internal sealed class TranscriptConversationManager {
         var turns = thread.SavedTurns.ToList();
 
         if (includeCurrentTurn && thread.CurrentTurn is not null) {
-            var matchingSavedTurn = turns.FirstOrDefault(existing =>
-                existing.StartedAt == thread.CurrentTurn.StartedAt &&
-                string.Equals(existing.Prompt, thread.CurrentTurn.Prompt, StringComparison.Ordinal));
+            var currentIdentity = BuildTranscriptTurnRecord(thread.CurrentTurn, completedAt: null);
+            var matchingIndex = FindReplacementIndex(
+                turns,
+                currentIdentity,
+                thread.CurrentTurn.PersistedRecord);
+            var matchingSavedTurn = matchingIndex >= 0 ? turns[matchingIndex] : null;
             var partialTurn = BuildTranscriptTurnRecordPreservingAgentReports(
                 thread.CurrentTurn,
                 matchingSavedTurn?.CompletedAt,
                 turns);
-            turns.RemoveAll(existing =>
-                existing.StartedAt == partialTurn.StartedAt &&
-                string.Equals(existing.Prompt, partialTurn.Prompt, StringComparison.Ordinal));
-            turns.Add(partialTurn);
+            if (matchingIndex >= 0)
+                turns[matchingIndex] = partialTurn;
+            else
+                turns.Add(partialTurn);
+            thread.CurrentTurn.PersistedRecord = partialTurn;
         }
 
         return new TranscriptThreadRecord(
@@ -3157,8 +3298,7 @@ internal sealed class TranscriptConversationManager {
                 return;
 
             _conversationState = state;
-            foreach (var turn in state.Turns)
-                _coordinatorMaterialization.UpdateRecord(turn);
+            _coordinatorMaterialization.UpdateRecords(state.Turns);
         }
     }
 
@@ -3271,14 +3411,31 @@ internal sealed class TranscriptConversationManager {
         return _coordinatorMaterialization.FindIndex(timestamp);
     }
 
+    internal int FindCoordinatorTurnIndex(Guid? materializationId, DateTimeOffset timestamp) =>
+        materializationId is { } id && _coordinatorMaterialization.FindIndex(id) is var exact && exact >= 0
+            ? exact
+            : _coordinatorMaterialization.FindIndex(timestamp);
+
     internal DateTimeOffset? FindCoordinatorTurnStartedAt(TextPointer pointer)
     {
         var index = _coordinatorMaterialization.FindIndex(pointer);
         return _coordinatorMaterialization.GetStartedAt(index);
     }
 
+    internal int FindCoordinatorTurnIndex(TextPointer pointer) =>
+        _coordinatorMaterialization.FindIndex(pointer);
+
     internal TextPointer? GetCoordinatorTurnPointer(DateTimeOffset timestamp) =>
         _coordinatorMaterialization.GetPointer(timestamp);
+
+    internal TextPointer? GetCoordinatorTurnPointer(int turnIndex) =>
+        _coordinatorMaterialization.GetPointer(turnIndex);
+
+    internal TextPointer? GetCoordinatorSearchPointer(int turnIndex, bool afterPrompt) =>
+        _coordinatorMaterialization.GetPromptPointer(turnIndex, afterPrompt);
+
+    internal Paragraph? GetCoordinatorPromptParagraph(int turnIndex) =>
+        _coordinatorMaterialization.GetPromptParagraph(turnIndex);
 
     internal string GetTurnText(int turnIndex) {
         return _coordinatorMaterialization.GetTurnText(turnIndex);

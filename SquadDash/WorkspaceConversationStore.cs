@@ -1311,9 +1311,11 @@ internal sealed class WorkspaceConversationStore {
     private WorkspaceConversationState NormalizeState(WorkspaceConversationState state) {
         var now = DateTimeOffset.UtcNow;
 
-        var turns = state.Turns
+        var normalizedTurns = state.Turns
             .Where(turn => !turn.IsTourInjected)
             .Select(turn => NormalizeTurn(turn, now))
+            .ToArray();
+        var turns = CollapseDuplicateTurns(normalizedTurns, "coordinator")
             .OrderBy(turn => turn.StartedAt)
             .ThenBy(turn => turn.Timestamp)
             .ThenBy(turn => turn.Prompt, StringComparer.Ordinal)
@@ -1529,6 +1531,8 @@ internal sealed class WorkspaceConversationStore {
                     ReportPath = report.ReportPath.Trim(),
                     Sequence = NormalizeSequence(report.Sequence),
                     OccurredAt = report.OccurredAt?.ToUniversalTime(),
+                     ThreadId = NormalizeSingleLine(report.ThreadId),
+                     ToolCallId = NormalizeSingleLine(report.ToolCallId),
                 }).ToArray()
                 : null,
             IsSystemInjected    = turn.IsSystemInjected,
@@ -1536,6 +1540,352 @@ internal sealed class WorkspaceConversationStore {
             PlanWorkItemKind    = NormalizeSingleLine(turn.PlanWorkItemKind),
             PlanWorkItemId      = NormalizeSingleLine(turn.PlanWorkItemId),
         };
+    }
+
+    private static IReadOnlyList<TranscriptTurnRecord> CollapseDuplicateTurns(
+        IReadOnlyList<TranscriptTurnRecord> turns,
+        string owner) {
+        if (turns.Count < 2)
+            return turns;
+
+        var groups = new List<List<TranscriptTurnRecord>>();
+        foreach (var turn in turns) {
+            if (turn.IsSessionBoundary) {
+                groups.Add([turn]);
+                continue;
+            }
+
+            // Require pairwise agreement so a legacy record without a materialization ID
+            // can never bridge two records that carry different durable IDs.
+            var group = groups.FirstOrDefault(candidate =>
+                !candidate[0].IsSessionBoundary &&
+                candidate.All(existing => TranscriptTurnIdentity.AreSame(existing, turn)));
+            if (group is null)
+                groups.Add([turn]);
+            else
+                group.Add(turn);
+        }
+
+        var result = new List<TranscriptTurnRecord>(turns.Count);
+        var collapsed = 0;
+        var conflicts = 0;
+        foreach (var group in groups) {
+            if (group.Count == 1) {
+                result.Add(group[0]);
+                continue;
+            }
+
+            var variants = CollapseEquivalentTurnVariants(group);
+            var authoritative = variants
+                .Where(candidate => variants.All(other =>
+                    ReferenceEquals(candidate, other) || TurnSnapshotDominates(candidate, other)))
+                .OrderByDescending(turn => turn.CompletedAt is not null)
+                .ThenByDescending(turn => turn.Timestamp)
+                .FirstOrDefault();
+
+            if (authoritative is not null) {
+                result.Add(MergeDominatedTurnGroup(variants, authoritative));
+                collapsed += group.Count - 1;
+                continue;
+            }
+
+            // Exact copies are still safe to remove even when another variant has
+            // genuinely conflicting durable content. Keep one representative of
+            // every variant rather than allowing one conflict to retain dozens of
+            // otherwise identical snapshots.
+            result.AddRange(variants);
+            collapsed += group.Count - variants.Count;
+            conflicts++;
+        }
+
+        if (collapsed > 0 || conflicts > 0) {
+            SquadDashTrace.Write(
+                "Persistence",
+                $"Conversation normalization owner={owner} collapsedDuplicateTurns={collapsed} conflictingGroups={conflicts}");
+        }
+
+        return result;
+    }
+
+    private static IReadOnlyList<TranscriptTurnRecord> CollapseEquivalentTurnVariants(
+        IReadOnlyList<TranscriptTurnRecord> group) {
+        var variants = new List<List<TranscriptTurnRecord>>();
+        foreach (var turn in group) {
+            var equivalent = variants.FirstOrDefault(candidate =>
+                TurnSnapshotDominates(candidate[0], turn) &&
+                TurnSnapshotDominates(turn, candidate[0]));
+            if (equivalent is null)
+                variants.Add([turn]);
+            else
+                equivalent.Add(turn);
+        }
+
+        return variants
+            .Select(equivalent => {
+                var authoritative = equivalent
+                    .OrderByDescending(turn => turn.CompletedAt is not null)
+                    .ThenByDescending(turn => turn.Timestamp)
+                    .First();
+                return MergeDominatedTurnGroup(equivalent, authoritative);
+            })
+            .ToArray();
+    }
+
+    private static TranscriptTurnRecord MergeDominatedTurnGroup(
+        IReadOnlyList<TranscriptTurnRecord> group,
+        TranscriptTurnRecord authoritative) {
+        var reports = MergeDuplicateAgentReports(group);
+        var pressureValues = group
+            .Select(turn => turn.CountsTowardsContextPressure)
+            .Where(value => value.HasValue)
+            .Select(value => value!.Value)
+            .ToArray();
+
+        return authoritative with {
+            // The first finalized snapshot is closest to the actual completion;
+            // later duplicate saves merely acquire progressively later timestamps.
+            CompletedAt = group.Select(turn => turn.CompletedAt).Min(),
+            MaterializationId = authoritative.MaterializationId ??
+                                group.Select(turn => turn.MaterializationId).FirstOrDefault(id => id.HasValue),
+            ToolsSuppressedCount = group.Max(turn => turn.ToolsSuppressedCount),
+            PlanId = authoritative.PlanId ?? group.Select(turn => turn.PlanId).FirstOrDefault(value => value is not null),
+            PlanWorkItemKind = authoritative.PlanWorkItemKind ??
+                               group.Select(turn => turn.PlanWorkItemKind).FirstOrDefault(value => value is not null),
+            PlanWorkItemId = authoritative.PlanWorkItemId ??
+                             group.Select(turn => turn.PlanWorkItemId).FirstOrDefault(value => value is not null),
+            AgentReports = reports.Count > 0 ? reports : null,
+            IsSystemInjected = group.Any(turn => turn.IsSystemInjected),
+            IsNewProjectOnboarding = group.Any(turn => turn.IsNewProjectOnboarding),
+            CountsTowardsContextPressure = pressureValues.Length == 0
+                ? null
+                : pressureValues.Any(value => value),
+        };
+    }
+
+    /// <summary>
+    /// Returns true only when <paramref name="candidate"/> demonstrably contains
+    /// every durable part of <paramref name="older"/>. This deliberately prefers
+    /// retaining an ambiguous legacy variant over silently discarding content.
+    /// </summary>
+    private static bool TurnSnapshotDominates(
+        TranscriptTurnRecord candidate,
+        TranscriptTurnRecord older) {
+        if (older.CompletedAt is not null && candidate.CompletedAt is null)
+            return false;
+        var bothCompleted = older.CompletedAt is not null && candidate.CompletedAt is not null;
+        if (!(bothCompleted
+                ? TextSnapshotEquals(candidate.ThinkingText, older.ThinkingText)
+                : TextSnapshotDominates(candidate.ThinkingText, older.ThinkingText)) ||
+            !(bothCompleted
+                ? TextSnapshotEquals(candidate.ResponseText, older.ResponseText)
+                : TextSnapshotDominates(candidate.ResponseText, older.ResponseText)) ||
+            !OrderedSnapshotDominates(candidate.Tools, older.Tools, ToolSnapshotDominates) ||
+            !OrderedSnapshotDominates(candidate.GetThoughts(), older.GetThoughts(), ThoughtSnapshotDominates) ||
+            !OrderedSnapshotDominates(candidate.GetResponseSegments(), older.GetResponseSegments(), ResponseSegmentSnapshotDominates) ||
+            !OrderedSnapshotDominates(candidate.GetCommentarySegments(), older.GetCommentarySegments(), CommentarySnapshotDominates) ||
+            !OrderedSnapshotDominates(candidate.GetHostNotices(), older.GetHostNotices(), HostNoticeSnapshotDominates))
+            return false;
+
+        if (!OptionalValueDominates(candidate.PlanId, older.PlanId) ||
+            !OptionalValueDominates(candidate.PlanWorkItemKind, older.PlanWorkItemKind) ||
+            !OptionalValueDominates(candidate.PlanWorkItemId, older.PlanWorkItemId) ||
+            (older.ToolsSuppressedCount ?? 0) > (candidate.ToolsSuppressedCount ?? 0) ||
+            (older.IsSystemInjected && !candidate.IsSystemInjected) ||
+            (older.IsNewProjectOnboarding && !candidate.IsNewProjectOnboarding) ||
+            (older.CountsTowardsContextPressure == true && candidate.CountsTowardsContextPressure != true))
+            return false;
+
+        return true;
+    }
+
+    private static bool ToolSnapshotDominates(
+        TranscriptToolRecord candidate,
+        TranscriptToolRecord older) {
+        if (!SameToolSnapshotIdentity(candidate, older) ||
+            candidate.Descriptor != older.Descriptor ||
+            !OptionalValueDominates(candidate.ArgsJson, older.ArgsJson) ||
+            !OptionalValueDominates(candidate.ThinkingBlockSequence, older.ThinkingBlockSequence) ||
+            (older.IsCompleted && !candidate.IsCompleted) ||
+            (older.IsCompleted && candidate.Success != older.Success) ||
+            (older.FinishedAt is not null && candidate.FinishedAt != older.FinishedAt) ||
+            !TextSnapshotDominates(candidate.OutputText, older.OutputText) ||
+            !ContainsAll(candidate.CapturedEdits, older.CapturedEdits) ||
+            !TextSnapshotDominates(candidate.ProgressText, older.ProgressText))
+            return false;
+
+        // Completion rewrites the generated detail presentation. It is safe to
+        // replace only the old generated representation; a custom detail may
+        // contain durable information that is absent from the completed view.
+        if (!older.IsCompleted && candidate.IsCompleted) {
+            return TextSnapshotDominates(candidate.DetailContent, older.DetailContent) ||
+                   IsCanonicalGeneratedToolDetail(older);
+        }
+
+        return TextSnapshotDominates(candidate.DetailContent, older.DetailContent);
+    }
+
+    private static bool IsCanonicalGeneratedToolDetail(TranscriptToolRecord tool) {
+        if (string.IsNullOrEmpty(tool.DetailContent))
+            return true;
+
+        var generated = ToolTranscriptDetailContent.Build(new ToolTranscriptDetail(
+            tool.Descriptor,
+            tool.ArgsJson,
+            tool.OutputText,
+            tool.StartedAt,
+            tool.FinishedAt,
+            tool.ProgressText,
+            tool.IsCompleted,
+            tool.Success));
+        return string.Equals(tool.DetailContent, generated, StringComparison.Ordinal);
+    }
+
+    private static bool SameToolSnapshotIdentity(
+        TranscriptToolRecord left,
+        TranscriptToolRecord right) {
+        if (!string.IsNullOrWhiteSpace(left.ToolCallId) || !string.IsNullOrWhiteSpace(right.ToolCallId))
+            return string.Equals(left.ToolCallId, right.ToolCallId, StringComparison.OrdinalIgnoreCase);
+        return left.StartedAt.ToUniversalTime() == right.StartedAt.ToUniversalTime();
+    }
+
+    private static bool ThoughtSnapshotDominates(
+        TranscriptThoughtRecord candidate,
+        TranscriptThoughtRecord older) =>
+        OptionalValueDominates(candidate.Sequence, older.Sequence) &&
+        string.Equals(candidate.Speaker, older.Speaker, StringComparison.Ordinal) &&
+        candidate.Placement == older.Placement &&
+        TextSnapshotDominates(candidate.Text, older.Text);
+
+    private static bool ResponseSegmentSnapshotDominates(
+        TranscriptResponseSegmentRecord candidate,
+        TranscriptResponseSegmentRecord older) =>
+        OptionalValueDominates(candidate.Sequence, older.Sequence) &&
+        TextSnapshotDominates(candidate.Text, older.Text) &&
+        ContainsAll(candidate.ProtocolJsonBlocks, older.ProtocolJsonBlocks);
+
+    private static bool CommentarySnapshotDominates(
+        TranscriptCommentaryRecord candidate,
+        TranscriptCommentaryRecord older) =>
+        OptionalValueDominates(candidate.Sequence, older.Sequence) &&
+        OptionalValueDominates(candidate.MessageId, older.MessageId) &&
+        OptionalValueDominates(candidate.Speaker, older.Speaker) &&
+        TextSnapshotDominates(candidate.Text, older.Text);
+
+    private static bool HostNoticeSnapshotDominates(
+        TranscriptHostNoticeRecord candidate,
+        TranscriptHostNoticeRecord older) =>
+        candidate.Sequence == older.Sequence &&
+        candidate.OccurredAt.ToUniversalTime() == older.OccurredAt.ToUniversalTime() &&
+        string.Equals(candidate.Text, older.Text, StringComparison.Ordinal);
+
+    private static bool OrderedSnapshotDominates<T>(
+        IReadOnlyList<T> candidate,
+        IReadOnlyList<T> older,
+        Func<T, T, bool> itemDominates) {
+        if (candidate.Count < older.Count)
+            return false;
+        for (var index = 0; index < older.Count; index++)
+            if (!itemDominates(candidate[index], older[index]))
+                return false;
+        return true;
+    }
+
+    private static bool ContainsAll<T>(IReadOnlyList<T>? candidate, IReadOnlyList<T>? older) {
+        if (older is not { Count: > 0 })
+            return true;
+        if (candidate is not { Count: > 0 })
+            return false;
+        return older.All(candidate.Contains);
+    }
+
+    private static bool TextSnapshotDominates(string? candidate, string? older) {
+        if (string.IsNullOrEmpty(older))
+            return true;
+        if (string.IsNullOrEmpty(candidate))
+            return false;
+        return string.Equals(candidate, older, StringComparison.Ordinal) ||
+               candidate.StartsWith(older, StringComparison.Ordinal);
+    }
+
+    private static bool TextSnapshotEquals(string? candidate, string? older) =>
+        string.Equals(candidate ?? string.Empty, older ?? string.Empty, StringComparison.Ordinal);
+
+    private static bool OptionalValueDominates<T>(T? candidate, T? older) where T : struct =>
+        !older.HasValue || (candidate.HasValue && EqualityComparer<T>.Default.Equals(candidate.Value, older.Value));
+
+    private static bool OptionalValueDominates(string? candidate, string? older) =>
+        string.IsNullOrEmpty(older) || string.Equals(candidate, older, StringComparison.Ordinal);
+
+    private static IReadOnlyList<AgentReportInfo> MergeDuplicateAgentReports(
+        IReadOnlyList<TranscriptTurnRecord> group) {
+        var reports = new List<AgentReportInfo>();
+        foreach (var report in group.SelectMany(turn => turn.AgentReports ?? [])) {
+            var canonicalPath = CanonicalReportPath(report.ReportPath);
+            var existingIndex = reports.FindIndex(existing =>
+                string.Equals(
+                    CanonicalReportPath(existing.ReportPath),
+                    canonicalPath,
+                    StringComparison.OrdinalIgnoreCase) &&
+                CompatibleReportOwnership(existing, report));
+            if (existingIndex < 0) {
+                reports.Add(report);
+                continue;
+            }
+
+            var existing = reports[existingIndex];
+            reports[existingIndex] = existing with {
+                AgentLabel = string.IsNullOrWhiteSpace(existing.AgentLabel)
+                    ? report.AgentLabel
+                    : existing.AgentLabel,
+                Sequence = MinNullable(existing.Sequence, report.Sequence),
+                OccurredAt = MinNullable(existing.OccurredAt, report.OccurredAt),
+                ThreadId = existing.ThreadId ?? report.ThreadId,
+                ToolCallId = existing.ToolCallId ?? report.ToolCallId,
+            };
+        }
+
+        return reports
+            .OrderBy(report => report.Sequence ?? int.MaxValue)
+            .ThenBy(report => report.OccurredAt ?? DateTimeOffset.MaxValue)
+            .ThenBy(report => report.ReportPath, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    private static bool CompatibleReportOwnership(AgentReportInfo left, AgentReportInfo right) {
+        var leftHasThread = !string.IsNullOrWhiteSpace(left.ThreadId);
+        var leftHasTool = !string.IsNullOrWhiteSpace(left.ToolCallId);
+        var rightHasThread = !string.IsNullOrWhiteSpace(right.ThreadId);
+        var rightHasTool = !string.IsNullOrWhiteSpace(right.ToolCallId);
+
+        if (!CompatibleOptionalIdentity(left.ThreadId, right.ThreadId) ||
+            !CompatibleOptionalIdentity(left.ToolCallId, right.ToolCallId))
+            return false;
+
+        // Never combine complementary partial ownership such as (thread A, no tool)
+        // and (no thread, tool B): neither record proves that A owns B.
+        if (leftHasThread != leftHasTool && rightHasThread != rightHasTool &&
+            leftHasThread != rightHasThread)
+            return false;
+
+        // An ownerless legacy report may be enriched, and a full tuple may enrich a
+        // matching partial tuple without inventing a relationship between two IDs.
+        return true;
+    }
+
+    private static bool CompatibleOptionalIdentity(string? left, string? right) =>
+        string.IsNullOrWhiteSpace(left) ||
+        string.IsNullOrWhiteSpace(right) ||
+        string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+
+    private static string CanonicalReportPath(string path) =>
+        path.Trim().Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar);
+
+    private static T? MinNullable<T>(T? left, T? right) where T : struct, IComparable<T> {
+        if (!left.HasValue)
+            return right;
+        if (!right.HasValue)
+            return left;
+        return left.Value.CompareTo(right.Value) <= 0 ? left : right;
     }
 
     private static IReadOnlyList<CapturedFileEdit>? NormalizeCapturedEdits(
@@ -1566,8 +1916,11 @@ internal sealed class WorkspaceConversationStore {
     }
 
     private TranscriptThreadRecord NormalizeThread(TranscriptThreadRecord thread, DateTimeOffset now) {
-        var turns = thread.Turns
+        var turns = CollapseDuplicateTurns(thread.Turns
             .Select(turn => NormalizeTurn(turn, now, thread.StatusText, thread.CompletedAt))
+            .ToArray(), $"agent:{thread.ThreadId}")
+            .OrderBy(turn => turn.StartedAt)
+            .ThenBy(turn => turn.Timestamp)
             .ToArray();
 
         var startedAt = thread.StartedAt.ToUniversalTime();
@@ -2255,13 +2608,15 @@ internal enum TranscriptThoughtPlacement {
     AfterTools
 }
 
-/// <summary>References a saved agent report file that should be rendered as a button
+/// <summary>References a saved agent report file that should be rendered as a link
 /// immediately after the coordinator turn it is attached to.</summary>
 internal sealed record AgentReportInfo(
     string AgentLabel,
     string ReportPath,
     int? Sequence = null,
-    DateTimeOffset? OccurredAt = null);
+    DateTimeOffset? OccurredAt = null,
+    string? ThreadId = null,
+    string? ToolCallId = null);
 
 internal sealed record TranscriptTurnRecord(
     DateTimeOffset StartedAt,
@@ -2284,7 +2639,7 @@ internal sealed record TranscriptTurnRecord(
     public string? PlanId { get; init; }
     public string? PlanWorkItemKind { get; init; }
     public string? PlanWorkItemId { get; init; }
-    /// <summary>Agent reports to render as buttons immediately after this turn.</summary>
+    /// <summary>Agent report links to render immediately after this turn.</summary>
     public IReadOnlyList<AgentReportInfo>? AgentReports { get; init; }
     public IReadOnlyList<TranscriptCommentaryRecord>? CommentarySegments { get; init; }
 
@@ -2359,6 +2714,46 @@ internal sealed record TranscriptTurnRecord(
         CommentarySegments is { Count: > 0 }
             ? CommentarySegments
             : Array.Empty<TranscriptCommentaryRecord>();
+}
+
+internal static class TranscriptTurnIdentity {
+    internal static bool AreSame(TranscriptTurnRecord left, TranscriptTurnRecord right) {
+        if (left.IsSessionBoundary || right.IsSessionBoundary)
+            return false;
+        if (left.MaterializationId is { } leftId && right.MaterializationId is { } rightId)
+            return leftId == rightId;
+        return SameLegacyIdentity(left.StartedAt, left.Prompt, right.StartedAt, right.Prompt);
+    }
+
+    internal static bool AreSame(
+        TranscriptTurnRecord record,
+        Guid materializationId,
+        DateTimeOffset startedAt,
+        string prompt) {
+        if (record.IsSessionBoundary)
+            return false;
+        if (record.MaterializationId is { } recordId)
+            return recordId == materializationId;
+        return SameLegacyIdentity(record.StartedAt, record.Prompt, startedAt, prompt);
+    }
+
+    internal static bool AreSameLegacy(TranscriptTurnRecord left, TranscriptTurnRecord right) =>
+        !left.IsSessionBoundary &&
+        !right.IsSessionBoundary &&
+        SameLegacyIdentity(left.StartedAt, left.Prompt, right.StartedAt, right.Prompt);
+
+    private static bool SameLegacyIdentity(
+        DateTimeOffset leftStartedAt,
+        string? leftPrompt,
+        DateTimeOffset rightStartedAt,
+        string? rightPrompt) =>
+        leftStartedAt.ToUniversalTime() == rightStartedAt.ToUniversalTime() &&
+        string.Equals(
+            NormalizePrompt(leftPrompt),
+            NormalizePrompt(rightPrompt),
+            StringComparison.Ordinal);
+
+    private static string NormalizePrompt(string? prompt) => prompt?.Trim() ?? string.Empty;
 }
 
 internal sealed record TranscriptThoughtRecord(

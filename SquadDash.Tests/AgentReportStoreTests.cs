@@ -104,6 +104,23 @@ internal sealed class AgentReportStoreTests {
         Assert.That(sanitizedPart.Length, Is.LessThanOrEqualTo(40));
     }
 
+    [Test]
+    public void Store_SameLabelAndTimestamp_CreatesDistinctFilesWithoutOverwriting() {
+        var ts = new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+        var firstPath = AgentReportStore.Store(
+            _workspace.RootPath, "Explore", "", "first report", ts);
+        var secondPath = AgentReportStore.Store(
+            _workspace.RootPath, "Explore", "", "second report", ts);
+
+        Assert.Multiple(() => {
+            Assert.That(secondPath, Is.Not.EqualTo(firstPath));
+            Assert.That(File.ReadAllText(firstPath), Does.Contain("first report"));
+            Assert.That(File.ReadAllText(secondPath), Does.Contain("second report"));
+            Assert.That(Directory.EnumerateFiles(_workspace.RootPath, "*.md").Count(), Is.EqualTo(2));
+        });
+    }
+
     // ── PruneOld ─────────────────────────────────────────────────────────────
 
     [Test]
@@ -120,6 +137,26 @@ internal sealed class AgentReportStoreTests {
         Assert.Multiple(() => {
             Assert.That(File.Exists(oldFile),    Is.False, "old file should be deleted");
             Assert.That(File.Exists(recentFile), Is.True,  "recent file should be kept");
+        });
+    }
+
+    [Test]
+    public void PruneOld_KeepsExpiredFile_WhenTranscriptStillReferencesIt() {
+        var referencedFile = Path.Combine(_workspace.RootPath, "referenced.md");
+        var orphanedFile = Path.Combine(_workspace.RootPath, "orphaned.md");
+        File.WriteAllText(referencedFile, "referenced");
+        File.WriteAllText(orphanedFile, "orphaned");
+        File.SetLastWriteTimeUtc(referencedFile, DateTime.UtcNow.AddDays(-30));
+        File.SetLastWriteTimeUtc(orphanedFile, DateTime.UtcNow.AddDays(-30));
+
+        AgentReportStore.PruneOld(
+            _workspace.RootPath,
+            maxAge: TimeSpan.FromDays(14),
+            protectedPaths: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { referencedFile });
+
+        Assert.Multiple(() => {
+            Assert.That(File.Exists(referencedFile), Is.True, "durably referenced report should be kept");
+            Assert.That(File.Exists(orphanedFile), Is.False, "unreferenced old report should be deleted");
         });
     }
 
