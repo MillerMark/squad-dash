@@ -56148,6 +56148,14 @@ public partial class MainWindow : Window
         }
     }
 
+    private void TitleBarInfoPanel_SizeChanged(object sender, SizeChangedEventArgs e) {
+        // Update responsive visibility based on available width in title bar
+        // If space is too tight, hide both Ctx label and indicator to prevent overlap with search box
+        double availableWidth = e.NewSize.Width - 20; // Account for margins
+        ContextIndicator.CtxLabel = CtxLabel;
+        ContextIndicator.UpdateResponsiveVisibility(availableWidth);
+    }
+
     private sealed class SimulatedButtonFlowUpgradeService : IWorkspaceUpgradeService
     {
         private static readonly IReadOnlyList<string> SafeFiles = [
