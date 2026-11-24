@@ -18,9 +18,12 @@ internal sealed class ContextPressureIndicator : Button {
     internal ContextPressureResult? Pressure { get; private set; }
     private readonly TextBlock _label;
     private readonly Grid _track;
+    
+    // Reference to the Ctx label for coordinated visibility
+    internal TextBlock? CtxLabel { get; set; }
 
     public ContextPressureIndicator() {
-        Padding = new Thickness(10, 0, 10, 0);
+        Padding = new Thickness(0, 0, 10, 0);
         BorderThickness = new Thickness(0);
         Background = Brushes.Transparent;
         Foreground = Brushes.Transparent;
@@ -162,6 +165,27 @@ internal sealed class ContextPressureIndicator : Button {
             $"Advisory, not a context limit breach. {result.Guidance}";
         AutomationProperties.SetName(this, plainText);
         AutomationProperties.SetHelpText(this, plainText);
+    }
+    
+    /// <summary>
+    /// Updates visibility of the context indicator and Ctx label based on available space.
+    /// Both are hidden when space is insufficient to prevent Ctx from overlapping the search box.
+    /// </summary>
+    internal void UpdateResponsiveVisibility(double availableWidth) {
+        const double minRequiredWidth = 200; // Minimum width needed for Ctx label + indicator + search box clearance
+        
+        bool shouldBeVisible = availableWidth >= minRequiredWidth;
+        Visibility newVisibility = shouldBeVisible ? Visibility.Visible : Visibility.Collapsed;
+        
+        // Hide/show indicator
+        if (Visibility != newVisibility) {
+            Visibility = newVisibility;
+        }
+        
+        // Hide/show Ctx label in sync
+        if (CtxLabel != null && CtxLabel.Visibility != newVisibility) {
+            CtxLabel.Visibility = newVisibility;
+        }
     }
 
 }

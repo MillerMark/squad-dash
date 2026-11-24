@@ -3959,7 +3959,8 @@
                 Orientation="Horizontal"
                 Margin="0,0,114,0"
                 Panel.ZIndex="50"
-                shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                SizeChanged="TitleBarInfoPanel_SizeChanged">
 
         <!-- Font scale preview — shown while Ctrl-scrolling, hidden after commit -->
         <TextBlock x:Name="FontScaleIndicator"
@@ -3971,9 +3972,10 @@
                    IsHitTestVisible="False" />
 
         <!-- Context pressure label and indicator -->
-        <TextBlock Text="Ctx: "
+        <TextBlock x:Name="CtxLabel"
+                   Text="Ctx: "
                    VerticalAlignment="Center"
-                   Margin="0,0,4,0"
+                   Margin="0,1,4,0"
                    FontSize="{DynamicResource FontSizeBody}"
                    Foreground="{DynamicResource BodyText}"
                    shell:WindowChrome.IsHitTestVisibleInChrome="True" />
@@ -3983,7 +3985,7 @@
                                         shell:WindowChrome.IsHitTestVisibleInChrome="True" />
         <TextBlock x:Name="SquadDashVersionTextBlock"
                    VerticalAlignment="Center"
-                   Margin="0,0,20,0"
+                   Margin="0,1,20,0"
                    FontSize="{DynamicResource FontSizeBody}"
                    Cursor="Hand"
                    ToolTip="Click or right-click for system info"
@@ -4038,7 +4040,7 @@
         <!-- Workspace title (click to reveal in Explorer) -->
         <TextBlock x:Name="WorkspaceTitleText"
                    VerticalAlignment="Center"
-                   Margin="20,0,0,0"
+                   Margin="20,1,0,0"
                    FontSize="{DynamicResource FontSizeBody}"
                    FontWeight="Bold"
                    Foreground="{DynamicResource LabelText}"
