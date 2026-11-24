@@ -172,7 +172,8 @@ internal sealed class ContextPressureIndicator : Button {
     /// Both are hidden when space is insufficient to prevent Ctx from overlapping the search box.
     /// </summary>
     internal void UpdateResponsiveVisibility(double availableWidth) {
-        const double minRequiredWidth = 200; // Minimum width needed for Ctx label + indicator + search box clearance
+        // At large font sizes, need more clearance. Conservative threshold to ensure no overlap.
+        const double minRequiredWidth = 350; // Minimum width needed for Ctx label + indicator + search box clearance
         
         bool shouldBeVisible = availableWidth >= minRequiredWidth;
         Visibility newVisibility = shouldBeVisible ? Visibility.Visible : Visibility.Collapsed;
