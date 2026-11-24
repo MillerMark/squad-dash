@@ -3321,10 +3321,10 @@ Explicit folder roots eliminate ambiguity. Every feature author can answer "wher
 **Decision:** After every commit that changes SquadDash code or runtime content, build the solution from the repository root. The commit must happen first so the generated version number includes that commit. Use this exact command:
 
 ```powershell
-dotnet build .\squad-dash.slnx
+dotnet build .\squad-dash.slnx -m:1 -p:UseSharedCompilation=false
 ```
 
-Do not add an `EnableRunSlotDeployment` property to the standard command. In particular, `-p:EnableRunSlotDeployment=false` disables reload, while forcing `true` bypasses the SDK bridge's protection against starting a duplicate deployment when a restart is already pending. Do not add `--no-restore`; allowing restore makes the command correct after dependency or project changes and matches a normal Visual Studio solution build. A clean is not normally required. Use `dotnet clean .\squad-dash.slnx` only when diagnosing stale or corrupted outputs, then run the exact build command above.
+`-m:1` serializes the solution build and `-p:UseSharedCompilation=false` avoids the command-line WPF build race in which concurrent project evaluations or `VBCSCompiler` lock `SquadDash\obj\Debug\net10.0-windows\SquadDash.App.dll` and fail with `CS2012`. Do not add an `EnableRunSlotDeployment` property to the standard command. In particular, `-p:EnableRunSlotDeployment=false` disables reload, while forcing `true` bypasses the SDK bridge's protection against starting a duplicate deployment when a restart is already pending. Do not add `--no-restore`; allowing restore makes the command correct after dependency or project changes. A clean is not normally required. Use `dotnet clean .\squad-dash.slnx` only when diagnosing stale or corrupted outputs, then run the exact build command above.
 
 **Required sequence:**
 1. Finish and verify the file changes.
