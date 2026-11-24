@@ -3330,7 +3330,10 @@ dotnet build .\squad-dash.slnx -m:1 -p:UseSharedCompilation=false
 1. Finish and verify the file changes.
 2. Commit the changes.
 3. Run the exact solution build command above.
-4. Confirm the build output ran the deployment/restart path, then confirm the active SquadDash instance shows the new commit-derived version. Do not report that the app reloaded merely because compilation succeeded.
+
+No same-turn reload confirmation is required. A successful deployment restarts SquadDash and may end the coordinator turn before it can report the tool result. Check the running version only in a later turn if the user asks.
+
+The solution build compiles the `SquadDash.Tests` project because it is part of the solution, but it does not run the tests. This workflow does not require a separate test run unless the change itself warrants one.
 
 **Rationale:** `SquadDash.csproj` defaults `EnableRunSlotDeployment` to `true` for Debug builds, and its `BuildStableLauncherAndDeploy` target runs only when that property is `true`. The SDK bridge also coordinates self-build deployment when the command does not explicitly control the property. The old command overrode both safeguards with `false`, guaranteeing that the deploy target was skipped. The plain solution build mirrors the successful Visual Studio workflow while allowing the project default and bridge coordination to work as designed.
 
