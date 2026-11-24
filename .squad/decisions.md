@@ -3318,13 +3318,13 @@ Explicit folder roots eliminate ambiguity. Every feature author can answer "wher
 
 **Problem:** Building individual project files (for example, `dotnet build SquadDash\SquadDash.csproj`) produces binary output but does not reliably run the solution-wide deployment chain. The previously documented command also passed `-p:EnableRunSlotDeployment=false`, which explicitly disables the `BuildStableLauncherAndDeploy` target responsible for deploying the new build to the run slot. A successful compile is therefore not proof that the active app reloaded.
 
-**Decision:** After every commit that changes SquadDash code or runtime content, build the solution from the repository root with run-slot deployment explicitly enabled. The commit must happen first so the generated version number includes that commit. Use this exact command:
+**Decision:** After every commit that changes SquadDash code or runtime content, build the solution from the repository root. The commit must happen first so the generated version number includes that commit. Use this exact command:
 
 ```powershell
-dotnet build .\squad-dash.slnx -p:EnableRunSlotDeployment=true
+dotnet build .\squad-dash.slnx
 ```
 
-Do not add `-p:EnableRunSlotDeployment=false`. Do not add `--no-restore` to the standard post-commit command; allowing restore makes the command correct after dependency or project changes and matches the behavior expected from a normal Visual Studio solution build. A clean is not normally required. Use `dotnet clean .\squad-dash.slnx` only when diagnosing stale or corrupted outputs, then run the exact build command above.
+Do not add an `EnableRunSlotDeployment` property to the standard command. In particular, `-p:EnableRunSlotDeployment=false` disables reload, while forcing `true` bypasses the SDK bridge's protection against starting a duplicate deployment when a restart is already pending. Do not add `--no-restore`; allowing restore makes the command correct after dependency or project changes and matches a normal Visual Studio solution build. A clean is not normally required. Use `dotnet clean .\squad-dash.slnx` only when diagnosing stale or corrupted outputs, then run the exact build command above.
 
 **Required sequence:**
 1. Finish and verify the file changes.
@@ -3332,7 +3332,7 @@ Do not add `-p:EnableRunSlotDeployment=false`. Do not add `--no-restore` to the 
 3. Run the exact solution build command above.
 4. Confirm the build output ran the deployment/restart path, then confirm the active SquadDash instance shows the new commit-derived version. Do not report that the app reloaded merely because compilation succeeded.
 
-**Rationale:** `SquadDash.csproj` defaults `EnableRunSlotDeployment` to `true` for Debug builds, and its `BuildStableLauncherAndDeploy` target runs only when that property is `true`. The SDK bridge can also enable deployment for a self-build when the command does not explicitly control the property. The old command overrode both safeguards with `false`, guaranteeing that the deploy target was skipped. Building the solution with deployment enabled mirrors the successful Visual Studio workflow and updates the active run slot.
+**Rationale:** `SquadDash.csproj` defaults `EnableRunSlotDeployment` to `true` for Debug builds, and its `BuildStableLauncherAndDeploy` target runs only when that property is `true`. The SDK bridge also coordinates self-build deployment when the command does not explicitly control the property. The old command overrode both safeguards with `false`, guaranteeing that the deploy target was skipped. The plain solution build mirrors the successful Visual Studio workflow while allowing the project default and bridge coordination to work as designed.
 
 ---
 
