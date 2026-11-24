@@ -2351,6 +2351,21 @@ public partial class MainWindow : Window
             _broker.Subscribe(_onGlobalPreProcessInput);
             PreviewMouseLeftButtonDown += (_, _) => FrmUltimateCallout.CloseAllNonSticky();
 
+            // Preserve WindowChrome's resize cursors (EastWest, NorthSouth, etc.) and prevent
+            // child elements from overriding them back to Arrow when hovering over resize borders.
+            PreviewMouseMove += (sender, e) =>
+            {
+                var currentCursor = Cursor;
+                // If the cursor is already set to a resize cursor by WindowChrome, don't let
+                // anything override it (the cursor would flash briefly and then reset to Arrow).
+                // Resize cursors: SizeWE (↔), SizeNS (↕), SizeNESW (⤡), SizeNWSE (⤢).
+                if (currentCursor == Cursors.SizeWE || currentCursor == Cursors.SizeNS ||
+                    currentCursor == Cursors.SizeNESW || currentCursor == Cursors.SizeNWSE)
+                {
+                    e.Handled = true; // Prevent this event from propagating further
+                }
+            };
+
             // HintEngine is a singleton; use a WeakReference capture so this MainWindow
             // does not stay alive via the singleton's event subscription.
             _onHintRequested = msg => OnHintEngineHintRequested(msg.Sender, msg.Hint);
