@@ -56213,12 +56213,28 @@ public partial class MainWindow : Window
             if (!string.IsNullOrWhiteSpace(_currentSolutionPath))
                 sb.AppendLine($"Solution file:     {_currentSolutionPath}");
 
+            // VCS branch information
+            if (!string.IsNullOrWhiteSpace(_currentBranch))
+                sb.AppendLine($"Git branch:        {_currentBranch}");
+
             // Workspace-specific paths (only when a workspace is open).
             if (_currentWorkspace is not null)
             {
                 var stateDir = _conversationManager.ConversationStore.GetWorkspaceStateDirectory(_currentWorkspace.FolderPath);
                 sb.AppendLine($"Workspace state:   {stateDir}");
-                sb.AppendLine($"Conversation file: {System.IO.Path.Combine(stateDir, "conversation.json")}");
+
+                // Get workstream information from conversation state
+                var workstreamId = _conversationManager.ConversationState.WorkstreamStableId;
+                if (!string.IsNullOrEmpty(workstreamId))
+                {
+                    sb.AppendLine($"Active workstream: {workstreamId}");
+                    var workstreamDir = System.IO.Path.Combine(stateDir, "workstreams", workstreamId);
+                    sb.AppendLine($"Conversation file: {System.IO.Path.Combine(workstreamDir, "conversation.json")}");
+                }
+                else
+                {
+                    sb.AppendLine($"Conversation file: {System.IO.Path.Combine(stateDir, "conversation.json")}");
+                }
             }
 
             sb.AppendLine($"Trace log:         {SquadDashTrace.CurrentLogPath}");
