@@ -3970,7 +3970,13 @@
                    Visibility="Collapsed"
                    IsHitTestVisible="False" />
 
-        <!-- SquadDash version — left of Squad version -->
+        <!-- Context pressure label and indicator -->
+        <TextBlock Text="Ctx: "
+                   VerticalAlignment="Center"
+                   Margin="0,0,4,0"
+                   FontSize="{DynamicResource FontSizeBody}"
+                   Foreground="{DynamicResource BodyText}"
+                   shell:WindowChrome.IsHitTestVisibleInChrome="True" />
         <local:ContextPressureIndicator x:Name="ContextIndicator"
                                         Margin="0,0,10,0"
                                         VerticalAlignment="Center"
