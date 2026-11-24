@@ -55286,21 +55286,26 @@ public partial class MainWindow : Window
         menu.Items.Add(showItem);
 
         var workspacePath = _currentWorkspace?.FolderPath;
-        var copyPathItem = MakeItem("Copy workspace path");
-        copyPathItem.IsEnabled = !string.IsNullOrEmpty(workspacePath);
-        copyPathItem.Click += (_, _) =>
+        var copyDetailsItem = MakeItem("Copy workspace details");
+        copyDetailsItem.IsEnabled = !string.IsNullOrEmpty(workspacePath);
+        copyDetailsItem.Click += (_, _) =>
         {
             try
             {
-                if (!string.IsNullOrEmpty(workspacePath))
-                    Clipboard.SetText(workspacePath);
+                if (_currentWorkspace is not null && !string.IsNullOrEmpty(workspacePath))
+                {
+                    var folderName = Path.GetFileName(workspacePath);
+                    var projectName = _currentWorkspace.SolutionName ?? folderName;
+                    var details = $"Project Name: {projectName}\nFolder: {folderName}";
+                    Clipboard.SetText(details);
+                }
             }
             catch (Exception ex)
             {
                 HandleUiCallbackException(nameof(WorkspaceTitleText_MouseRightButtonUp), ex);
             }
         };
-        menu.Items.Add(copyPathItem);
+        menu.Items.Add(copyDetailsItem);
 
         menu.IsOpen = true;
         e.Handled = true;
