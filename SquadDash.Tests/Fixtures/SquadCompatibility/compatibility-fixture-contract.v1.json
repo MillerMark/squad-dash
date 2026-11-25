@@ -158,6 +158,16 @@
       "ownerStep": "SQUADCOMPAT-20261124-003",
       "source": "SquadWorkspaceLayout.cs:158-177",
       "observation": "Missing teamRoot discards config metadata; malformed JSON silently falls back; numeric unknown schema is accepted; unknown backend text passes through. Diagnostic state classification/protection is not implemented by these read-only tests."
+    },
+    {
+      "id": "UPGRADE-NO-ROLLBACK-OR-JOURNAL",
+      "ownerStep": "SQUADCOMPAT-20261124-009",
+      "owner": "arjun-sen",
+      "source": "SquadDash\\WorkspaceUpgradeService.cs:97-164; SquadDash\\MainWindow.xaml.cs:55922-56055; SquadDash\\WorkspacePendingUpgradeStore.cs",
+      "observation": "Nonzero apply leaves the pending settings bytes unchanged, persists no failure/progress journal and retains partial file writes in project and linked/external team roots. Retry is a second full upgrade followed by doctor, not resume or rollback. Even successful service execution leaves pending state unchanged until the caller invokes SaveResolvedAsync.",
+      "test": "WorkspaceUpgradeLifecycleCharacterizationTests.FailedApply_RetryAndReopen_NoRollbackOrJournal_IsCharacterizedDefect",
+      "cases": ["linked,False", "external,False", "linked,True", "external,True"],
+      "acceptance": "Characterized defect, NOT approved permanent behavior. Step 9 must implement and requalify failure/recovery safety. Deterministic fake failure is not a process-kill/power-loss recovery test."
     }
   ],
   "existingCoverage": {
@@ -166,8 +176,10 @@
     "commandsPrompts": "SquadCliCommandsTests, SquadBridgePromptBuilderTests",
     "fakeBridgeLifecycle": "SquadSdkProcessTests; authored cmd/PowerShell fake responders, not real SDK sessions",
     "installation": "SquadInstallerServiceTests; fake runner/resolver",
-    "upgrade": "WorkspaceUpgradeServiceTests, WorkspacePendingUpgradeStoreTests, WorkspaceUpgradeUiRegressionTests and binding tests",
-    "upgradeLimits": "New fake apply/doctor cases cover success, doctor failure, CLI disappearance and read-only reader reopen snapshots; installer now uses fake runner/resolver too. UI regression assertions are largely source checks. Real apply/doctor, executed UI defer and interrupted recovery are not proven. Step 9 owns mutation flow, Step 10 composed qualification."
+    "upgrade": "WorkspaceUpgradeServiceTests, WorkspacePendingUpgradeStoreTests, WorkspaceUpgradeLifecycleCharacterizationTests, WorkspaceUpgradeUiRegressionTests and binding tests",
+    "upgradeDefer": "WorkspaceUpgradeLifecycleCharacterizationTests.LaterStoreSeam_PersistsPendingWithoutCommandsOrTreeWrites_AndReopens (linked/external): executes real SavePendingAsync, asserts zero runner invocations, exact on-disk record, fresh settings/store reader and unchanged whole-tree snapshots.",
+    "upgradeRecovery": "WorkspaceUpgradeLifecycleCharacterizationTests.FailedApply_RetryAndReopen_NoRollbackOrJournal_IsCharacterizedDefect (linked/external, clean/partial failure): strict fake runner returns exit 23; asserts exact apply/apply/doctor arguments, candidate, directory and count, exact surviving two-file partial diff, unchanged settings after failure and service success, explicit SaveResolvedAsync transition, fresh-store and installation-reader reopen. Host helper files are seeded before snapshots; retry changes exactly two marker files.",
+    "upgradeLimits": "MainWindow.OpenWorkspaceUpgradeSummaryAsync privately composes WPF windows and callbacks. Tests invoke its real SavePendingAsync / UpgradeAsync / SaveResolvedAsync seams, NOT the private LaterRequested/ApplyWorkspaceUpdateRequested closures, candidate fallback, badge refresh, window close or passive diff viewer. Store-seam defer proves no commands at defer, not that opening the summary skips its separate dry-run command. No real CLI apply/doctor, process interruption, rollback or journal recovery is certified. Step 9 owns mutation flow, Step 10 composed qualification."
   },
   "offlineBoundary": {
     "node": "npm test first runs 11 negative guard probes in offline-test-guard.test.mjs. That harness intentionally launches only local Node children with the guard; invalid inputs make probes safe even if a guard regresses. Then guarded steeringProtocol.test.mjs, squadService.prompt.test.mjs and ollamaCompatProxy.test.mjs run. Preload denies child_process, worker threads, socket connect/listen, HTTP(S), fetch, TLS, DNS, datagrams and web sockets; even caught attempts fail exit. Profile is temporary, tokens/provider/Foundry ambient settings removed. No runprompt, conformance or live model refresh. This detects accidental escapes, not malicious native-code bypasses or ambient code executed before preload.",

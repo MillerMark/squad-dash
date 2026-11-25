@@ -3,6 +3,8 @@
   "proofType": "automated-test",
   "planStep": "SQUADCOMPAT-20261124-001",
   "startingHead": "3a64977999524fd170249579b7fcddda401877ce",
+  "reworkStartingHead": "d072c37",
+  "reworkAttemptId": "e0a3937ffee241859912b92fea80a5fb",
   "branch": "compatibility/squad-012-through-2x",
   "fixtureContract": "compatibility-fixture-contract.v1.json",
   "environment": {
@@ -47,12 +49,12 @@
     { "test": "WorkstreamEntryPointUiTests.RealMainWindow(\"context-virtualized\")", "count": 1, "message": "Reload keeps durable identity while old turn is outside the real render window." },
     { "test": "PromptTextStylingTests.Styling_ScrollingDelimitedText_KeepsEveryVisibleCharacterPainted(True,False)", "count": 1, "message": "Visible accent character missing after scrolling." }
   ],
-  "focusedFinal": {
+  "priorAttemptFocusedFinal": {
     "command": "dotnet test SquadDash.Tests\\SquadDash.Tests.csproj -p:EnableRunSlotDeployment=false --no-restore --filter \"FullyQualifiedName~SquadCompatibilityFixtureTests|FullyQualifiedName~SquadRuntimeCompatibilityTests|FullyQualifiedName~WorkspaceUpgradeServiceTests\" --logger \"trx;LogFileName=squadcompat-targeted.trx\" --results-directory \"$env:TEMP\\squadcompat-results\"",
     "exitCode": 0, "passed": 141, "failed": 0, "skipped": 0,
     "trxSha256": "f649252cc2c777546a13462db725070b9d30761aa7a7724f27eaf4784784a8cf"
   },
-  "final": {
+  "priorAttemptFinal": {
     "build": {
       "command": "dotnet build squad-dash.slnx -p:EnableRunSlotDeployment=false --no-restore",
       "exitCode": 0, "warnings": 0, "errors": 0
@@ -80,6 +82,64 @@
     },
     "sdkBuild": { "command": "npm --prefix Squad.SDK run build", "exitCode": 0 }
   },
+  "final": {
+    "evidenceScope": "Current bounded rework on d072c37. baseline and priorAttemptFinal above are preserved historical evidence, not this run.",
+    "build": {
+      "command": "dotnet build squad-dash.slnx -p:EnableRunSlotDeployment=false --no-restore",
+      "exitCode": 0, "warnings": 0, "errors": 0
+    },
+    "focusedBaseline": {
+      "command": "dotnet test SquadDash.Tests\\SquadDash.Tests.csproj -p:EnableRunSlotDeployment=false --no-restore --filter \"FullyQualifiedName~SquadCompatibilityFixtureTests|FullyQualifiedName~WorkspaceUpgradeServiceTests\" --logger \"trx;LogFileName=rework-baseline-focused.trx\" --results-directory \"$env:TEMP\\squadcompat-e0a3937f\"",
+      "exitCode": 0, "passed": 122, "failed": 0, "skipped": 0, "total": 122
+    },
+    "focused": {
+      "command": "dotnet test SquadDash.Tests\\SquadDash.Tests.csproj -p:EnableRunSlotDeployment=false --no-restore --filter \"FullyQualifiedName~WorkspaceUpgradeLifecycleCharacterizationTests|FullyQualifiedName~SquadCompatibilityFixtureTests|FullyQualifiedName~WorkspaceUpgradeServiceTests\" --logger \"trx;LogFileName=rework-focused.trx\" --results-directory \"$env:TEMP\\squadcompat-e0a3937f\"",
+      "exitCode": 0, "passed": 128, "failed": 0, "skipped": 0, "total": 128,
+      "newLifecycleCases": 6,
+      "trxSha256": "a15479fac581014368c2f50521bf66e5c09b07cae448478bd275659779916292"
+    },
+    "nunit": {
+      "command": "dotnet test SquadDash.Tests\\SquadDash.Tests.csproj -p:EnableRunSlotDeployment=false --no-restore --logger \"trx;LogFileName=rework-full.trx\" --results-directory \"$env:TEMP\\squadcompat-e0a3937f\"",
+      "exitCode": 1,
+      "console": { "passed": 11890, "failed": 12, "skipped": 29, "total": 11931 },
+      "trx": { "passed": 11890, "failed": 12, "notExecuted": 77, "total": 11979 },
+      "trxSummaryCounters": { "total": 11979, "executed": 11902, "passed": 11890, "failed": 12, "notExecuted": 0 },
+      "notExecutedExplanation": "77 actual UnitTestResult entries have outcome NotExecuted: 29 clipboard-precondition skips and 48 native-focus/foreground-precondition cases. Console excludes the latter 48. TRX summary's notExecuted attribute is 0 despite the 77 result entries; trx.notExecuted above counts result entries, not that attribute. None is a pass.",
+      "trxSha256": "0359a621020f8126c84779d249e1d08a597452336568678552159650175b2506",
+      "failureClassification": "Every failing case below is pre-existing (present in preExistingFailures baseline list) and NOT accepted. No production code changed or unrelated failure was fixed.",
+      "failingTests": [
+        "SquadDash.Tests.ContextPressureRenderingTests.LoadedIndicator_RendersTrackAndProportionalFill(\"Dark\",0)",
+        "SquadDash.Tests.ContextPressureRenderingTests.LoadedIndicator_RendersTrackAndProportionalFill(\"Dark\",25)",
+        "SquadDash.Tests.ContextPressureRenderingTests.LoadedIndicator_RendersTrackAndProportionalFill(\"Dark\",50)",
+        "SquadDash.Tests.ContextPressureRenderingTests.LoadedIndicator_RendersTrackAndProportionalFill(\"Dark\",75)",
+        "SquadDash.Tests.ContextPressureRenderingTests.LoadedIndicator_RendersTrackAndProportionalFill(\"Dark\",100)",
+        "SquadDash.Tests.ContextPressureRenderingTests.LoadedIndicator_RendersTrackAndProportionalFill(\"Light\",0)",
+        "SquadDash.Tests.ContextPressureRenderingTests.LoadedIndicator_RendersTrackAndProportionalFill(\"Light\",25)",
+        "SquadDash.Tests.ContextPressureRenderingTests.LoadedIndicator_RendersTrackAndProportionalFill(\"Light\",50)",
+        "SquadDash.Tests.ContextPressureRenderingTests.LoadedIndicator_RendersTrackAndProportionalFill(\"Light\",75)",
+        "SquadDash.Tests.ContextPressureRenderingTests.LoadedIndicator_RendersTrackAndProportionalFill(\"Light\",100)",
+        "SquadDash.Tests.WorkstreamEntryPointUiTests.RealMainWindow(\"context-review-live\")",
+        "SquadDash.Tests.PromptTextStylingTests.Styling_ScrollingDelimitedText_KeepsEveryVisibleCharacterPainted(True,False)"
+      ],
+      "newFailingCases": [],
+      "baselineFailureNowPassing": [
+        "SquadDash.Tests.WorkstreamEntryPointUiTests.RealMainWindow(\"context-virtualized\")"
+      ],
+      "failureComparison": "All 12 failures match the previously recorded 13-case baseline and the previous final run's 12-case set. The baseline context-virtualized case passes again without production changes; no fix is claimed. Compared with priorAttemptFinal, exactly six new lifecycle cases passed (11973 -> 11979 TRX total; 11884 -> 11890 passed).",
+      "lifecycleFixture": { "passed": 6, "failed": 0, "skipped": 0 }
+    },
+    "node": {
+      "command": "npm --prefix Squad.SDK test",
+      "exitCode": 0, "passed": 154, "failed": 0, "skipped": 0, "total": 154,
+      "guardProbes": 11, "existingGuardedTests": 143
+    },
+    "rawEvidence": {
+      "sessionId": "9ff6adfa-945e-467a-ac05-5edd619f9c80",
+      "sessionRelativeDirectory": "files\\squadcompat-e0a3937f",
+      "files": ["rework-baseline-focused.trx", "rework-focused.trx", "rework-full.trx", "baseline.log", "focused.log", "full.log", "node.log", "build.log"],
+      "scope": "Local session artifacts, not release archives. Persistent repository evidence is this manifest's exact counts, full failing-case list, TRX hashes and authored automated tests."
+    }
+  },
   "intermediateAttempts": [
     "First focused NUnit invocation overlapped the baseline and hit MSB3027/MSB3021 locked production DLL. No tests ran. Waited for baseline, then reran serially.",
     "First executed focused NUnit run: 56 passed, 85 failed, 0 skipped. Synthetic team.md lacked the required Members heading; fixed the fixture builder, not production. All 141 then passed.",
@@ -88,17 +148,40 @@
   "offlineEvidence": {
     "nodeBoundary": "offline-test-guard.mjs intercepts process, worker and network entry points before tested module imports. offline-test-guard.test.mjs launches only local guarded Node children, verifies caught violations still exit 1 and checks the exact guard diagnostic. Invalid inputs make probes non-networking even if guards regress.",
     "profileIsolation": "Guard uses temporary HOME, USERPROFILE, APPDATA, LOCALAPPDATA and COPILOT_HOME; strips provider/Foundry configuration and GH/GitHub tokens. Disposable profiles removed on exit.",
-    "nunitFakes": "SquadCliResolutionServiceTests and SquadInstallerServiceTests inject fake runners/resolvers; WorkspaceUpgradeServiceTests now injects the installer too. SquadSdkProcessTests executes authored fake cmd/PowerShell responders, with cmd AutoRun disabled.",
+    "nunitFakes": "SquadCliResolutionServiceTests and SquadInstallerServiceTests inject fake runners/resolvers; WorkspaceUpgradeServiceTests injects the installer too. WorkspaceUpgradeLifecycleCharacterizationTests uses a strict queued fake runner and resolver for the real upgrade/installer services; unexpected invocations fail. SquadSdkProcessTests executes authored fake cmd/PowerShell responders, with cmd AutoRun disabled.",
     "uiHarness": "WorkstreamUiHarness starts isolated review profiles. Existing WorkstreamReviewSession.ThrowIfProviderExecutionForbidden guards SquadSdkProcess provider entry points.",
     "readSnapshots": "90 active-CLI-input/layout combinations use disposable project, main-worktree, linked, external-profile and missing-target roots. Fresh reader reopen comparisons preserve bytes, missing paths and directory membership. Four deliberate snapshot changes are detected.",
     "openingDefect": "Helper replay produced linked agents/charters/history, casting registry/policy/history, universe/templates, code-health, plan-loop and host-instruction files plus project .gitignore. OPEN-WRITES is a defect for Step 3, not a permanent regression requirement.",
     "limits": "No OS firewall/sandbox claim for the full NUnit suite. No real CLI execution, model listing, authentication, model session or billable request was requested. Fake results do not certify ordinary sessions. Native-code bypasses and ambient code loaded before the Node preload are outside this accidental-escape guard."
+  },
+  "upgradeLifecycleRework": {
+    "proofType": "automated-test",
+    "fixture": "WorkspaceUpgradeLifecycleCharacterizationTests",
+    "provenance": "Authored synthetic linked and external layouts, not release-produced captures. Disposable project, linked, external APPDATA and settings roots; APPDATA restored on disposal. Host universe/repair files pre-seeded before snapshots to isolate failure/retry deltas.",
+    "defer": {
+      "test": "LaterStoreSeam_PersistsPendingWithoutCommandsOrTreeWrites_AndReopens",
+      "cases": ["linked", "external"],
+      "assertions": "Real SavePendingAsync stores exactly IsPending=true, RecordedCliVersion=0.13.1, ResolvedAt=null (input whitespace trimmed); exact raw JSON fields; a new ApplicationSettingsStore plus WorkspacePendingUpgradeStore sees the same record; zero command invocations; fresh layout/installation/roster readers preserve every byte, directory entry and absent root."
+    },
+    "failureRetryReopen": {
+      "test": "FailedApply_RetryAndReopen_NoRollbackOrJournal_IsCharacterizedDefect",
+      "cases": ["linked,False", "external,False", "linked,True", "external,True"],
+      "failure": "Fake apply exit 23; exact single upgrade invocation, no doctor/resolver calls, error and IsPartial classification, unchanged pending settings bytes and entire settings tree. Fresh store and exact raw JSON confirm pending state. Clean failure changes no tree entries; partial failure changes exactly project/upgrade-marker.txt and the resolved team/upgrade-marker.txt bytes, with no added/deleted entries.",
+      "retry": "A second UpgradeAsync sees the retained original/partial bytes, rewrites the same two marker files and succeeds. Exact invocation sequence is upgrade, upgrade, doctor, all with the same candidate and project directory. Exactly two resolver calls; no queued fake results remain. No implicit pending-state update.",
+      "resolveReopen": "Explicit production SaveResolvedAsync seam (owned by MainWindow success callback) sets IsPending=false, retains 0.13.1 and records ResolvedAt within the measured call interval. New store reads exactly that state; raw disk fields match; new installation/layout/roster readers leave final tree and settings snapshots unchanged.",
+      "classification": "UPGRADE-NO-ROLLBACK-OR-JOURNAL is a characterized defect, NOT approved behavior.",
+      "ownerStep": "SQUADCOMPAT-20261124-009",
+      "owner": "arjun-sen"
+    },
+    "unexecutedUiBoundary": "MainWindow.OpenWorkspaceUpgradeSummaryAsync privately wires LaterRequested (SavePendingAsync) and ApplyWorkspaceUpdateRequested (UpgradeAsync then SaveResolvedAsync only on success) while creating WPF windows. Tests execute those real service/store seams directly; they do not invoke the private closures, version fallback, badge refresh, window closing or diff viewer. Summary-opening dry run is separate from the no-command Later store seam.",
+    "recoveryLimit": "No rollback/recovery journal exists in the tested service/store flow. Failure leaves no durable failure or partial-progress marker beyond existing pending state. Retry is full reapply. Simulated nonzero exit/partial writes do not qualify actual process interruption, power loss, transactional rollback or release artifacts."
   },
   "qualificationGaps": [
     "Only installed npm CLI 0.12.0 and SDK 0.9.5-insider.1 identities available; no pristine release archive hashes.",
     "No exact local 0.13.1, 1.x npm/native or 2.0.0 specimens found within recorded search scope.",
     "All layouts are explicitly synthetic; no release-produced workspace capture, including 2.x-managed casting schema.",
     "Local exact-artifact integration remains BLOCKED; no download, authentication or distribution substitution.",
-    "Actual MainWindow no-write opening belongs to Step 3; managed casting Step 5; upgrade apply/defer/interrupted recovery Step 9; composed and operator session qualification Step 10."
+    "Actual MainWindow no-write opening belongs to Step 3; managed casting Step 5; real upgrade apply/defer UI composition and interruption/rollback/journal safety Step 9 (arjun-sen). Deterministic service/store defer and failure/retry/reopen are now characterized, not accepted as safe recovery.",
+    "Real-artifact local integration remains deferred to SQUADCOMPAT-20261124-006 / SQUADCOMPAT-20261124-010. Composed and authenticated operator qualification remains Step 10."
   ]
 }
