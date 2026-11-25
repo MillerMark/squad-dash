@@ -8528,8 +8528,21 @@ public partial class MainWindow : Window
         return Task.FromResult(new PlanRuntimeDecision(plan, [], Applied: true));
     }
 
-    private Task<PlanRuntimeDecision> PublishGenericPlanRuntimeTerminalDiagnosticsHostAsync(Plan plan)
+    private Task<PlanRuntimeDecision> PublishGenericPlanRuntimeTerminalDiagnosticsHostAsync(
+        Plan plan,
+        PlanRuntimeEffect effect)
     {
+        var presentationKind = PlanRuntimeTerminalDiagnosticsPolicy.Evaluate(plan, effect);
+        if (presentationKind != PlanRuntimeTerminalDiagnosticsKind.ShowProviderDiagnostics)
+        {
+            SquadDashTrace.Write(
+                "PlanRuntime",
+                presentationKind == PlanRuntimeTerminalDiagnosticsKind.UsePlanRecoverySurface
+                    ? $"Provider diagnostics suppressed for host plan failure plan={plan.PlanId} operation={effect.OperationId}; the durable plan recovery surface owns presentation."
+                    : $"Stale terminal diagnostics suppressed plan={plan.PlanId} operation={effect.OperationId}.");
+            return Task.FromResult(new PlanRuntimeDecision(plan, [], Applied: true));
+        }
+
         var error = plan.RuntimeState?.CurrentFailure?.Message ??
                     plan.InterruptionData?.Reason ??
                     "Plan execution stopped.";
@@ -18860,7 +18873,7 @@ public partial class MainWindow : Window
             SquadDashTrace.Write(
                 "PlanRuntime",
                 $"Verification terminal effect could not restore its execution envelope plan={plan.PlanId} operation={effect.OperationId}.");
-            return PublishGenericPlanRuntimeTerminalDiagnosticsHostAsync(plan);
+            return PublishGenericPlanRuntimeTerminalDiagnosticsHostAsync(plan, effect);
         }
 
         return PublishVerificationTerminalHostAsync(

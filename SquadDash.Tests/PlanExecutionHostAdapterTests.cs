@@ -147,7 +147,7 @@ internal sealed class PlanExecutionHostAdapterTests
             directPort,
             directPort,
             directPort,
-            plan => Applied(plan),
+            directPort,
             directPort,
             directPort,
             directPort,

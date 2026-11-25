@@ -90,6 +90,7 @@
     <Compile Include="..\SquadDash\QueuedPlanRuntimeCommand.cs" Link="Source\QueuedPlanRuntimeCommand.cs" />
     <Compile Include="..\SquadDash\PendingPlanGateEditor.cs" Link="Source\PendingPlanGateEditor.cs" />
     <Compile Include="..\SquadDash\PlanRuntimeState.cs" Link="Source\PlanRuntimeState.cs" />
+    <Compile Include="..\SquadDash\PlanRuntimeTerminalDiagnosticsPolicy.cs" Link="Source\PlanRuntimeTerminalDiagnosticsPolicy.cs" />
     <Compile Include="..\SquadDash\PlanRuntimeDispatchPolicy.cs" Link="Source\PlanRuntimeDispatchPolicy.cs" />
     <Compile Include="..\SquadDash\PlanRuntimeVerificationPolicy.cs" Link="Source\PlanRuntimeVerificationPolicy.cs" />
     <Compile Include="..\SquadDash\PlanProjectionTransitions.cs" Link="Source\PlanProjectionTransitions.cs" />

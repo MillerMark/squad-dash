@@ -91,7 +91,7 @@ internal sealed class PlanExecutionHostAdapter
             string.Equals(repairKind, PlanRuntimeRepairKind.VerificationNoResult, StringComparison.Ordinal))
             return _ports.PublishVerificationTerminalAsync(plan, effect);
 
-        return _ports.PublishGenericTerminalDiagnosticsAsync(plan);
+        return _ports.PublishGenericTerminalDiagnosticsAsync(plan, effect);
     }
 
     private string? ResolveRepairKind(Plan plan, PlanRuntimeEffect effect)
@@ -175,7 +175,7 @@ internal sealed record PlanExecutionHostPorts(
     Func<Plan, PlanRuntimeEffect, Task<PlanRuntimeDecision>> RecoverCompletedAutomatedReviewAsync,
     Func<Plan, PlanRuntimeEffect, Task<PlanRuntimeDecision>> StopExecutionAsync,
     Func<Plan, PlanRuntimeEffect, Task<PlanRuntimeDecision>> PublishVerificationTerminalAsync,
-    Func<Plan, Task<PlanRuntimeDecision>> PublishGenericTerminalDiagnosticsAsync,
+    Func<Plan, PlanRuntimeEffect, Task<PlanRuntimeDecision>> PublishGenericTerminalDiagnosticsAsync,
     Func<Plan, PlanRuntimeEffect, Task<PlanRuntimeDecision>> RetractQueuedPlanTurnsAsync,
     Func<Plan, PlanRuntimeEffect, Task<PlanRuntimeDecision>> PrepareAutomatedReviewCandidateAsync,
     Func<Plan, PlanRuntimeEffect, Task<PlanRuntimeDecision>> BeginAutomatedReviewAsync,
