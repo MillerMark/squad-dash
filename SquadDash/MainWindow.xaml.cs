@@ -11772,11 +11772,7 @@ public partial class MainWindow : Window
 
         if (pending.Group is not null)
         {
-            var knownTargets = pending.Group.Tasks.Select(task => task.Id)
-                .Concat((pending.Group.Validations ?? []).Select(validation => validation.ValidationId))
-                .Append(pending.Group.GroupId)
-                .ToHashSet(StringComparer.Ordinal);
-            var unknown = review.Issues.FirstOrDefault(issue => !knownTargets.Contains(issue.TargetId));
+            var unknown = PlanHumanProofCoverageReview.FindUnknownTarget(pending.Group, review);
             if (unknown is not null)
                 return RetryOrFailPlanHumanProofCoverageReview(
                     $"The semantic preflight referenced unknown target '{unknown.TargetId}'.");

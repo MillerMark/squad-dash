@@ -130,7 +130,7 @@ internal static class PlanHumanProofCoverageReview
           "summary": "one short focused assessment",
           "issues": [
             {
-              "targetId": "canonical task, validation, or plan ID",
+              "targetId": "exactly one canonical task, approval gate, validation, or plan ID",
               "observableOutcome": "the exact uncovered human-observable promise or conflicting cross-agent ownership statement",
               "reason": "why proof is uncovered, why the task is not executable by its assigned worker, or why required work belongs to another primary",
               "recommendation": "the checkpoint or preparation task to add, or the dependent assigned task and output/input handoff to create"
@@ -219,6 +219,21 @@ internal static class PlanHumanProofCoverageReview
         review.Issues.Select(issue =>
             $"{issue.TargetId}: '{issue.ObservableOutcome}'. {issue.Reason} " +
             $"Required correction: {issue.Recommendation}").ToArray();
+
+    internal static PlanHumanProofCoverageIssue? FindUnknownTarget(
+        DecomposedTaskGroup group,
+        PlanHumanProofCoverageReviewPayload review)
+    {
+        ArgumentNullException.ThrowIfNull(group);
+        ArgumentNullException.ThrowIfNull(review);
+
+        var knownTargets = group.Tasks.Select(task => task.Id)
+            .Concat((group.ApprovalGates ?? []).Select(gate => gate.GateId))
+            .Concat((group.Validations ?? []).Select(validation => validation.ValidationId))
+            .Append(group.GroupId)
+            .ToHashSet(StringComparer.Ordinal);
+        return review.Issues.FirstOrDefault(issue => !knownTargets.Contains(issue.TargetId));
+    }
 }
 
 internal sealed class PlanHumanProofCoverageCandidateStore(string squadFolderPath)

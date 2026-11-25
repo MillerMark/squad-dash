@@ -34,6 +34,53 @@ internal sealed class PlanHumanProofCoverageReviewTests
             Assert.That(normalized, Does.Contain("collaborates"));
             Assert.That(normalized, Does.Contain("subordinate read-only research helpers"));
             Assert.That(normalized, Does.Contain("alongside the host's aggregated structural diagnostics"));
+            Assert.That(normalized, Does.Contain("exactly one canonical task, approval gate, validation, or plan ID"));
+        });
+    }
+
+    [Test]
+    public void TargetValidation_AcceptsCanonicalTargetsAndRejectsUnknownOrCompoundTarget()
+    {
+        var group = new DecomposedTaskGroup(
+            "PLAN-1",
+            "Gate target",
+            "feature/gate-target",
+            "Validate human proof coverage.",
+            [new DecomposedSubTask("PLAN-1-001", "Prepare review evidence.", [], "high")],
+            ApprovalGates: [new DecomposedGate("PLAN-1-GATE-001", "Review prepared evidence.")],
+            Validations: [new DecomposedValidationNode(
+                "PLAN-1-VAL-001",
+                "Review evidence",
+                "Review prepared evidence without changing it.",
+                ["PLAN-1-001"],
+                [],
+                ["The evidence is internally consistent."])]);
+
+        static PlanHumanProofCoverageReviewPayload ReviewFor(string targetId) => new(
+            "check-1",
+            "abcdef0123456789",
+            "revision-required",
+            "One contract issue.",
+            [new PlanHumanProofCoverageIssue(
+                targetId,
+                "A person reviews the prepared evidence.",
+                "The approval boundary needs correction.",
+                "Correct the proof contract.")]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(PlanHumanProofCoverageReview.FindUnknownTarget(group, ReviewFor("PLAN-1-001")), Is.Null);
+            Assert.That(PlanHumanProofCoverageReview.FindUnknownTarget(group, ReviewFor("PLAN-1-GATE-001")), Is.Null);
+            Assert.That(PlanHumanProofCoverageReview.FindUnknownTarget(group, ReviewFor("PLAN-1-VAL-001")), Is.Null);
+            Assert.That(PlanHumanProofCoverageReview.FindUnknownTarget(group, ReviewFor("PLAN-1")), Is.Null);
+            Assert.That(
+                PlanHumanProofCoverageReview.FindUnknownTarget(
+                    group,
+                    ReviewFor("PLAN-1-001 / PLAN-1-GATE-001"))?.TargetId,
+                Is.EqualTo("PLAN-1-001 / PLAN-1-GATE-001"));
+            Assert.That(
+                PlanHumanProofCoverageReview.FindUnknownTarget(group, ReviewFor("PLAN-1-GATE-999"))?.TargetId,
+                Is.EqualTo("PLAN-1-GATE-999"));
         });
     }
 
