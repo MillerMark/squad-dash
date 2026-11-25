@@ -2081,7 +2081,7 @@ internal sealed class SquadSdkProcessTests {
 
         return new ProcessStartInfo {
             FileName = "cmd.exe",
-            Arguments = $"/c \"{scriptPath}\"",
+            Arguments = $"/d /c \"{scriptPath}\"",
             UseShellExecute = false,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,

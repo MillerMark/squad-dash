@@ -270,13 +270,54 @@ internal sealed class WorkspaceUpgradeServiceTests
         IReadOnlyList<string> dryRunArguments,
         string dryRunUnsupportedMessage = "Workspace dry-run unsupported.")
     {
+        var resolver = new StubCliResolutionService(CreateAvailableCandidate());
         return new WorkspaceUpgradeService(
             runner,
-            new SquadInstallerService(),
-            new StubCliResolutionService(CreateAvailableCandidate()),
+            new SquadInstallerService(runner, resolver),
+            resolver,
             dryRunSupported,
             dryRunArguments,
             dryRunUnsupportedMessage);
+    }
+
+    [TestCase(true, true)]
+    [TestCase(false, true)]
+    [TestCase(true, false)]
+    public async Task UpgradeAsync_FakeApplyAndDoctor_CharacterizesResultAndReadOnlyReopen(
+        bool doctorSucceeds, bool cliStillAvailable)
+    {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(".squad\\team.md", "# Existing team");
+        var candidate = CreateAvailableCandidate() with {
+            DetectedSource = CliInstallSource.NativeOther,
+            RuntimeType = CliRuntimeType.NativeExecutable,
+            ExecutablePath = workspace.GetPath("never-execute-squad.exe"),
+            EntryScriptPath = null
+        };
+        var installerResolver = new StubCliResolutionService(candidate);
+        var finalResolver = new StubCliResolutionService(candidate with { IsAvailable = cliStillAvailable });
+        var runner = new RecordingCommandRunner(
+            new SquadCommandResult(true, 0, "create templates/charter.md", "", "fake apply"),
+            new SquadCommandResult(doctorSucceeds, doctorSucceeds ? 0 : 1, "", "",
+                doctorSucceeds ? "fake doctor" : "fake doctor failed"));
+        var service = new WorkspaceUpgradeService(
+            runner, new SquadInstallerService(runner, installerResolver), finalResolver);
+
+        var result = await service.UpgradeAsync(candidate, workspace.RootPath);
+        var roots = new Dictionary<string, string> { ["workspace"] = workspace.RootPath };
+        var afterApply = CompatibilityTreeSnapshot.Capture(roots);
+        _ = new SquadInstallationStateService().GetState(workspace.RootPath, candidate);
+        _ = new SquadTeamRosterLoader().Load(workspace.RootPath);
+
+        Assert.Multiple(() => {
+            Assert.That(result.Success, Is.EqualTo(doctorSucceeds && cliStillAvailable));
+            Assert.That(result.IsPartial, Is.EqualTo(!doctorSucceeds || !cliStillAvailable));
+            Assert.That(runner.Invocations.Select(call => call.DisplayName),
+                Is.EqualTo(new[] { "Apply Workspace Upgrade", "Run Squad Doctor" }));
+            Assert.That(runner.Invocations[1].Arguments, Is.EqualTo(new[] { "doctor" }));
+            Assert.That(result.SafeAdditionsOrRefreshes, Contains.Item("templates\\charter.md"));
+            Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(afterApply));
+        });
     }
 
     private static ResolvedCliCandidate CreateAvailableCandidate() =>

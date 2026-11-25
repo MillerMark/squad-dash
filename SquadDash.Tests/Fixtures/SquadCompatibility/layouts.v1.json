@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "provenance": "Hand-authored synthetic parser specimens. No workspace in this file was produced by a released CLI.",
+  "embeddedSdk": "0.9.5-insider.1",
+  "layouts": [
+    { "id": "missing-config", "config": null, "topology": "local", "expectedBackend": null },
+    { "id": "minimal-config", "config": "{}", "topology": "local", "expectedBackend": null },
+    { "id": "absent-teamRoot", "config": "{\"version\":1,\"stateBackend\":\"local\"}", "topology": "local", "expectedBackend": null },
+    { "id": "legacy-dot", "config": "{\"version\":1,\"teamRoot\":\".\"}", "topology": "local", "expectedBackend": null },
+    { "id": "local", "config": "{\"version\":1,\"teamRoot\":\".squad\",\"stateBackend\":\"local\"}", "topology": "local", "expectedBackend": "local" },
+    { "id": "linked-orphan", "config": "{\"version\":1,\"teamRoot\":\"..\\\\linked\\\\.squad\",\"stateBackend\":\"orphan\"}", "topology": "linked", "expectedBackend": "orphan" },
+    { "id": "external", "config": "{\"version\":1,\"teamRoot\":\".\",\"stateLocation\":\"external\",\"projectKey\":\"fixture\"}", "topology": "external", "expectedBackend": null },
+    { "id": "external-missing-key", "config": "{\"version\":1,\"teamRoot\":\".\",\"stateLocation\":\"external\"}", "topology": "local", "expectedBackend": null },
+    { "id": "two-layer", "config": "{\"version\":1,\"teamRoot\":\".squad\",\"stateBackend\":\"two-layer\"}", "topology": "local", "expectedBackend": "two-layer" },
+    { "id": "unknown-backend", "config": "{\"version\":1,\"teamRoot\":\".squad\",\"stateBackend\":\"future-store\"}", "topology": "local", "expectedBackend": "future-store" },
+    { "id": "unknown-schema", "config": "{\"version\":999,\"teamRoot\":\".squad\",\"stateBackend\":\"local\"}", "topology": "local", "expectedBackend": "local" },
+    { "id": "unknown-fields", "config": "{\"version\":1,\"teamRoot\":\".squad\",\"future\":{\"preserve\":[1,2]}}", "topology": "local", "expectedBackend": null },
+    { "id": "malformed-json", "config": "{\"version\":", "topology": "local", "expectedBackend": null },
+    { "id": "wrong-types", "config": "{\"version\":\"2\",\"teamRoot\":7,\"stateBackend\":false}", "topology": "local", "expectedBackend": null },
+    { "id": "missing-version", "config": "{\"teamRoot\":\"..\\\\linked\\\\.squad\"}", "topology": "local", "expectedBackend": null },
+    { "id": "worktree", "config": "{\"version\":1,\"teamRoot\":\".squad\",\"stateBackend\":\"local\"}", "topology": "worktree", "expectedBackend": "local" },
+    { "id": "worktree-linked", "config": "{\"version\":1,\"teamRoot\":\"..\\\\linked\\\\.squad\",\"stateBackend\":\"orphan\"}", "topology": "worktree-linked", "expectedBackend": "orphan" },
+    { "id": "partial-linked", "config": "{\"version\":1,\"teamRoot\":\"..\\\\absent\\\\.squad\",\"stateBackend\":\"orphan\"}", "topology": "absent", "expectedBackend": "orphan" }
+  ]
+}

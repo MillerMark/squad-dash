@@ -5,7 +5,7 @@
     "description": "",
     "main": "app.js",
     "scripts": {
-        "test": "echo \"Error: no test specified\" && exit 1",
+        "test": "node --test offline-test-guard.test.mjs && node --test --import ./offline-test-guard.mjs steeringProtocol.test.mjs squadService.prompt.test.mjs ollamaCompatProxy.test.mjs",
         "build": "tsc --build",
         "clean": "tsc --build --clean",
         "conformance": "tsx modelConformance.ts",

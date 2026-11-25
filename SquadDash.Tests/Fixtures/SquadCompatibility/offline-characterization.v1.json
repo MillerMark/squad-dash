@@ -1,0 +1,104 @@
+{
+  "proof": "offline-characterization",
+  "proofType": "automated-test",
+  "planStep": "SQUADCOMPAT-20261124-001",
+  "startingHead": "3a64977999524fd170249579b7fcddda401877ce",
+  "branch": "compatibility/squad-012-through-2x",
+  "fixtureContract": "compatibility-fixture-contract.v1.json",
+  "environment": {
+    "os": "Windows",
+    "dotnetSdk": "10.0.303",
+    "node": "22.22.1",
+    "embeddedSdk": "0.9.5-insider.1",
+    "dotnetProcessEnvironment": {
+      "npm_config_offline": "true",
+      "npm_config_audit": "false",
+      "npm_config_fund": "false"
+    },
+    "dependencies": "Already provisioned; no restore, install or download performed.",
+    "deployment": "EnableRunSlotDeployment=false on all .NET invocations."
+  },
+  "baseline": {
+    "build": {
+      "command": "dotnet build squad-dash.slnx -p:EnableRunSlotDeployment=false --no-restore",
+      "exitCode": 0,
+      "warnings": 0,
+      "errors": 0
+    },
+    "nunit": {
+      "command": "dotnet test SquadDash.Tests\\SquadDash.Tests.csproj -p:EnableRunSlotDeployment=false --no-restore --logger \"trx;LogFileName=squadcompat-baseline.trx\" --results-directory \"$env:TEMP\\squadcompat-results\"",
+      "exitCode": 1,
+      "console": { "passed": 11773, "failed": 13, "skipped": 29, "total": 11815 },
+      "trx": { "passed": 11773, "failed": 13, "notExecuted": 77, "total": 11863 },
+      "notExecutedExplanation": "TRX also records 48 native-focus precondition cases as NotExecuted; console summary excludes these. Other 29 skips report locked Windows clipboard. Neither category is counted as a pass.",
+      "trxSha256": "41bb122600faf2493a4c3a432602ed762ad45dd845a44d668b94fe352f40797b"
+    },
+    "node": {
+      "command": "node --test Squad.SDK\\steeringProtocol.test.mjs",
+      "passed": 4, "failed": 0, "skipped": 0,
+      "scope": "Only the pre-audited pure steering suite. Other existing Node suites were first run after adding the process/network guard.",
+      "oldNpmTestEntryPoint": "Static inspection: deliberately fails with Error: no test specified. Not executed or misreported as a test result."
+    },
+    "sdkBuild": { "command": "npm --prefix Squad.SDK run build", "exitCode": 0 }
+  },
+  "preExistingFailures": [
+    { "test": "ContextPressureRenderingTests.LoadedIndicator_RendersTrackAndProportionalFill", "cases": ["Dark,0", "Dark,25", "Dark,50", "Dark,75", "Dark,100", "Light,0", "Light,25", "Light,50", "Light,75", "Light,100"], "count": 10, "classification": "Existing rendering failure; not an accepted compatibility outcome." },
+    { "test": "WorkstreamEntryPointUiTests.RealMainWindow(\"context-review-live\")", "count": 1, "message": "Actual titlebar track uses its allocated width and has nonzero height." },
+    { "test": "WorkstreamEntryPointUiTests.RealMainWindow(\"context-virtualized\")", "count": 1, "message": "Reload keeps durable identity while old turn is outside the real render window." },
+    { "test": "PromptTextStylingTests.Styling_ScrollingDelimitedText_KeepsEveryVisibleCharacterPainted(True,False)", "count": 1, "message": "Visible accent character missing after scrolling." }
+  ],
+  "focusedFinal": {
+    "command": "dotnet test SquadDash.Tests\\SquadDash.Tests.csproj -p:EnableRunSlotDeployment=false --no-restore --filter \"FullyQualifiedName~SquadCompatibilityFixtureTests|FullyQualifiedName~SquadRuntimeCompatibilityTests|FullyQualifiedName~WorkspaceUpgradeServiceTests\" --logger \"trx;LogFileName=squadcompat-targeted.trx\" --results-directory \"$env:TEMP\\squadcompat-results\"",
+    "exitCode": 0, "passed": 141, "failed": 0, "skipped": 0,
+    "trxSha256": "f649252cc2c777546a13462db725070b9d30761aa7a7724f27eaf4784784a8cf"
+  },
+  "final": {
+    "build": {
+      "command": "dotnet build squad-dash.slnx -p:EnableRunSlotDeployment=false --no-restore",
+      "exitCode": 0, "warnings": 0, "errors": 0
+    },
+    "nunit": {
+      "command": "dotnet test SquadDash.Tests\\SquadDash.Tests.csproj -p:EnableRunSlotDeployment=false --no-restore --logger \"trx;LogFileName=squadcompat-final.trx\" --results-directory \"$env:TEMP\\squadcompat-results\"",
+      "exitCode": 1,
+      "console": { "passed": 11884, "failed": 12, "skipped": 29, "total": 11925 },
+      "trx": { "passed": 11884, "failed": 12, "notExecuted": 77, "total": 11973 },
+      "notExecutedExplanation": "Same 29 locked-clipboard skips and 48 unavailable-native-focus cases as baseline. Console excludes the latter; TRX records all 77 as NotExecuted.",
+      "trxSha256": "b86670ebf6566f5049279414b27734d65032934f67db8abca02c356f9eab202f",
+      "newFailingCases": [],
+      "baselineFailureNowPassing": ["WorkstreamEntryPointUiTests.RealMainWindow(\"context-virtualized\")"],
+      "failureComparison": "All 12 final failing cases also failed at baseline. The virtualized-context case passed on rerun without production changes; do not claim it was fixed.",
+      "affectedFixtures": {
+        "names": ["SquadCompatibilityFixtureTests", "SquadRuntimeCompatibilityTests", "WorkspaceUpgradeServiceTests", "SquadSdkProcessTests"],
+        "passed": 213, "failed": 0, "skipped": 0,
+        "newCasesAcrossFirstThreeFixtures": 110
+      }
+    },
+    "node": {
+      "command": "npm --prefix Squad.SDK test",
+      "exitCode": 0, "passed": 154, "failed": 0, "skipped": 0,
+      "guardProbes": 11, "existingGuardedTests": 143
+    },
+    "sdkBuild": { "command": "npm --prefix Squad.SDK run build", "exitCode": 0 }
+  },
+  "intermediateAttempts": [
+    "First focused NUnit invocation overlapped the baseline and hit MSB3027/MSB3021 locked production DLL. No tests ran. Waited for baseline, then reran serially.",
+    "First executed focused NUnit run: 56 passed, 85 failed, 0 skipped. Synthetic team.md lacked the required Members heading; fixed the fixture builder, not production. All 141 then passed.",
+    "Initial ad-hoc guard probe used an invalid Windows module specifier; it was not counted as guard proof. Correct file-URI probes passed and were replaced by 11 permanent negative tests."
+  ],
+  "offlineEvidence": {
+    "nodeBoundary": "offline-test-guard.mjs intercepts process, worker and network entry points before tested module imports. offline-test-guard.test.mjs launches only local guarded Node children, verifies caught violations still exit 1 and checks the exact guard diagnostic. Invalid inputs make probes non-networking even if guards regress.",
+    "profileIsolation": "Guard uses temporary HOME, USERPROFILE, APPDATA, LOCALAPPDATA and COPILOT_HOME; strips provider/Foundry configuration and GH/GitHub tokens. Disposable profiles removed on exit.",
+    "nunitFakes": "SquadCliResolutionServiceTests and SquadInstallerServiceTests inject fake runners/resolvers; WorkspaceUpgradeServiceTests now injects the installer too. SquadSdkProcessTests executes authored fake cmd/PowerShell responders, with cmd AutoRun disabled.",
+    "uiHarness": "WorkstreamUiHarness starts isolated review profiles. Existing WorkstreamReviewSession.ThrowIfProviderExecutionForbidden guards SquadSdkProcess provider entry points.",
+    "readSnapshots": "90 active-CLI-input/layout combinations use disposable project, main-worktree, linked, external-profile and missing-target roots. Fresh reader reopen comparisons preserve bytes, missing paths and directory membership. Four deliberate snapshot changes are detected.",
+    "openingDefect": "Helper replay produced linked agents/charters/history, casting registry/policy/history, universe/templates, code-health, plan-loop and host-instruction files plus project .gitignore. OPEN-WRITES is a defect for Step 3, not a permanent regression requirement.",
+    "limits": "No OS firewall/sandbox claim for the full NUnit suite. No real CLI execution, model listing, authentication, model session or billable request was requested. Fake results do not certify ordinary sessions. Native-code bypasses and ambient code loaded before the Node preload are outside this accidental-escape guard."
+  },
+  "qualificationGaps": [
+    "Only installed npm CLI 0.12.0 and SDK 0.9.5-insider.1 identities available; no pristine release archive hashes.",
+    "No exact local 0.13.1, 1.x npm/native or 2.0.0 specimens found within recorded search scope.",
+    "All layouts are explicitly synthetic; no release-produced workspace capture, including 2.x-managed casting schema.",
+    "Local exact-artifact integration remains BLOCKED; no download, authentication or distribution substitution.",
+    "Actual MainWindow no-write opening belongs to Step 3; managed casting Step 5; upgrade apply/defer/interrupted recovery Step 9; composed and operator session qualification Step 10."
+  ]
+}

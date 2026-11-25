@@ -1,0 +1,215 @@
+{
+  "contract": "compatibility-fixture-contract",
+  "schemaVersion": 1,
+  "plan": "SQUADCOMPAT-20261124",
+  "revision": "8d624ecc3e201565",
+  "startingHead": "3a64977999524fd170249579b7fcddda401877ce",
+  "executionEvidence": "offline-characterization.v1.json",
+  "embeddedSdk": "0.9.5-insider.1",
+  "layoutPayload": "layouts.v1.json",
+  "layoutPayloadSha256": "0f4ec04cccdd3602db9b2d6ad4e0812ccdef44973b2becc62ee04c9f33bdb0f4",
+  "hashEncoding": "UTF-8, LF normalized text, no BOM; SHA-256 lowercase hex",
+  "immutability": "Retain v1 and its producer provenance; new captures and approved SDK changes require a new manifest revision and requalification of every ordinary-session row.",
+  "qualificationFloor": "0.12.0",
+  "olderFallbacks": "Existing downlevel tests remain in place. They are not an expanded support promise.",
+  "artifactSearchScope": [
+    "node_modules\\@bradygaster\\squad-cli",
+    "Squad.SDK\\node_modules\\@bradygaster\\squad-sdk",
+    "artifacts, installer and tmp: squad archives/executables",
+    "Get-Command squad -All (no command found; no executable invoked)"
+  ],
+  "artifactHashAlgorithm": "Installed tree excludes nested node_modules. PowerShell Get-ChildItem -File -Recurse, relative Windows path + TAB + lowercase file SHA256; Sort-Object -CaseSensitive; join with LF without trailing LF; UTF-8 SHA256. Installed-tree identity is not release archive integrity or release certification.",
+  "artifacts": [
+    {
+      "id": "cli-012-npm-installed",
+      "version": "0.12.0",
+      "distribution": "npm installed tree",
+      "path": "node_modules\\@bradygaster\\squad-cli",
+      "status": "present-not-integration-qualified",
+      "treeFileCount": 584,
+      "treeSha256": "70f12c6f2f42ed749d22736e8efc21a88fde8a014ad82421b706e8fce6451b08",
+      "packageJsonSha256": "172cf86df2d8838120a5110051f07e75526a57a4dc7034c504820d6ace32eda3",
+      "entryPoint": "dist\\cli-entry.js",
+      "entryPointSha256": "11eb9d5086b39266fade7a62ab38934d198b127ee71d54811dd94f9c750f0143",
+      "releaseArchiveSha256": null,
+      "workspaceProvenance": "No producer execution/capture in Step 1. Root lockfile is dependency evidence only."
+    },
+    { "id": "cli-013-npm", "version": "0.13.1", "distribution": "npm", "status": "blocked-artifact-not-found", "artifactSha256": null, "workspaceProvenance": null },
+    { "id": "cli-1x-npm", "version": null, "requestedLane": "1.x", "distribution": "npm", "status": "blocked-no-exact-producer-located", "artifactSha256": null, "workspaceProvenance": null },
+    { "id": "cli-1x-native", "version": null, "requestedLane": "1.x", "distribution": "native", "status": "blocked-no-exact-producer-located", "artifactSha256": null, "workspaceProvenance": null },
+    { "id": "cli-200-npm", "version": "2.0.0", "distribution": "npm", "status": "blocked-artifact-not-found", "artifactSha256": null, "workspaceProvenance": null },
+    {
+      "id": "embedded-sdk",
+      "version": "0.9.5-insider.1",
+      "distribution": "npm installed tree",
+      "path": "Squad.SDK\\node_modules\\@bradygaster\\squad-sdk",
+      "treeFileCount": 680,
+      "treeSha256": "d05fefc471c7df2740223220e06bfcbda5108adddc539b14d57340416e7de395",
+      "packageJsonSha256": "f8736f0ff79ab2e476c0e1861ef843dce8500e17b062159499d25ad62e26efbf",
+      "releaseArchiveSha256": null
+    }
+  ],
+  "versionDimensions": {
+    "activeCli": "Discovered executable/package version, independent of workspace producer and embedded SDK.",
+    "workspaceProducer": "Exact captured producer version/distribution/hash when available; null for synthetic fixtures. Config.version is a schema field, NOT a CLI or migration version.",
+    "embeddedSdk": "Every row uses 0.9.5-insider.1. Fake bridge tests do not certify a CLI/SDK runtime pair."
+  },
+  "deterministicRows": {
+    "activeCliInputs": ["0.12.0", "0.13.1", "1.0.0", "2.0.0", null],
+    "workspaceProducer": null,
+    "workspaceProvenance": "Each input crossed with all 18 layouts.v1.json synthetic fixtures. 1.0.0 is a policy input, not a claimed available producer.",
+    "embeddedSdk": "0.9.5-insider.1",
+    "expectedCurrentOutcome": "Layout, installation state and roster reads, repeated with fresh readers, preserve project, main-worktree, linked and external trees including absent paths and empty directories. Version does not currently constrain these readers.",
+    "qualificationStatus": "Parser/read characterization only; no ordinary-session or release certification"
+  },
+  "qualificationRows": [
+    {
+      "id": "legacy-012",
+      "activeCli": "0.12.0",
+      "workspaceProducerTargets": ["0.12.0", "previously-supported-older"],
+      "layouts": ["local", "linked", "external", "worktree", "worktree-linked"],
+      "embeddedSdk": "0.9.5-insider.1",
+      "target": "Existing sessions and explicit legacy actions preserved; opening read-only.",
+      "status": "blocked-producer-capture-and-session-qualification"
+    },
+    {
+      "id": "legacy-013",
+      "activeCli": "0.13.1",
+      "workspaceProducerTargets": ["0.13.1", "0.12.0", "previously-supported-older"],
+      "layouts": ["local", "linked", "external", "worktree", "worktree-linked"],
+      "embeddedSdk": "0.9.5-insider.1",
+      "target": "Existing sessions and explicit legacy actions preserved; opening read-only.",
+      "status": "blocked-exact-artifact"
+    },
+    {
+      "id": "one-x",
+      "activeCli": null,
+      "requestedLane": "1.x npm and native separately",
+      "workspaceProducerTargets": ["same-exact-1.x", "0.13.1", "0.12.0", "previously-supported-older"],
+      "layouts": ["local", "linked", "external", "worktree", "worktree-linked"],
+      "embeddedSdk": "0.9.5-insider.1",
+      "target": "Existing sessions and explicit actions preserved; no inferred migration.",
+      "status": "blocked-exact-artifact"
+    },
+    {
+      "id": "two-managed",
+      "activeCli": "2.0.0",
+      "workspaceProducerTargets": ["2.0.0"],
+      "layouts": ["minimal", "project-local-managed"],
+      "embeddedSdk": "0.9.5-insider.1",
+      "target": "Discovery, roster reads and ordinary sessions; managed casting operations only; no Personal Squad.",
+      "status": "blocked-exact-artifact-and-producer-schema"
+    },
+    {
+      "id": "two-reading-legacy",
+      "activeCli": "2.0.0",
+      "workspaceProducerTargets": ["0.12.0", "0.13.1", "exact-1.x"],
+      "layouts": ["local", "linked", "external", "worktree", "worktree-linked"],
+      "embeddedSdk": "0.9.5-insider.1",
+      "target": "Read without migration or upgraded classification; qualify ordinary sessions separately; explicit upgrade only.",
+      "status": "blocked-exact-artifacts"
+    },
+    {
+      "id": "unsafe-state",
+      "activeCliTargets": ["0.12.0", "0.13.1", "exact-1.x", "2.0.0"],
+      "workspaceProducerTargets": [null],
+      "layouts": ["malformed", "partial", "unknown-schema", "unknown-backend"],
+      "embeddedSdk": "0.9.5-insider.1",
+      "target": "Diagnostic read-only access; unsafe actions blocked; no automatic repair.",
+      "status": "characterized-parser-fallback-not-safe-opening"
+    },
+    {
+      "id": "not-a-downgrade",
+      "activeCliTargets": ["0.12.0", "0.13.1", "exact-1.x"],
+      "workspaceProducerTargets": ["2.0.0"],
+      "layouts": ["project-local-managed"],
+      "embeddedSdk": "0.9.5-insider.1",
+      "target": "Diagnostic opening and casting protection; no unsafe downlevel mutation; never certify downgrade.",
+      "status": "blocked-exact-producer-and-policy"
+    },
+    {
+      "id": "unknown-cli",
+      "activeCli": null,
+      "workspaceProducerTargets": ["any"],
+      "layouts": ["any"],
+      "embeddedSdk": "0.9.5-insider.1",
+      "target": "Preserve source/probe diagnostics; do not infer mutation capability or migration state.",
+      "status": "read-characterization-only"
+    }
+  ],
+  "characterizedDefects": [
+    {
+      "id": "OPEN-WRITES",
+      "ownerStep": "SQUADCOMPAT-20261124-003",
+      "source": "SquadDash\\MainWindow.xaml.cs:44842-44868",
+      "observation": "Opening calls host instruction, scribe, planning, fact-checker, teamRoot repair and universe/casting initialization. Disposable helper replay demonstrates writes to linked state; not a complete real-MainWindow opening simulation.",
+      "test": "SquadCompatibilityFixtureTests.OpeningHelpers_CurrentlyWriteLinkedState_NotAnApprovedOpeningContract",
+      "acceptance": "Replace helper-write characterization with real opening no-write assertions in Step 3; this defect is NOT accepted permanent behavior."
+    },
+    {
+      "id": "MINIMUM-ONLY",
+      "ownerStep": "SQUADCOMPAT-20261124-002",
+      "source": "SquadRuntimeCompatibility.cs:139-149",
+      "observation": "Suffixes are stripped; prerelease 0.12.0-rc.1 and non-semver 0.12.0.1 pass. 1.x, 2.x and untested 2.99.0 pass minimum-only gates.",
+      "acceptance": "Future versions in tests are policy characterization, not tested release claims. Central policy must distinguish capabilities and all three version dimensions."
+    },
+    {
+      "id": "CONFIG-FALLBACK",
+      "ownerStep": "SQUADCOMPAT-20261124-003",
+      "source": "SquadWorkspaceLayout.cs:158-177",
+      "observation": "Missing teamRoot discards config metadata; malformed JSON silently falls back; numeric unknown schema is accepted; unknown backend text passes through. Diagnostic state classification/protection is not implemented by these read-only tests."
+    }
+  ],
+  "existingCoverage": {
+    "fakeDiscoveryAndUnknownVersions": "SquadCliResolutionServiceTests (local/global/native/custom, timeout, source mismatch, update-check and downlevel fallback)",
+    "configRosterRegistry": "SquadInstallationStateServiceTests, SquadTeamRosterLoaderTests and new SquadCompatibilityFixtureTests",
+    "commandsPrompts": "SquadCliCommandsTests, SquadBridgePromptBuilderTests",
+    "fakeBridgeLifecycle": "SquadSdkProcessTests; authored cmd/PowerShell fake responders, not real SDK sessions",
+    "installation": "SquadInstallerServiceTests; fake runner/resolver",
+    "upgrade": "WorkspaceUpgradeServiceTests, WorkspacePendingUpgradeStoreTests, WorkspaceUpgradeUiRegressionTests and binding tests",
+    "upgradeLimits": "New fake apply/doctor cases cover success, doctor failure, CLI disappearance and read-only reader reopen snapshots; installer now uses fake runner/resolver too. UI regression assertions are largely source checks. Real apply/doctor, executed UI defer and interrupted recovery are not proven. Step 9 owns mutation flow, Step 10 composed qualification."
+  },
+  "offlineBoundary": {
+    "node": "npm test first runs 11 negative guard probes in offline-test-guard.test.mjs. That harness intentionally launches only local Node children with the guard; invalid inputs make probes safe even if a guard regresses. Then guarded steeringProtocol.test.mjs, squadService.prompt.test.mjs and ollamaCompatProxy.test.mjs run. Preload denies child_process, worker threads, socket connect/listen, HTTP(S), fetch, TLS, DNS, datagrams and web sockets; even caught attempts fail exit. Profile is temporary, tokens/provider/Foundry ambient settings removed. No runprompt, conformance or live model refresh. This detects accidental escapes, not malicious native-code bypasses or ambient code executed before preload.",
+    "dotnet": "Read characterization invokes only synchronous filesystem readers on disposable roots; discovery/install tests inject fake runners; SDK lifecycle tests launch authored fake responders; WPF harness uses review profiles and provider-execution guards. Full suite uses local process/IPC and is NOT OS-level network isolation. Static audit and passing tests must not be described as a firewall guarantee.",
+    "build": "Pre-provision dependencies separately. --no-restore, EnableRunSlotDeployment=false; npm_config_offline=true, npm_config_audit=false, npm_config_fund=false. No package acquisition/authentication/model calls requested.",
+    "commands": [
+      "dotnet build squad-dash.slnx -p:EnableRunSlotDeployment=false --no-restore",
+      "dotnet test SquadDash.Tests\\SquadDash.Tests.csproj -p:EnableRunSlotDeployment=false --no-restore",
+      "npm --prefix Squad.SDK run build",
+      "npm --prefix Squad.SDK test"
+    ]
+  },
+  "localIntegration": {
+    "defaultEnabled": false,
+    "status": "blocked-not-executed",
+    "requirements": ["Operator explicitly opts in", "Pre-provision exact CLI distribution with immutable hash and workspace producer capture", "Isolated user profile without inherited credentials", "Disposable project and every linked/external target", "Actual safe discovery/command contracts", "Bridge import/startup/health only, no model sessions", "Explicit upgrade operations and full-tree reopen comparisons"],
+    "prohibitions": ["No downloads or distribution substitution", "No authentication", "No model calls", "Never squad upgrade --help"],
+    "missingPrerequisiteOutcome": "BLOCKED, not passed or silently skipped",
+    "ownerSteps": ["SQUADCOMPAT-20261124-006", "SQUADCOMPAT-20261124-007", "SQUADCOMPAT-20261124-008", "SQUADCOMPAT-20261124-009", "SQUADCOMPAT-20261124-010"]
+  },
+  "authenticatedManual": {
+    "defaultEnabled": false,
+    "status": "not-executed",
+    "ownerStep": "SQUADCOMPAT-20261124-010",
+    "requirements": ["Explicit operator invocation later", "Actual model listing", "Coordinator ordinary sessions", "Streaming and tool events", "Named delegation", "Steering", "Cancellation", "Persistence", "Existing remote control"],
+    "note": "Fake tests do not certify any of these authenticated runtime behaviors."
+  },
+  "overlap": {
+    "taskGroup": "SQUADCLI-20260826",
+    "source": ".squad\\tasks.md:189-292",
+    "observation": "001/002/005/006/007/008/009/011 remain pending; 003/004/010 marked failed. These statuses do not prove absent code. Existing capability, update-check, native-first, refresh, dry-run, reasoning and UI tests/code are adopted without changing definitions or completion history.",
+    "ownership": "Arjun: policy/services/native/upgrade; Talia: reasoning bridge; Lyra: UI; Vesper: verification. Coordinator must reconcile overlapping ownership with new Steps 2, 6-9 and 10; no task superseded by Step 1."
+  },
+  "downstream": {
+    "002": "Runtime capability policy and proper semver handling",
+    "003": "Read-only opening and diagnostic malformed-state handling",
+    "004": "Personal Squad visibility/protection",
+    "005": "Managed casting safety",
+    "006": "SDK compatibility spike; requalify all rows for replacement",
+    "007": "Bridge compatibility",
+    "008": "Source-aware exact acquisition",
+    "009": "Upgrade dry-run/apply/defer/failure/recovery safety",
+    "010": "Composed exact-artifact, ordinary-session and operator qualification"
+  }
+}
