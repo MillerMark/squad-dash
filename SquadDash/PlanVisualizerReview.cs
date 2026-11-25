@@ -83,6 +83,51 @@ internal static class PlanVisualizerReviewParser
             payload = null;
             return false;
         }
+        if (payload.Annotations.Any(annotation => annotation is null) ||
+            (payload.HumanVerificationFindings ?? []).Any(finding => finding is null))
+        {
+            error = "The AI review contained an empty annotation or human-verification finding.";
+            payload = null;
+            return false;
+        }
+        var readinessStatus = string.IsNullOrWhiteSpace(payload.Status)
+            ? "ready"
+            : payload.Status.Trim().ToLowerInvariant();
+        payload = payload with
+        {
+            GroupId = PlanProtocolIdentity.Normalize(payload.GroupId),
+            BaseRevision = PlanProtocolIdentity.Normalize(payload.BaseRevision),
+            Summary = payload.Summary?.Trim() ?? string.Empty,
+            Status = readinessStatus,
+            HumanVerificationFindings = (payload.HumanVerificationFindings ?? []).Select(finding => finding with
+            {
+                GateId = PlanProtocolIdentity.Normalize(finding.GateId),
+                RequirementId = PlanProtocolIdentity.Normalize(finding.RequirementId),
+                Severity = string.IsNullOrWhiteSpace(finding.Severity) ? "warning" : finding.Severity.Trim().ToLowerInvariant(),
+                Issue = finding.Issue?.Trim() ?? string.Empty,
+                Recommendation = finding.Recommendation?.Trim() ?? string.Empty,
+            }).ToArray(),
+            Annotations = payload.Annotations.Select(annotation => annotation with
+            {
+                TargetKind = annotation.TargetKind?.Trim().ToLowerInvariant() ?? string.Empty,
+                TargetId = PlanProtocolIdentity.Normalize(annotation.TargetId),
+                Severity = string.IsNullOrWhiteSpace(annotation.Severity)
+                    ? "suggestion"
+                    : annotation.Severity.Trim().ToLowerInvariant(),
+                Title = annotation.Title?.Trim() ?? string.Empty,
+                Note = annotation.Note?.Trim() ?? string.Empty,
+                ActionLabel = PlanProtocolIdentity.NormalizeOptional(annotation.ActionLabel),
+                Change = annotation.Change is null
+                    ? null
+                    : annotation.Change with
+                    {
+                        Op = annotation.Change.Op?.Trim() ?? string.Empty,
+                        TargetId = PlanProtocolIdentity.NormalizeOptional(annotation.Change.TargetId),
+                        Path = PlanProtocolIdentity.NormalizeOptional(annotation.Change.Path),
+                    },
+            }).ToArray(),
+        };
+
         var invalid = payload.Annotations.FirstOrDefault(annotation =>
             annotation.TargetKind is not ("task" or "validation" or "gate" or "plan") ||
             string.IsNullOrWhiteSpace(annotation.TargetId) ||
@@ -104,9 +149,6 @@ internal static class PlanVisualizerReviewParser
             payload = null;
             return false;
         }
-        var readinessStatus = string.IsNullOrWhiteSpace(payload.Status)
-            ? "ready"
-            : payload.Status.Trim().ToLowerInvariant();
         if (readinessStatus is not ("ready" or "ready-with-warnings" or "revision-required"))
         {
             error = "AI review status must be ready, ready-with-warnings, or revision-required.";
@@ -123,46 +165,6 @@ internal static class PlanVisualizerReviewParser
             payload = null;
             return false;
         }
-        payload = payload with
-        {
-            GroupId = payload.GroupId.Trim(),
-            BaseRevision = payload.BaseRevision.Trim(),
-            Summary = payload.Summary?.Trim() ?? string.Empty,
-            Status = readinessStatus,
-            HumanVerificationFindings = (payload.HumanVerificationFindings ?? []).Select(finding => finding with
-            {
-                GateId = finding.GateId.Trim(),
-                RequirementId = finding.RequirementId.Trim(),
-                Severity = string.IsNullOrWhiteSpace(finding.Severity) ? "warning" : finding.Severity.Trim().ToLowerInvariant(),
-                Issue = finding.Issue.Trim(),
-                Recommendation = finding.Recommendation.Trim(),
-            }).ToArray(),
-            Annotations = payload.Annotations.Select(annotation => annotation with
-            {
-                TargetKind = annotation.TargetKind.Trim().ToLowerInvariant(),
-                TargetId = annotation.TargetId.Trim(),
-                Severity = string.IsNullOrWhiteSpace(annotation.Severity)
-                    ? "suggestion"
-                    : annotation.Severity.Trim().ToLowerInvariant(),
-                Title = annotation.Title.Trim(),
-                Note = annotation.Note.Trim(),
-                ActionLabel = string.IsNullOrWhiteSpace(annotation.ActionLabel)
-                    ? null
-                    : annotation.ActionLabel.Trim(),
-                Change = annotation.Change is null
-                    ? null
-                    : annotation.Change with
-                    {
-                        Op = annotation.Change.Op.Trim(),
-                        TargetId = string.IsNullOrWhiteSpace(annotation.Change.TargetId)
-                            ? null
-                            : annotation.Change.TargetId.Trim(),
-                        Path = string.IsNullOrWhiteSpace(annotation.Change.Path)
-                            ? null
-                            : annotation.Change.Path.Trim(),
-                    },
-            }).ToArray(),
-        };
         return true;
     }
 

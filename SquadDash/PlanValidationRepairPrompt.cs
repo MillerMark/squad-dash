@@ -24,13 +24,13 @@ internal static class PlanValidationRepairPrompt
             Do NOT create any commits — validation is non-mutating.
             Return exactly {{validation.Assertions.Count}} assertionEvidence item(s), in the order shown below. Copy every assertion string verbatim. Do not split, merge, summarize, or rewrite an assertion.
 
-            Required format:
+            Required format (this example shows a passed result; apply the outcome-specific rules below when the result is not passed):
             PLAN_VALIDATION_RESULT_JSON:
             {
               "validationId": "{{validation.ValidationId}}",
               "planId": "{{plan.PlanId}}",
               "passed": true,
-              "outcome": "passed | needs-human-proof | failed",
+              "outcome": "passed",
               "summary": "concise description of validation outcome",
               "assertionEvidence": [
             {{evidence}}
@@ -46,7 +46,11 @@ internal static class PlanValidationRepairPrompt
             and accessMode. The requirementId must be lowercase and hyphenated. Title must be a short
             scenario noun phrase, not a question or a copy of the checkbox question. Use verificationRecipe
             when accessMode is recipe. Use failed only for a genuine implementation, automated-proof,
-            safety, or contract defect. For passed or failed, humanProofRequirements must be empty.
+            safety, or contract defect. For needs-human-proof, also set each assertionEvidence item whose
+            human observation is still missing to passed false; at least one assertionEvidence item must
+            be false. For failed, set each assertion that actually failed to false; at least one assertionEvidence
+            item must be false. Only the passed outcome may have every assertionEvidence item set to true.
+            For passed or failed, humanProofRequirements must be empty.
             """;
     }
 }

@@ -65,11 +65,24 @@ internal static class PlanGateResponseParser
 
         var wire = extraction.Payload with
         {
+            PlanId = PlanProtocolIdentity.Normalize(extraction.Payload.PlanId),
+            GateId = PlanProtocolIdentity.Normalize(extraction.Payload.GateId),
+            Revision = PlanProtocolIdentity.Normalize(extraction.Payload.Revision),
             Disposition = extraction.Payload.Disposition?.Trim().ToLowerInvariant() ?? string.Empty,
+            Title = PlanProtocolIdentity.NormalizeOptional(extraction.Payload.Title),
+            Instructions = PlanProtocolIdentity.NormalizeOptional(extraction.Payload.Instructions),
             TaskIds = extraction.Payload.TaskIds?
                 .Where(id => !string.IsNullOrWhiteSpace(id))
                 .Select(id => id.Trim())
                 .Distinct(StringComparer.Ordinal)
+                .ToArray(),
+            ReworkTasks = extraction.Payload.ReworkTasks?
+                .Where(task => task is not null)
+                .Select(task => task with
+                {
+                    TaskId = PlanProtocolIdentity.Normalize(task.TaskId),
+                    Instructions = task.Instructions?.Trim() ?? string.Empty,
+                })
                 .ToArray(),
         };
         if (wire is null ||
@@ -286,6 +299,9 @@ internal static class PlanReviewResponseParser
 
         response = payload with
         {
+            PlanId = PlanProtocolIdentity.Normalize(payload.PlanId),
+            GateId = PlanProtocolIdentity.Normalize(payload.GateId),
+            Revision = PlanProtocolIdentity.Normalize(payload.Revision),
             Action = action,
             TaskIds = taskIds,
             Summary = payload.Summary?.Trim(),

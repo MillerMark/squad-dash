@@ -151,6 +151,8 @@ internal static class PlanReviewActivityResponseParser
 
         response = payload with
         {
+            PlanId = PlanProtocolIdentity.Normalize(payload.PlanId),
+            Revision = PlanProtocolIdentity.Normalize(payload.Revision),
             Activity = activity,
             TaskIds = taskIds,
             Summary = payload.Summary.Trim(),

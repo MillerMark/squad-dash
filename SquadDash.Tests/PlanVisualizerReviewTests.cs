@@ -15,7 +15,7 @@ internal sealed class PlanVisualizerReviewTests
               "baseRevision":"abc123",
               "summary":" Review ",
               "annotations":[{
-                "targetKind":"task",
+                "targetKind":" Task ",
                 "targetId":"EDITPLAN-20260814-001",
                 "severity":"Warning",
                 "title":"Check boundary",
@@ -31,6 +31,7 @@ internal sealed class PlanVisualizerReviewTests
         {
             Assert.That(parsed, Is.True, error);
             Assert.That(payload!.Summary, Is.EqualTo("Review"));
+            Assert.That(payload.Annotations[0].TargetKind, Is.EqualTo("task"));
             Assert.That(payload.Annotations[0].Severity, Is.EqualTo("warning"));
         });
     }

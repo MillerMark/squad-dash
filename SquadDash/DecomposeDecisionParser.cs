@@ -18,7 +18,10 @@ internal static class DecomposeDecisionParser
 
         decision = extraction.Payload with
         {
+            GroupId = PlanProtocolIdentity.Normalize(extraction.Payload.GroupId),
+            Revision = PlanProtocolIdentity.Normalize(extraction.Payload.Revision),
             Action = extraction.Payload.Action?.Trim().ToLowerInvariant() ?? string.Empty,
+            Branch = PlanProtocolIdentity.NormalizeOptional(extraction.Payload.Branch),
         };
         return decision is not null && GroupIdPattern.IsMatch(decision.GroupId ?? "") &&
                !string.IsNullOrWhiteSpace(decision.Revision) &&

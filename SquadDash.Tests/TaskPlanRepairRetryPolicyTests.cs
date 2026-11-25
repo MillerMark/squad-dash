@@ -18,8 +18,8 @@ internal sealed class TaskPlanRepairRetryPolicyTests
 
     [TestCase(3, 2, true)]
     [TestCase(3, 3, true)]
-    [TestCase(3, 4, false)]
-    public void Evaluate_SecondRepairAllowsChangedIssuesWithoutRegression(
+    [TestCase(3, 4, true)]
+    public void Evaluate_SecondRepairAllowsEveryChangedCandidateWithinTheBudget(
         int previousCount,
         int currentCount,
         bool expected)
@@ -38,7 +38,7 @@ internal sealed class TaskPlanRepairRetryPolicyTests
     }
 
     [Test]
-    public void Evaluate_StopsWhenCandidateOrIssuesDidNotChange()
+    public void Evaluate_StopsOnlyWhenCandidateDidNotChange()
     {
         var sameCandidate = TaskPlanRepairRetryPolicy.Evaluate(
             1,
@@ -56,7 +56,7 @@ internal sealed class TaskPlanRepairRetryPolicyTests
         Assert.Multiple(() =>
         {
             Assert.That(sameCandidate.ShouldRetry, Is.False);
-            Assert.That(sameIssues.ShouldRetry, Is.False);
+            Assert.That(sameIssues.ShouldRetry, Is.True);
         });
     }
 

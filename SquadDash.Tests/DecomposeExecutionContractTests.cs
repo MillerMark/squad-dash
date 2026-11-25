@@ -430,9 +430,11 @@ internal sealed class DecomposeRecoveryDecisionParserTests
     [TestCase("request-corrections")]
     public void SupportedAction_Parses(string action)
     {
-        var text = $"DECOMPOSE_RECOVERY_JSON:\n{{\"groupId\":\"PLAN-20260725\",\"revision\":\"abc\",\"action\":\"{action}\"}}";
+        var text = $"DECOMPOSE_RECOVERY_JSON:\n{{\"groupId\":\" PLAN-20260725 \",\"revision\":\" abc \",\"action\":\"{action}\"}}";
         Assert.That(DecomposeRecoveryDecisionParser.TryParse(text, out var decision), Is.True);
         Assert.That(decision!.Action, Is.EqualTo(action));
+        Assert.That(decision.GroupId, Is.EqualTo("PLAN-20260725"));
+        Assert.That(decision.Revision, Is.EqualTo("abc"));
     }
 
     [Test]

@@ -260,7 +260,13 @@ internal static class PlanTaskVerificationResultParser
         // consistency checks below still reject missing decision-critical evidence.
         parsed = parsed with
         {
+            PlanId = PlanProtocolIdentity.Normalize(parsed.PlanId),
+            TaskId = PlanProtocolIdentity.Normalize(parsed.TaskId),
+            Revision = PlanProtocolIdentity.Normalize(parsed.Revision),
+            EvaluatedCommit = PlanProtocolIdentity.Normalize(parsed.EvaluatedCommit),
             Verdict = parsed.Verdict?.Trim().ToLowerInvariant() ?? string.Empty,
+            Summary = parsed.Summary?.Trim() ?? string.Empty,
+            TestAssessment = parsed.TestAssessment?.Trim() ?? string.Empty,
             ClaimFindings = (parsed.ClaimFindings ?? [])
                 .Where(finding => finding is not null)
                 .Select(finding => finding with

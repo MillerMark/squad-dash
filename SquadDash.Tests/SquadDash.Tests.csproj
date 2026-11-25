@@ -123,6 +123,7 @@
     <Compile Include="..\SquadDash\ApprovalResolvedTooltipPresentation.cs" Link="Source\ApprovalResolvedTooltipPresentation.cs" />
     <Compile Include="..\SquadDash\ApprovalOperatorGuidePolicy.cs" Link="Source\ApprovalOperatorGuidePolicy.cs" />
     <Compile Include="..\SquadDash\PlanValidationResult.cs" Link="Source\PlanValidationResult.cs" />
+    <Compile Include="..\SquadDash\PlanProtocolIdentity.cs" Link="Source\PlanProtocolIdentity.cs" />
     <Compile Include="..\SquadDash\PlanHumanProofCoverageReview.cs" Link="Source\PlanHumanProofCoverageReview.cs" />
     <Compile Include="..\SquadDash\PlanHumanProofTitlePolicy.cs" Link="Source\PlanHumanProofTitlePolicy.cs" />
     <Compile Include="..\SquadDash\PlanGateReviewRenderer.cs" Link="Source\PlanGateReviewRenderer.cs" />

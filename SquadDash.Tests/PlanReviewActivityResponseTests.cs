@@ -12,13 +12,15 @@ internal sealed class PlanReviewActivityResponseTests
         var text = $$"""
             Visible response.
             PLAN_REVIEW_ACTIVITY_JSON:
-            {"planId":"PLAN-1","revision":"rev","activity":"{{activity}}","taskIds":["TASK-1"],"summary":"Footer attribution was investigated."}
+            {"planId":" PLAN-1 ","revision":" rev ","activity":"{{activity}}","taskIds":["TASK-1"],"summary":"Footer attribution was investigated."}
             """;
 
         Assert.That(PlanReviewActivityResponseParser.TryParse(text, out var response), Is.True);
         Assert.Multiple(() =>
         {
             Assert.That(response!.Activity, Is.EqualTo(activity));
+            Assert.That(response.PlanId, Is.EqualTo("PLAN-1"));
+            Assert.That(response.Revision, Is.EqualTo("rev"));
             Assert.That(response.TaskIds, Is.EqualTo(new[] { "TASK-1" }));
         });
     }

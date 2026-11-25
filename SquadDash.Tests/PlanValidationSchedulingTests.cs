@@ -53,6 +53,8 @@ internal sealed class PlanValidationSchedulingTests
             Assert.That(prompt, Does.Contain("Do not perform the validation yourself"));
             Assert.That(prompt, Does.Contain("human approval checkpoint"));
             Assert.That(prompt, Does.Contain("\"description\": \"what this observation proves\""));
+            Assert.That(prompt, Does.Contain("at least one assertionEvidence item must be false"));
+            Assert.That(prompt, Does.Contain("Only the passed outcome may have every assertionEvidence item set to true"));
         });
     }
 
@@ -278,6 +280,58 @@ internal sealed class PlanValidationSchedulingTests
                 Is.EqualTo("Does the output appear in the running application?"));
             Assert.That(PlanValidationEvidencePolicy.Validate(
                 MakePlanWithReadyValidation().Validations![0], result), Is.Null);
+        });
+    }
+
+    [Test]
+    public void ResultContractPolicy_ReportsAllScopeMismatchesForOneRepair()
+    {
+        var validation = MakePlanWithReadyValidation().Validations![0];
+        var result = new PlanValidationResultPayload(
+            "WRONG-VALIDATION",
+            "WRONG-PLAN",
+            true,
+            "All assertions verified.",
+            [new PlanAssertionEvidence(
+                "A produces the declared output.",
+                true,
+                "The declared output was found.")],
+            ValidatedCommit: "abc1234",
+            Outcome: PlanValidationResultPayload.PassedOutcome);
+
+        var error = PlanValidationResultContractPolicy.Validate(
+            "P1", "V1", validation, result);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(error, Does.Contain("planId must be 'P1'"));
+            Assert.That(error, Does.Contain("validationId must be 'V1'"));
+        });
+    }
+
+    [Test]
+    public void Parser_TrimsCorrelationIdentityWithoutChangingCase()
+    {
+        const string response = """
+            PLAN_VALIDATION_RESULT_JSON:
+            {
+              "validationId": " V1 ",
+              "planId": " P1 ",
+              "passed": true,
+              "summary": " All assertions verified. ",
+              "assertionEvidence": [
+                { "assertion": "A produces the declared output.", "passed": true, "evidence": "Found." }
+              ],
+              "validatedCommit": " abc1234 "
+            }
+            """;
+
+        Assert.That(PlanValidationResultParser.TryParse(response, out var result, out var error), Is.True, error);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result!.ValidationId, Is.EqualTo("V1"));
+            Assert.That(result.PlanId, Is.EqualTo("P1"));
+            Assert.That(result.ValidatedCommit, Is.EqualTo("abc1234"));
         });
     }
 
@@ -589,6 +643,8 @@ internal sealed class PlanValidationSchedulingTests
             Assert.That(prompt, Does.Contain(
                 "must contain requirementId, proofType, title, description, question,"));
             Assert.That(prompt, Does.Contain("requirementId must be lowercase and hyphenated"));
+            Assert.That(prompt, Does.Contain("at least one assertionEvidence item must"));
+            Assert.That(prompt, Does.Contain("Only the passed outcome may have every assertionEvidence item set to true"));
         });
     }
 

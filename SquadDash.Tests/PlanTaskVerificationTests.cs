@@ -250,9 +250,9 @@ internal sealed class PlanTaskVerificationTests
     {
         var json = """
             PLAN_TASK_VERIFICATION_JSON:
-            {"planId":"P","taskId":"P-2","revision":"rev","evaluatedCommit":"abcdef1",
-             "verdict":"accepted","summary":"ok","claimFindings":null,
-             "testAssessment":"adequate","reworkInstructions":null}
+            {"planId":" P ","taskId":" P-2 ","revision":" rev ","evaluatedCommit":" abcdef1 ",
+             "verdict":"accepted","summary":" ok ","claimFindings":null,
+             "testAssessment":" adequate ","reworkInstructions":null}
             """;
 
         var parsed = PlanTaskVerificationResultParser.TryParse(json, out var result, out var error);
@@ -263,6 +263,10 @@ internal sealed class PlanTaskVerificationTests
             Assert.That(result!.ClaimFindings, Is.Empty);
             Assert.That(result.MissingOrOverstatedWork, Is.Empty);
             Assert.That(result.ReworkInstructions, Is.Empty);
+            Assert.That(result.PlanId, Is.EqualTo("P"));
+            Assert.That(result.TaskId, Is.EqualTo("P-2"));
+            Assert.That(result.Revision, Is.EqualTo("rev"));
+            Assert.That(result.EvaluatedCommit, Is.EqualTo("abcdef1"));
         });
     }
 

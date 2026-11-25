@@ -20,6 +20,8 @@ internal static class DecomposeRecoveryDecisionParser
             return false;
         decision = extraction.Payload with
         {
+            GroupId = PlanProtocolIdentity.Normalize(extraction.Payload.GroupId),
+            Revision = PlanProtocolIdentity.Normalize(extraction.Payload.Revision),
             Action = extraction.Payload.Action?.Trim().ToLowerInvariant() ?? string.Empty,
         };
 

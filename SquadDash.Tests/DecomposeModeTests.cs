@@ -519,10 +519,12 @@ internal sealed class DecomposeDecisionParserTests
     [TestCase("execute-active-branch")]
     public void TryParse_ValidDecision_ReturnsDecision(string action)
     {
-        var text = $"DECOMPOSE_DECISION_JSON:\n```json\n{{\"groupId\":\"PLAN-20260725\",\"revision\":\"abc123\",\"action\":\"{action}\",\"branch\":\"feature/plan\"}}\n```";
+        var text = $"DECOMPOSE_DECISION_JSON:\n```json\n{{\"groupId\":\" PLAN-20260725 \",\"revision\":\" abc123 \",\"action\":\"{action}\",\"branch\":\" feature/plan \"}}\n```";
         Assert.That(DecomposeDecisionParser.TryParse(text, out var decision), Is.True);
         Assert.That(decision!.Action, Is.EqualTo(action));
+        Assert.That(decision.GroupId, Is.EqualTo("PLAN-20260725"));
         Assert.That(decision.Revision, Is.EqualTo("abc123"));
+        Assert.That(decision.Branch, Is.EqualTo("feature/plan"));
     }
 
     [Test]

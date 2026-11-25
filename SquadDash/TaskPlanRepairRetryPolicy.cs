@@ -29,19 +29,9 @@ internal static class TaskPlanRepairRetryPolicy
 
         var previous = Normalize(previousDiagnostics);
         var current = Normalize(currentDiagnostics);
-        if (current.Count > previous.Count)
-        {
-            return new TaskPlanRepairRetryDecision(
-                false,
-                $"validation regressed from {previous.Count} issue(s) to {current.Count}");
-        }
-
-        if (previous.SetEquals(current))
-            return new TaskPlanRepairRetryDecision(false, "validation returned the same issues");
-
         return new TaskPlanRepairRetryDecision(
             true,
-            $"validation advanced from {previous.Count} issue(s) to {current.Count}");
+            $"the repair produced a different plan candidate; validation now reports {current.Count} issue(s) after {previous.Count}");
     }
 
     internal static IReadOnlyList<string> NormalizeForTracking(IEnumerable<string>? diagnostics) =>

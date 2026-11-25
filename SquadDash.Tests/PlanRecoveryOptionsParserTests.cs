@@ -13,9 +13,9 @@ internal sealed class PlanRecoveryOptionsParserTests
         var json = """
             PLAN_RECOVERY_OPTIONS_JSON:
             {
-              "groupId": "PLANS-001",
-              "taskId": "T1",
-              "revision": "rev-abc",
+              "groupId": " PLANS-001 ",
+              "taskId": " T1 ",
+              "revision": " rev-abc ",
               "options": [
                 { "id": "opt1", "label": "Retry", "description": "Retry task.", "action": "clean-retry", "viable": true }
               ]

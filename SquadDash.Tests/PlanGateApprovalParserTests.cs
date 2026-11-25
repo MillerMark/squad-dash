@@ -9,9 +9,9 @@ internal sealed class PlanGateApprovalParserTests
         "Some response text.\n\n" +
         "PLAN_GATE_APPROVAL_JSON:\n" +
         "{\n" +
-        "  \"planId\": \"PLANS-20260101\",\n" +
-        "  \"gateId\": \"PLANS-20260101-GATE-001\",\n" +
-        "  \"revision\": \"abc123\"\n" +
+        "  \"planId\": \" PLANS-20260101 \",\n" +
+        "  \"gateId\": \" PLANS-20260101-GATE-001 \",\n" +
+        "  \"revision\": \" abc123 \"\n" +
         "}";
 
     [Test]

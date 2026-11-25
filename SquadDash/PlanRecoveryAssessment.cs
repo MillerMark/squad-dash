@@ -91,7 +91,9 @@ internal static class PlanRecoveryAssessmentParser
         response = extraction.Payload;
         response = response with
         {
+            RecoveryAssessmentId = PlanProtocolIdentity.Normalize(response.RecoveryAssessmentId),
             Classification = response.Classification?.Trim().ToLowerInvariant() ?? string.Empty,
+            Summary = response.Summary?.Trim() ?? string.Empty,
             CompletionKind = string.IsNullOrWhiteSpace(response.CompletionKind)
                 ? null
                 : response.CompletionKind.Trim().ToLowerInvariant(),
@@ -110,14 +112,21 @@ internal static class PlanRecoveryAssessmentParser
                             ? "Classified as unrelated during recovery assessment."
                             : string.Empty
                         : commit.Reason.Trim();
-                    return commit with { Relation = relation, Reason = reason };
+                    return commit with
+                    {
+                        CommitId = PlanProtocolIdentity.Normalize(commit.CommitId),
+                        Relation = relation,
+                        Reason = reason,
+                    };
                 })
                 .ToArray(),
             SupportingCommits = (response.SupportingCommits ?? [])
                 .Where(commit => commit is not null)
                 .Select(commit => commit with
                 {
+                    Commit = PlanProtocolIdentity.Normalize(commit.Commit),
                     Relation = commit.Relation?.Trim().ToLowerInvariant() ?? string.Empty,
+                    Reason = commit.Reason?.Trim() ?? string.Empty,
                 })
                 .ToArray(),
             NoOpEvidence = (response.NoOpEvidence ?? [])

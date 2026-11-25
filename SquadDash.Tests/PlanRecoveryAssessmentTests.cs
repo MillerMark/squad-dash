@@ -208,10 +208,10 @@ internal sealed class PlanRecoveryAssessmentTests
     public void CompleteAssessment_WithPassedVerificationAndAttributedCommit_Parses()
     {
         var text = Prefix + """
-            {"recoveryAssessmentId":"assessment-1","classification":"complete",
-             "summary":"Task is complete.","remainingWork":[],
+            {"recoveryAssessmentId":" assessment-1 ","classification":"complete",
+             "summary":" Task is complete. ","remainingWork":[],
              "verification":{"status":"passed","command":"dotnet test","summary":"All tests passed."},
-             "commits":[{"commitId":"c001","relation":"task","reason":"Implements the task."}]}
+             "commits":[{"commitId":" c001 ","relation":"task","reason":"Implements the task."}]}
             """;
 
         Assert.That(PlanRecoveryAssessmentParser.TryParse(text, out var response, out var error), Is.True, error);
@@ -219,6 +219,8 @@ internal sealed class PlanRecoveryAssessmentTests
         {
             Assert.That(response!.Classification, Is.EqualTo(PlanRecoveryClassification.Complete));
             Assert.That(response.Commits.Single().Relation, Is.EqualTo(PlanRecoveryCommitRelation.Task));
+            Assert.That(response.RecoveryAssessmentId, Is.EqualTo("assessment-1"));
+            Assert.That(response.Commits.Single().CommitId, Is.EqualTo("c001"));
         });
     }
 

@@ -30,7 +30,13 @@ internal static class PlanGateApprovalParser
             extraction is null)
             return false;
 
-        approval = extraction.Payload;
+        approval = extraction.Payload with
+        {
+            PlanId = PlanProtocolIdentity.Normalize(extraction.Payload.PlanId),
+            GateId = PlanProtocolIdentity.Normalize(extraction.Payload.GateId),
+            Revision = PlanProtocolIdentity.Normalize(extraction.Payload.Revision),
+            Note = PlanProtocolIdentity.NormalizeOptional(extraction.Payload.Note),
+        };
 
         return approval is not null
             && !string.IsNullOrWhiteSpace(approval.PlanId)

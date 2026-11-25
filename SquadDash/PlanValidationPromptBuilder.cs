@@ -115,7 +115,7 @@ internal static class PlanValidationPromptBuilder
         sb.AppendLine("## Required Response Format");
         sb.AppendLine();
         sb.AppendLine("After evaluating all assertions, return ONLY the following structured result. " +
-                       "Do not create any commits.");
+                       "Do not create any commits. The example shows a passed result; apply the outcome-specific rules below when the result is not passed.");
         sb.AppendLine();
         sb.AppendLine("```");
         sb.AppendLine($"{PlanValidationResultParser.Marker}");
@@ -124,7 +124,7 @@ internal static class PlanValidationPromptBuilder
               "validationId": "{{validation.ValidationId}}",
               "planId": "{{plan.PlanId}}",
               "passed": true,
-              "outcome": "passed | needs-human-proof | failed",
+              "outcome": "passed",
               "summary": "concise validation summary",
               "assertionEvidence": [
             """);
@@ -151,6 +151,9 @@ internal static class PlanValidationPromptBuilder
                       "\"title\": \"Expected behavior\", \"description\": \"what this observation proves\", \"question\": \"Did the expected behavior occur?\", " +
                       "\"accessMode\": \"directly-reachable\" }. Recipe access must include verificationRecipe with " +
                       "nonempty setup, open, observe, and cleanup fields. Include only observations that are still genuinely missing. " +
+                      "For needs-human-proof, also set every assertionEvidence item whose direct human observation is still missing to passed false; " +
+                      "at least one assertionEvidence item must be false. For failed, set every assertion that actually failed to false; at least one " +
+                      "assertionEvidence item must be false. Only the passed outcome may have every assertionEvidence item set to true. " +
                       "For passed or failed, return an empty humanProofRequirements array.");
 
         return sb.ToString();

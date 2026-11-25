@@ -60,6 +60,16 @@ internal static class PlanValidationResultParser
             return false;
         }
         result = NormalizeHumanProofRequirements(extraction.Payload);
+        if (result is not null)
+        {
+            result = result with
+            {
+                ValidationId = PlanProtocolIdentity.Normalize(result.ValidationId),
+                PlanId = PlanProtocolIdentity.Normalize(result.PlanId),
+                Summary = result.Summary?.Trim() ?? string.Empty,
+                ValidatedCommit = PlanProtocolIdentity.NormalizeOptional(result.ValidatedCommit),
+            };
+        }
 
         if (result is null || string.IsNullOrWhiteSpace(result.ValidationId) ||
             string.IsNullOrWhiteSpace(result.PlanId) || string.IsNullOrWhiteSpace(result.Summary))
@@ -208,6 +218,47 @@ internal static class PlanValidationEvidencePolicy
         }
 
         return null;
+    }
+}
+
+/// <summary>
+/// Validates both response correlation and assertion evidence as one repairable contract.
+/// Keeping these deterministic checks together ensures a result receives the same bounded
+/// correction opportunity whether the agent mistyped an identity or malformed its evidence.
+/// </summary>
+internal static class PlanValidationResultContractPolicy
+{
+    internal static string? Validate(
+        string expectedPlanId,
+        string expectedValidationId,
+        PlanValidationNode? validation,
+        PlanValidationResultPayload result)
+    {
+        var errors = new List<string>();
+        if (!string.Equals(result.PlanId, expectedPlanId, StringComparison.Ordinal))
+        {
+            errors.Add(
+                $"The validation result planId must be '{expectedPlanId}', but was '{result.PlanId}'.");
+        }
+
+        if (!string.Equals(result.ValidationId, expectedValidationId, StringComparison.Ordinal))
+        {
+            errors.Add(
+                $"The validation result validationId must be '{expectedValidationId}', but was '{result.ValidationId}'.");
+        }
+
+        if (validation is null)
+        {
+            errors.Add($"Plan {expectedPlanId} is missing validation {expectedValidationId}.");
+        }
+        else
+        {
+            var evidenceError = PlanValidationEvidencePolicy.Validate(validation, result);
+            if (evidenceError is not null)
+                errors.Add(evidenceError);
+        }
+
+        return errors.Count == 0 ? null : string.Join(" ", errors);
     }
 }
 

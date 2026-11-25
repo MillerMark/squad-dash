@@ -7251,7 +7251,8 @@ public partial class MainWindow : Window
                         if (_decomposeRepairPending && !hasTasksPayload && !handledHumanProofCoverageReview)
                         {
                             StopDecomposeRepair(
-                                "The automatic task-plan repair response did not contain TASKS_JSON.");
+                                "The automatic task-plan repair response did not contain TASKS_JSON.",
+                                rejectedCandidate: null);
                         }
                         if (_planRevisionWorkflowCoordinator.IsRepairPending && !hasAcceptedRevisionPayload)
                         {
@@ -13959,7 +13960,8 @@ public partial class MainWindow : Window
         {
             StopDecomposeRepair(
                 $"The automatic task-plan repair was still invalid and SquadDash stopped retrying because {decision.Reason}." +
-                (string.IsNullOrWhiteSpace(validationError) ? string.Empty : $" Reason: {validationError}"));
+                (string.IsNullOrWhiteSpace(validationError) ? string.Empty : $" Reason: {validationError}"),
+                rejectedCandidate);
             return;
         }
 
@@ -13985,13 +13987,12 @@ public partial class MainWindow : Window
         SyncSendButton();
     }
 
-    private void StopDecomposeRepair(string reason)
+    private void StopDecomposeRepair(string reason, string? rejectedCandidate)
     {
         ResetDecomposeRepairState();
-        // Re-submitting an unchanged, deterministically invalid candidate cannot succeed.
-        // Keep "Retry staging" for transport/storage failures where retrying the same bytes
-        // can help, but do not offer it after validation has exhausted plan repairs.
-        AppendPlanStagingFailure(reason, retryResponse: null, ownerView: null);
+        // Preserve the newest response so the recovery card can re-stage it or expose it for
+        // correction instead of silently falling back to an older proposal.
+        AppendPlanStagingFailure(reason, retryResponse: rejectedCandidate, ownerView: null);
         RestoreInterruptedPlanRecoverySurfaces();
     }
 
@@ -19256,23 +19257,13 @@ public partial class MainWindow : Window
 
         if (valResult is not null)
         {
-            // Validate scope
-            if (!string.Equals(valResult.ValidationId, validationId, StringComparison.Ordinal) ||
-                !string.Equals(valResult.PlanId, groupId, StringComparison.Ordinal))
-            {
-                SquadDashTrace.Write("PlanValidation",
-                    $"Validation result scope mismatch: expected {groupId}/{validationId}, " +
-                    $"got {valResult.PlanId}/{valResult.ValidationId}.");
-                FailValidationWithRecovery(groupId, validationId, activeExecution,
-                    "The validation result identified a different plan or validation node.", null);
-                return;
-            }
-
             var contractValidation = _planStore?.Load(groupId)?.Validations?.FirstOrDefault(candidate =>
                 string.Equals(candidate.ValidationId, validationId, StringComparison.Ordinal));
-            var evidenceContractError = contractValidation is null
-                ? $"Plan {groupId} is missing validation {validationId}."
-                : PlanValidationEvidencePolicy.Validate(contractValidation, valResult);
+            var evidenceContractError = PlanValidationResultContractPolicy.Validate(
+                groupId,
+                validationId,
+                contractValidation,
+                valResult);
             if (evidenceContractError is not null)
             {
                 if (activeExecution.ValidationRepairCount < 1)

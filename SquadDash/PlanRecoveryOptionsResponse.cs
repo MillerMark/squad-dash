@@ -40,11 +40,20 @@ internal static class PlanRecoveryOptionsParser
             return false;
         response = extraction.Payload with
         {
+            GroupId = PlanProtocolIdentity.Normalize(extraction.Payload.GroupId),
+            TaskId = PlanProtocolIdentity.Normalize(extraction.Payload.TaskId),
+            Revision = PlanProtocolIdentity.Normalize(extraction.Payload.Revision),
+            Recommendation = PlanProtocolIdentity.NormalizeOptional(extraction.Payload.Recommendation),
+            Summary = PlanProtocolIdentity.NormalizeOptional(extraction.Payload.Summary),
             Options = (extraction.Payload.Options ?? [])
                 .Where(option => option is not null)
                 .Select(option => option with
                 {
+                    Id = PlanProtocolIdentity.Normalize(option.Id),
+                    Label = option.Label?.Trim() ?? string.Empty,
+                    Description = option.Description?.Trim() ?? string.Empty,
                     Action = option.Action?.Trim().ToLowerInvariant() ?? string.Empty,
+                    Evidence = PlanProtocolIdentity.NormalizeOptional(option.Evidence),
                 })
                 .ToArray(),
         };

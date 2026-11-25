@@ -10,13 +10,16 @@ internal sealed class PlanGateResponseParserTests
     {
         const string text = """
             PLAN_GATE_RESPONSE_JSON:
-            {"planId":"SQUADUPDATE-20260821","gateId":"SQUADUPDATE-20260821-005-HUMAN-PROOF","revision":"8cdbf104a480c150","requestVersion":3,"disposition":"add-amendment","taskIds":["SQUADUPDATE-20260821-005"],"title":"Add simulation fixtures for T005 human-review checkpoints","instructions":"Add a Developer → Simulation menu item labelled 'Simulate Workspace Upgrade Button Flow' (or similarly clear label) under the existing Simulation submenu in MainWindow. When clicked, this simulation must open WorkspaceUpgradeSummaryPanel through the real MainWindow orchestration path, wired to fake upgrade dependencies so it never invokes the real Squad CLI, modifies workspace files, or creates commits."}
+            {"planId":" SQUADUPDATE-20260821 ","gateId":" SQUADUPDATE-20260821-005-HUMAN-PROOF ","revision":" 8cdbf104a480c150 ","requestVersion":3,"disposition":"add-amendment","taskIds":["SQUADUPDATE-20260821-005"],"title":"Add simulation fixtures for T005 human-review checkpoints","instructions":"Add a Developer → Simulation menu item labelled 'Simulate Workspace Upgrade Button Flow' (or similarly clear label) under the existing Simulation submenu in MainWindow. When clicked, this simulation must open WorkspaceUpgradeSummaryPanel through the real MainWindow orchestration path, wired to fake upgrade dependencies so it never invokes the real Squad CLI, modifies workspace files, or creates commits."}
             """;
 
         Assert.That(PlanGateResponseParser.TryParse(text, out var response), Is.True);
         Assert.Multiple(() =>
         {
             Assert.That(response!.Disposition, Is.EqualTo(PlanGateResponseDisposition.AddAmendment));
+            Assert.That(response.PlanId, Is.EqualTo("SQUADUPDATE-20260821"));
+            Assert.That(response.GateId, Is.EqualTo("SQUADUPDATE-20260821-005-HUMAN-PROOF"));
+            Assert.That(response.Revision, Is.EqualTo("8cdbf104a480c150"));
             Assert.That(response.RequestVersion, Is.EqualTo(3));
             Assert.That(response.TaskIds, Is.EqualTo(new[] { "SQUADUPDATE-20260821-005" }));
         });
@@ -27,7 +30,7 @@ internal sealed class PlanGateResponseParserTests
     {
         const string text = """
             PLAN_REVIEW_RESPONSE_JSON:
-            {"planId":"SQUADUPDATE-20260821","gateId":"SQUADUPDATE-20260821-005-HUMAN-PROOF","revision":"8cdbf104a480c150","requestVersion":3,"action":"add-amendment","taskIds":["SQUADUPDATE-20260821-005"],"title":"Add simulation fixtures for T005 human-review checkpoints","instructions":"Add a Developer → Simulation menu item labelled 'Simulate Workspace Upgrade Button Flow' under the existing Simulation submenu. Exercise the production action orchestration through fake upgrade dependencies, persist Later through the real pending-state store, show representative Git changes after simulated Apply, and display the unchanged HEAD before and after without invoking the real CLI, modifying workspace files, or creating commits."}
+            {"planId":" SQUADUPDATE-20260821 ","gateId":" SQUADUPDATE-20260821-005-HUMAN-PROOF ","revision":" 8cdbf104a480c150 ","requestVersion":3,"action":"add-amendment","taskIds":["SQUADUPDATE-20260821-005"],"title":"Add simulation fixtures for T005 human-review checkpoints","instructions":"Add a Developer → Simulation menu item labelled 'Simulate Workspace Upgrade Button Flow' under the existing Simulation submenu. Exercise the production action orchestration through fake upgrade dependencies, persist Later through the real pending-state store, show representative Git changes after simulated Apply, and display the unchanged HEAD before and after without invoking the real CLI, modifying workspace files, or creating commits."}
             """;
         var task = new PlanTask(
             "SQUADUPDATE-20260821-005", "Wire actions", "Work", [], "high", PlanTaskStatus.Complete);
