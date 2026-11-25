@@ -64,8 +64,11 @@ internal sealed class ContextPressureRenderingTests {
                 var origin = track.TranslatePoint(new Point(), row);
                 Assert.Multiple(() => {
                     Assert.That(indicator.IsAncestorOf(indicator.Fill), Is.True, "Fill must be in the rendered visual tree.");
+                    Assert.That(indicator.Padding, Is.EqualTo(new Thickness(0, 0, 10, 0)),
+                        "The Ctx label supplies the left gap; the indicator retains only its right gap.");
                     Assert.That(track.ActualWidth, Is.EqualTo(122 * title.FontSize / 20.8).Within(0.01));
-                    Assert.That(indicator.ActualWidth, Is.EqualTo(track.ActualWidth + 20).Within(0.01));
+                    Assert.That(indicator.ActualWidth,
+                        Is.EqualTo(track.ActualWidth + indicator.Padding.Left + indicator.Padding.Right).Within(0.01));
                     Assert.That(track.ActualHeight, Is.EqualTo(title.FontSize * .35).Within(0.01));
                     Assert.That(row.TranslatePoint(new Point(row.ActualWidth, 0), host).X,
                         Is.EqualTo(host.ActualWidth - 114).Within(0.01));
@@ -77,7 +80,8 @@ internal sealed class ContextPressureRenderingTests {
                     Assert.That(indicator.Fill.ActualHeight, Is.EqualTo(track.ActualHeight).Within(0.01));
                     Assert.That(origin.Y + track.ActualHeight,
                         Is.EqualTo(title.TranslatePoint(new Point(0, title.BaselineOffset), row).Y).Within(0.01));
-                    Assert.That(track.TranslatePoint(new Point(), indicator).X, Is.EqualTo(10).Within(0.01));
+                    Assert.That(track.TranslatePoint(new Point(), indicator).X,
+                        Is.EqualTo(indicator.Padding.Left).Within(0.01));
                     Assert.That(origin.Y, Is.GreaterThanOrEqualTo(0));
                     Assert.That(origin.Y + track.ActualHeight, Is.LessThanOrEqualTo(row.ActualHeight));
                 });

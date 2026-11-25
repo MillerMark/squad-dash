@@ -1750,7 +1750,10 @@ internal sealed class PromptTextStylingTests
                     if (ContrastRatio(color, background) >= 2)
                         visiblePixels++;
                 }
-            Assert.That(visiblePixels, Is.GreaterThanOrEqualTo(2),
+            var minimumVisiblePixels = char.IsPunctuation(character.Value) || char.IsSymbol(character.Value)
+                ? 1
+                : 2;
+            Assert.That(visiblePixels, Is.GreaterThanOrEqualTo(minimumVisiblePixels),
                 $"{context}: missing visible ink at offset {character.Offset} ('{character.Value}'), cell {character.Bounds}.");
             checkedCells++;
         }

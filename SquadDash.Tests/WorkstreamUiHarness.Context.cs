@@ -18,11 +18,14 @@ internal sealed partial class WorkstreamUiHarness {
         _window.UpdateLayout();
         var indicator = Named<P.ContextPressureIndicator>("ContextIndicator");
         var track = (Grid)indicator.Fill.Parent;
+        var expectedTrackWidth = 122 * (double)_window.FindResource("FontSizeBody") / 20.8;
         Check(indicator.IsVisible && indicator.IsAncestorOf(indicator.Fill),
             "Actual titlebar contains the visible indicator fill");
         Check(Math.Abs(track.ActualWidth - (indicator.ActualWidth - indicator.Padding.Left - indicator.Padding.Right)) < 1 &&
-            track.ActualWidth > 100 && track.ActualHeight > 0,
-            "Actual titlebar track uses its allocated width and has nonzero height");
+            Math.Abs(track.ActualWidth - expectedTrackWidth) < 1 && track.ActualHeight > 0,
+            $"Actual titlebar track uses its allocated width and has nonzero height " +
+            $"(track={track.ActualWidth:F2}x{track.ActualHeight:F2}, expected={expectedTrackWidth:F2}, " +
+            $"indicator={indicator.ActualWidth:F2}, padding={indicator.Padding.Left:F2}/{indicator.Padding.Right:F2})");
         var score = indicator.Pressure!.Score;
         Check(Math.Abs(indicator.Fill.ActualWidth - track.ActualWidth * score / 100) < 1,
             "Actual titlebar fill follows pressure after layout and updates");

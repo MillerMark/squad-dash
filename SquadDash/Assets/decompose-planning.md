@@ -200,6 +200,9 @@ TASKS_JSON_FILE:
 
 Never use `SQUADDASH_ARTIFACT_JSON` for a plan. That protocol displays its contents to the user;
 `TASKS_JSON_FILE` is consumed privately and SquadDash renders the compact plan receipt.
+If `sha256` is included, finish and close the file first, then reopen it as binary and hash the exact
+bytes stored on disk. Never hash an in-memory text value before a text-mode write; newline conversion,
+especially LF to CRLF on Windows, changes the file bytes.
 
 ## TASKS_JSON schema
 

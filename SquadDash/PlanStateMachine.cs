@@ -1119,6 +1119,14 @@ internal sealed class PlanStateMachine
                 : PlanLifecycleStatus.Executing,
             IsPaused = false,
             InterruptionData = interruption,
+            // Capture the initial branch boundary before StartedAt is populated. The later
+            // BeginExecution host effect may fail or the process may restart, so this reliable
+            // recovery anchor must be part of the same durable preflight transition.
+            ExecutionBaselineCommit = !string.IsNullOrWhiteSpace(plan.ExecutionBaselineCommit)
+                ? plan.ExecutionBaselineCommit
+                : plan.Timestamps.StartedAt is null
+                    ? input.ObservedWorkspaceHead
+                    : null,
             Timestamps = plan.Timestamps with
             {
                 StartedAt = plan.Timestamps.StartedAt ?? input.OccurredAt,

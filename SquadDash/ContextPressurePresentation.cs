@@ -19,9 +19,6 @@ internal sealed class ContextPressureIndicator : Button {
     private readonly TextBlock _label;
     private readonly Grid _track;
     
-    // Reference to the Ctx label for coordinated visibility
-    internal TextBlock? CtxLabel { get; set; }
-
     public ContextPressureIndicator() {
         Padding = new Thickness(0, 0, 10, 0);
         BorderThickness = new Thickness(0);
@@ -168,25 +165,13 @@ internal sealed class ContextPressureIndicator : Button {
     }
     
     /// <summary>
-    /// Updates visibility of the context indicator and Ctx label based on available space.
-    /// Both are hidden when space is insufficient to prevent Ctx from overlapping the search box.
+    /// Applies the title-bar policy's visibility decision to the context label and indicator
+    /// atomically so the paired controls cannot drift into different states.
     /// </summary>
-    internal void UpdateResponsiveVisibility(double availableWidth) {
-        // At large font sizes, need more clearance. Conservative threshold to ensure no overlap.
-        const double minRequiredWidth = 350; // Minimum width needed for Ctx label + indicator + search box clearance
-        
-        bool shouldBeVisible = availableWidth >= minRequiredWidth;
-        Visibility newVisibility = shouldBeVisible ? Visibility.Visible : Visibility.Collapsed;
-        
-        // Hide/show indicator
-        if (Visibility != newVisibility) {
-            Visibility = newVisibility;
-        }
-        
-        // Hide/show Ctx label in sync
-        if (CtxLabel != null && CtxLabel.Visibility != newVisibility) {
-            CtxLabel.Visibility = newVisibility;
-        }
+    internal void SetResponsiveVisibility(TextBlock label, bool isVisible) {
+        var visibility = isVisible ? Visibility.Visible : Visibility.Collapsed;
+        Visibility = visibility;
+        label.Visibility = visibility;
     }
 
 }

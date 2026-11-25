@@ -68,7 +68,11 @@ internal sealed class PlanRuntimeEffectExecutor(
                         ?? throw new InvalidOperationException(
                             "A persisted runtime effect must have an effect ID.")), cancellationToken);
 
-                decision = await handler.HandleAsync(decision, effect, cancellationToken);
+                decision = await HandleWithBoundedRetryAsync(
+                    handler,
+                    decision,
+                    effect,
+                    cancellationToken);
                 foreach (var nextEffect in decision.Effects)
                     pending.Enqueue(nextEffect);
                 decision = await coordinator.HandleAsync(new PlanRuntimeEffectCompletedEvent(
@@ -108,5 +112,33 @@ internal sealed class PlanRuntimeEffectExecutor(
         }
 
         return decision;
+    }
+
+    private static async Task<PlanRuntimeDecision> HandleWithBoundedRetryAsync(
+        IPlanRuntimeEffectHandler handler,
+        PlanRuntimeDecision decision,
+        PlanRuntimeEffect effect,
+        CancellationToken cancellationToken)
+    {
+        for (var retry = 0;; retry++)
+        {
+            try
+            {
+                return await handler.HandleAsync(decision, effect, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex) when (
+                retry < PlanRuntimeEffectRetryPolicy.MaxAutomaticRetries &&
+                PlanRuntimeEffectRetryPolicy.IsSafeToRetry(effect.Kind))
+            {
+                SquadDashTrace.Write(
+                    "PlanRuntime",
+                    $"Retrying safe preparation effect kind={effect.Kind} " +
+                    $"operation={effect.OperationId} after retryable failure: {ex.Message}");
+            }
+        }
     }
 }

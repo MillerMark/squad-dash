@@ -1,4 +1,6 @@
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace SquadDash.Tests;
@@ -1001,6 +1003,42 @@ internal sealed class PlanRevisionWorkflowTests
         {
             Assert.That(resolved, Is.True);
             Assert.That(parserInput, Does.StartWith("TASKS_JSON:"));
+            Assert.That(source, Is.EqualTo(relativePath));
+            Assert.That(TasksJsonParser.TryParse(parserInput, out var parsed), Is.True);
+            Assert.That(parsed!.GroupId, Is.EqualTo(group.GroupId));
+        });
+    }
+
+    [Test]
+    public void HiddenPlanFileResponse_CrLfOnlyHashMismatch_IsResolvedAsTasksJson()
+    {
+        using var workspace = new TestWorkspace();
+        var group = MakeGroup();
+        var relativePath = Path.Combine(".squad", "tmp", "agent-artifacts", "windows-plan.json");
+        var lfJson = JsonSerializer.Serialize(group, new JsonSerializerOptions { WriteIndented = true });
+        var crLfJson = lfJson.Replace("\n", "\r\n", StringComparison.Ordinal);
+        workspace.CreateFile(relativePath, crLfJson);
+        var expectedLfHash = Convert.ToHexString(
+            SHA256.HashData(Encoding.UTF8.GetBytes(lfJson))).ToLowerInvariant();
+        var response = $$"""
+            TASKS_JSON_FILE:
+            { "path": "{{relativePath.Replace('\\', '/')}}", "sha256": "{{expectedLfHash}}" }
+            """;
+
+        var resolved = TaskPlanResponseResolver.TryResolve(
+            response,
+            responseSegments: null,
+            protocolJsonBlocks: null,
+            workspace.RootPath,
+            out var parserInput,
+            out var source,
+            out var diagnostic,
+            out var payloadDetected);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(resolved, Is.True, diagnostic);
+            Assert.That(payloadDetected, Is.True);
             Assert.That(source, Is.EqualTo(relativePath));
             Assert.That(TasksJsonParser.TryParse(parserInput, out var parsed), Is.True);
             Assert.That(parsed!.GroupId, Is.EqualTo(group.GroupId));

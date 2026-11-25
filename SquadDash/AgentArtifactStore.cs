@@ -1,6 +1,7 @@
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace SquadDash;
@@ -31,7 +32,8 @@ internal sealed record AgentArtifactMaterialization(
     string? ArchivedRelativePath,
     string Content,
     string Sha256,
-    long ByteLength);
+    long ByteLength,
+    bool HashMatchedAfterLineEndingNormalization);
 
 internal static class AgentArtifactStore
 {
@@ -53,7 +55,8 @@ internal static class AgentArtifactStore
         long maxBytes,
         bool archive,
         out AgentArtifactMaterialization? materialization,
-        out string error)
+        out string error,
+        bool allowJsonLineEndingEquivalentHash = false)
     {
         materialization = null;
         error = string.Empty;
@@ -82,11 +85,18 @@ internal static class AgentArtifactStore
 
         var bytes = File.ReadAllBytes(fullPath);
         var hash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        var hashMatchedAfterLineEndingNormalization = false;
         if (!string.IsNullOrWhiteSpace(reference.Sha256) &&
             !string.Equals(NormalizeHash(reference.Sha256), hash, StringComparison.OrdinalIgnoreCase))
         {
-            error = "Artifact file hash did not match the manifest sha256.";
-            return false;
+            hashMatchedAfterLineEndingNormalization =
+                allowJsonLineEndingEquivalentHash &&
+                IsJsonHashMatchAfterCrLfNormalization(bytes, reference.Sha256);
+            if (!hashMatchedAfterLineEndingNormalization)
+            {
+                error = "Artifact file hash did not match the manifest sha256.";
+                return false;
+            }
         }
 
         var content = DecodeUtf8(bytes);
@@ -106,7 +116,8 @@ internal static class AgentArtifactStore
             archivedRelativePath,
             content,
             hash,
-            fileInfo.Length);
+            fileInfo.Length,
+            hashMatchedAfterLineEndingNormalization);
         return true;
     }
 
@@ -163,6 +174,9 @@ internal static class AgentArtifactStore
         TASKS_JSON_FILE:
         {"path":".squad/tmp/agent-artifacts/<file>.json","sha256":"optional sha256"}
         SquadDash consumes that file and shows its own compact plan receipt; the JSON is not displayed.
+        If you include sha256, finish and close the file first, then reopen it as binary and hash the
+        exact bytes stored on disk. Never hash an in-memory text value before a text-mode write because
+        newline conversion, especially LF to CRLF on Windows, changes the file bytes.
 
         Inline fenced code is fine when the code snippet is a supporting detail inside a conversational answer — not when the response itself is the deliverable. Also use artifact files when the content includes nested JSON/Markdown/code fences or markers such as `INBOX_MESSAGE_JSON:`, `HOST_COMMAND_JSON:`, `QUICK_REPLIES_JSON:`, or `<system_notification>`.
 
@@ -306,6 +320,50 @@ internal static class AgentArtifactStore
 
     private static string NormalizeHash(string hash) =>
         hash.Trim().Replace("sha256:", string.Empty, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Recovers the one safe text-transport mismatch produced when a writer hashes LF JSON in
+    /// memory and Windows subsequently stores the same JSON with CRLF line endings. Raw CR/LF is
+    /// not legal inside a JSON string, so a successfully parsed document whose normalized bytes
+    /// match the manifest is semantically identical. No other byte difference is accepted.
+    /// </summary>
+    private static bool IsJsonHashMatchAfterCrLfNormalization(byte[] bytes, string expectedHash)
+    {
+        if (bytes.AsSpan().IndexOf("\r\n"u8) < 0)
+            return false;
+
+        try
+        {
+            using var _ = JsonDocument.Parse(bytes);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+
+        using var normalized = new MemoryStream(bytes.Length);
+        for (var index = 0; index < bytes.Length; index++)
+        {
+            if (bytes[index] == (byte)'\r' &&
+                index + 1 < bytes.Length &&
+                bytes[index + 1] == (byte)'\n')
+            {
+                normalized.WriteByte((byte)'\n');
+                index++;
+                continue;
+            }
+
+            normalized.WriteByte(bytes[index]);
+        }
+
+        var normalizedHash = Convert.ToHexString(
+            SHA256.HashData(normalized.GetBuffer().AsSpan(0, checked((int)normalized.Length))))
+            .ToLowerInvariant();
+        return string.Equals(
+            NormalizeHash(expectedHash),
+            normalizedHash,
+            StringComparison.OrdinalIgnoreCase);
+    }
 
     private static string DecodeUtf8(byte[] bytes)
     {

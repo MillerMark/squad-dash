@@ -25539,7 +25539,8 @@ public partial class MainWindow : Window
         var handoff = task.Handoff
             ?? throw new InvalidOperationException(
                 $"Task {verification.TaskId} no longer has the candidate handoff required for verification.");
-        var baseline = await ResolvePlanRecoveryBaselineAsync(workspace, plan, verification.TaskId);
+        var baseline = await GetPlanRecoveryBaselineResolver()
+            .ResolveAsync(workspace, plan, verification.TaskId);
         var candidateCommit = (await RunGitAsync(
             workspace,
             $"rev-parse --verify \"{verification.CandidateCommit}^{{commit}}\"")).Trim();
@@ -25624,7 +25625,8 @@ public partial class MainWindow : Window
         var handoff = task.Handoff
             ?? throw new InvalidOperationException(
                 $"Task {verification.TaskId} no longer has its accepted candidate handoff.");
-        var baseline = await ResolvePlanRecoveryBaselineAsync(workspace, plan, verification.TaskId);
+        var baseline = await GetPlanRecoveryBaselineResolver()
+            .ResolveAsync(workspace, plan, verification.TaskId);
         var candidateCommit = (await RunGitAsync(
             workspace,
             $"rev-parse --verify \"{verification.CandidateCommit}^{{commit}}\"")).Trim();
@@ -25924,53 +25926,6 @@ public partial class MainWindow : Window
             Applied: true);
     }
 
-    private async Task<string> ResolvePlanRecoveryBaselineAsync(
-        string workspace,
-        Plan durable,
-        string? taskId = null)
-    {
-        var baselineCandidate = durable.InterruptionData?.TaskCommitEvidence?.BaselineCommit
-            ?? durable.InterruptionData?.LastCommit
-            ?? durable.ExecutionBaselineCommit;
-        if (string.IsNullOrWhiteSpace(baselineCandidate) &&
-            !string.IsNullOrWhiteSpace(taskId) &&
-            PlanVerificationRecoveryPolicy.TryGetAtomicCandidateCommit(
-                durable,
-                taskId,
-                out var atomicCandidateCommit))
-        {
-            var resolvedCandidate = (await RunGitAsync(
-                workspace,
-                $"rev-parse --verify \"{atomicCandidateCommit}^{{commit}}\"")).Trim();
-            var head = (await RunGitAsync(workspace, "rev-parse HEAD")).Trim();
-            await RunGitAsync(
-                workspace,
-                $"merge-base --is-ancestor \"{resolvedCandidate}\" \"{head}\"");
-            baselineCandidate = (await RunGitAsync(
-                workspace,
-                $"rev-parse --verify \"{resolvedCandidate}^\"")).Trim();
-            SquadDashTrace.Write(
-                "PlanRecovery",
-                $"Recovered task baseline from host-validated atomic candidate plan={durable.PlanId} task={taskId} candidate={resolvedCandidate} baseline={baselineCandidate}.");
-        }
-        if (string.IsNullOrWhiteSpace(baselineCandidate))
-        {
-            var history = (await RunGitAsync(workspace, "rev-list HEAD"))
-                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            baselineCandidate = RecoveryCommitValidator.FindNewestRecordedCommit(
-                history,
-                durable.Tasks
-                    .Where(task => task.Status == PlanTaskStatus.Complete)
-                    .Select(task => task.Commit));
-        }
-        if (string.IsNullOrWhiteSpace(baselineCandidate))
-            throw new InvalidOperationException(
-                "SquadDash does not have a reliable commit from before this task began. Replan the remaining work instead of guessing.");
-
-        return (await RunGitAsync(
-            workspace, $"rev-parse --verify \"{baselineCandidate}^{{commit}}\"")).Trim();
-    }
-
     private async Task QueuePlanRecoveryAssessmentAsync(
         PendingDecomposePlan plan,
         Plan durable,
@@ -25981,7 +25936,8 @@ public partial class MainWindow : Window
         if (_currentWorkspace is null) return;
 
         var workspace = _currentWorkspace.FolderPath;
-        var baseline = await ResolvePlanRecoveryBaselineAsync(workspace, durable, taskId);
+        var baseline = await GetPlanRecoveryBaselineResolver()
+            .ResolveAsync(workspace, durable, taskId);
         var snapshot = await CapturePlanRecoveryRepositorySnapshotAsync(workspace);
         var head = snapshot.HeadCommit;
         await RunGitAsync(workspace, $"merge-base --is-ancestor \"{baseline}\" \"{head}\"");
@@ -27258,7 +27214,8 @@ public partial class MainWindow : Window
                 StringComparison.Ordinal))
         {
             var currentSnapshot = await CapturePlanRecoveryRepositorySnapshotAsync(workspace);
-            var baseline = await ResolvePlanRecoveryBaselineAsync(workspace, storedPlan, taskId);
+            var baseline = await GetPlanRecoveryBaselineResolver()
+                .ResolveAsync(workspace, storedPlan, taskId);
             if (!PlanRecoveryAssessmentSnapshotPolicy.IsCurrent(noOpAssessment, currentSnapshot) ||
                 noOpAssessment.NoOpEvidence is not { Count: > 0 } ||
                 !string.Equals(
@@ -27593,7 +27550,8 @@ public partial class MainWindow : Window
     {
         if (_planStore is null) return false;
 
-        var baseline = await ResolvePlanRecoveryBaselineAsync(workspace, storedPlan, taskId);
+        var baseline = await GetPlanRecoveryBaselineResolver()
+            .ResolveAsync(workspace, storedPlan, taskId);
         var snapshot = await CapturePlanRecoveryRepositorySnapshotAsync(workspace);
         try
         {
@@ -55599,7 +55557,7 @@ public partial class MainWindow : Window
         double infoNeeded = sdVersionW + squadVersionW + workspaceTitleW;
         double budgetForInfo = available - searchMinW - gap;
         if (showContext) budgetForInfo -= contextW;
-        ContextIndicator.Visibility = showContext ? Visibility.Visible : Visibility.Collapsed;
+        ContextIndicator.SetResponsiveVisibility(CtxLabel, showContext);
 
         bool showSdVersion, showSquadVersion, showWorkspace;
         if (budgetForInfo >= infoNeeded)
@@ -56170,14 +56128,6 @@ public partial class MainWindow : Window
         {
             return "unknown";
         }
-    }
-
-    private void TitleBarInfoPanel_SizeChanged(object sender, SizeChangedEventArgs e) {
-        // Update responsive visibility based on available width in title bar
-        // If space is too tight, hide both Ctx label and indicator to prevent overlap with search box
-        double availableWidth = e.NewSize.Width - 20; // Account for margins
-        ContextIndicator.CtxLabel = CtxLabel;
-        ContextIndicator.UpdateResponsiveVisibility(availableWidth);
     }
 
     private sealed class SimulatedButtonFlowUpgradeService : IWorkspaceUpgradeService

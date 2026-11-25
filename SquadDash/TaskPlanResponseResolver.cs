@@ -204,11 +204,20 @@ internal static class TaskPlanResponseResolver
                 AgentArtifactStore.DefaultMaxInboxBytes,
                 archive: true,
                 out var artifact,
-                out var artifactError) ||
+                out var artifactError,
+                allowJsonLineEndingEquivalentHash:
+                    string.Equals(marker, FileMarker, StringComparison.Ordinal)) ||
             artifact is null)
         {
             diagnostic = artifactError;
             return false;
+        }
+
+        if (artifact.HashMatchedAfterLineEndingNormalization)
+        {
+            SquadDashTrace.Write(
+                "AgentArtifacts",
+                $"Recovered plan artifact transport after a CRLF-only hash mismatch: {artifact.SourceRelativePath}.");
         }
 
         if (requirePlanShape && !LooksLikeTaskPlanArtifactContent(artifact.Content))

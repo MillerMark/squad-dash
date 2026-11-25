@@ -1,10 +1,121 @@
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace SquadDash.Tests;
 
 [TestFixture]
 internal sealed class AgentArtifactStoreTests
 {
+    [Test]
+    public void TryMaterialize_PlanJsonWithCrLfOnlyHashMismatch_RecoversWhenExplicitlyAllowed()
+    {
+        using var workspace = new TestWorkspace();
+        var relativePath = Path.Combine(".squad", "tmp", "agent-artifacts", "plan.json");
+        const string lfJson = "{\n  \"groupId\": \"TEST-20261125\",\n  \"tasks\": []\n}\n";
+        var crLfJson = lfJson.Replace("\n", "\r\n", StringComparison.Ordinal);
+        workspace.CreateFile(relativePath, crLfJson);
+        var expectedLfHash = Convert.ToHexString(
+            SHA256.HashData(Encoding.UTF8.GetBytes(lfJson))).ToLowerInvariant();
+
+        var result = AgentArtifactStore.TryMaterialize(
+            workspace.RootPath,
+            new AgentArtifactReference { Path = relativePath, Sha256 = expectedLfHash },
+            AgentArtifactStore.DefaultMaxInboxBytes,
+            archive: false,
+            out var artifact,
+            out var error,
+            allowJsonLineEndingEquivalentHash: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.True, error);
+            Assert.That(artifact, Is.Not.Null);
+            Assert.That(artifact!.Content, Is.EqualTo(crLfJson));
+            Assert.That(artifact.HashMatchedAfterLineEndingNormalization, Is.True);
+            Assert.That(artifact.Sha256, Is.Not.EqualTo(expectedLfHash));
+        });
+    }
+
+    [Test]
+    public void TryMaterialize_CrLfOnlyHashMismatch_RemainsRejectedWithoutPlanRecoveryPolicy()
+    {
+        using var workspace = new TestWorkspace();
+        var relativePath = Path.Combine(".squad", "tmp", "agent-artifacts", "report.json");
+        const string lfJson = "{\n  \"ok\": true\n}\n";
+        workspace.CreateFile(relativePath, lfJson.Replace("\n", "\r\n", StringComparison.Ordinal));
+        var expectedLfHash = Convert.ToHexString(
+            SHA256.HashData(Encoding.UTF8.GetBytes(lfJson))).ToLowerInvariant();
+
+        var result = AgentArtifactStore.TryMaterialize(
+            workspace.RootPath,
+            new AgentArtifactReference { Path = relativePath, Sha256 = expectedLfHash },
+            AgentArtifactStore.DefaultMaxDisplayBytes,
+            archive: false,
+            out _,
+            out var error);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.False);
+            Assert.That(error, Does.Contain("hash did not match"));
+        });
+    }
+
+    [Test]
+    public void TryMaterialize_PlanRecoveryPolicyRejectsNonLineEndingDifferences()
+    {
+        using var workspace = new TestWorkspace();
+        var relativePath = Path.Combine(".squad", "tmp", "agent-artifacts", "plan.json");
+        workspace.CreateFile(relativePath, "{\r\n  \"groupId\": \"OTHER-20261125\",\r\n  \"tasks\": []\r\n}\r\n");
+        var expectedHash = Convert.ToHexString(
+            SHA256.HashData(Encoding.UTF8.GetBytes(
+                "{\n  \"groupId\": \"TEST-20261125\",\n  \"tasks\": []\n}\n"))).ToLowerInvariant();
+
+        var result = AgentArtifactStore.TryMaterialize(
+            workspace.RootPath,
+            new AgentArtifactReference { Path = relativePath, Sha256 = expectedHash },
+            AgentArtifactStore.DefaultMaxInboxBytes,
+            archive: false,
+            out _,
+            out var error,
+            allowJsonLineEndingEquivalentHash: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.False);
+            Assert.That(error, Does.Contain("hash did not match"));
+        });
+    }
+
+    [Test]
+    public void TryMaterialize_PlanRecoveryPolicyRejectsMalformedJsonWithMatchingNormalizedHash()
+    {
+        using var workspace = new TestWorkspace();
+        var relativePath = Path.Combine(".squad", "tmp", "agent-artifacts", "invalid-plan.json");
+        const string invalidLfText = "{\n  \"groupId\": invalid\n}\n";
+        workspace.CreateFile(
+            relativePath,
+            invalidLfText.Replace("\n", "\r\n", StringComparison.Ordinal));
+        var expectedLfHash = Convert.ToHexString(
+            SHA256.HashData(Encoding.UTF8.GetBytes(invalidLfText))).ToLowerInvariant();
+
+        var result = AgentArtifactStore.TryMaterialize(
+            workspace.RootPath,
+            new AgentArtifactReference { Path = relativePath, Sha256 = expectedLfHash },
+            AgentArtifactStore.DefaultMaxInboxBytes,
+            archive: false,
+            out _,
+            out var error,
+            allowJsonLineEndingEquivalentHash: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.False);
+            Assert.That(error, Does.Contain("hash did not match"));
+        });
+    }
+
     [Test]
     public void TryMaterialize_RelativeTempPath_ReadsAndArchivesFile()
     {

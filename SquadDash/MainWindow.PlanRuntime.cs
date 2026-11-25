@@ -4,6 +4,7 @@ public partial class MainWindow
 {
     private PlanExecutionWpfHost? _planExecutionWpfHost;
     private PlanCompletedAutomatedReviewRecoveryHost? _completedAutomatedReviewRecoveryHost;
+    private PlanRecoveryBaselineResolver? _planRecoveryBaselineResolver;
 
     private PlanProviderResponseCaptureHost CreatePlanProviderResponseCaptureHost() =>
         new(new PlanProviderResponseCapturePorts(
@@ -77,6 +78,9 @@ public partial class MainWindow
                 _promptQueue.Items),
             input => _planRuntimeCoordinator?.HandleAsync(input)
                 ?? throw new InvalidOperationException("The authoritative plan runtime is unavailable."));
+
+    private PlanRecoveryBaselineResolver GetPlanRecoveryBaselineResolver() =>
+        _planRecoveryBaselineResolver ??= new PlanRecoveryBaselineResolver(RunGitAsync);
 
     private PlanExecutionWpfHost GetPlanExecutionWpfHost() =>
         _planExecutionWpfHost ??= new PlanExecutionWpfHost(new PlanExecutionWpfHostPorts(

@@ -36,7 +36,7 @@ internal sealed class PlanRecoveryTranscriptRetentionArchitectureTests
         var reviewStart = SourceRegion(
             source,
             "private async Task<PlanRuntimeDecision> BeginAutomatedReviewHostAsync(",
-            "private async Task<string> ResolvePlanRecoveryBaselineAsync(");
+            "private async Task QueuePlanRecoveryAssessmentAsync(");
         var startup = reviewStart.IndexOf("await StartDecomposeLoopAsync(", StringComparison.Ordinal);
         var retirement = reviewStart.IndexOf(
             "TranscriptQuickReplyFactory.RemoveDecomposeRecoveryContainers(",
@@ -49,6 +49,20 @@ internal sealed class PlanRecoveryTranscriptRetentionArchitectureTests
                 "The old recovery card must remain available unless automated-review startup succeeds.");
             Assert.That(reviewStart[retirement..], Does.Contain("plan.PlanId"),
                 "Only the resumed plan's recovery card should be retired.");
+        });
+    }
+
+    [Test]
+    public void RecoveryBaselineDecision_IsOwnedOutsideMainWindow()
+    {
+        var mainWindow = ReadSource("MainWindow.xaml.cs");
+        var resolver = ReadSource("PlanRecoveryBaselineResolver.cs");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(mainWindow, Does.Not.Contain("ResolvePlanRecoveryBaselineAsync("));
+            Assert.That(resolver, Does.Contain("SelectRecordedCandidate("));
+            Assert.That(resolver, Does.Contain("\"task-handoff\""));
         });
     }
 

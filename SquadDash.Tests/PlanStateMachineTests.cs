@@ -118,6 +118,38 @@ internal sealed class PlanStateMachineTests
     }
 
     [Test]
+    public void WorkspacePreflightPassed_InitialStart_DurablyCapturesExecutionBaseline()
+    {
+        var approved = MakePlan(PlanLifecycleStatus.Approved) with
+        {
+            ExecutionBaselineCommit = string.Empty,
+        };
+        var preflighting = _machine.Decide(approved, new StartPlanCommand(
+            "start-command",
+            "start-operation",
+            approved.PlanId,
+            approved.Revision,
+            Now)).Plan;
+
+        var decision = _machine.Decide(preflighting, new WorkspacePreflightPassedEvent(
+            "preflight-passed",
+            "start-operation",
+            approved.PlanId,
+            approved.Revision,
+            Now.AddSeconds(1),
+            "baseline123"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Applied, Is.True, decision.RejectionReason);
+            Assert.That(decision.Plan.ExecutionBaselineCommit, Is.EqualTo("baseline123"));
+            Assert.That(decision.Plan.Timestamps.StartedAt, Is.EqualTo(Now.AddSeconds(1)));
+            Assert.That(decision.Effects.Single().Kind,
+                Is.EqualTo(PlanRuntimeEffectKind.BeginExecution));
+        });
+    }
+
+    [Test]
     public void WorkspacePreflightPassed_AwaitingApproval_RestoresBoundaryWithoutStartingWork()
     {
         var plan = BeginResume(MakePlan(PlanLifecycleStatus.AwaitingApproval) with { IsPaused = true });

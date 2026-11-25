@@ -96,6 +96,7 @@
     <Compile Include="..\SquadDash\PlanStateMachine.cs" Link="Source\PlanStateMachine.cs" />
     <Compile Include="..\SquadDash\PlanRuntimeCoordinator.cs" Link="Source\PlanRuntimeCoordinator.cs" />
     <Compile Include="..\SquadDash\PlanRuntimeEffectExecutor.cs" Link="Source\PlanRuntimeEffectExecutor.cs" />
+    <Compile Include="..\SquadDash\PlanRuntimeEffectRetryPolicy.cs" Link="Source\PlanRuntimeEffectRetryPolicy.cs" />
     <Compile Include="..\SquadDash\PlanAggregateInvariantValidator.cs" Link="Source\PlanAggregateInvariantValidator.cs" />
     <Compile Include="..\SquadDash\PlanExecutionEngine.cs" Link="Source\PlanExecutionEngine.cs" />
     <Compile Include="..\SquadDash\PlanExecutionEngine.ProjectionTransitions.cs" Link="Source\PlanExecutionEngine.ProjectionTransitions.cs" />
@@ -715,6 +716,7 @@
     <Compile Include="..\SquadDash\PlanRecoveryAssessmentSnapshot.cs" Link="Source\PlanRecoveryAssessmentSnapshot.cs" />
     <Compile Include="..\SquadDash\PlanRecoveryCommitLogFormatter.cs" Link="Source\PlanRecoveryCommitLogFormatter.cs" />
     <Compile Include="..\SquadDash\RecoveryCommitValidator.cs" Link="Source\RecoveryCommitValidator.cs" />
+    <Compile Include="..\SquadDash\PlanRecoveryBaselineResolver.cs" Link="Source\PlanRecoveryBaselineResolver.cs" />
 
     <!-- Maintenance Mode — Phase 2 tests (auto-included by SDK glob) -->
 

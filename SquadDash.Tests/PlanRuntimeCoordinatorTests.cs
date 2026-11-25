@@ -723,6 +723,83 @@ internal sealed class PlanRuntimeCoordinatorTests
     }
 
     [Test]
+    public async Task EffectExecutor_ReadOnlyCandidatePreparation_RetriesOnceBeforeInterrupting()
+    {
+        var plan = MakeAcceptedReviewFailurePlan();
+        _store.Save(plan);
+        var coordinator = new PlanRuntimeCoordinator(_store);
+        var current = _store.Load(plan.PlanId)!;
+        var operationId = Guid.NewGuid().ToString("N");
+        var begin = await coordinator.HandleAsync(new CompleteAcceptedReviewCommand(
+            "complete-review",
+            operationId,
+            current.PlanId,
+            current.Revision,
+            DateTimeOffset.UtcNow,
+            current.Tasks[0].TaskId));
+        var attempts = 0;
+        var candidate = new DecomposeStepResult(
+            current.PlanId,
+            current.Tasks[0].TaskId,
+            current.Revision,
+            "complete",
+            "abcdef1234567890",
+            "Candidate",
+            [],
+            new DecomposeStepVerification("passed", "dotnet test", "Passed."),
+            CompletionKind: DecomposeStepCompletionKind.Changed);
+        var executor = new PlanRuntimeEffectExecutor(
+            coordinator,
+            [
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.PrepareAcceptedReviewCandidate,
+                    (planAtAttempt, _) =>
+                    {
+                        attempts++;
+                        if (attempts == 1)
+                            throw new IOException("Transient Git read failed.");
+                        return coordinator.HandleAsync(new AcceptedReviewCandidatePreparedEvent(
+                            "candidate-ready-after-retry",
+                            operationId,
+                            planAtAttempt.PlanId,
+                            planAtAttempt.Revision,
+                            DateTimeOffset.UtcNow,
+                            current.Tasks[0].TaskId,
+                            "abcdef1234567890",
+                            "1234567abcdef0",
+                            JsonSerializer.Serialize(candidate),
+                            ["Feature.cs"],
+                            DateTimeOffset.UtcNow.AddMinutes(-1)));
+                    }),
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.CommitAcceptedReview,
+                    (planAtCommit, _) => coordinator.HandleAsync(new AcceptedReviewStepPreparedEvent(
+                        "step-ready-after-retry",
+                        operationId,
+                        planAtCommit.PlanId,
+                        planAtCommit.Revision,
+                        DateTimeOffset.UtcNow,
+                        current.Tasks[0].TaskId,
+                        JsonSerializer.Serialize(candidate),
+                        DecomposeGroupExecutionState.Complete,
+                        null))),
+                new DelegatingPlanRuntimeEffectHandler(
+                    PlanRuntimeEffectKind.ContinueAfterAcceptedStep,
+                    (planAtContinuation, _) => Task.FromResult(
+                        new PlanRuntimeDecision(planAtContinuation, [], Applied: true))),
+            ]);
+
+        var result = await executor.ExecuteAsync(begin);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(attempts, Is.EqualTo(2));
+            Assert.That(result.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Completed));
+            Assert.That(result.Plan.RuntimeState!.CurrentFailure, Is.Null);
+        });
+    }
+
+    [Test]
     public void SaveRuntimeTransition_RejectsStaleSnapshotWithoutOverwritingNewerPlan()
     {
         var plan = MakePlan();
