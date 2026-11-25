@@ -91,7 +91,7 @@ internal sealed class CliModelCatalogService : ICliModelCatalogService {
         _hasCache && CacheMatchesRuntime() ? _cacheByModelId.Keys.ToArray() : [];
 
     private bool CacheMatchesRuntime() => RuntimeBindingProvider is null ||
-        (_cacheBinding is not null && _cacheBinding.IsCurrent());
+        (_cacheBinding is null ? RuntimeBindingProvider() is null : _cacheBinding.IsCurrent());
 
     private Task EnsureCatalogAsync(CancellationToken cancellationToken) {
         var now = _utcNow();
@@ -106,8 +106,6 @@ internal sealed class CliModelCatalogService : ICliModelCatalogService {
         bool invalidateExistingCache,
         CancellationToken cancellationToken) {
         var binding = RuntimeBindingProvider?.Invoke();
-        if (RuntimeBindingProvider is not null && binding is null)
-            throw new SquadRuntimeChangedException();
         binding?.EnsureCurrent();
         await _refreshLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try {
@@ -132,8 +130,10 @@ internal sealed class CliModelCatalogService : ICliModelCatalogService {
                         else
                             SquadDashTrace.Write("CliModelCatalog", binding.Assessment.Diagnostic);
                     }
-                    else
+                    else if (RuntimeBindingProvider is null)
                         await _refreshCatalogAsync(cancellationToken).ConfigureAwait(false);
+                    else
+                        SquadDashTrace.Write("CliModelCatalog", "No runtime binding; skipping CLI models refresh and using read-only SDK discovery.");
                 }
                 catch (Exception ex) {
                     SquadDashTrace.Write("CliModelCatalog", $"CLI models refresh command failed: {ex.Message}");

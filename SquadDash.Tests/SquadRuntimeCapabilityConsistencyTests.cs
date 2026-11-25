@@ -245,8 +245,87 @@ internal sealed class SquadRuntimeCapabilityConsistencyTests {
         Assert.That(commands.Candidates, Is.EqualTo(new[] { candidate, candidate }));
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Models_NullBindingProvider_ReadOnlyDiscoveryAndMetadataRemainAvailable(bool refreshFirst) {
+        var fetches = 0;
+        var cliRefreshes = 0;
+        var commands = new Commands();
+        var service = new CliModelCatalogService(_ => {
+            fetches++;
+            return Task.FromResult<IReadOnlyList<CliModelMetadata>>([
+                new CliModelMetadata("model", "chat", 1.25m, 2.5m, fetches == 1 ? "preview" : "ga", ["low", "high"])
+            ]);
+        }, refreshCatalogAsync: _ => {
+            cliRefreshes++;
+            return Task.CompletedTask;
+        }) {
+            RuntimeBindingProvider = () => null,
+            RuntimeCommandRunner = commands
+        };
+
+        if (refreshFirst)
+            await service.RefreshAsync();
+        var metadata = await service.GetModelMetadataAsync("model", AiProviderType.Copilot);
+        var cachedMetadata = await service.GetModelMetadataAsync("model", AiProviderType.Copilot);
+        Assert.Multiple(() => {
+            Assert.That(service.GetAllModelIds(), Is.EqualTo(new[] { "model" }));
+            Assert.That(metadata, Is.Not.Null);
+            Assert.That(metadata!.CliCategory, Is.EqualTo("chat"));
+            Assert.That(metadata.InputPricePerMillionTokens, Is.EqualTo(1.25m));
+            Assert.That(metadata.OutputPricePerMillionTokens, Is.EqualTo(2.5m));
+            Assert.That(metadata.ReleaseStatus, Is.EqualTo("preview"));
+            Assert.That(metadata.SupportedReasoningEfforts, Is.EqualTo(new[] { "low", "high" }));
+            Assert.That(cachedMetadata, Is.SameAs(metadata));
+            Assert.That(fetches, Is.EqualTo(1));
+            Assert.That(cliRefreshes, Is.Zero);
+            Assert.That(commands.Candidates, Is.Empty);
+        });
+
+        await service.RefreshAsync();
+        var refreshedMetadata = await service.GetModelMetadataAsync("model", AiProviderType.Copilot);
+        Assert.Multiple(() => {
+            Assert.That(service.GetAllModelIds(), Is.EqualTo(new[] { "model" }));
+            Assert.That(refreshedMetadata!.ReleaseStatus, Is.EqualTo("ga"));
+            Assert.That(fetches, Is.EqualTo(2));
+            Assert.That(cliRefreshes, Is.Zero);
+            Assert.That(commands.Candidates, Is.Empty);
+        });
+    }
+
     [Test]
-    public void Models_RejectStaleFetchAndDoNotPublishOldCache() {
+    public async Task Models_CacheIsInvalidatedWhenWorkspaceOpensAndCloses() {
+        using var workspace = new TestWorkspace();
+        var candidate = Candidate("0.13.0");
+        var adapter = new SquadCliAdapter(new WorkspacePathsProvider(workspace.RootPath), new Resolver(candidate));
+        var fetches = 0;
+        var service = new CliModelCatalogService(_ => {
+            fetches++;
+            return Task.FromResult<IReadOnlyList<CliModelMetadata>>([
+                new CliModelMetadata("model", "chat", fetches, 1, "ga", [])
+            ]);
+        }) { RuntimeBindingProvider = () => adapter.RuntimeBinding };
+
+        var unbound = await service.GetModelMetadataAsync("model", AiProviderType.Copilot);
+        _ = Publish(adapter, workspace.RootPath, candidate);
+        Assert.That(service.GetAllModelIds(), Is.Empty);
+        var bound = await service.GetModelMetadataAsync("model", AiProviderType.Copilot);
+        _ = adapter.BeginRuntimeRefresh(null);
+        Assert.That(service.GetAllModelIds(), Is.Empty);
+        var closed = await service.GetModelMetadataAsync("model", AiProviderType.Copilot);
+
+        Assert.Multiple(() => {
+            Assert.That(unbound!.InputPricePerMillionTokens, Is.EqualTo(1));
+            Assert.That(bound!.InputPricePerMillionTokens, Is.EqualTo(2));
+            Assert.That(closed!.InputPricePerMillionTokens, Is.EqualTo(3));
+            Assert.That(service.GetAllModelIds(), Is.EqualTo(new[] { "model" }));
+            Assert.That(fetches, Is.EqualTo(3));
+        });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Models_RejectStaleFetchAndDoNotPublishOldCache(bool closeWorkspace) {
         using var workspace = new TestWorkspace();
         var adapter = new SquadCliAdapter(new WorkspacePathsProvider(workspace.RootPath), new Resolver(Candidate("0.13.0")));
         _ = Publish(adapter, workspace.RootPath, Candidate("0.13.0"));
@@ -257,7 +336,10 @@ internal sealed class SquadRuntimeCapabilityConsistencyTests {
         };
         var refresh = service.RefreshAsync();
         var queuedRefresh = service.RefreshAsync();
-        _ = Publish(adapter, workspace.RootPath, Candidate("2.0.0"));
+        if (closeWorkspace)
+            _ = adapter.BeginRuntimeRefresh(null);
+        else
+            _ = Publish(adapter, workspace.RootPath, Candidate("2.0.0"));
         pending.SetResult([new CliModelMetadata("old", "chat", 1, 1, "ga", [])]);
         Assert.That(async () => await refresh, Throws.TypeOf<SquadRuntimeChangedException>());
         Assert.That(async () => await queuedRefresh, Throws.TypeOf<SquadRuntimeChangedException>());
