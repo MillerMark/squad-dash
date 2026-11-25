@@ -410,6 +410,8 @@
     <Compile Include="..\SquadDash\TasksPanelController.cs" Link="Source\TasksPanelController.cs" />
     <Compile Include="..\SquadDash\PriorityIndicatorHelper.cs" Link="Source\PriorityIndicatorHelper.cs" />
     <Compile Include="..\SquadDash\SquadRuntimeCompatibility.cs" Link="Source\SquadRuntimeCompatibility.cs" />
+    <Compile Include="..\SquadDash\SquadRuntimeBinding.cs" Link="Source\SquadRuntimeBinding.cs" />
+    <Compile Include="..\SquadDash\SquadWorkspaceMutationSafety.cs" Link="Source\SquadWorkspaceMutationSafety.cs" />
     <Compile Include="..\SquadDash\SquadRoutingDocumentService.cs" Link="Source\SquadRoutingDocumentService.cs" />
     <Compile Include="..\SquadDash\RoutingIssueWorkflow.cs" Link="Source\RoutingIssueWorkflow.cs" />
     <Compile Include="..\SquadDash\RoutingIssueWatchPathPolicy.cs" Link="Source\RoutingIssueWatchPathPolicy.cs" />

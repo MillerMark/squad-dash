@@ -9,6 +9,47 @@ namespace SquadDash.Tests;
 [TestFixture]
 internal sealed class SquadCliResolutionServiceTests
 {
+    [TestCase("Squad v0.13.1-rc.2+vendor.07", "0.13.1-rc.2+vendor.07", true)]
+    [TestCase("2.0.0+build.8", "2.0.0+build.8", false)]
+    [TestCase("3.0.0", "3.0.0", false)]
+    [TestCase("0.13.0.1", null, false)]
+    [TestCase("0.13.0-01", null, false)]
+    public async Task ProbeVersionAsync_PreservesFullVersion_AndUsesQualifiedUpdateCheck(
+        string output, string? expected, bool updateCheck) {
+        var runner = new FakeProcessRunner((_, args, _) => args.SequenceEqual(["--version"])
+            ? new CliInvocationResult(0, output, "", false)
+            : args.SequenceEqual(["update-check", "--json"]) && updateCheck
+                ? new CliInvocationResult(0, """{"latest":"0.13.2"}""", "", false)
+                : args.SequenceEqual(["view", "@bradygaster/squad-cli", "version"])
+                    ? new CliInvocationResult(0, "0.13.2", "", false)
+                : throw new AssertionException("Unexpected command: " + string.Join(" ", args)));
+        var service = new SquadCliResolutionService(runner, new FakeEnvironmentProvider(null, null, null));
+        var candidate = SquadRuntimeCapabilityConsistencyTests.Candidate(null);
+        var result = await service.ProbeVersionAsync(candidate);
+        Assert.Multiple(() => {
+            Assert.That(result.Version, Is.EqualTo(expected));
+            Assert.That(runner.Calls.Count, Is.EqualTo(2));
+            Assert.That(SquadRuntimeCompatibility.Assess(result).UpdateCheckJson, Is.EqualTo(updateCheck));
+            Assert.That(result.SelectionMode, Is.EqualTo(candidate.SelectionMode));
+            Assert.That(result.ExecutablePath, Is.EqualTo(candidate.ExecutablePath));
+        });
+    }
+
+    [TestCase(true, 0)]
+    [TestCase(false, 1)]
+    public async Task ProbeVersionAsync_FailureCannotReusePreviousVersionPrivileges(bool timedOut, int exitCode) {
+        var runner = new FakeProcessRunner((_, args, _) => args.SequenceEqual(["--version"])
+            ? new CliInvocationResult(exitCode, "", "offline probe failure", timedOut)
+            : args.SequenceEqual(["view", "@bradygaster/squad-cli", "version"])
+                ? new CliInvocationResult(0, "0.13.2", "", false)
+                : throw new AssertionException("Only the npm diagnostic fallback is qualified after a failed probe."));
+        var service = new SquadCliResolutionService(runner, new FakeEnvironmentProvider(null, null, null));
+        var result = await service.ProbeVersionAsync(SquadRuntimeCapabilityConsistencyTests.Candidate("0.13.0"));
+        var assessment = SquadRuntimeCompatibility.Assess(result);
+        Assert.That(assessment.ProbeStatus, Is.EqualTo(SquadRuntimeProbeStatus.Failed));
+        Assert.That(assessment.PersonalSquadEligible || assessment.ModelsRefresh || assessment.WorkspaceUpgradeDryRun, Is.False);
+    }
+
     [Test]
     public async Task ResolveAsync_PersistedGlobalSelection_OverridesWorkspaceLocalCli()
     {

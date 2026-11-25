@@ -1008,6 +1008,13 @@ public partial class MainWindow : Window
                 _cliResolutionService);
         _workspacePendingUpgradeStore = serviceProvider?.GetService<IWorkspacePendingUpgradeStore>() ??
             new WorkspacePendingUpgradeStore(_settingsStore);
+        _bridge.RuntimeBindingProvider = () => _squadCliAdapter.RuntimeBinding;
+        if (_workspaceUpgradeService is WorkspaceUpgradeService upgradeService)
+            upgradeService.RuntimeBindingProvider = () => _squadCliAdapter.RuntimeBinding;
+        if (_cliModelCatalogService is CliModelCatalogService modelCatalog)
+            modelCatalog.RuntimeBindingProvider = () => _squadCliAdapter.RuntimeBinding;
+        if (_cliSelectionStore is SquadCliSelectionStore selectionStore)
+            selectionStore.SelectionChanged += OnRuntimeSelectionChanged;
         _workspaceOpenCoordinator = new WorkspaceOpenCoordinator(_instanceRegistry);
         _pushNotificationService = new PushNotificationService(_settingsStore);
         SoundNotifications = new SoundNotificationService(_settingsStore, () => BuildTtsProvider(_settingsSnapshot));
@@ -2430,7 +2437,7 @@ public partial class MainWindow : Window
             // will refresh it once it completes.
             UpdateStatusTitle();
             var resolveVersionSw = Stopwatch.StartNew();
-            _ = _squadCliAdapter.ResolveSquadVersionAsync(_currentWorkspace?.FolderPath).ContinueWith(_ =>
+            _ = RefreshInstallationStateAndHandleErrorsAsync().ContinueWith(_ =>
                 Dispatcher.Invoke(() =>
                 {
                     resolveVersionSw.Stop();
@@ -35750,20 +35757,10 @@ public partial class MainWindow : Window
 
             await RefreshInstallationStateAsync();
 
-            // The version-guard in RefreshInstallationStateAsync may have discarded the result
-            // if the team-file watcher also triggered a refresh while install was creating files.
-            // Do a direct fresh check so we never falsely enter the failure path on a successful install.
+            // Retry through the same publication guard if a watcher superseded this refresh.
             if (_currentInstallationState?.IsSquadInstalledForActiveDirectory != true && _currentWorkspace is not null)
             {
-                var resolvedCandidate = await _cliResolutionService.ResolveAsync(_currentWorkspace.FolderPath).ConfigureAwait(true);
-                var freshState = await Task.Run(() => _installationStateService.GetState(_currentWorkspace.FolderPath, resolvedCandidate));
-                if (freshState.IsSquadInstalledForActiveDirectory)
-                {
-                    _currentInstallationState = freshState;
-                    _startupIssue = null;
-                    UpdateWorkspaceIssuePanel();
-                    UpdateInteractiveControlState();
-                }
+                await RefreshInstallationStateAsync();
             }
 
             if (!string.IsNullOrWhiteSpace(result.InstallSource))
@@ -44703,6 +44700,7 @@ public partial class MainWindow : Window
         SaveViewedWorkstreamPanes();
         ResetWorkstreamUi();
         _currentWorkspace = targetWorkspace;
+        _squadCliAdapter.BeginRuntimeRefresh(targetWorkspace.FolderPath);
         AgentArtifactStore.CleanupExpiredArchives(
             _currentWorkspace.FolderPath,
             DateTimeOffset.Now,
@@ -54714,6 +54712,7 @@ public partial class MainWindow : Window
         var workspaceFolder = _currentWorkspace?.FolderPath;
         var startupSimulation = _settingsSnapshot.GetStartupIssueSimulation(workspaceFolder ?? "");
         var refreshVersion = Interlocked.Increment(ref _installationStateRefreshVersion);
+        var runtimeGeneration = _squadCliAdapter.BeginRuntimeRefresh(workspaceFolder, invalidateRuntime: false);
 
         ResolvedCliCandidate? resolvedCandidate = null;
         if (!string.IsNullOrWhiteSpace(workspaceFolder))
@@ -54746,7 +54745,12 @@ public partial class MainWindow : Window
             if (!string.Equals(_currentWorkspace?.FolderPath, result.WorkspaceFolder, StringComparison.OrdinalIgnoreCase))
                 return;
 
+            if (workspaceFolder is not null && resolvedCandidate is not null && result.InstallationState is not null &&
+                !_squadCliAdapter.TryPublishRuntime(runtimeGeneration, workspaceFolder, resolvedCandidate, result.InstallationState))
+                return;
             ApplyInstallationStateRefresh(result);
+            UpdateStatusTitle();
+            UpdateSquadUpdateBadge();
         });
     }
 
@@ -55372,14 +55376,25 @@ public partial class MainWindow : Window
         copyItem.Click += (_, _) => CopySquadSystemInfoToClipboard();
         menu.Items.Add(copyItem);
 
-        var candidate = _squadCliAdapter.LastResolvedCandidate;
+        var runtime = _squadCliAdapter.RuntimeBinding;
+        var candidate = runtime?.Candidate;
         var updateInstruction = candidate?.UpdateInstruction;
         var workspaceFolder = _currentWorkspace?.FolderPath;
         var globalCandidate = await TryResolveGlobalSquadCliAsync(workspaceFolder).ConfigureAwait(true);
+        bool SelectionIsCurrent()
+        {
+            if (runtime is not null && runtime.IsCurrent())
+                return true;
+            AppendLine(SquadRuntimeBinding.StaleMessage);
+            return false;
+        }
+        if (runtime is not null && !SelectionIsCurrent())
+            return;
         var cliActionAdded = false;
 
         void AddCliAction(MenuItem item)
         {
+            item.IsEnabled = runtime is not null;
             if (!cliActionAdded)
             {
                 menu.Items.Add(MakeSep());
@@ -55401,7 +55416,7 @@ public partial class MainWindow : Window
                 _ => $"Update Squad CLI to v{updateInstruction.TargetVersion}"
             };
             var updateItem = MakeItem(updateLabel);
-            updateItem.Click += (_, _) => RunSquadCliUpdate(updateInstruction);
+            updateItem.Click += (_, _) => { if (SelectionIsCurrent()) RunSquadCliUpdate(updateInstruction); };
             AddCliAction(updateItem);
         }
 
@@ -55423,7 +55438,7 @@ public partial class MainWindow : Window
                 var updateGlobalItem = MakeItem(
                     $"Update global Squad CLI to v{globalTargetVersion} and use it for this workspace");
                 updateGlobalItem.Click += (_, _) =>
-                    InstallOrUpdateGlobalSquadCliAndUse(globalTargetVersion!);
+                { if (SelectionIsCurrent()) InstallOrUpdateGlobalSquadCliAndUse(globalTargetVersion!); };
                 AddCliAction(updateGlobalItem);
             }
             else if (!detectedGlobalCli && !string.IsNullOrWhiteSpace(globalTargetVersion))
@@ -55431,7 +55446,7 @@ public partial class MainWindow : Window
                 var installGlobalItem = MakeItem(
                     $"Install global Squad CLI v{globalTargetVersion} and use it for this workspace");
                 installGlobalItem.Click += (_, _) =>
-                    InstallOrUpdateGlobalSquadCliAndUse(globalTargetVersion!);
+                { if (SelectionIsCurrent()) InstallOrUpdateGlobalSquadCliAndUse(globalTargetVersion!); };
                 AddCliAction(installGlobalItem);
             }
 
@@ -55440,7 +55455,7 @@ public partial class MainWindow : Window
                 var useGlobalItem = MakeItem(
                     $"Use global Squad CLI v{globalCandidate.Version} for this workspace");
                 useGlobalItem.Click += async (_, _) =>
-                    await UseGlobalSquadCliAsync(workspaceFolder).ConfigureAwait(true);
+                { if (SelectionIsCurrent()) await UseGlobalSquadCliAsync(workspaceFolder).ConfigureAwait(true); };
                 AddCliAction(useGlobalItem);
             }
         }
@@ -55450,7 +55465,9 @@ public partial class MainWindow : Window
         {
             menu.Items.Add(MakeSep());
             var workspaceUpgradeItem = MakeItem($"Upgrade workspace files to Squad v{workspaceUpgradeVersion}");
-            workspaceUpgradeItem.Click += async (_, _) => await OpenWorkspaceUpgradeSummaryAsync();
+            workspaceUpgradeItem.IsEnabled = runtime?.Assessment.WorkspaceUpgradeDryRun == true &&
+                !runtime.WorkspaceSafety.ProtectCasting;
+            workspaceUpgradeItem.Click += async (_, _) => { if (SelectionIsCurrent()) await OpenWorkspaceUpgradeSummaryAsync(); };
             menu.Items.Add(workspaceUpgradeItem);
         }
 
@@ -55603,7 +55620,8 @@ public partial class MainWindow : Window
     {
         var command = updateInstruction.UpdateCommand
             ?? $"npm install @bradygaster/squad-cli@{updateInstruction.TargetVersion}";
-        var previousVersion = _squadCliAdapter.SquadVersion;
+        var runtime = CaptureWorkspaceRuntime();
+        var previousVersion = runtime.Assessment.FullVersion;
         var workspaceFolder = _currentWorkspace?.FolderPath;
         var action = new WorkspaceIssueAction(
             "Update Squad CLI",
@@ -55622,7 +55640,7 @@ public partial class MainWindow : Window
                 {
                     try
                     {
-                        await _squadCliAdapter.ResolveSquadVersionAsync(workspaceFolder).ConfigureAwait(true);
+                        runtime.EnsureCurrent();
                         await CompleteCliChangeAsync(workspaceFolder, previousVersion).ConfigureAwait(true);
                     }
                     catch (Exception ex)
@@ -55644,7 +55662,8 @@ public partial class MainWindow : Window
         if (string.IsNullOrWhiteSpace(workspaceFolder) || string.IsNullOrWhiteSpace(targetVersion))
             return;
 
-        var previousVersion = _squadCliAdapter.SquadVersion;
+        var runtime = CaptureWorkspaceRuntime();
+        var previousVersion = runtime.Assessment.FullVersion;
         var action = new WorkspaceIssueAction(
             "Install global Squad CLI",
             WorkspaceIssueActionKind.LaunchPowerShellCommand,
@@ -55662,9 +55681,11 @@ public partial class MainWindow : Window
                 {
                     try
                     {
+                        runtime.EnsureCurrent();
                         var globalCandidate = await _cliResolutionService
                             .ResolveWithModeAsync(CliSelectionMode.GlobalNpm, workspaceFolder)
                             .ConfigureAwait(true);
+                        runtime.EnsureCurrent();
                         if (!globalCandidate.IsAvailable ||
                             globalCandidate.DetectedSource != CliInstallSource.GlobalNpm ||
                             !WorkspaceUpgradeVersionPolicy.MatchesActiveCandidate(
@@ -55679,7 +55700,6 @@ public partial class MainWindow : Window
                         await _cliSelectionStore
                             .SaveSelectionAsync(workspaceFolder, CliSelectionMode.GlobalNpm, customPath: null)
                             .ConfigureAwait(true);
-                        await _squadCliAdapter.ResolveSquadVersionAsync(workspaceFolder).ConfigureAwait(true);
                         await CompleteCliChangeAsync(workspaceFolder, previousVersion).ConfigureAwait(true);
                     }
                     catch (Exception ex)
@@ -55697,43 +55717,36 @@ public partial class MainWindow : Window
 
     private async Task UseGlobalSquadCliAsync(string workspaceFolder)
     {
+        var runtime = CaptureWorkspaceRuntime();
+        runtime.EnsureMatches(runtime.Candidate, workspaceFolder);
         var previousVersion = _squadCliAdapter.SquadVersion;
-        var previousMode = _cliSelectionStore.GetSelectionMode(workspaceFolder);
-        var previousCustomPath = _cliSelectionStore.GetCustomPath(workspaceFolder);
 
         try
         {
+            var globalCandidate = await _cliResolutionService
+                .ResolveWithModeAsync(CliSelectionMode.GlobalNpm, workspaceFolder).ConfigureAwait(true);
+            runtime.EnsureCurrent();
+            if (!globalCandidate.IsAvailable || globalCandidate.DetectedSource != CliInstallSource.GlobalNpm)
+                throw new InvalidOperationException("The global Squad CLI is unavailable. The previous selection was not changed.");
             await _cliSelectionStore
                 .SaveSelectionAsync(workspaceFolder, CliSelectionMode.GlobalNpm, customPath: null)
                 .ConfigureAwait(true);
-            await _squadCliAdapter.ResolveSquadVersionAsync(workspaceFolder).ConfigureAwait(true);
-            var selectedCandidate = _squadCliAdapter.LastResolvedCandidate;
-            if (selectedCandidate is not
-                {
-                    IsAvailable: true,
-                    DetectedSource: CliInstallSource.GlobalNpm
-                })
-            {
-                throw new InvalidOperationException(
-                    "The global Squad CLI could not be selected. The previous CLI selection has been restored.");
-            }
-
             await CompleteCliChangeAsync(workspaceFolder, previousVersion).ConfigureAwait(true);
         }
         catch (Exception ex)
         {
-            await _cliSelectionStore
-                .SaveSelectionAsync(workspaceFolder, previousMode, previousCustomPath)
-                .ConfigureAwait(true);
-            await _squadCliAdapter.ResolveSquadVersionAsync(workspaceFolder).ConfigureAwait(true);
-            UpdateStatusTitle();
-            UpdateSquadUpdateBadge();
             HandleUiCallbackException(nameof(UseGlobalSquadCliAsync), ex);
         }
     }
 
     private async Task CompleteCliChangeAsync(string? workspaceFolder, string? previousVersion)
     {
+        if (!string.Equals(workspaceFolder, _currentWorkspace?.FolderPath, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException(SquadRuntimeBinding.StaleMessage);
+        await RefreshInstallationStateAsync();
+        if (!string.Equals(workspaceFolder, _currentWorkspace?.FolderPath, StringComparison.OrdinalIgnoreCase))
+            throw new SquadRuntimeChangedException();
+        var runtime = CaptureWorkspaceRuntime();
         UpdateStatusTitle();
         SyncLoopPanel();
 
@@ -55745,6 +55758,7 @@ public partial class MainWindow : Window
             await _workspacePendingUpgradeStore
                 .SavePendingAsync(workspaceFolder, currentVersion)
                 .ConfigureAwait(true);
+            runtime.EnsureCurrent();
         }
 
         await RefreshWorkspaceUpgradeStateAsync().ConfigureAwait(true);
@@ -55759,16 +55773,28 @@ public partial class MainWindow : Window
             return;
         }
 
+        var workspace = _currentWorkspace;
+        var runtime = _squadCliAdapter.RuntimeBinding;
         try
         {
-            _workspacePendingUpgradeState = await _workspacePendingUpgradeStore
-                .GetAsync(_currentWorkspace.FolderPath)
+            var state = await _workspacePendingUpgradeStore
+                .GetAsync(workspace.FolderPath)
                 .ConfigureAwait(true);
+            if (!ReferenceEquals(workspace, _currentWorkspace) ||
+                !ReferenceEquals(runtime, _squadCliAdapter.RuntimeBinding) ||
+                runtime is not null && !runtime.IsCurrent())
+            {
+                SquadDashTrace.Write("CliResolution", SquadRuntimeBinding.StaleMessage);
+                return;
+            }
+            _workspacePendingUpgradeState = state;
         }
         catch (Exception ex)
         {
             SquadDashTrace.Write(TraceCategory.General, $"Workspace pending-upgrade load failed: {ex.Message}");
-            _workspacePendingUpgradeState = WorkspacePendingUpgradeState.None;
+            if (ReferenceEquals(workspace, _currentWorkspace) &&
+                ReferenceEquals(runtime, _squadCliAdapter.RuntimeBinding))
+                _workspacePendingUpgradeState = WorkspacePendingUpgradeState.None;
         }
 
         UpdateSquadUpdateBadge();
@@ -55815,7 +55841,7 @@ public partial class MainWindow : Window
         var candidate = _squadCliAdapter.LastResolvedCandidate;
         if (candidate is null || !candidate.IsAvailable)
         {
-            await _squadCliAdapter.ResolveSquadVersionAsync(_currentWorkspace.FolderPath).ConfigureAwait(true);
+            await RefreshInstallationStateAsync().ConfigureAwait(true);
             candidate = _squadCliAdapter.LastResolvedCandidate;
             UpdateStatusTitle();
             UpdateSquadUpdateBadge();
@@ -55851,7 +55877,22 @@ public partial class MainWindow : Window
             ErrorMessage = string.Empty,
             DryRunResult = WorkspaceUpgradeDryRunResult.Empty
         };
-        panel.SetApplyAvailability(candidate.IsAvailable);
+        var runtime = CaptureWorkspaceRuntime();
+        runtime.EnsureMatches(candidate, runtime.WorkspaceDirectory);
+        var previewWorkspace = runtime.WorkspaceDirectory;
+        panel.SetApplyAvailability(runtime.Assessment.WorkspaceUpgradeDryRun && !runtime.WorkspaceSafety.ProtectCasting,
+            runtime.Assessment.Diagnostic + " " + runtime.WorkspaceSafety.Diagnostic);
+
+        bool RequirePreviewRuntime()
+        {
+            if (runtime.IsCurrent())
+                return true;
+            panel.SetApplyAvailability(false, SquadRuntimeBinding.StaleMessage);
+            panel.CurrentState = WorkspaceUpgradeSummaryPanelState.Failed;
+            panel.ErrorMessage = SquadRuntimeBinding.StaleMessage;
+            SquadDashTrace.Write("CliResolution", SquadRuntimeBinding.StaleMessage);
+            return false;
+        }
 
         var window = new Window
         {
@@ -55875,22 +55916,17 @@ public partial class MainWindow : Window
         };
 
         panel.FilePreviewRequested = (path, category) =>
-            OpenWorkspaceUpgradeFilePreviewAsync(candidate, _currentWorkspace.FolderPath, path, category);
+            RequirePreviewRuntime()
+                ? OpenWorkspaceUpgradeFilePreviewAsync(candidate, previewWorkspace, path, category)
+                : Task.CompletedTask;
 
         panel.ApplyWorkspaceUpdateRequested = async () =>
         {
-            if (_currentWorkspace is null)
+            if (!RequirePreviewRuntime())
                 return;
 
-            var workspacePath = _currentWorkspace.FolderPath;
-            var resolvedCandidate = _squadCliAdapter.LastResolvedCandidate;
-            if (resolvedCandidate is null || !resolvedCandidate.IsAvailable)
-            {
-                await _squadCliAdapter.ResolveSquadVersionAsync(workspacePath).ConfigureAwait(true);
-                resolvedCandidate = _squadCliAdapter.LastResolvedCandidate;
-                UpdateStatusTitle();
-                UpdateSquadUpdateBadge();
-            }
+            var workspacePath = previewWorkspace;
+            var resolvedCandidate = runtime.Candidate;
 
             var targetWorkspaceVersion = GetWorkspaceUpgradeVersionForMenu();
             if (resolvedCandidate is null || !resolvedCandidate.IsAvailable)
@@ -55935,6 +55971,8 @@ public partial class MainWindow : Window
                 SquadDashTrace.Write(TraceCategory.General, $"Workspace upgrade apply failed: {ex.Message}");
                 return;
             }
+            if (!RequirePreviewRuntime())
+                return;
 
             var appliedResult = new WorkspaceUpgradeDryRunResult(
                 applyResult.SafeAdditionsOrRefreshes,
@@ -55947,9 +55985,15 @@ public partial class MainWindow : Window
                 panel.ErrorMessage = string.Empty;
                 panel.SetPartiallyAppliedFiles([]);
                 await _workspacePendingUpgradeStore.SaveResolvedAsync(workspacePath).ConfigureAwait(true);
-                await _squadCliAdapter.ResolveSquadVersionAsync(workspacePath).ConfigureAwait(true);
+                if (!RequirePreviewRuntime())
+                    return;
+                await RefreshInstallationStateAsync().ConfigureAwait(true);
+                if (!RequirePreviewRuntime())
+                    return;
                 UpdateStatusTitle();
                 await RefreshWorkspaceUpgradeStateAsync().ConfigureAwait(true);
+                if (!RequirePreviewRuntime())
+                    return;
                 AppendLine("✅ Workspace update applied. Opening git changes for review.");
                 await OpenWorkspaceUpgradeChangesAsync(appliedResult, simulated: false).ConfigureAwait(true);
                 return;
@@ -55985,20 +56029,11 @@ public partial class MainWindow : Window
                 return;
             }
 
-            if (_currentWorkspace is null)
+            if (!RequirePreviewRuntime())
                 return;
 
-            var workspacePath = _currentWorkspace.FolderPath;
-            var recordedVersion = _squadCliAdapter.LastResolvedCandidate?.Version;
-            if (string.IsNullOrWhiteSpace(recordedVersion))
-                recordedVersion = GetWorkspaceUpgradeVersionForMenu();
-
-            if (string.IsNullOrWhiteSpace(recordedVersion))
-            {
-                await _squadCliAdapter.ResolveSquadVersionAsync(workspacePath).ConfigureAwait(true);
-                recordedVersion = _squadCliAdapter.LastResolvedCandidate?.Version;
-                UpdateStatusTitle();
-            }
+            var workspacePath = previewWorkspace;
+            var recordedVersion = runtime.Assessment.FullVersion;
 
             if (string.IsNullOrWhiteSpace(recordedVersion))
             {
@@ -56018,8 +56053,10 @@ public partial class MainWindow : Window
         try
         {
             var dryRun = await _workspaceUpgradeService
-                .DryRunAsync(candidate, _currentWorkspace.FolderPath)
+                .DryRunAsync(candidate, previewWorkspace)
                 .ConfigureAwait(true);
+            if (!RequirePreviewRuntime())
+                return;
             panel.DryRunResult = dryRun;
             if (dryRun.Success)
             {
@@ -56045,9 +56082,14 @@ public partial class MainWindow : Window
         string reportedPath,
         WorkspaceUpgradeFileCategory category)
     {
+        var runtime = CaptureWorkspaceRuntime();
+        if (candidate is null)
+            throw new InvalidOperationException(SquadRuntimeBinding.StaleMessage);
+        runtime.EnsureMatches(candidate, workspacePath);
         var preview = await WorkspaceUpgradeFilePreviewService
             .CreateAsync(candidate, workspacePath, reportedPath, category)
             .ConfigureAwait(true);
+        runtime.EnsureCurrent();
         var window = new WorkspaceUpgradeFileDiffWindow(preview);
         if (CanShowOwnedWindow())
             window.Owner = this;
@@ -56378,6 +56420,8 @@ public partial class MainWindow : Window
 
     private async void MainWindow_Closed(object? sender, EventArgs e)
     {
+        if (_cliSelectionStore is SquadCliSelectionStore selectionStore)
+            selectionStore.SelectionChanged -= OnRuntimeSelectionChanged;
         try
         {
             // SystemEvents and InputManager subscriptions are now routed through the broker via
@@ -61093,6 +61137,12 @@ public partial class MainWindow : Window
     {
         if (_currentWorkspace is null || !CanShowOwnedWindow())
             return null;
+        var runtime = _squadCliAdapter.RuntimeBinding;
+        if (runtime is null || !runtime.IsCurrent() || runtime.ProtectCasting)
+        {
+            AppendLine(runtime?.CastingInstruction ?? "Casting is blocked until the selected CLI assessment has refreshed.");
+            return null;
+        }
 
         var existingNames = _agents
             .Where(card => !card.IsLeadAgent && !card.IsDynamicAgent)

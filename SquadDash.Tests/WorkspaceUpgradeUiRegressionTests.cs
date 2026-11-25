@@ -9,6 +9,21 @@ namespace SquadDash.Tests;
 internal sealed class WorkspaceUpgradeUiRegressionTests
 {
     [Test]
+    public void RuntimeRefresh_SeparatesObservationFromSelectionInvalidation() {
+        var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        var selectionSource = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.RuntimeCompatibility.cs"));
+        Assert.Multiple(() => {
+            Assert.That(source, Does.Contain("selectionStore.SelectionChanged += OnRuntimeSelectionChanged"));
+            Assert.That(source, Does.Contain("selectionStore.SelectionChanged -= OnRuntimeSelectionChanged"));
+            Assert.That(selectionSource, Does.Contain("BeginRuntimeRefresh(workspaceDirectory)"));
+            Assert.That(selectionSource, Does.Contain("RefreshInstallationState()"));
+            Assert.That(source, Does.Contain("BeginRuntimeRefresh(targetWorkspace.FolderPath)"));
+            Assert.That(ExtractMethod(source, "private async Task RefreshInstallationStateAsync()"),
+                Does.Contain("invalidateRuntime: false"));
+        });
+    }
+
+    [Test]
     public void StartupCliProbe_UsesActiveWorkspaceRatherThanApplicationRoot()
     {
         var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
@@ -17,7 +32,10 @@ internal sealed class WorkspaceUpgradeUiRegressionTests
         Assert.Multiple(() =>
         {
             Assert.That(loaded, Does.Contain(
-                "ResolveSquadVersionAsync(_currentWorkspace?.FolderPath)"));
+                "RefreshInstallationStateAndHandleErrorsAsync()"));
+            var refresh = ExtractMethod(source, "private async Task RefreshInstallationStateAsync()");
+            Assert.That(refresh, Does.Contain("var workspaceFolder = _currentWorkspace?.FolderPath"));
+            Assert.That(refresh, Does.Contain("TryPublishRuntime(runtimeGeneration, workspaceFolder, resolvedCandidate, result.InstallationState)"));
             Assert.That(loaded, Does.Not.Contain(
                 "_squadCliAdapter.ResolveSquadVersionAsync().ContinueWith"));
         });
@@ -34,7 +52,8 @@ internal sealed class WorkspaceUpgradeUiRegressionTests
             Assert.That(update, Does.Contain(
                 "LaunchPowerShellCommandWindow(action, workspaceFolder)"));
             Assert.That(update, Does.Contain(
-                "ResolveSquadVersionAsync(workspaceFolder)"));
+                "runtime.EnsureCurrent()"));
+            Assert.That(update, Does.Contain("CompleteCliChangeAsync(workspaceFolder, previousVersion)"));
         });
     }
 
@@ -70,8 +89,10 @@ internal sealed class WorkspaceUpgradeUiRegressionTests
             Assert.That(install, Does.Contain("CliSelectionMode.GlobalNpm"));
             Assert.That(install, Does.Contain("MatchesActiveCandidate"));
             Assert.That(select, Does.Contain("SaveSelectionAsync"));
-            Assert.That(select, Does.Contain("previousMode"));
-            Assert.That(select, Does.Contain("previousCustomPath"));
+            Assert.That(select.IndexOf("runtime.EnsureCurrent()", StringComparison.Ordinal),
+                Is.LessThan(select.IndexOf("SaveSelectionAsync", StringComparison.Ordinal)));
+            Assert.That(select.IndexOf("ResolveWithModeAsync", StringComparison.Ordinal),
+                Is.LessThan(select.IndexOf("SaveSelectionAsync", StringComparison.Ordinal)));
         });
     }
 

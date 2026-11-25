@@ -8,6 +8,20 @@ namespace SquadDash.Tests;
 internal sealed class SquadCliSelectionStoreTests
 {
     [Test]
+    public async Task SaveSelectionAsync_NotifiesWithPersistedSourceBeforeReturning() {
+        using var workspace = new TestWorkspace();
+        var store = new SquadCliSelectionStore(new ApplicationSettingsStore(workspace.GetPath("settings.json")));
+        string? notifiedWorkspace = null;
+        store.SelectionChanged += path => {
+            notifiedWorkspace = path;
+            Assert.That(store.GetSelectionMode(path), Is.EqualTo(CliSelectionMode.CustomPath));
+            Assert.That(store.GetCustomPath(path), Is.EqualTo(@"C:\selected\squad.exe"));
+        };
+        await store.SaveSelectionAsync(workspace.RootPath, CliSelectionMode.CustomPath, @"C:\selected\squad.exe");
+        Assert.That(notifiedWorkspace, Is.EqualTo(Path.GetFullPath(workspace.RootPath).TrimEnd(Path.DirectorySeparatorChar)));
+    }
+
+    [Test]
     public async Task SaveSelectionAsync_PerWorkspaceIsolation_PersistsIndependentEntries()
     {
         using var workspace = new TestWorkspace();

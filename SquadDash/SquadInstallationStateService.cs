@@ -37,7 +37,9 @@ internal sealed class SquadInstallationStateService {
             layout?.ProjectKey,
             layout?.ResolutionReason,
             resolvedCandidate.DetectedSource,
-            resolvedCandidate.UpdateInstruction.DisplayMessage);
+            resolvedCandidate.UpdateInstruction.DisplayMessage,
+            SquadRuntimeCompatibility.Assess(resolvedCandidate),
+            SquadWorkspaceMutationSafety.Observe(normalizedDirectory));
     }
 
 }
@@ -60,7 +62,9 @@ internal sealed record SquadInstallationState(
     string? ProjectKey = null,
     string? SquadResolutionReason = null,
     CliInstallSource DetectedCliSource = CliInstallSource.Unknown,
-    string? CliUpdateGuidance = null);
+    string? CliUpdateGuidance = null,
+    SquadRuntimeAssessment? RuntimeAssessment = null,
+    SquadWorkspaceMutationSafety? MutationSafety = null);
 
 internal static class SquadInstallDiagnosticsFormatter {
     public static string Build(SquadInstallationState state) {
@@ -92,6 +96,9 @@ internal static class SquadInstallDiagnosticsFormatter {
         builder.AppendLine($"local CLI available: {YesOrNo(state.HasLocalCliCommand)}");
         builder.AppendLine($"SquadDash considers this folder installed: {YesOrNo(state.IsSquadInstalledForActiveDirectory)}");
         builder.AppendLine($"CLI source: {DescribeCliSource(state.DetectedCliSource)}");
+        builder.AppendLine($"CLI version: {state.RuntimeAssessment?.FullVersion ?? "(unknown)"}");
+        builder.AppendLine($"runtime assessment: {state.RuntimeAssessment?.Diagnostic ?? "Not yet assessed."}");
+        builder.AppendLine($"workspace mutation safety: {state.MutationSafety?.Diagnostic ?? "Not yet observed."}");
 
         if (!string.IsNullOrWhiteSpace(state.SquadResolutionReason))
             builder.AppendLine($"resolution: {state.SquadResolutionReason}");

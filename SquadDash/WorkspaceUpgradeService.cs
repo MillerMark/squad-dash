@@ -26,6 +26,15 @@ internal sealed class WorkspaceUpgradeService : IWorkspaceUpgradeService
     private readonly bool _workspaceUpgradeDryRunSupported;
     private readonly IReadOnlyList<string> _workspaceUpgradeDryRunArguments;
     private readonly string _workspaceUpgradeDryRunUnsupportedMessage;
+    internal Func<SquadRuntimeBinding?>? RuntimeBindingProvider { get; set; }
+
+    private SquadRuntimeBinding? CaptureRuntime(ResolvedCliCandidate candidate, string workspaceDir) {
+        if (RuntimeBindingProvider is null)
+            return null;
+        var binding = RuntimeBindingProvider() ?? throw new InvalidOperationException(SquadRuntimeBinding.StaleMessage);
+        binding.EnsureMatches(candidate, workspaceDir);
+        return binding;
+    }
 
     public WorkspaceUpgradeService()
         : this(
@@ -69,17 +78,20 @@ internal sealed class WorkspaceUpgradeService : IWorkspaceUpgradeService
 
     public async Task<WorkspaceUpgradeDryRunResult> DryRunAsync(ResolvedCliCandidate candidate, string workspaceDir)
     {
+        var binding = CaptureRuntime(candidate, workspaceDir);
+        var assessment = binding?.Assessment ?? SquadRuntimeCompatibility.Assess(candidate);
         if (!candidate.IsAvailable)
             return WorkspaceUpgradeDryRunResult.Failed(BuildCliUnavailableMessage(candidate));
 
         if (!_workspaceUpgradeDryRunSupported ||
             _workspaceUpgradeDryRunArguments.Count == 0 ||
-            !SquadCliCommands.SupportsWorkspaceUpgradeDryRun(candidate.Version))
-            return WorkspaceUpgradeDryRunResult.Failed(_workspaceUpgradeDryRunUnsupportedMessage);
+            !assessment.WorkspaceUpgradeDryRun)
+            return WorkspaceUpgradeDryRunResult.Failed(_workspaceUpgradeDryRunUnsupportedMessage + " " + assessment.Diagnostic);
 
         var result = await _commandRunner
             .RunAsync(candidate, workspaceDir, "Dry Run Workspace Upgrade", _workspaceUpgradeDryRunArguments)
             .ConfigureAwait(false);
+        binding?.EnsureCurrent();
 
         var parsed = ParseDryRunOutput(result.StandardOutput, result.StandardError);
         if (!result.Success)
@@ -96,12 +108,15 @@ internal sealed class WorkspaceUpgradeService : IWorkspaceUpgradeService
 
     public async Task<WorkspaceUpgradeResult> UpgradeAsync(ResolvedCliCandidate candidate, string workspaceDir)
     {
-        if (!candidate.IsAvailable)
+        var binding = CaptureRuntime(candidate, workspaceDir);
+        var assessment = binding?.Assessment ?? SquadRuntimeCompatibility.Assess(candidate);
+        var safety = SquadWorkspaceMutationSafety.Observe(workspaceDir);
+        if (!assessment.WorkspaceUpgradeDryRun || safety.ProtectCasting || binding?.WorkspaceSafety.ProtectCasting == true)
         {
             return new WorkspaceUpgradeResult(
                 Success: false,
                 IsPartial: false,
-                ErrorMessage: BuildCliUnavailableMessage(candidate),
+                ErrorMessage: !candidate.IsAvailable ? BuildCliUnavailableMessage(candidate) : assessment.Diagnostic + " " + safety.Diagnostic,
                 SafeAdditionsOrRefreshes: [],
                 TrackedLocalChangesAtRisk: [],
                 GeneratedFilesAtRisk: []);
@@ -110,6 +125,7 @@ internal sealed class WorkspaceUpgradeService : IWorkspaceUpgradeService
         var upgradeCommandResult = await _commandRunner
             .RunAsync(candidate, workspaceDir, "Apply Workspace Upgrade", SquadCliCommands.WorkspaceUpgradeApplyArguments)
             .ConfigureAwait(false);
+        binding?.EnsureCurrent();
         var parsed = ParseDryRunOutput(upgradeCommandResult.StandardOutput, upgradeCommandResult.StandardError);
 
         if (!upgradeCommandResult.Success)
@@ -123,15 +139,25 @@ internal sealed class WorkspaceUpgradeService : IWorkspaceUpgradeService
                 GeneratedFilesAtRisk: parsed.GeneratedFilesAtRisk);
         }
 
-        var doctorResult = await _installerService
-            .RunDoctorAsync(workspaceDir)
-            .ConfigureAwait(false);
+        var doctorResult = binding is null
+            ? await _installerService.RunDoctorAsync(workspaceDir).ConfigureAwait(false)
+            : await _commandRunner.RunAsync(candidate, workspaceDir, "Run Squad Doctor", ["doctor"]).ConfigureAwait(false);
+        binding?.EnsureCurrent();
 
-        SquadInstallerService.EnsureSquadDashUniverseFiles(workspaceDir);
+        if (binding is null)
+            SquadInstallerService.EnsureSquadDashUniverseFiles(workspaceDir);
 
         var resolvedCandidate = await _cliResolutionService
             .ResolveAsync(workspaceDir)
             .ConfigureAwait(false);
+        binding?.EnsureCurrent();
+        if (binding is not null) {
+            binding.EnsureMatches(resolvedCandidate, workspaceDir);
+            var refreshedSafety = SquadWorkspaceMutationSafety.Observe(workspaceDir);
+            if (refreshedSafety.ProtectCasting)
+                throw new InvalidOperationException(refreshedSafety.Diagnostic);
+            SquadInstallerService.EnsureSquadDashUniverseFiles(workspaceDir);
+        }
 
         if (!doctorResult.Success)
         {

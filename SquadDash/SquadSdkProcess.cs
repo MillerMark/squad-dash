@@ -67,6 +67,8 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
     private readonly Dictionary<string, PendingBackgroundCancelRequest> _pendingBackgroundCancels = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TaskCompletionSource<bool>> _pendingBridgeHealthChecks = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TaskCompletionSource<SquadSdkSteerResult>> _pendingSteers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, SquadRuntimeBinding> _personalRequests = new(StringComparer.Ordinal);
+    internal Func<SquadRuntimeBinding?>? RuntimeBindingProvider { get; set; }
     private readonly HashSet<string> _userAbortRequestIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _systemInterruptReasons = new(StringComparer.Ordinal);
     private readonly TimeSpan _promptInactivityTimeout;
@@ -189,6 +191,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
             $"RunPromptAsync requested promptChars={prompt.Length} promptLines={CountLines(prompt)} " +
             $"promptPreview=\"{BuildTracePreview(prompt)}\" cwd={workingDirectory} sessionId={sessionId ?? "(new)"}");
 
+        var runtimeBinding = CaptureRuntime(workingDirectory);
         await _promptLock.WaitAsync().ConfigureAwait(false);
         try {
             ThrowIfDisposed();
@@ -197,7 +200,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
                 workingDirectory,
                 sessionId,
                 configDirectory,
-                planDelegationGuard).ConfigureAwait(false);
+                planDelegationGuard, runtimeBinding).ConfigureAwait(false);
         }
         finally {
             _promptLock.Release();
@@ -212,6 +215,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         if (string.IsNullOrWhiteSpace(workingDirectory))
             throw new ArgumentException("Working directory cannot be empty.", nameof(workingDirectory));
 
+        var runtimeBinding = CaptureRuntime(workingDirectory);
         if (!await _promptLock.WaitAsync(0).ConfigureAwait(false))
             throw new InvalidOperationException("Cannot prepare a provider session while another coordinator request is active. Retry after it finishes.");
         try {
@@ -231,7 +235,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
                 request,
                 requestId,
                 sessionId,
-                allowRecoverableSessionReset: false).ConfigureAwait(false);
+                allowRecoverableSessionReset: false, runtimeBinding).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(pending.PreparedSessionId))
                 throw new InvalidOperationException("Session preparation completed without a session_ready response.");
             return pending.PreparedSessionId!;
@@ -263,6 +267,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
             $"RunNamedAgentDelegationAsync requested optionChars={selectedOption.Length} " +
             $"optionPreview=\"{BuildTracePreview(selectedOption)}\" targetAgent={targetAgentHandle} cwd={workingDirectory} sessionId={sessionId}");
 
+        var runtimeBinding = CaptureRuntime(workingDirectory);
         await _promptLock.WaitAsync().ConfigureAwait(false);
         try {
             var requestId = Guid.NewGuid().ToString("N");
@@ -282,7 +287,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
                 request,
                 requestId,
                 sessionId,
-                allowRecoverableSessionReset: false).ConfigureAwait(false);
+                allowRecoverableSessionReset: false, runtimeBinding).ConfigureAwait(false);
         }
         finally {
             _promptLock.Release();
@@ -327,6 +332,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
             }
         }
 
+        var runtimeBinding = CaptureRuntime(workingDirectory);
         await _promptLock.WaitAsync().ConfigureAwait(false);
         try {
             var requestId = Guid.NewGuid().ToString("N");
@@ -348,7 +354,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
                 request,
                 requestId,
                 sessionId: coordinatorSessionId,
-                allowRecoverableSessionReset: false).ConfigureAwait(false);
+                allowRecoverableSessionReset: false, runtimeBinding).ConfigureAwait(false);
         }
         finally {
             _promptLock.Release();
@@ -473,12 +479,22 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         };
     }
 
+    private SquadRuntimeBinding? CaptureRuntime(string workingDirectory) {
+        if (RuntimeBindingProvider is null)
+            return null;
+        var binding = RuntimeBindingProvider() ?? throw new SquadRuntimeChangedException();
+        binding.EnsureMatches(binding.Candidate, workingDirectory);
+        return binding;
+    }
+
     private async Task RunPromptWithSessionRecoveryAsync(
         string prompt,
         string workingDirectory,
         string? sessionId,
         string? configDirectory,
-        SquadSdkPlanDelegationGuard? planDelegationGuard) {
+        SquadSdkPlanDelegationGuard? planDelegationGuard,
+        SquadRuntimeBinding? runtimeBinding) {
+        runtimeBinding?.EnsureCurrent();
         var effectiveSessionId = ResolvePromptSessionIdForProvider(sessionId);
 
         try {
@@ -488,9 +504,10 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
                 effectiveSessionId,
                 configDirectory,
                 planDelegationGuard,
-                allowRecoverableSessionReset: !string.IsNullOrWhiteSpace(effectiveSessionId)).ConfigureAwait(false);
+                allowRecoverableSessionReset: !string.IsNullOrWhiteSpace(effectiveSessionId), runtimeBinding).ConfigureAwait(false);
         }
         catch (RecoverableSessionResetException ex) when (!string.IsNullOrWhiteSpace(effectiveSessionId)) {
+            runtimeBinding?.EnsureCurrent();
             var retryUnavailableAutomaticModel =
                 IsAutomaticCopilotModelSelected() && IsModelUnavailableError(ex.Message);
             var retryRejectedSessionBeforePromptAcceptance =
@@ -520,7 +537,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
                     sessionId: null,
                     configDirectory,
                     planDelegationGuard,
-                    allowRecoverableSessionReset: false).ConfigureAwait(false);
+                    allowRecoverableSessionReset: false, runtimeBinding).ConfigureAwait(false);
                 return;
             }
 
@@ -596,7 +613,8 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         string? sessionId,
         string? configDirectory,
         SquadSdkPlanDelegationGuard? planDelegationGuard,
-        bool allowRecoverableSessionReset) {
+        bool allowRecoverableSessionReset,
+        SquadRuntimeBinding? runtimeBinding = null) {
         var requestId = Guid.NewGuid().ToString("N");
         var request = new SquadSdkPromptRequest(
             prompt,
@@ -614,15 +632,20 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
             request,
             requestId,
             sessionId,
-            allowRecoverableSessionReset).ConfigureAwait(false);
+            allowRecoverableSessionReset, runtimeBinding).ConfigureAwait(false);
     }
 
     private async Task<PendingBridgeRequest> RunBridgeRequestOnceAsync<TRequest>(
         TRequest request,
         string requestId,
         string? sessionId,
-        bool allowRecoverableSessionReset) {
+        bool allowRecoverableSessionReset,
+        SquadRuntimeBinding? runtimeBinding = null) {
         RequireProviderOrControlledContextReview();
+        if (RuntimeBindingProvider is not null &&
+             request is SquadSdkPromptRequest or SquadSdkDelegateRequest or SquadSdkNamedAgentRequest or SquadSdkPrepareSessionRequest or SquadSdkRunLoopRequest)
+            runtimeBinding ??= RuntimeBindingProvider() ?? throw new SquadRuntimeChangedException();
+        runtimeBinding?.EnsureCurrent();
         ClearRecentErrors();
 
         var completion = new TaskCompletionSource<BridgeRequestOutcome>(
@@ -647,7 +670,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         }
 
         try {
-            await SendBridgeRequestWithRestartAsync(request, pendingRequest).ConfigureAwait(false);
+            await SendBridgeRequestWithRestartAsync(request, pendingRequest, runtimeBinding).ConfigureAwait(false);
             pendingRequest.MarkActivity();
             var outcome = pendingRequest.IsLoop
                 ? await pendingRequest.Completion.Task.ConfigureAwait(false)
@@ -668,6 +691,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
 
             SquadDashTrace.Write("Bridge", "Prompt completed.");
             await WaitForInjectedBridgeToSettleAsync().ConfigureAwait(false);
+            runtimeBinding?.EnsureCurrent();
             return pendingRequest;
         }
         finally {
@@ -681,15 +705,17 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         }
     }
 
-    private async Task SendBridgeRequestWithRestartAsync<TRequest>(TRequest request, PendingBridgeRequest? pendingRequest = null) {
+    private async Task SendBridgeRequestWithRestartAsync<TRequest>(TRequest request, PendingBridgeRequest? pendingRequest = null,
+        SquadRuntimeBinding? runtimeBinding = null) {
         RequireProviderOrControlledContextReview();
+        runtimeBinding?.EnsureCurrent();
         Task? outputReaderTask = null;
         try {
             EnsureProcessStarted();
             lock (_stateLock) {
                 outputReaderTask = _outputReaderTask;
             }
-            await SendBridgeRequestAsync(request).ConfigureAwait(false);
+            await SendBridgeRequestAsync(request, runtimeBinding).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsRecoverableWriteFailure(ex)) {
             // If the process exited before we could write (race condition with a fast-exiting
@@ -706,10 +732,11 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
                 return;
             }
 
+            runtimeBinding?.EnsureCurrent();
             SquadDashTrace.Write("Bridge", $"Prompt write failed. Restarting bridge and retrying once: {ex.Message}");
             ResetProcess();
             EnsureProcessStarted();
-            await SendBridgeRequestAsync(request).ConfigureAwait(false);
+            await SendBridgeRequestAsync(request, runtimeBinding).ConfigureAwait(false);
         }
     }
 
@@ -1156,12 +1183,18 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         return bridgeScriptPath;
     }
 
-    private async Task SendBridgeRequestAsync<TRequest>(TRequest request) {
+    private async Task SendBridgeRequestAsync<TRequest>(TRequest request, SquadRuntimeBinding? runtimeBinding = null) {
         RequireProviderOrControlledContextReview();
-        var payload = JsonSerializer.Serialize(request);
+        object outgoing = request!;
+        if (RuntimeBindingProvider is not null && request is SquadSdkPromptRequest or SquadSdkDelegateRequest or SquadSdkNamedAgentRequest or SquadSdkPrepareSessionRequest or SquadSdkRunLoopRequest) {
+            runtimeBinding ??= RuntimeBindingProvider() ?? throw new SquadRuntimeChangedException();
+            outgoing = BuildRuntimeBoundRequest(outgoing, runtimeBinding);
+        }
+        var payload = JsonSerializer.Serialize(outgoing);
 
         await _stdinWriteLock.WaitAsync().ConfigureAwait(false);
         try {
+            runtimeBinding?.EnsureCurrent();
             StreamWriter? input;
             lock (_stateLock) {
                 input = _activeProcessInput;
@@ -1174,12 +1207,42 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
             await input.FlushAsync().ConfigureAwait(false);
             SquadDashTrace.Write("Bridge", BuildSentRequestTrace(request, payload));
         }
-        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException) {
+        catch (Exception ex) when (ex is not SquadRuntimeChangedException &&
+                                   ex is IOException or ObjectDisposedException or InvalidOperationException) {
             throw new InvalidOperationException("Failed to write to the Squad bridge.", ex);
         }
         finally {
             _stdinWriteLock.Release();
         }
+    }
+
+    internal static object BuildRuntimeBoundRequest(object request, SquadRuntimeBinding binding) {
+        binding.EnsureCurrent();
+        if (request is SquadSdkPrepareSessionRequest prepare)
+            binding.EnsureMatches(binding.Candidate, prepare.Cwd);
+        if (request is SquadSdkRunLoopRequest loop)
+            binding.EnsureMatches(binding.Candidate, loop.Cwd);
+        return request switch {
+            SquadSdkPromptRequest prompt => BindPrompt(prompt, binding),
+            SquadSdkDelegateRequest delegation => BindDelegation(delegation, binding),
+            SquadSdkNamedAgentRequest namedAgent => BindNamedAgent(namedAgent, binding),
+            _ => request
+        };
+    }
+
+    private static SquadSdkPromptRequest BindPrompt(SquadSdkPromptRequest request, SquadRuntimeBinding binding) {
+        binding.EnsureMatches(binding.Candidate, request.Cwd);
+        return request with { Prompt = request.Prompt + Environment.NewLine + binding.CastingInstruction };
+    }
+
+    private static SquadSdkDelegateRequest BindDelegation(SquadSdkDelegateRequest request, SquadRuntimeBinding binding) {
+        binding.EnsureMatches(binding.Candidate, request.Cwd);
+        return request with { SelectedOption = request.SelectedOption + Environment.NewLine + binding.CastingInstruction };
+    }
+
+    private static SquadSdkNamedAgentRequest BindNamedAgent(SquadSdkNamedAgentRequest request, SquadRuntimeBinding binding) {
+        binding.EnsureMatches(binding.Candidate, request.Cwd);
+        return request with { SelectedOption = request.SelectedOption + Environment.NewLine + binding.CastingInstruction };
     }
 
     private async Task ReadOutputLoopAsync(Process process, int processGeneration) {
@@ -1220,6 +1283,22 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
     }
 
     private void HandleBridgeEvent(SquadSdkEvent evt) {
+        if (evt.Type is "personal_agents_listed" or "personal_init_done" or "personal_error") {
+            SquadRuntimeBinding? binding;
+            lock (_stateLock) {
+                if (evt.RequestId is null || !_personalRequests.Remove(evt.RequestId, out binding)) {
+                    SquadDashTrace.Write("Bridge", "Discarding an unbound Personal Squad result.");
+                    return;
+                }
+            }
+            if (!binding.IsCurrent()) {
+                EventReceived?.Invoke(this, new SquadSdkEvent {
+                    Type = "personal_error", RequestId = evt.RequestId,
+                    Message = SquadRuntimeBinding.StaleMessage
+                });
+                return;
+            }
+        }
         _workstreamActivity.Observe(evt);
         if (TryCompleteBridgeHealthCheck(evt))
             return;
@@ -1602,6 +1681,8 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
     }
 
     private static bool IsRecoverableWriteFailure(Exception ex) {
+        if (ex is SquadRuntimeChangedException)
+            return false;
         if (ex is IOException or ObjectDisposedException)
             return true;
 
@@ -1653,6 +1734,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         PendingBackgroundCancelRequest[] pendingCancels;
         TaskCompletionSource<bool>[] pendingHealthChecks;
         TaskCompletionSource<SquadSdkSteerResult>[] pendingSteers;
+        string[] pendingPersonalRequests;
 
         lock (_stateLock) {
             processToKill = _activeProcess;
@@ -1673,6 +1755,8 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
             _pendingBridgeHealthChecks.Clear();
             pendingSteers = _pendingSteers.Values.ToArray();
             _pendingSteers.Clear();
+            pendingPersonalRequests = _personalRequests.Keys.ToArray();
+            _personalRequests.Clear();
             _activeProcess = null;
             _activeProcessGeneration = 0;
             _activeProcessInput = null;
@@ -1682,6 +1766,11 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
 
         foreach (var pendingCancel in pendingCancels)
             pendingCancel.Completion.TrySetResult(false);
+        foreach (var requestId in pendingPersonalRequests)
+            EventReceived?.Invoke(this, new SquadSdkEvent {
+                Type = "personal_error", RequestId = requestId,
+                Message = "The bridge reset before the Personal Squad request completed. Refresh and retry."
+            });
         foreach (var pendingHealthCheck in pendingHealthChecks)
             pendingHealthCheck.TrySetResult(false);
         foreach (var pendingSteer in pendingSteers)
@@ -1848,7 +1937,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
                 cwd.Trim(),
                 requestId,
                 sessionId?.Trim(),
-                displayLoopMdPath?.Trim()), requestId, sessionId, allowRecoverableSessionReset: false)
+                displayLoopMdPath?.Trim()), requestId, sessionId, allowRecoverableSessionReset: false, CaptureRuntime(cwd))
             .ConfigureAwait(false);
     }
 
@@ -2139,27 +2228,37 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
 
     public async Task ListPersonalAgentsAsync() {
         WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
-        SquadDashTrace.Write("Bridge", "ListPersonalAgentsAsync");
-        var requestId = Guid.NewGuid().ToString("N");
-        try {
-            await SendBridgeRequestAsync(new SquadSdkPersonalListRequest(requestId))
-                .ConfigureAwait(false);
-        }
-        catch (Exception ex) {
-            SquadDashTrace.Write("Bridge", $"Failed to send personal_list request: {ex.Message}");
-        }
+        await SendPersonalRequestAsync(initialize: false).ConfigureAwait(false);
     }
 
     public async Task InitPersonalSquadAsync() {
         WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
-        SquadDashTrace.Write("Bridge", "InitPersonalSquadAsync");
-        var requestId = Guid.NewGuid().ToString("N");
-        try {
-            await SendBridgeRequestAsync(new SquadSdkPersonalInitRequest(requestId))
-                .ConfigureAwait(false);
+        await SendPersonalRequestAsync(initialize: true).ConfigureAwait(false);
+    }
+
+    private async Task SendPersonalRequestAsync(bool initialize) {
+        var binding = RuntimeBindingProvider?.Invoke();
+        if (binding is null || !binding.IsCurrent() || !binding.Assessment.PersonalSquadEligible) {
+            EventReceived?.Invoke(this, new SquadSdkEvent {
+                Type = "personal_error",
+                Message = "Personal Squad is unsupported for the selected runtime. " +
+                    (binding?.Assessment.Diagnostic ?? "Refresh the selected CLI assessment first.")
+            });
+            return;
         }
-        catch (Exception ex) {
-            SquadDashTrace.Write("Bridge", $"Failed to send personal_init request: {ex.Message}");
+        var requestId = Guid.NewGuid().ToString("N");
+        lock (_stateLock)
+            _personalRequests[requestId] = binding;
+        try {
+            if (initialize)
+                await SendBridgeRequestAsync(new SquadSdkPersonalInitRequest(requestId), binding).ConfigureAwait(false);
+            else
+                await SendBridgeRequestAsync(new SquadSdkPersonalListRequest(requestId), binding).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or ObjectDisposedException) {
+            lock (_stateLock)
+                _personalRequests.Remove(requestId);
+            EventReceived?.Invoke(this, new SquadSdkEvent { Type = "personal_error", RequestId = requestId, Message = ex.Message });
         }
     }
 

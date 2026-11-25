@@ -14,14 +14,52 @@ internal sealed class SquadCliAdapter {
     private readonly IWorkspacePaths _workspacePaths;
     private readonly ISquadCliResolutionService _cliResolutionService;
     private Action<string, Exception> _onError;
-    private string? _squadVersion;
     private string? _lastObservedModel;
-    private string? _latestSquadVersion;
-    private ResolvedCliCandidate? _lastResolvedCandidate;
+    private readonly object _runtimeLock = new();
+    private long _runtimeGeneration;
+    private long _refreshGeneration;
+    private string? _runtimeWorkspace;
+    private SquadRuntimeBinding? _runtimeBinding;
 
-    public string? SquadVersion => _squadVersion;
-    public string? LatestSquadVersion => _latestSquadVersion;
-    public ResolvedCliCandidate? LastResolvedCandidate => _lastResolvedCandidate;
+    public SquadRuntimeBinding? RuntimeBinding { get { lock (_runtimeLock) return _runtimeBinding; } }
+    public string? SquadVersion => RuntimeBinding?.Assessment.FullVersion;
+    public string? LatestSquadVersion => LastResolvedCandidate?.UpdateInstruction.TargetVersion;
+    public ResolvedCliCandidate? LastResolvedCandidate => RuntimeBinding?.Candidate;
+
+    internal long BeginRuntimeRefresh(string? workspaceDirectory, bool invalidateRuntime = true) {
+        lock (_runtimeLock) {
+            if (invalidateRuntime || !string.Equals(workspaceDirectory, _runtimeWorkspace, StringComparison.OrdinalIgnoreCase)) {
+                _runtimeBinding = null;
+                ++_runtimeGeneration;
+            }
+            _runtimeWorkspace = workspaceDirectory;
+            return ++_refreshGeneration;
+        }
+    }
+
+    internal bool TryPublishRuntime(long generation, string workspaceDirectory, ResolvedCliCandidate candidate,
+        SquadInstallationState state) {
+        lock (_runtimeLock) {
+            if (generation != _refreshGeneration ||
+                !string.Equals(workspaceDirectory, _runtimeWorkspace, StringComparison.OrdinalIgnoreCase))
+                return false;
+            var assessment = state.RuntimeAssessment ?? SquadRuntimeCompatibility.Assess(candidate);
+            var safety = state.MutationSafety ?? SquadWorkspaceMutationSafety.Observe(workspaceDirectory);
+            if (_runtimeBinding is not null &&
+                (_runtimeBinding.Assessment != assessment || _runtimeBinding.WorkspaceSafety.ProtectCasting != safety.ProtectCasting))
+                ++_runtimeGeneration;
+            var runtimeGeneration = _runtimeGeneration;
+            _runtimeBinding = new SquadRuntimeBinding(workspaceDirectory, runtimeGeneration, candidate,
+                assessment, safety, () => IsRuntimeCurrent(runtimeGeneration, workspaceDirectory));
+            return true;
+        }
+    }
+
+    private bool IsRuntimeCurrent(long generation, string workspaceDirectory) {
+        lock (_runtimeLock)
+            return _runtimeBinding is not null && generation == _runtimeGeneration &&
+                string.Equals(workspaceDirectory, _runtimeWorkspace, StringComparison.OrdinalIgnoreCase);
+    }
 
     public string? LastObservedModel {
         get => _lastObservedModel;
@@ -53,19 +91,20 @@ internal sealed class SquadCliAdapter {
             ? _workspacePaths.ApplicationRoot
             : workspaceDirectory;
 
+        var generation = BeginRuntimeRefresh(workingDirectory, invalidateRuntime: false);
         try {
             var candidate = await _cliResolutionService.ResolveAsync(workingDirectory).ConfigureAwait(false);
-            _lastResolvedCandidate = candidate;
-            _squadVersion = candidate.IsAvailable ? candidate.Version : null;
-            _latestSquadVersion = candidate.UpdateInstruction.TargetVersion;
+            var state = new SquadInstallationStateService().GetState(workingDirectory, candidate);
+            if (!TryPublishRuntime(generation, workingDirectory, candidate, state))
+                return;
             SquadDashTrace.Write(
                 "CliResolution",
-                $"Resolved source={candidate.DetectedSource} installed={_squadVersion ?? "(unknown)"} " +
-                $"target={_latestSquadVersion ?? "(unknown)"} canAutoUpdate={candidate.UpdateInstruction.CanAutoUpdate}.");
+                $"Resolved source={candidate.DetectedSource} installed={candidate.Version ?? "(unknown)"} " +
+                $"target={candidate.UpdateInstruction.TargetVersion ?? "(unknown)"} canAutoUpdate={candidate.UpdateInstruction.CanAutoUpdate}.");
         }
         catch (Exception ex) {
             SquadDashTrace.Write("SquadCli", $"Version resolve failed: {ex.Message}");
-            _squadVersion = null;
+            throw;
         }
     }
 

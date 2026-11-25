@@ -7,6 +7,7 @@ namespace SquadDash;
 internal sealed class SquadCliSelectionStore : ISquadCliSelectionStore
 {
     private readonly ApplicationSettingsStore _applicationSettingsStore;
+    internal event Action<string>? SelectionChanged;
 
     public SquadCliSelectionStore(ApplicationSettingsStore applicationSettingsStore)
     {
@@ -35,6 +36,7 @@ internal sealed class SquadCliSelectionStore : ISquadCliSelectionStore
     public Task SaveSelectionAsync(string workspaceDir, CliSelectionMode mode, string? customPath)
     {
         _applicationSettingsStore.SaveCliWorkspaceSelection(workspaceDir, mode, customPath);
+        SelectionChanged?.Invoke(NormalizeWorkspace(workspaceDir));
         return Task.CompletedTask;
     }
 

@@ -80,7 +80,7 @@ internal sealed class WorkspaceUpgradeServiceTests
         Assert.Multiple(() =>
         {
             Assert.That(result.Success, Is.False);
-            Assert.That(result.ErrorMessage, Is.EqualTo(SquadCliCommands.WorkspaceUpgradeDryRunUnsupportedMessage));
+            Assert.That(result.ErrorMessage, Does.StartWith(SquadCliCommands.WorkspaceUpgradeDryRunUnsupportedMessage));
             Assert.That(runner.Invocations, Is.Empty);
         });
     }
@@ -102,7 +102,7 @@ internal sealed class WorkspaceUpgradeServiceTests
         Assert.Multiple(() =>
         {
             Assert.That(result.Success, Is.False);
-            Assert.That(result.ErrorMessage, Is.EqualTo(SquadCliCommands.WorkspaceUpgradeDryRunUnsupportedMessage));
+            Assert.That(result.ErrorMessage, Does.StartWith(SquadCliCommands.WorkspaceUpgradeDryRunUnsupportedMessage));
             Assert.That(runner.Invocations, Is.Empty);
         });
     }

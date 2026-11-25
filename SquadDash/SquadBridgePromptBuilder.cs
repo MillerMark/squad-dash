@@ -10,6 +10,7 @@ namespace SquadDash;
 internal sealed record BuildResult(string PromptText, string RoutingSummary);
 
 internal sealed class SquadBridgePromptBuilder : ISquadBridgePromptBuilder {
+    internal Func<SquadRuntimeBinding?>? RuntimeBindingProvider { get; init; }
     private static readonly Regex MentionRegex = new(@"(?<![A-Za-z0-9_-])@(?<handle>[a-z0-9][a-z0-9_-]{1,63})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex BacktickTokenRegex = new(@"`(?<token>[^`\r\n]{3,})`", RegexOptions.CultureInvariant);
     private static readonly Regex[] HiringIntentRegexes = [
@@ -75,6 +76,14 @@ internal sealed class SquadBridgePromptBuilder : ISquadBridgePromptBuilder {
     }
 
     internal string? BuildCustomUniverseContext(string prompt, string? workspaceFolder) {
+        if (RuntimeBindingProvider is not null) {
+            var binding = RuntimeBindingProvider();
+            if (binding is null)
+                return "Squad casting writes are blocked until the selected runtime assessment has refreshed. Do not use legacy direct-edit hiring instructions.";
+            binding.EnsureMatches(binding.Candidate, workspaceFolder ?? string.Empty);
+            if (binding.ProtectCasting)
+                return binding.CastingInstruction;
+        }
         if (string.IsNullOrWhiteSpace(prompt) ||
             string.IsNullOrWhiteSpace(workspaceFolder) ||
             !LooksLikeHiringPrompt(prompt)) {

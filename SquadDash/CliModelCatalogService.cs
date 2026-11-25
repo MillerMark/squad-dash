@@ -25,6 +25,9 @@ internal sealed class CliModelCatalogService : ICliModelCatalogService {
     private DateTimeOffset _nextRefreshAtUtc = DateTimeOffset.MinValue;
     private bool _hasCache;
     private bool _cacheIsStale;
+    private SquadRuntimeBinding? _cacheBinding;
+    internal Func<SquadRuntimeBinding?>? RuntimeBindingProvider { get; set; }
+    internal ISquadCommandRunner RuntimeCommandRunner { get; set; } = new SquadInstallerServiceProcessRunner();
     internal bool IsCacheStale => _cacheIsStale;
 
     public CliModelCatalogService(IWorkspacePaths workspacePaths, TimeSpan? cacheTtl = null)
@@ -74,7 +77,7 @@ internal sealed class CliModelCatalogService : ICliModelCatalogService {
             return null;
 
         await EnsureCatalogAsync(cancellationToken).ConfigureAwait(false);
-        if (!_hasCache)
+        if (!_hasCache || !CacheMatchesRuntime())
             return null;
 
         _cacheByModelId.TryGetValue(modelId.Trim(), out var metadata);
@@ -85,11 +88,14 @@ internal sealed class CliModelCatalogService : ICliModelCatalogService {
         RefreshCoreAsync(force: true, invalidateExistingCache: true, cancellationToken);
 
     public IReadOnlyList<string> GetAllModelIds() =>
-        _hasCache ? _cacheByModelId.Keys.ToArray() : [];
+        _hasCache && CacheMatchesRuntime() ? _cacheByModelId.Keys.ToArray() : [];
+
+    private bool CacheMatchesRuntime() => RuntimeBindingProvider is null ||
+        (_cacheBinding is not null && _cacheBinding.IsCurrent());
 
     private Task EnsureCatalogAsync(CancellationToken cancellationToken) {
         var now = _utcNow();
-        var shouldRefresh = !_hasCache || now >= _nextRefreshAtUtc;
+        var shouldRefresh = !_hasCache || !CacheMatchesRuntime() || now >= _nextRefreshAtUtc;
         return shouldRefresh
             ? RefreshCoreAsync(force: false, invalidateExistingCache: false, cancellationToken)
             : Task.CompletedTask;
@@ -99,20 +105,41 @@ internal sealed class CliModelCatalogService : ICliModelCatalogService {
         bool force,
         bool invalidateExistingCache,
         CancellationToken cancellationToken) {
+        var binding = RuntimeBindingProvider?.Invoke();
+        if (RuntimeBindingProvider is not null && binding is null)
+            throw new SquadRuntimeChangedException();
+        binding?.EnsureCurrent();
         await _refreshLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try {
+            binding?.EnsureCurrent();
             var now = _utcNow();
-            if (!force && _hasCache && now < _nextRefreshAtUtc)
+            if (!force && _hasCache && CacheMatchesRuntime() && now < _nextRefreshAtUtc)
                 return;
+            if (!CacheMatchesRuntime()) {
+                _cacheByModelId.Clear();
+                _hasCache = false;
+            }
 
             if (force) {
                 try {
-                    await _refreshCatalogAsync(cancellationToken).ConfigureAwait(false);
+                    if (binding is not null) {
+                        if (binding.Assessment.ModelsRefresh) {
+                            var refresh = await RuntimeCommandRunner.RunAsync(binding.Candidate, binding.WorkspaceDirectory,
+                                ModelsRefreshDisplayName, SquadCliCommands.ModelsRefreshArguments).ConfigureAwait(false);
+                            if (!refresh.Success)
+                                throw new InvalidOperationException(refresh.Message);
+                        }
+                        else
+                            SquadDashTrace.Write("CliModelCatalog", binding.Assessment.Diagnostic);
+                    }
+                    else
+                        await _refreshCatalogAsync(cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception ex) {
                     SquadDashTrace.Write("CliModelCatalog", $"CLI models refresh command failed: {ex.Message}");
                 }
             }
+            binding?.EnsureCurrent();
 
             if (invalidateExistingCache) {
                 _cacheByModelId.Clear();
@@ -121,6 +148,7 @@ internal sealed class CliModelCatalogService : ICliModelCatalogService {
 
             try {
                 var entries = await _fetchCatalogAsync(cancellationToken).ConfigureAwait(false);
+                binding?.EnsureCurrent();
                 _cacheByModelId.Clear();
                 foreach (var entry in entries) {
                     if (string.IsNullOrWhiteSpace(entry.ModelId))
@@ -132,10 +160,12 @@ internal sealed class CliModelCatalogService : ICliModelCatalogService {
                 }
 
                 _hasCache = true;
+                _cacheBinding = binding;
                 _cacheIsStale = false;
                 _nextRefreshAtUtc = now + _cacheTtl;
             }
             catch (Exception ex) {
+                binding?.EnsureCurrent();
                 _cacheIsStale = true;
                 _nextRefreshAtUtc = now + _cacheTtl;
                 if (_hasCache)
@@ -161,8 +191,10 @@ internal sealed class CliModelCatalogService : ICliModelCatalogService {
         cancellationToken.ThrowIfCancellationRequested();
         var workspaceRoot = workspacePaths.ApplicationRoot;
         var candidate = await cliResolutionService.ResolveAsync(workspaceRoot).ConfigureAwait(false);
-        if (!candidate.IsAvailable || !SquadCliCommands.SupportsModelsRefresh(candidate.Version))
+        if (!SquadRuntimeCompatibility.Assess(candidate).ModelsRefresh) {
+            SquadDashTrace.Write("CliModelCatalog", SquadRuntimeCompatibility.Assess(candidate).Diagnostic);
             return;
+        }
 
         var refreshResult = await commandRunner
             .RunAsync(candidate, workspaceRoot, ModelsRefreshDisplayName, SquadCliCommands.ModelsRefreshArguments)

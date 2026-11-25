@@ -14,7 +14,7 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(5);
     private static readonly ParsedSemVersion AgentCmdMinimumVersion = new(0, 9, 5);
     private static readonly Regex SemVersionRegex = new(
-        @"(?<!\d)(?:v)?(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)(?:-[0-9A-Za-z\.-]+)?(?:\+[0-9A-Za-z\.-]+)?",
+        @"(?<![\w.])(?:v)?(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)(?:-[0-9A-Za-z\.-]+)?(?:\+[0-9A-Za-z\.-]+)?(?![\w.+-])",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private readonly IProcessRunner _processRunner;
@@ -92,7 +92,8 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
             }
         }
 
-        var targetVersion = await ProbeTargetVersionAsync(candidate, version).ConfigureAwait(false);
+        var probedCandidate = candidate with { Version = version, AgentCmdSupport = capability, ProbeError = probeError };
+        var targetVersion = await ProbeTargetVersionAsync(probedCandidate).ConfigureAwait(false);
         var updateInstruction = CreateUpdateInstruction(candidate, version, targetVersion);
         return candidate with
         {
@@ -307,9 +308,9 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
             .ConfigureAwait(false);
     }
 
-    private async Task<string?> ProbeTargetVersionAsync(ResolvedCliCandidate candidate, string? installedVersion)
+    private async Task<string?> ProbeTargetVersionAsync(ResolvedCliCandidate candidate)
     {
-        if (candidate.IsAvailable && SquadRuntimeCompatibility.SupportsUpdateCheckJson(installedVersion))
+        if (SquadRuntimeCompatibility.Assess(candidate).UpdateCheckJson)
         {
             var updateCheckResult = await RunUpdateCheckJsonAsync(candidate).ConfigureAwait(false);
             if (!updateCheckResult.TimedOut &&
@@ -633,8 +634,8 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
         }
 
         version = new ParsedSemVersion(major, minor, patch);
-        normalized = $"{major}.{minor}.{patch}";
-        return true;
+        normalized = match.Value.TrimStart('v', 'V');
+        return SquadRuntimeCompatibility.TryParseVersion(normalized, out _);
     }
 
     private static string? BuildProbeError(CliInvocationResult result)
