@@ -50650,7 +50650,6 @@ public partial class MainWindow : Window
         {
             para.Inlines.Add(new Run(" · "));
             var transcriptRun = new Run("Transcript") { BaselineAlignment = BaselineAlignment.Baseline };
-            transcriptRun.SetResourceReference(TextElement.FontSizeProperty, "FontSizeBody");
             var transcriptLink = new Hyperlink(transcriptRun)
             {
                 BaselineAlignment = BaselineAlignment.Baseline,
