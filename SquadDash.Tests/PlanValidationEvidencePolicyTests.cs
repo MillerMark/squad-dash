@@ -102,6 +102,46 @@ internal sealed class PlanValidationEvidencePolicyTests
     }
 
     [Test]
+    public void InvalidResult_ReportsEveryIndependentRepairFinding()
+    {
+        var result = new PlanValidationResultPayload(
+            Validation.ValidationId,
+            "PROOF-20260803",
+            true,
+            "Several fields need correction.",
+            [
+                new PlanAssertionEvidence("The live viewer updated.", true, ""),
+                new PlanAssertionEvidence("The restart preserved the result.", false, "Not observed."),
+            ],
+            ValidatedCommit: null,
+            Outcome: PlanValidationResultPayload.NeedsHumanProofOutcome,
+            HumanProofRequirements: []);
+
+        var error = PlanValidationEvidencePolicy.Validate(Validation, result);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(error, Does.StartWith("Validation result contract errors:\n- "));
+            Assert.That(error, Does.Contain("empty assertion evidence"));
+            Assert.That(error, Does.Contain("overall status"));
+            Assert.That(error, Does.Contain("no review checklist"));
+            Assert.That(error, Does.Contain("did not identify the commit"));
+        });
+    }
+
+    [Test]
+    public void NullEvidenceItem_IsReportedInsteadOfThrowing()
+    {
+        var result = Result([
+            null!,
+            new PlanAssertionEvidence("The restart preserved the result.", true, "Observed."),
+        ]);
+
+        Assert.That(PlanValidationEvidencePolicy.Validate(Validation, result),
+            Does.Contain("empty assertion evidence item"));
+    }
+
+    [Test]
     public void LegacyHumanCheckpointFailure_IsRecognizedForChecklistRecovery()
     {
         var failed = Validation with

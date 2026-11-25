@@ -71,16 +71,25 @@ internal static class PlanValidationResultParser
             };
         }
 
-        if (result is null || string.IsNullOrWhiteSpace(result.ValidationId) ||
-            string.IsNullOrWhiteSpace(result.PlanId) || string.IsNullOrWhiteSpace(result.Summary))
+        if (result is null)
         {
-            error = "The validation result omitted validationId, planId, or summary.";
+            error = "The validation result payload was empty.";
             return false;
         }
 
+        var schemaErrors = new List<string>();
+        if (string.IsNullOrWhiteSpace(result.ValidationId))
+            schemaErrors.Add("validationId is required");
+        if (string.IsNullOrWhiteSpace(result.PlanId))
+            schemaErrors.Add("planId is required");
+        if (string.IsNullOrWhiteSpace(result.Summary))
+            schemaErrors.Add("summary is required");
         if (result.AssertionEvidence is null || result.AssertionEvidence.Count == 0)
+            schemaErrors.Add("assertionEvidence must contain at least one assertion evidence item");
+        if (schemaErrors.Count > 0)
         {
-            error = "The validation result must include assertion evidence.";
+            error = "The validation result was incomplete:\n- " + string.Join("\n- ", schemaErrors);
+            result = null;
             return false;
         }
 
@@ -97,6 +106,7 @@ internal static class PlanValidationResultParser
         PlanValidationResultPayload? payload)
     {
         if (payload?.HumanProofRequirements is not { Count: > 0 } requirements ||
+            requirements.Any(requirement => requirement is null) ||
             !requirements.Any(requirement =>
                 string.IsNullOrWhiteSpace(requirement.Description) &&
                 !string.IsNullOrWhiteSpace(requirement.Question)))
@@ -126,98 +136,116 @@ internal static class PlanValidationEvidencePolicy
         PlanValidationNode validation,
         PlanValidationResultPayload result)
     {
+        var errors = ValidateAll(validation, result);
+        return FormatErrors(errors);
+    }
+
+    internal static IReadOnlyList<string> ValidateAll(
+        PlanValidationNode validation,
+        PlanValidationResultPayload result)
+    {
+        var errors = new List<string>();
         var expected = validation.Assertions.ToHashSet(StringComparer.Ordinal);
-        var returned = result.AssertionEvidence ?? [];
+        var rawReturned = result.AssertionEvidence ?? [];
+        if (rawReturned.Any(item => item is null))
+            errors.Add($"Validation {validation.ValidationId} returned an empty assertion evidence item.");
+        var returned = rawReturned.Where(item => item is not null).ToArray();
         var duplicate = returned
             .GroupBy(item => item.Assertion, StringComparer.Ordinal)
             .FirstOrDefault(group => group.Count() > 1);
         if (duplicate is not null)
-            return $"Validation {validation.ValidationId} returned duplicate evidence for assertion '{duplicate.Key}'.";
+            errors.Add($"Validation {validation.ValidationId} returned duplicate evidence for assertion '{duplicate.Key}'.");
 
-        if (returned.Count != expected.Count ||
+        if (returned.Length != expected.Count ||
             returned.Any(item => !expected.Contains(item.Assertion)) ||
             expected.Any(assertion => !returned.Any(item =>
                 string.Equals(item.Assertion, assertion, StringComparison.Ordinal))))
-            return $"Validation {validation.ValidationId} must return exactly one evidence item for every approved assertion.";
+            errors.Add($"Validation {validation.ValidationId} must return exactly one evidence item for every approved assertion.");
 
         if (returned.Any(item => string.IsNullOrWhiteSpace(item.Evidence)))
-            return $"Validation {validation.ValidationId} returned empty assertion evidence.";
+            errors.Add($"Validation {validation.ValidationId} returned empty assertion evidence.");
 
         var allAssertionsPassed = returned.All(item => item.Passed);
         var outcome = result.NormalizedOutcome;
         if (outcome is not (PlanValidationResultPayload.PassedOutcome or
                             PlanValidationResultPayload.FailedOutcome or
                             PlanValidationResultPayload.NeedsHumanProofOutcome))
-            return $"Validation {validation.ValidationId} returned unsupported outcome '{result.Outcome}'.";
+            errors.Add($"Validation {validation.ValidationId} returned unsupported outcome '{result.Outcome}'.");
 
         if (result.Passed != (outcome == PlanValidationResultPayload.PassedOutcome) ||
             (outcome == PlanValidationResultPayload.PassedOutcome) != allAssertionsPassed)
-            return $"Validation {validation.ValidationId} overall status does not match its assertion results.";
+            errors.Add($"Validation {validation.ValidationId} overall status does not match its assertion results.");
 
         var humanRequirements = result.HumanProofRequirements ?? [];
         if (outcome == PlanValidationResultPayload.NeedsHumanProofOutcome)
-        {
-            var humanProofError = ValidateHumanProofRequirements(validation, humanRequirements);
-            if (humanProofError is not null)
-                return humanProofError;
-        }
+            errors.AddRange(ValidateHumanProofRequirements(validation, humanRequirements));
         else if (humanRequirements.Count > 0)
-        {
-            return $"Validation {validation.ValidationId} returned human-proof requirements without the needs-human-proof outcome.";
-        }
+            errors.Add($"Validation {validation.ValidationId} returned human-proof requirements without the needs-human-proof outcome.");
 
         if (string.IsNullOrWhiteSpace(result.ValidatedCommit))
-            return $"Validation {validation.ValidationId} did not identify the commit it evaluated.";
+            errors.Add($"Validation {validation.ValidationId} did not identify the commit it evaluated.");
 
-        return null;
+        return errors;
     }
 
-    private static string? ValidateHumanProofRequirements(
+    internal static string? FormatErrors(IReadOnlyList<string> errors) =>
+        errors.Count == 0
+            ? null
+            : "Validation result contract errors:\n- " + string.Join("\n- ", errors);
+
+    private static IReadOnlyList<string> ValidateHumanProofRequirements(
         PlanValidationNode validation,
         IReadOnlyList<PlanTaskProofRequirement> requirements)
     {
+        var errors = new List<string>();
         if (requirements.Count == 0)
-            return $"Validation {validation.ValidationId} needs human proof but returned no review checklist.";
+            errors.Add($"Validation {validation.ValidationId} needs human proof but returned no review checklist.");
         if (requirements.Count > 7)
-            return $"Validation {validation.ValidationId} returned more than seven human review checks.";
-        if (requirements.Any(requirement =>
+            errors.Add($"Validation {validation.ValidationId} returned more than seven human review checks.");
+
+        var nonNullRequirements = requirements.Where(requirement => requirement is not null).ToArray();
+        if (nonNullRequirements.Length != requirements.Count ||
+            nonNullRequirements.Any(requirement =>
                 string.IsNullOrWhiteSpace(requirement.RequirementId) ||
                 string.IsNullOrWhiteSpace(requirement.Title) ||
                 string.IsNullOrWhiteSpace(requirement.Description) ||
                 string.IsNullOrWhiteSpace(requirement.Question)))
-            return $"Validation {validation.ValidationId} returned an incomplete human review check.";
-        if (requirements.Any(requirement =>
+            errors.Add($"Validation {validation.ValidationId} returned an incomplete human review check.");
+        if (nonNullRequirements.Any(requirement =>
+                !string.IsNullOrWhiteSpace(requirement.Title) &&
+                !string.IsNullOrWhiteSpace(requirement.Question) &&
                 !PlanHumanProofTitlePolicy.TryValidateTitle(
                     requirement.Title,
                     requirement.Question,
                     out _)))
-            return $"Validation {validation.ValidationId} returned a human review title that is not a concise scenario label.";
-        if (requirements.GroupBy(requirement => requirement.RequirementId, StringComparer.Ordinal)
+            errors.Add($"Validation {validation.ValidationId} returned a human review title that is not a concise scenario label.");
+        if (nonNullRequirements
+                .Where(requirement => !string.IsNullOrWhiteSpace(requirement.RequirementId))
+                .GroupBy(requirement => requirement.RequirementId, StringComparer.Ordinal)
                 .Any(group => group.Count() > 1))
-            return $"Validation {validation.ValidationId} returned duplicate human review requirement IDs.";
-        if (requirements.Any(requirement =>
+            errors.Add($"Validation {validation.ValidationId} returned duplicate human review requirement IDs.");
+        if (nonNullRequirements.Any(requirement =>
                 !PlanProofCapabilityPolicy.IsHumanOnly(requirement.ProofType)))
-            return $"Validation {validation.ValidationId} may request only human-observation proof at a review checkpoint.";
-        if (requirements.Any(requirement =>
-                PlanHumanReviewChecklist.SplitLegacyQuestions(requirement.Question!).Count != 1))
-            return $"Validation {validation.ValidationId} must return one atomic question per human review check.";
+            errors.Add($"Validation {validation.ValidationId} may request only human-observation proof at a review checkpoint.");
+        if (nonNullRequirements.Any(requirement =>
+                !string.IsNullOrWhiteSpace(requirement.Question) &&
+                PlanHumanReviewChecklist.SplitLegacyQuestions(requirement.Question).Count != 1))
+            errors.Add($"Validation {validation.ValidationId} must return one atomic question per human review check.");
 
-        foreach (var requirement in requirements)
-        {
-            var mode = requirement.AccessMode?.Trim().ToLowerInvariant();
-            if (mode is not (HumanVerificationAccessMode.DirectlyReachable or
-                             HumanVerificationAccessMode.Recipe))
-                return $"Validation {validation.ValidationId} human review checks must be directly reachable or include a recipe.";
-            if (mode == HumanVerificationAccessMode.Recipe &&
+        if (nonNullRequirements.Any(requirement =>
+                requirement.AccessMode?.Trim().ToLowerInvariant() is not (
+                    HumanVerificationAccessMode.DirectlyReachable or HumanVerificationAccessMode.Recipe)))
+            errors.Add($"Validation {validation.ValidationId} human review checks must be directly reachable or include a recipe.");
+        if (nonNullRequirements.Any(requirement =>
+                requirement.AccessMode?.Trim().ToLowerInvariant() == HumanVerificationAccessMode.Recipe &&
                 (requirement.VerificationRecipe is null ||
                  string.IsNullOrWhiteSpace(requirement.VerificationRecipe.Setup) ||
                  string.IsNullOrWhiteSpace(requirement.VerificationRecipe.Open) ||
                  string.IsNullOrWhiteSpace(requirement.VerificationRecipe.Observe) ||
-                 string.IsNullOrWhiteSpace(requirement.VerificationRecipe.Cleanup)))
-                return $"Validation {validation.ValidationId} recipe checks require Setup, Open, Observe, and Cleanup instructions.";
-        }
+                 string.IsNullOrWhiteSpace(requirement.VerificationRecipe.Cleanup))))
+            errors.Add($"Validation {validation.ValidationId} recipe checks require Setup, Open, Observe, and Cleanup instructions.");
 
-        return null;
+        return errors;
     }
 }
 
@@ -253,12 +281,10 @@ internal static class PlanValidationResultContractPolicy
         }
         else
         {
-            var evidenceError = PlanValidationEvidencePolicy.Validate(validation, result);
-            if (evidenceError is not null)
-                errors.Add(evidenceError);
+            errors.AddRange(PlanValidationEvidencePolicy.ValidateAll(validation, result));
         }
 
-        return errors.Count == 0 ? null : string.Join(" ", errors);
+        return PlanValidationEvidencePolicy.FormatErrors(errors);
     }
 }
 

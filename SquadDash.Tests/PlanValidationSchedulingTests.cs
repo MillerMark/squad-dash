@@ -295,8 +295,8 @@ internal sealed class PlanValidationSchedulingTests
             [new PlanAssertionEvidence(
                 "A produces the declared output.",
                 true,
-                "The declared output was found.")],
-            ValidatedCommit: "abc1234",
+                "")],
+            ValidatedCommit: null,
             Outcome: PlanValidationResultPayload.PassedOutcome);
 
         var error = PlanValidationResultContractPolicy.Validate(
@@ -306,6 +306,8 @@ internal sealed class PlanValidationSchedulingTests
         {
             Assert.That(error, Does.Contain("planId must be 'P1'"));
             Assert.That(error, Does.Contain("validationId must be 'V1'"));
+            Assert.That(error, Does.Contain("empty assertion evidence"));
+            Assert.That(error, Does.Contain("did not identify the commit"));
         });
     }
 
@@ -380,6 +382,30 @@ internal sealed class PlanValidationSchedulingTests
 
         Assert.That(PlanValidationResultParser.TryParse(response, out _, out var error), Is.False);
         Assert.That(error, Does.Contain("summary"));
+    }
+
+    [Test]
+    public void Parser_ReportsAllMissingRequiredFieldsForOneRepair()
+    {
+        const string response = """
+            PLAN_VALIDATION_RESULT_JSON:
+            {
+              "validationId": "",
+              "planId": "",
+              "passed": false,
+              "summary": "",
+              "assertionEvidence": []
+            }
+            """;
+
+        Assert.That(PlanValidationResultParser.TryParse(response, out _, out var error), Is.False);
+        Assert.Multiple(() =>
+        {
+            Assert.That(error, Does.Contain("validationId is required"));
+            Assert.That(error, Does.Contain("planId is required"));
+            Assert.That(error, Does.Contain("summary is required"));
+            Assert.That(error, Does.Contain("assertionEvidence must contain"));
+        });
     }
 
     [Test]

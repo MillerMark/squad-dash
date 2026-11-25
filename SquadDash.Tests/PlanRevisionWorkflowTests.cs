@@ -1038,6 +1038,45 @@ internal sealed class PlanRevisionWorkflowTests
     }
 
     [Test]
+    public void ActiveRepair_AcceptsWholeResponsePlanObjectWithoutMarker()
+    {
+        using var workspace = new TestWorkspace();
+        var group = MakeGroup();
+        var response = JsonSerializer.Serialize(group);
+
+        var ordinaryResolved = TaskPlanResponseResolver.TryResolve(
+            response,
+            responseSegments: null,
+            protocolJsonBlocks: null,
+            workspace.RootPath,
+            out _,
+            out _,
+            out _,
+            out _,
+            allowUnmarkedSingleObject: false);
+        var repairResolved = TaskPlanResponseResolver.TryResolve(
+            response,
+            responseSegments: null,
+            protocolJsonBlocks: null,
+            workspace.RootPath,
+            out var parserInput,
+            out var source,
+            out var diagnostic,
+            out var payloadDetected,
+            allowUnmarkedSingleObject: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ordinaryResolved, Is.False);
+            Assert.That(repairResolved, Is.True, diagnostic);
+            Assert.That(payloadDetected, Is.True);
+            Assert.That(source, Is.EqualTo("inline-unmarked-repair"));
+            Assert.That(TasksJsonParser.TryParse(parserInput, out var parsed), Is.True);
+            Assert.That(parsed!.GroupId, Is.EqualTo(group.GroupId));
+        });
+    }
+
+    [Test]
     public void ResponseSegmentFallback_IsResolvedWhenCombinedResponseOmitsPlan()
     {
         using var workspace = new TestWorkspace();

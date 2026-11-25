@@ -34,6 +34,16 @@ internal static class TaskPlanRepairRetryPolicy
             $"the repair produced a different plan candidate; validation now reports {current.Count} issue(s) after {previous.Count}");
     }
 
+    internal static TaskPlanRepairRetryDecision EvaluateMissingEnvelope(
+        int repairAttemptsAlreadyQueued) =>
+        repairAttemptsAlreadyQueued < MaximumRepairAttempts
+            ? new TaskPlanRepairRetryDecision(
+                true,
+                "one bounded result-format repair remains")
+            : new TaskPlanRepairRetryDecision(
+                false,
+                "the two automatic repair attempts were exhausted");
+
     internal static IReadOnlyList<string> NormalizeForTracking(IEnumerable<string>? diagnostics) =>
         Normalize(diagnostics).OrderBy(value => value, StringComparer.Ordinal).ToArray();
 

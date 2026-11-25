@@ -49,4 +49,33 @@ internal static class TaskPlanRepairPromptBuilder
                "Do not execute work and do not emit DECOMPOSE_DECISION_JSON.\n\n" +
                "Follow this live specification exactly:\n\n" + liveSpecification;
     }
+
+    internal static string BuildEnvelopeRepair(
+        string? preservedCandidate,
+        string? failedResponse,
+        IReadOnlyList<string> diagnostics,
+        string liveSpecification)
+    {
+        var candidate = string.IsNullOrWhiteSpace(preservedCandidate)
+            ? "(The prior candidate was unavailable.)"
+            : preservedCandidate.Trim();
+        var response = string.IsNullOrWhiteSpace(failedResponse)
+            ? "(The prior repair response was empty.)"
+            : failedResponse.Trim();
+        var diagnosticText = diagnostics.Count == 0
+            ? "The prior repair response did not contain TASKS_JSON."
+            : string.Join("\n- ", diagnostics);
+
+        return "Your previous automatic task-plan repair turn completed, but its response did not " +
+               "contain the required TASKS_JSON result. This is the final bounded format-repair attempt. " +
+               "Do not execute work, start over, or merely explain the correction. Recover any corrected " +
+               "plan data from the prior response, apply every listed diagnostic, and return ONLY one " +
+               "complete TASKS_JSON block.\n\n" +
+               "Exact validation diagnostics:\n- " + diagnosticText + "\n\n" +
+               "--- BEGIN PRIOR REPAIR RESPONSE ---\n" + response + "\n" +
+               "--- END PRIOR REPAIR RESPONSE ---\n\n" +
+               "--- BEGIN PRESERVED TASKS_JSON CANDIDATE ---\n" + candidate + "\n" +
+               "--- END PRESERVED TASKS_JSON CANDIDATE ---\n\n" +
+               "Follow this live specification exactly:\n\n" + liveSpecification;
+    }
 }

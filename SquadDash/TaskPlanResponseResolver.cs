@@ -36,7 +36,8 @@ internal static class TaskPlanResponseResolver
         out string parserInput,
         out string? source,
         out string? diagnostic,
-        out bool payloadDetected)
+        out bool payloadDetected,
+        bool allowUnmarkedSingleObject = false)
     {
         parserInput = string.Empty;
         source = null;
@@ -80,6 +81,19 @@ internal static class TaskPlanResponseResolver
                 diagnostic ??= fileDiagnostic;
             }
 
+            if (allowUnmarkedSingleObject &&
+                StructuredJsonBlockParser.TryExtractSingleObject<System.Text.Json.JsonElement>(
+                    candidate.Text,
+                    out var unmarkedExtraction) &&
+                unmarkedExtraction is not null &&
+                LooksLikeTaskPlanArtifactContent(unmarkedExtraction.JsonText))
+            {
+                payloadDetected = true;
+                parserInput = "TASKS_JSON:\n" + unmarkedExtraction.JsonText;
+                source = candidate.Source + "-unmarked-repair";
+                return true;
+            }
+
             // Backward-compatible recovery for model responses that incorrectly used the
             // user-visible artifact protocol for a machine-consumed task plan. New prompts
             // explicitly require TASKS_JSON_FILE so this path can remain tolerant without
@@ -105,6 +119,7 @@ internal static class TaskPlanResponseResolver
                 payloadDetected = true;
                 diagnostic ??= displayDiagnostic;
             }
+
         }
 
         // Preserve the existing automatic-repair path for an inline payload that was detected

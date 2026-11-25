@@ -3,6 +3,27 @@ namespace SquadDash.Tests;
 [TestFixture]
 internal sealed class TaskPlanRepairPromptBuilderTests
 {
+    [Test]
+    public void EnvelopeRepair_PreservesCandidateDiagnosticsAndPriorResponse()
+    {
+        var prompt = TaskPlanRepairPromptBuilder.BuildEnvelopeRepair(
+            "TASKS_JSON: { preserved }",
+            "I corrected it but omitted the protocol marker.",
+            ["unknown target GATE-2", "TASKS_JSON was missing"],
+            "LIVE SPECIFICATION");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(prompt, Does.Contain("final bounded format-repair attempt"));
+            Assert.That(prompt, Does.Contain("TASKS_JSON: { preserved }"));
+            Assert.That(prompt, Does.Contain("omitted the protocol marker"));
+            Assert.That(prompt, Does.Contain("unknown target GATE-2"));
+            Assert.That(prompt, Does.Contain("TASKS_JSON was missing"));
+            Assert.That(prompt, Does.Contain("LIVE SPECIFICATION"));
+            Assert.That(prompt, Does.Contain("return ONLY one complete TASKS_JSON block"));
+        });
+    }
+
     private const string RoryStyleCandidate = """
         TASKS_JSON:
         {

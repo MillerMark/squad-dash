@@ -442,10 +442,7 @@ public partial class MainWindow : Window
     private bool                    _planAbortRequestedByUser;
     private string?                 _planProviderWaitInterruptionReason;
     private bool                    _planBranchLeasePausePending;
-    private bool                    _decomposeRepairPending;
-    private int                     _decomposeRepairAttemptsQueued;
-    private IReadOnlyList<string>   _decomposeRepairDiagnostics = [];
-    private string?                 _decomposeRepairCandidateHash;
+    private readonly TaskPlanRepairCoordinator _taskPlanRepairCoordinator = new();
     private const string PlanHumanProofCoverageQueueTag = "plan-human-proof-coverage";
     private PendingPlanHumanProofCoverageReview? _pendingPlanHumanProofCoverageReview;
     private Paragraph? _planValidationStatusParagraph;
@@ -7248,12 +7245,10 @@ public partial class MainWindow : Window
                             }
                         }
 
-                        if (_decomposeRepairPending && !hasTasksPayload && !handledHumanProofCoverageReview)
-                        {
-                            StopDecomposeRepair(
+                        if (_taskPlanRepairCoordinator.IsPending && !hasTasksPayload && !handledHumanProofCoverageReview)
+                            RetryOrStopDecomposeRepairResponse(
                                 "The automatic task-plan repair response did not contain TASKS_JSON.",
-                                rejectedCandidate: null);
-                        }
+                                rawResponse);
                         if (_planRevisionWorkflowCoordinator.IsRepairPending && !hasAcceptedRevisionPayload)
                         {
                             QueuePlanRevisionRepair(
@@ -11555,7 +11550,8 @@ public partial class MainWindow : Window
                 out var parserInput,
                 out var planResponseSource,
                 out var resolutionDiagnostic,
-                out var payloadDetected))
+                out var payloadDetected,
+                allowUnmarkedSingleObject: _taskPlanRepairCoordinator.IsPending))
         {
             _lastResponseContainedTaskPlan = payloadDetected;
             if (payloadDetected)
@@ -11568,12 +11564,12 @@ public partial class MainWindow : Window
                     : responseSegments is { Length: > 0 }
                         ? string.Join("\n", responseSegments)
                         : null;
-                AppendPlanStagingFailure(reason, retryResponse, ownerView);
-                if (_decomposeRepairPending)
+                if (_taskPlanRepairCoordinator.IsPending)
                 {
-                    ResetDecomposeRepairState();
-                    RestoreInterruptedPlanRecoverySurfaces();
+                    RetryOrStopDecomposeRepairResponse(reason, retryResponse);
                 }
+                else
+                    AppendPlanStagingFailure(reason, retryResponse, ownerView);
                 SquadDashTrace.Write(TraceCategory.General,
                     $"TASKS_JSON transport was detected but not resolved: {reason}");
             }
@@ -11647,6 +11643,11 @@ public partial class MainWindow : Window
             new PendingDecomposePlanStore(_currentWorkspace!.SquadFolderPath).Archive(group.GroupId);
             SquadDashTrace.Write(TraceCategory.General,
                 $"Discarded late task-plan proposal for archived plan '{group.GroupId}'.");
+            if (_taskPlanRepairCoordinator.IsPending)
+            {
+                ResetDecomposeRepairState();
+                RestoreInterruptedPlanRecoverySurfaces();
+            }
             ShowArchivedPlanRevisionRecovery(group, ownerView);
             return;
         }
@@ -11664,10 +11665,12 @@ public partial class MainWindow : Window
             : rejectedCandidate;
         if (string.IsNullOrWhiteSpace(rejectedCandidate))
         {
-            AppendPlanStagingFailure(
-                "The plan candidate was unavailable for complete preflight validation.",
-                retryResponse: null,
-                ownerView: null);
+            const string reason =
+                "The plan candidate was unavailable for complete preflight validation.";
+            if (_taskPlanRepairCoordinator.IsPending)
+                StopDecomposeRepair(reason, rejectedCandidate: null);
+            else
+                AppendPlanStagingFailure(reason, retryResponse: null, ownerView: null);
             return false;
         }
         var candidateHash = PlanHumanProofCoverageReview.ComputeCandidateHash(rejectedCandidate);
@@ -11694,7 +11697,7 @@ public partial class MainWindow : Window
         }
 
         UpdatePlanValidationStatus(
-            PlanProposalTranscriptPolicy.BuildContractReviewStatus(_decomposeRepairPending));
+            PlanProposalTranscriptPolicy.BuildContractReviewStatus(_taskPlanRepairCoordinator.IsPending));
         var checkId = Guid.NewGuid().ToString("N");
         var pending = new PendingPlanHumanProofCoverageReview(
             checkId,
@@ -11712,10 +11715,12 @@ public partial class MainWindow : Window
                                       or InvalidOperationException)
         {
             RemovePlanValidationStatus();
-            AppendPlanStagingFailure(
-                $"The plan candidate could not be prepared for semantic preflight: {ex.Message}",
-                rejectedCandidate,
-                ownerView: null);
+            var reason =
+                $"The plan candidate could not be prepared for semantic preflight: {ex.Message}";
+            if (_taskPlanRepairCoordinator.IsPending)
+                StopDecomposeRepair(reason, rejectedCandidate);
+            else
+                AppendPlanStagingFailure(reason, rejectedCandidate, ownerView: null);
             return false;
         }
 
@@ -13943,39 +13948,28 @@ public partial class MainWindow : Window
         IReadOnlyList<string> validationDiagnostics,
         string? rejectedCandidate)
     {
-        var trackedDiagnostics = TaskPlanRepairRetryPolicy.NormalizeForTracking(validationDiagnostics);
-        var candidateHash = string.IsNullOrWhiteSpace(rejectedCandidate)
+        var transition = _taskPlanRepairCoordinator.EvaluateCandidate(
+            validationDiagnostics,
+            rejectedCandidate);
+        var validationError = transition.Diagnostics.Count == 0
             ? null
-            : PlanHumanProofCoverageReview.ComputeCandidateHash(rejectedCandidate);
-        var decision = TaskPlanRepairRetryPolicy.Evaluate(
-            _decomposeRepairAttemptsQueued,
-            _decomposeRepairDiagnostics,
-            trackedDiagnostics,
-            _decomposeRepairCandidateHash,
-            candidateHash);
-        var validationError = trackedDiagnostics.Count == 0
-            ? null
-            : string.Join(Environment.NewLine + "- ", trackedDiagnostics);
-        if (!decision.ShouldRetry)
+            : string.Join(Environment.NewLine + "- ", transition.Diagnostics);
+        if (!transition.ShouldQueue)
         {
             StopDecomposeRepair(
-                $"The automatic task-plan repair was still invalid and SquadDash stopped retrying because {decision.Reason}." +
+                $"The automatic task-plan repair was still invalid and SquadDash stopped retrying because {transition.Reason}." +
                 (string.IsNullOrWhiteSpace(validationError) ? string.Empty : $" Reason: {validationError}"),
-                rejectedCandidate);
+                transition.Candidate);
             return;
         }
 
-        _decomposeRepairPending = true;
-        _decomposeRepairAttemptsQueued++;
-        _decomposeRepairDiagnostics = trackedDiagnostics;
-        _decomposeRepairCandidateHash = candidateHash;
         UpdatePlanValidationStatus(
             PlanProposalTranscriptPolicy.BuildRepairStatus(
-                _decomposeRepairAttemptsQueued,
+                transition.AttemptsQueued,
                 TaskPlanRepairRetryPolicy.MaximumRepairAttempts,
-                trackedDiagnostics.Count));
+                transition.Diagnostics.Count));
         var prompt = TaskPlanRepairPromptBuilder.Build(
-            rejectedCandidate,
+            transition.Candidate,
             validationError,
             DecomposePlanningInstructions.LoadSpecification());
         _promptQueue.EnqueueAtFront(
@@ -13996,12 +13990,41 @@ public partial class MainWindow : Window
         RestoreInterruptedPlanRecoverySurfaces();
     }
 
+    private void RetryOrStopDecomposeRepairResponse(
+        string responseError,
+        string? failedResponse)
+    {
+        var transition = _taskPlanRepairCoordinator.EvaluateResponseFailure(responseError);
+        if (!transition.ShouldQueue)
+        {
+            StopDecomposeRepair(
+                responseError + " SquadDash stopped retrying because " + transition.Reason + ".",
+                transition.Candidate);
+            return;
+        }
+
+        UpdatePlanValidationStatus(
+            PlanProposalTranscriptPolicy.BuildRepairStatus(
+                transition.AttemptsQueued,
+                TaskPlanRepairRetryPolicy.MaximumRepairAttempts,
+                transition.Diagnostics.Count));
+        var prompt = TaskPlanRepairPromptBuilder.BuildEnvelopeRepair(
+            transition.Candidate,
+            ToolTranscriptFormatter.StripSystemNotifications(failedResponse),
+            transition.Diagnostics,
+            DecomposePlanningInstructions.LoadSpecification());
+        _promptQueue.EnqueueAtFront(
+            prompt,
+            _promptQueueCoordinator.NextSequenceNumber(),
+            sourceTag: "decompose-repair",
+            isSystemInjected: true);
+        SyncQueuePanel();
+        SyncSendButton();
+    }
+
     private void ResetDecomposeRepairState()
     {
-        _decomposeRepairPending = false;
-        _decomposeRepairAttemptsQueued = 0;
-        _decomposeRepairDiagnostics = [];
-        _decomposeRepairCandidateHash = null;
+        _taskPlanRepairCoordinator.Reset();
         RemovePlanValidationStatus();
     }
 
@@ -48885,7 +48908,7 @@ public partial class MainWindow : Window
                 RemovePendingDecomposeApprovalButtons();
                 TranscriptQuickReplyFactory.RemoveProtocolJsonIndicators(CoordinatorThread.Document.Blocks);
                 var isOrdinaryUserTurn = !_pendingPromptIsSystemInjected &&
-                                         !_decomposeRepairPending &&
+                                         !_taskPlanRepairCoordinator.IsPending &&
                                          _activeDecomposeGroupId is null &&
                                          _currentWorkspace is not null;
                 _pendingPlansAtCoordinatorTurnStart = isOrdinaryUserTurn
