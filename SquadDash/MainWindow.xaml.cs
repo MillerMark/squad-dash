@@ -9501,7 +9501,6 @@ public partial class MainWindow : Window
         _loopTotalActiveTime = TimeSpan.Zero;
         _loopInterruptedByQueue = false;
         ClearExecutingPlanState();
-        _loopResumeSuppressed = false;
         _pausePlanAfterCurrentStepRequested = false;
         _planAbortRequestedByUser = false;
         _planBranchLeasePausePending = false;
@@ -9525,7 +9524,8 @@ public partial class MainWindow : Window
             contentFactory: exception => PlanPreflightRecoveryContent.FromWaitingForCleanWorktree(
                 exception,
                 waiting.Title,
-                verificationTask?.Title),
+                verificationTask?.Title,
+                verificationTask?.Handoff?.Commit),
             retryLabel: "Resume when clean",
             autoRetryWhenReady: true);
         SyncLoopPanel();
@@ -23564,7 +23564,8 @@ public partial class MainWindow : Window
             contentFactory: exception => PlanPreflightRecoveryContent.FromWaitingForCleanWorktree(
                 exception,
                 plan.Title,
-                verificationTask?.Title),
+                verificationTask?.Title,
+                verificationTask?.Handoff?.Commit),
             retryLabel: verificationTask is null ? "Resume Plan" : "Resume Verification",
             autoRetryWhenReady: true);
     }

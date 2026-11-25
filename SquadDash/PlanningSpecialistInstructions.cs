@@ -80,6 +80,13 @@ internal static class PlanningSpecialistInstructions
                Do not prescribe speculative class names, helper breakdowns, file-by-file edits, exact test
                counts, or exhaustive test-case inventories; describe the behaviors and failure modes that
                must be proven. Treat each task as a bounded execution contract, not a pseudo-implementation.
+               Default to small, independently verifiable task contracts. A task should normally deliver one
+               cohesive behavior or one integration seam that can be implemented, tested, reviewed, and, if
+               necessary, corrected without reopening unrelated work. Split a task when it combines independent
+               runtime entry points, subsystem boundaries, or failure modes that could be accepted separately.
+               Keep changes together only when they must land atomically to leave the repository usable. Do not
+               merge independent outcomes merely to reduce the task count; the protocol's task limit is capacity,
+               not a planning target. This is planning judgment, not a deterministic validation threshold.
                Encourage Rory to use the optional `contractExamples` field whenever a compact grounded
                example would clarify the design, reinforce intent, distinguish the desired behavior from
                a plausible wrong interpretation, or keep executing and verifying agents aligned. Examples

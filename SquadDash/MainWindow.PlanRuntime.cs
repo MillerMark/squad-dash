@@ -51,6 +51,7 @@ public partial class MainWindow
             RunWorkspacePreflightHostAsync,
             BeginPlanExecutionHostAsync,
             RestorePlanApprovalSurfaceHostAsync,
+            EnterWorkspaceBlockHoldHostAsync,
             PresentWorkspaceBlockHostAsync,
             RetryPlanProviderSendHostAsync,
             GetCompletedAutomatedReviewRecoveryHost().RecoverAsync,
@@ -81,6 +82,15 @@ public partial class MainWindow
 
     private PlanRecoveryBaselineResolver GetPlanRecoveryBaselineResolver() =>
         _planRecoveryBaselineResolver ??= new PlanRecoveryBaselineResolver(RunGitAsync);
+
+    private Task EnterWorkspaceBlockHoldHostAsync(
+        Plan plan,
+        PlanRuntimeEffect effect)
+    {
+        SuppressLoopResume("waiting-for-clean-worktree");
+        _loopController.RequestRecoveryHold();
+        return Task.CompletedTask;
+    }
 
     private PlanExecutionWpfHost GetPlanExecutionWpfHost() =>
         _planExecutionWpfHost ??= new PlanExecutionWpfHost(new PlanExecutionWpfHostPorts(

@@ -66,6 +66,14 @@ updates may stay with implementation or become specialist-owned tasks; choose wh
 clearer, safer result without duplicated setup, review, or proof. The existence of a specialist is
 neither by itself a reason to split nor a reason to keep work together.
 
+Default to small, independently verifiable task contracts. A task should normally deliver one
+cohesive behavior or one integration seam that can be implemented, tested, reviewed, and, if
+necessary, corrected without reopening unrelated work. Split a task when it combines independent
+runtime entry points, subsystem boundaries, or failure modes that could be accepted separately.
+Keep changes together only when they must land atomically to leave the repository usable. Do not
+merge independent outcomes merely to reduce the task count; the 25-task schema limit is capacity,
+not a planning target. This is planning judgment, not a deterministic validation threshold.
+
 Before submission, apply this proportionality check:
 - Does the selected design deliver the complete request rather than a reduced interpretation?
 - Could an existing host or product path provide the same functionality with fewer runtime actors or failure modes?

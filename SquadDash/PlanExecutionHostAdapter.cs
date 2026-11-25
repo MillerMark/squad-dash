@@ -17,7 +17,7 @@ internal sealed class PlanExecutionHostAdapter
             Handler(PlanRuntimeEffectKind.RunWorkspacePreflight, ports.RunWorkspacePreflightAsync),
             Handler(PlanRuntimeEffectKind.BeginExecution, ResumePendingBeginExecutionAsync),
             Handler(PlanRuntimeEffectKind.RestoreApprovalSurface, ports.RestoreApprovalSurfaceAsync),
-            Handler(PlanRuntimeEffectKind.PresentWorkspaceBlock, ports.PresentWorkspaceBlockAsync),
+            Handler(PlanRuntimeEffectKind.PresentWorkspaceBlock, PresentWorkspaceBlockAsync),
             Handler(PlanRuntimeEffectKind.RetryProviderSend, ports.RetryProviderSendAsync),
             Handler(
                 PlanRuntimeEffectKind.RecoverCompletedAutomatedReview,
@@ -50,6 +50,17 @@ internal sealed class PlanExecutionHostAdapter
         return plan.RuntimeState?.CurrentOperation?.TaskId is not null
             ? Task.FromResult(new PlanRuntimeDecision(plan, [], Applied: true))
             : _ports.BeginExecutionAsync(plan, effect);
+    }
+
+    private async Task<PlanRuntimeDecision> PresentWorkspaceBlockAsync(
+        Plan plan,
+        PlanRuntimeEffect effect)
+    {
+        // The durable workspace block is already committed before this effect runs. Stop the
+        // active loop before rendering its recovery surface so another iteration cannot displace
+        // the card or expose generic loop bookkeeping after the plan has paused.
+        await _ports.EnterWorkspaceBlockHoldAsync(plan, effect);
+        return await _ports.PresentWorkspaceBlockAsync(plan, effect);
     }
 
     private Task<PlanRuntimeDecision> RequestResultRepairAsync(
@@ -170,6 +181,7 @@ internal sealed record PlanExecutionHostPorts(
     Func<Plan, PlanRuntimeEffect, Task<PlanRuntimeDecision>> RunWorkspacePreflightAsync,
     Func<Plan, PlanRuntimeEffect, Task<PlanRuntimeDecision>> BeginExecutionAsync,
     Func<Plan, PlanRuntimeEffect, Task<PlanRuntimeDecision>> RestoreApprovalSurfaceAsync,
+    Func<Plan, PlanRuntimeEffect, Task> EnterWorkspaceBlockHoldAsync,
     Func<Plan, PlanRuntimeEffect, Task<PlanRuntimeDecision>> PresentWorkspaceBlockAsync,
     Func<Plan, PlanRuntimeEffect, Task<PlanRuntimeDecision>> RetryProviderSendAsync,
     Func<Plan, PlanRuntimeEffect, Task<PlanRuntimeDecision>> RecoverCompletedAutomatedReviewAsync,

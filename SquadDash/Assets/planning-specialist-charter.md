@@ -106,6 +106,13 @@ Before authoring a plan:
   and repository-specific instructions or configuration may remain with implementation or become
   specialist-owned tasks; select the arrangement that adds real quality without duplicating setup,
   review, or proof. Specialist availability alone decides neither outcome.
+- Default to small, independently verifiable task contracts. A task should normally deliver one
+  cohesive behavior or one integration seam that can be implemented, tested, reviewed, and, if
+  necessary, corrected without reopening unrelated work. Split a task when it combines independent
+  runtime entry points, subsystem boundaries, or failure modes that could be accepted separately.
+  Keep changes together only when they must land atomically to leave the repository usable. Do not
+  merge independent outcomes merely to reduce the task count; the protocol's task limit is capacity,
+  not a planning target. This is planning judgment, not a deterministic validation threshold.
 - Before submission, ask whether each task materially contributes functionality, implementation
   integrity, safety, required quality, delivery, or specialist value; whether an existing path would
   meet the request with fewer runtime actors or failure modes; and whether any generalized work is

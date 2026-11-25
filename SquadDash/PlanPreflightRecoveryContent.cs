@@ -81,7 +81,8 @@ internal sealed record PlanPreflightRecoveryContent(
     internal static PlanPreflightRecoveryContent FromWaitingForCleanWorktree(
         PlanPreflightBlockedException exception,
         string planTitle,
-        string? verificationTaskTitle)
+        string? verificationTaskTitle,
+        string? recordedTaskCommit = null)
     {
         var count = exception.ChangedPaths.Count;
         var verificationPending = !string.IsNullOrWhiteSpace(verificationTaskTitle);
@@ -113,13 +114,17 @@ internal sealed record PlanPreflightRecoveryContent(
             $"Next action: {nextAction}\n" +
             $"Changed files: {count}\n\n{allFiles}";
 
+        var summary = verificationPending && !string.IsNullOrWhiteSpace(recordedTaskCommit)
+            ? "SquadDash found uncommitted changes outside this step’s recorded commit. " +
+              "Plan execution has paused to avoid mixing these changes with plan work."
+            : "SquadDash found uncommitted changes outside the plan’s recorded work. " +
+              "Plan execution has paused to avoid mixing these changes with plan work.";
+
         return new PlanPreflightRecoveryContent(
             verificationPending ? "Verification paused — workspace changes detected" : "Plan paused — workspace changes detected",
-            $"SquadDash saved the handoff for {nextAction}, but paused because {count} other uncommitted " +
-            $"{(count == 1 ? "file prevents" : "files prevent")} safe plan execution. " +
-            "Completed implementation work is preserved.",
+            summary,
             files,
-            "Review these changes, then commit or stash them. SquadDash will resume automatically when the workspace is clean.",
+            "Commit or stash these files and plan execution will resume automatically.",
             details,
             clipboardDetails);
     }

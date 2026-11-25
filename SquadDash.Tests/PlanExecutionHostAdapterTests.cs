@@ -129,20 +129,51 @@ internal sealed class PlanExecutionHostAdapterTests
         });
     }
 
+    [Test]
+    public async Task PresentWorkspaceBlock_EntersRecoveryHoldBeforeRenderingCard()
+    {
+        var order = new List<string>();
+        var adapter = new PlanExecutionHostAdapter(CreatePorts(
+            workspaceBlockHold: (_, _) =>
+            {
+                order.Add("hold");
+                return Task.CompletedTask;
+            },
+            presentWorkspaceBlock: (plan, _) =>
+            {
+                order.Add("present");
+                return Applied(plan);
+            }));
+        var plan = MakePlan();
+        var effect = new PlanRuntimeEffect(PlanRuntimeEffectKind.PresentWorkspaceBlock, "operation-1");
+
+        await adapter.Handlers.Single(handler => handler.CanHandle(effect)).HandleAsync(
+            new PlanRuntimeDecision(plan, [effect], Applied: true),
+            effect,
+            CancellationToken.None);
+
+        Assert.That(order, Is.EqualTo(new[] { "hold", "present" }));
+    }
+
     private static PlanExecutionHostPorts CreatePorts(
         Func<Plan, PlanRuntimeEffect, Task<PlanRuntimeDecision>>? direct = null,
         Func<Plan, PlanRuntimeEffect, Task<PlanRuntimeDecision>>? begin = null,
+        Func<Plan, PlanRuntimeEffect, Task>? workspaceBlockHold = null,
+        Func<Plan, PlanRuntimeEffect, Task<PlanRuntimeDecision>>? presentWorkspaceBlock = null,
         Func<Plan, PlanRuntimeEffect, string, string, string, bool, bool,
             Task<PlanRuntimeDecision>>? humanContinuation = null)
     {
         var directPort = direct ?? ((plan, _) => Applied(plan));
         begin ??= directPort;
+        workspaceBlockHold ??= (_, _) => Task.CompletedTask;
+        presentWorkspaceBlock ??= directPort;
         humanContinuation ??= (plan, _, _, _, _, _, _) => Applied(plan);
         return new PlanExecutionHostPorts(
             directPort,
             begin,
             directPort,
-            directPort,
+            workspaceBlockHold,
+            presentWorkspaceBlock,
             directPort,
             directPort,
             directPort,

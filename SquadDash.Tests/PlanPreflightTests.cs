@@ -65,16 +65,59 @@ internal sealed class PlanPreflightTests
         var content = PlanPreflightRecoveryContent.FromWaitingForCleanWorktree(
             exception,
             "AvalonEdit Region Editor & Language Picker",
-            "Bundle custom grammars");
+            "Bundle custom grammars",
+            "abc123");
 
         Assert.Multiple(() =>
         {
             Assert.That(content.Title, Is.EqualTo("Verification paused — workspace changes detected"));
-            Assert.That(content.Summary, Does.Contain("Bundle custom grammars"));
-            Assert.That(content.Summary, Does.Contain("implementation work is preserved").IgnoreCase);
+            Assert.That(content.Summary, Is.EqualTo(
+                "SquadDash found uncommitted changes outside this step’s recorded commit. " +
+                "Plan execution has paused to avoid mixing these changes with plan work."));
             Assert.That(content.ChangedFilesSummary, Does.Contain("PlanViewerLiveSyncHandler.cs"));
-            Assert.That(content.RecoveryGuidance, Does.Contain("resume automatically"));
+            Assert.That(content.RecoveryGuidance, Is.EqualTo(
+                "Commit or stash these files and plan execution will resume automatically."));
         });
+    }
+
+    [Test]
+    public void WaitingForCleanWorktreePlan_UsesPlanWordingWithoutClaimingARecordedStepCommit()
+    {
+        var exception = new PlanPreflightBlockedException(
+            "Uncommitted changes", ["src/Unrelated.cs"], targetBranch: null);
+
+        var content = PlanPreflightRecoveryContent.FromWaitingForCleanWorktree(
+            exception,
+            "Safe Squad compatibility",
+            verificationTaskTitle: null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(content.Title, Is.EqualTo("Plan paused — workspace changes detected"));
+            Assert.That(content.Summary, Is.EqualTo(
+                "SquadDash found uncommitted changes outside the plan’s recorded work. " +
+                "Plan execution has paused to avoid mixing these changes with plan work."));
+            Assert.That(content.Summary, Does.Not.Contain("step’s recorded commit"));
+            Assert.That(content.RecoveryGuidance, Is.EqualTo(
+                "Commit or stash these files and plan execution will resume automatically."));
+        });
+    }
+
+    [Test]
+    public void WaitingForCleanWorktreeVerificationWithoutCommit_DoesNotClaimARecordedStepCommit()
+    {
+        var exception = new PlanPreflightBlockedException(
+            "Uncommitted changes", ["src/Unrelated.cs"], targetBranch: null);
+
+        var content = PlanPreflightRecoveryContent.FromWaitingForCleanWorktree(
+            exception,
+            "Safe Squad compatibility",
+            "Centralize capability decisions",
+            recordedTaskCommit: null);
+
+        Assert.That(content.Summary, Is.EqualTo(
+            "SquadDash found uncommitted changes outside the plan’s recorded work. " +
+            "Plan execution has paused to avoid mixing these changes with plan work."));
     }
 
     [Test]
@@ -86,7 +129,8 @@ internal sealed class PlanPreflightTests
         var content = PlanPreflightRecoveryContent.FromWaitingForCleanWorktree(
             exception,
             "AvalonEdit Region Editor & Language Picker",
-            "Bundle custom grammars");
+            "Bundle custom grammars",
+            "abc123");
 
         Assert.Multiple(() =>
         {
