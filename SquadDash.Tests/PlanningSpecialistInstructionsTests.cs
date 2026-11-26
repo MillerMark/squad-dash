@@ -12,9 +12,13 @@ internal sealed class PlanningSpecialistInstructionsTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(protocol, Does.Contain("small, independently verifiable task contracts"));
+            Assert.That(protocol, Does.Contain("Prefer one independently reviewable outcome per task"));
+            Assert.That(protocol, Does.Contain("Two or three outcomes are acceptable only"));
+            Assert.That(protocol, Does.Contain("Four or more independently testable outcomes should normally be split"));
+            Assert.That(protocol, Does.Match("Five or more\\s+reviewable outcomes per task require explicit justification"));
+            Assert.That(protocol, Does.Contain("implemented, reviewed, corrected, or accepted independently"));
             Assert.That(protocol, Does.Contain("25-task schema limit is capacity"));
-            Assert.That(protocol, Does.Contain("not a deterministic validation threshold"));
+            Assert.That(protocol, Does.Match("not a\\s+deterministic validation threshold"));
         });
     }
 
@@ -62,7 +66,9 @@ internal sealed class PlanningSpecialistInstructionsTests
             Assert.That(charter, Does.Contain("Calibrate detail to the approval decision"));
             Assert.That(charter, Does.Contain("number of tests"));
             Assert.That(charter, Does.Contain("bounded execution contract"));
-            Assert.That(charter, Does.Contain("small, independently verifiable task contracts"));
+            Assert.That(charter, Does.Contain("Prefer one independently reviewable outcome per task"));
+            Assert.That(charter, Does.Match("Five\\s+or more reviewable outcomes per task require explicit justification"));
+            Assert.That(charter, Does.Match("implemented, reviewed, corrected, or accepted\\s+independently"));
             Assert.That(charter, Does.Contain("task limit is capacity"));
             Assert.That(charter, Does.Contain("not a deterministic validation threshold"));
             Assert.That(charter, Does.Contain("general presentation Markdown only in `tasks[].description`"));
@@ -148,7 +154,9 @@ internal sealed class PlanningSpecialistInstructionsTests
             Assert.That(guidance, Does.Contain("Never claim that the plan"));
             Assert.That(guidance, Does.Contain("only the host may report those outcomes"));
             Assert.That(guidance, Does.Contain("Calibrate plan detail to the approval decision"));
-            Assert.That(guidance, Does.Contain("small, independently verifiable task contracts"));
+            Assert.That(guidance, Does.Contain("Prefer one independently reviewable outcome per task"));
+            Assert.That(guidance, Does.Match("Five or more\\s+reviewable outcomes per task require explicit justification"));
+            Assert.That(guidance, Does.Contain("implemented, reviewed, corrected, or accepted independently"));
             Assert.That(guidance, Does.Contain("task limit is capacity"));
             Assert.That(guidance, Does.Contain("optional `contractExamples` field"));
             Assert.That(guidance, Does.Contain("Examples\n   are welcome even when the user did not supply them"));
