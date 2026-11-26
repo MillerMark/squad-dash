@@ -41,6 +41,159 @@ internal sealed class PlanExecutionBoundaryPolicyTests
             Is.EqualTo(PlanPreIterationBoundaryAction.Stop));
     }
 
+    [TestCase(DecomposeGroupExecutionState.Eligible, PlanPreIterationBoundaryAction.Continue)]
+    [TestCase(DecomposeGroupExecutionState.Blocked, PlanPreIterationBoundaryAction.Stop)]
+    [TestCase(DecomposeGroupExecutionState.Complete, PlanPreIterationBoundaryAction.Stop)]
+    [TestCase(DecomposeGroupExecutionState.Missing, PlanPreIterationBoundaryAction.Stop)]
+    [TestCase(DecomposeGroupExecutionState.Unreadable, PlanPreIterationBoundaryAction.Stop)]
+    public void PreIteration_EveryStopHasExactlyOneNamedOwner(
+        DecomposeGroupExecutionState groupState,
+        PlanPreIterationBoundaryAction expectedAction)
+    {
+        var plan = MakePlan(PlanValidationStatus.Passed);
+        if (groupState == DecomposeGroupExecutionState.Complete)
+        {
+            plan = plan with
+            {
+                LifecycleStatus = PlanLifecycleStatus.Completed,
+                Tasks = plan.Tasks.Select(task => task with
+                {
+                    Status = PlanTaskStatus.Complete,
+                }).ToArray(),
+                Progress = new PlanProgress(plan.Tasks.Count, plan.Tasks.Count),
+            };
+        }
+
+        var decision = PlanExecutionBoundaryPolicy.ResolvePreIterationDecision(
+            plan,
+            groupState);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Action, Is.EqualTo(expectedAction));
+            Assert.That(decision.HasStopOwner, Is.True);
+            if (decision.Action == PlanPreIterationBoundaryAction.Stop)
+                Assert.That(decision.SurfaceOwner, Is.Not.EqualTo(PlanBoundarySurfaceOwner.None));
+        });
+    }
+
+    [Test]
+    public void PreIteration_FailedValidationNamesValidationSurfaceOwner()
+    {
+        var plan = MakePlan(PlanValidationStatus.Failed);
+
+        var decision = PlanExecutionBoundaryPolicy.ResolvePreIterationDecision(
+            plan,
+            DecomposeGroupExecutionState.Blocked);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Action, Is.EqualTo(PlanPreIterationBoundaryAction.Stop));
+            Assert.That(decision.SurfaceOwner,
+                Is.EqualTo(PlanBoundarySurfaceOwner.FailedValidation));
+            Assert.That(decision.Recovery, Is.Null,
+                "The existing validation-recovery surface remains the sole owner.");
+        });
+    }
+
+    [Test]
+    public void PreIteration_ReadyApprovalIncludesDeterministicBoundaryTask()
+    {
+        var plan = MakePlan(PlanValidationStatus.Passed, includeApprovalGate: true);
+
+        var decision = PlanExecutionBoundaryPolicy.ResolvePreIterationDecision(
+            plan,
+            DecomposeGroupExecutionState.AwaitingApproval);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Action,
+                Is.EqualTo(PlanPreIterationBoundaryAction.ActivateApproval));
+            Assert.That(decision.SurfaceOwner, Is.EqualTo(PlanBoundarySurfaceOwner.Approval));
+            Assert.That(decision.BoundaryTaskId, Is.EqualTo("A"));
+        });
+    }
+
+    [Test]
+    public void UnsatisfiedStop_OrphanedVerificationReviewGetsRecoveryOwner()
+    {
+        var reviewedTask = new PlanTask(
+            "B", "B", "B", ["A"], "high", PlanTaskStatus.HumanReviewRequired,
+            VerificationHistory:
+            [
+                new PlanTaskVerificationReport(
+                    PlanTaskVerificationVerdict.ReworkRequired,
+                    "Remaining work was found.", [], ["Missing guard"],
+                    "Tests are incomplete.", ["Add the guard"], "abcdef1",
+                    DateTimeOffset.UtcNow),
+            ]);
+        var plan = MakePlan(PlanValidationStatus.Passed) with
+        {
+            LifecycleStatus = PlanLifecycleStatus.AwaitingApproval,
+            Tasks =
+            [
+                new PlanTask("A", "A", "A", [], "high", PlanTaskStatus.Complete),
+                reviewedTask,
+            ],
+            Progress = new PlanProgress(1, 2, reviewedTask.TaskId),
+        };
+
+        var recovery = PlanExecutionBoundaryPolicy.ResolveUnsatisfiedStop(
+            plan,
+            DecomposeGroupExecutionState.Blocked);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(recovery, Is.Not.Null);
+            Assert.That(recovery!.TaskId, Is.EqualTo(reviewedTask.TaskId));
+            Assert.That(recovery.AttentionCategory,
+                Is.EqualTo(PlanAttentionCategory.RecoveryDecisionRequired));
+        });
+    }
+
+    [Test]
+    public void UnsatisfiedStop_ExecutingSchedulerDeadEndGetsUnexpectedStateRecovery()
+    {
+        var plan = MakePlan(PlanValidationStatus.Passed) with
+        {
+            Progress = new PlanProgress(1, 2, "B"),
+            Tasks =
+            [
+                new PlanTask("A", "A", "A", [], "high", PlanTaskStatus.Complete),
+                new PlanTask("B", "B", "B", ["A"], "high", PlanTaskStatus.Executing),
+            ],
+        };
+
+        var recovery = PlanExecutionBoundaryPolicy.ResolveUnsatisfiedStop(
+            plan,
+            DecomposeGroupExecutionState.Blocked);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(recovery, Is.Not.Null);
+            Assert.That(recovery!.TaskId, Is.EqualTo("B"));
+            Assert.That(recovery.AttentionCategory, Is.EqualTo(PlanAttentionCategory.UnexpectedState));
+        });
+    }
+
+    [TestCase(PlanLifecycleStatus.Interrupted)]
+    [TestCase(PlanLifecycleStatus.Blocked)]
+    [TestCase(PlanLifecycleStatus.Completed)]
+    public void UnsatisfiedStop_StateWithExistingOrTerminalOwnerDoesNotCreateSecondRecovery(
+        string lifecycleStatus)
+    {
+        var plan = MakePlan(PlanValidationStatus.Passed) with
+        {
+            LifecycleStatus = lifecycleStatus,
+        };
+
+        Assert.That(
+            PlanExecutionBoundaryPolicy.ResolveUnsatisfiedStop(
+                plan,
+                DecomposeGroupExecutionState.Blocked),
+            Is.Null);
+    }
+
     [Test]
     public void ReadyValidation_WinsOverHumanApprovalBoundary()
     {
@@ -115,6 +268,128 @@ internal sealed class PlanExecutionBoundaryPolicyTests
             Assert.That(PlanValidationScheduler.SelectNextSchedulable(plan), Is.Null);
             Assert.That(PlanExecutionBoundaryPolicy.SelectValidation(plan), Is.Null);
             Assert.That(PlanExecutionBoundaryPolicy.ShouldStopForHumanApproval(plan), Is.True);
+        });
+    }
+
+    [Test]
+    public void CompleteTaskFrontier_StillActivatesTerminalApproval()
+    {
+        var plan = MakeFinalValidationPlan(PlanGateStatus.AwaitingApproval);
+
+        var decision = PlanExecutionBoundaryPolicy.ResolvePreIterationDecision(
+            plan,
+            DecomposeGroupExecutionState.Complete);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Action,
+                Is.EqualTo(PlanPreIterationBoundaryAction.ActivateApproval));
+            Assert.That(decision.SurfaceOwner, Is.EqualTo(PlanBoundarySurfaceOwner.Approval));
+            Assert.That(decision.BoundaryTaskId, Is.EqualTo("B"));
+        });
+    }
+
+    [Test]
+    public void CompleteTaskFrontier_WithRunnableFinalValidationContinues()
+    {
+        var plan = MakeFinalValidationPlan(PlanGateStatus.Approved);
+
+        var decision = PlanExecutionBoundaryPolicy.ResolvePreIterationDecision(
+            plan,
+            DecomposeGroupExecutionState.Complete);
+
+        Assert.That(decision.Action, Is.EqualTo(PlanPreIterationBoundaryAction.Continue));
+    }
+
+    [Test]
+    public void CompleteTaskFrontier_WithoutCompletedPlanContractGetsRecoveryOwner()
+    {
+        var plan = MakeFinalValidationPlan(PlanGateStatus.Approved) with
+        {
+            Validations = [],
+            ApprovalGates =
+            [
+                new PlanApprovalGate(
+                    "GATE-ORPHAN", "Unreachable gate", ["UNKNOWN"], [],
+                    PlanGateStatus.Pending),
+            ],
+        };
+
+        var decision = PlanExecutionBoundaryPolicy.ResolvePreIterationDecision(
+            plan,
+            DecomposeGroupExecutionState.Complete);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Action, Is.EqualTo(PlanPreIterationBoundaryAction.Stop));
+            Assert.That(decision.SurfaceOwner, Is.EqualTo(PlanBoundarySurfaceOwner.Recovery));
+            Assert.That(decision.Recovery?.TaskId, Is.EqualTo("B"));
+        });
+    }
+
+    [Test]
+    public void ReadyToCompleteExecutingPlan_ChoosesAutomaticCompletionNotStop()
+    {
+        var plan = MakePlan(PlanValidationStatus.Passed) with
+        {
+            Tasks = MakePlan(PlanValidationStatus.Passed).Tasks.Select(task => task with
+            {
+                Status = PlanTaskStatus.Complete,
+            }).ToArray(),
+            Progress = new PlanProgress(2, 2),
+        };
+
+        var decision = PlanExecutionBoundaryPolicy.ResolvePreIterationDecision(
+            plan,
+            DecomposeGroupExecutionState.Complete);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Action, Is.EqualTo(PlanPreIterationBoundaryAction.Complete));
+            Assert.That(decision.SurfaceOwner, Is.EqualTo(PlanBoundarySurfaceOwner.Completion));
+        });
+    }
+
+    [TestCase(PlanLifecycleStatus.Completed, PlanBoundarySurfaceOwner.Completion)]
+    [TestCase(PlanLifecycleStatus.Interrupted, PlanBoundarySurfaceOwner.InterruptedPlan)]
+    [TestCase(PlanLifecycleStatus.Blocked, PlanBoundarySurfaceOwner.InterruptedPlan)]
+    public void NonExecutingLifecycle_CannotEscapeThroughEligibleTaskProjection(
+        string lifecycleStatus,
+        PlanBoundarySurfaceOwner expectedOwner)
+    {
+        var plan = MakePlan(PlanValidationStatus.Passed) with
+        {
+            LifecycleStatus = lifecycleStatus,
+        };
+
+        var decision = PlanExecutionBoundaryPolicy.ResolvePreIterationDecision(
+            plan,
+            DecomposeGroupExecutionState.Eligible);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Action, Is.EqualTo(PlanPreIterationBoundaryAction.Stop));
+            Assert.That(decision.SurfaceOwner, Is.EqualTo(expectedOwner));
+        });
+    }
+
+    [Test]
+    public void WaitingForCleanWorktree_CannotEscapeThroughEligibleTaskProjection()
+    {
+        var plan = MakePlan(PlanValidationStatus.Passed) with
+        {
+            LifecycleStatus = PlanLifecycleStatus.WaitingForCleanWorktree,
+        };
+
+        var decision = PlanExecutionBoundaryPolicy.ResolvePreIterationDecision(
+            plan,
+            DecomposeGroupExecutionState.Eligible);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Action, Is.EqualTo(PlanPreIterationBoundaryAction.Stop));
+            Assert.That(decision.SurfaceOwner,
+                Is.EqualTo(PlanBoundarySurfaceOwner.WorkspaceBlock));
         });
     }
 

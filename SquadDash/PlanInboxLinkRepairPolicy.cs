@@ -27,6 +27,12 @@ internal static class PlanInboxLinkRepairPolicy
             PendingInboxDeliveryRawResponse = null,
         };
 
+    internal static bool ShouldDiscardAtFreshIteration(ActiveLoopExecutionState? execution) =>
+        execution?.PendingInboxDeliveryRawResponse is not null &&
+        execution.PendingInboxLinkRepairError is null &&
+        execution.RepairRequestCount == 0 &&
+        execution.PendingRepairResult is null;
+
     internal static PlanInboxLinkRepairDecision Evaluate(
         string? pendingRepairError,
         bool hasInboxDelivery,

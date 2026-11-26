@@ -7,23 +7,123 @@ namespace SquadDash;
 /// </summary>
 internal static class PlanExecutionBoundaryPolicy
 {
-    internal static PlanPreIterationBoundaryAction ResolvePreIteration(
+    internal static PlanPreIterationBoundaryDecision ResolvePreIterationDecision(
         Plan? plan,
         DecomposeGroupExecutionState groupState)
     {
-        if (groupState == DecomposeGroupExecutionState.AwaitingApproval && plan is not null)
-            return ShouldStopForHumanApproval(plan)
-                ? PlanPreIterationBoundaryAction.ActivateApproval
-                : PlanPreIterationBoundaryAction.Continue;
+        if (plan is not null && HasFailedValidation(plan))
+        {
+            return new PlanPreIterationBoundaryDecision(
+                PlanPreIterationBoundaryAction.Stop,
+                PlanBoundarySurfaceOwner.FailedValidation);
+        }
 
-        return groupState is DecomposeGroupExecutionState.Blocked or
+        if (plan is not null && PlanLifecycleStatus.IsTerminal(plan.LifecycleStatus))
+        {
+            return new PlanPreIterationBoundaryDecision(
+                PlanPreIterationBoundaryAction.Stop,
+                plan.LifecycleStatus == PlanLifecycleStatus.Completed
+                    ? PlanBoundarySurfaceOwner.Completion
+                    : PlanBoundarySurfaceOwner.ExistingPlanBoundary);
+        }
+
+        if (plan is not null && plan.IsPaused)
+        {
+            return new PlanPreIterationBoundaryDecision(
+                PlanPreIterationBoundaryAction.Stop,
+                PlanBoundarySurfaceOwner.Pause);
+        }
+
+        if (plan?.LifecycleStatus is PlanLifecycleStatus.Interrupted or PlanLifecycleStatus.Blocked)
+        {
+            return new PlanPreIterationBoundaryDecision(
+                PlanPreIterationBoundaryAction.Stop,
+                PlanBoundarySurfaceOwner.InterruptedPlan);
+        }
+
+        if (plan?.LifecycleStatus == PlanLifecycleStatus.WaitingForCleanWorktree)
+        {
+            return new PlanPreIterationBoundaryDecision(
+                PlanPreIterationBoundaryAction.Stop,
+                PlanBoundarySurfaceOwner.WorkspaceBlock);
+        }
+
+        if (plan is not null &&
+            plan.LifecycleStatus is not (PlanLifecycleStatus.Executing or
+                PlanLifecycleStatus.AwaitingApproval))
+        {
+            return new PlanPreIterationBoundaryDecision(
+                PlanPreIterationBoundaryAction.Stop,
+                PlanBoundarySurfaceOwner.ExistingPlanBoundary);
+        }
+
+        if (plan is not null && SelectValidation(plan) is not null)
+        {
+            return new PlanPreIterationBoundaryDecision(
+                PlanPreIterationBoundaryAction.Continue,
+                PlanBoundarySurfaceOwner.None);
+        }
+
+        if (plan is not null && ShouldStopForHumanApproval(plan))
+        {
+            return new PlanPreIterationBoundaryDecision(
+                PlanPreIterationBoundaryAction.ActivateApproval,
+                PlanBoundarySurfaceOwner.Approval,
+                BoundaryTaskId: ResolveApprovalBoundaryTaskId(plan));
+        }
+
+        if (plan is not null &&
+            plan.LifecycleStatus != PlanLifecycleStatus.Completed &&
+            IsReadyToComplete(plan))
+        {
+            return new PlanPreIterationBoundaryDecision(
+                PlanPreIterationBoundaryAction.Complete,
+                PlanBoundarySurfaceOwner.Completion);
+        }
+
+        if (groupState == DecomposeGroupExecutionState.AwaitingApproval)
+        {
+            return new PlanPreIterationBoundaryDecision(
+                PlanPreIterationBoundaryAction.Continue,
+                PlanBoundarySurfaceOwner.None);
+        }
+
+        if (groupState is not (DecomposeGroupExecutionState.Blocked or
             DecomposeGroupExecutionState.AwaitingApproval or
             DecomposeGroupExecutionState.Complete or
             DecomposeGroupExecutionState.Missing or
-            DecomposeGroupExecutionState.Unreadable
-                ? PlanPreIterationBoundaryAction.Stop
-                : PlanPreIterationBoundaryAction.Continue;
+            DecomposeGroupExecutionState.Unreadable))
+        {
+            return new PlanPreIterationBoundaryDecision(
+                PlanPreIterationBoundaryAction.Continue,
+                PlanBoundarySurfaceOwner.None);
+        }
+
+        var recovery = ResolveUnsatisfiedStop(plan, groupState);
+        if (recovery is not null)
+        {
+            return new PlanPreIterationBoundaryDecision(
+                PlanPreIterationBoundaryAction.Stop,
+                PlanBoundarySurfaceOwner.Recovery,
+                Recovery: recovery);
+        }
+
+        var owner = plan?.LifecycleStatus == PlanLifecycleStatus.Completed
+            ? PlanBoundarySurfaceOwner.Completion
+            : plan?.LifecycleStatus is PlanLifecycleStatus.Interrupted or PlanLifecycleStatus.Blocked
+                ? PlanBoundarySurfaceOwner.InterruptedPlan
+                : groupState is DecomposeGroupExecutionState.Missing or DecomposeGroupExecutionState.Unreadable
+                    ? PlanBoundarySurfaceOwner.HostDiagnostics
+                    : PlanBoundarySurfaceOwner.ExistingPlanBoundary;
+        return new PlanPreIterationBoundaryDecision(
+            PlanPreIterationBoundaryAction.Stop,
+            owner);
     }
+
+    internal static PlanPreIterationBoundaryAction ResolvePreIteration(
+        Plan? plan,
+        DecomposeGroupExecutionState groupState) =>
+        ResolvePreIterationDecision(plan, groupState).Action;
 
     internal static PlanValidationNode? SelectValidation(
         Plan plan,
@@ -103,6 +203,19 @@ internal static class PlanExecutionBoundaryPolicy
         (plan.Validations ?? []).Any(validation =>
             validation.Status == PlanValidationStatus.Failed);
 
+    private static string ResolveApprovalBoundaryTaskId(Plan plan)
+    {
+        var readyGateIds = ApprovalGateReadinessEvaluator.GetReadyGateIds(
+            ApprovalGateReadinessEvaluator.EvaluateGates(plan));
+        return plan.ApprovalGates
+                   .Where(gate => readyGateIds.Contains(gate.GateId, StringComparer.Ordinal))
+                   .SelectMany(gate => gate.AfterTaskIds)
+                   .LastOrDefault()
+               ?? plan.Tasks.LastOrDefault(task =>
+                   task.Status is PlanTaskStatus.Complete or PlanTaskStatus.Superseded)?.TaskId
+               ?? plan.PlanId;
+    }
+
     /// <summary>
     /// The single terminal-boundary invariant for a successfully completed plan. Callers that
     /// own lifecycle transitions must consult this before starting work or recording a generic
@@ -134,6 +247,57 @@ internal static class PlanExecutionBoundaryPolicy
         ApprovalGateReadinessEvaluator.ShouldStopForApproval(plan);
 
     /// <summary>
+    /// Supplies a deterministic recovery surface for a stop that has no existing owner. Normal
+    /// terminal, interrupted, validation-failure, and clean-worktree states already own their
+    /// presentation and are deliberately excluded.
+    /// </summary>
+    internal static PlanBoundaryStopRecovery? ResolveUnsatisfiedStop(
+        Plan? plan,
+        DecomposeGroupExecutionState groupState)
+    {
+        if (plan is null ||
+            groupState is not (DecomposeGroupExecutionState.Blocked or
+                DecomposeGroupExecutionState.AwaitingApproval or
+                DecomposeGroupExecutionState.Complete) ||
+            plan.LifecycleStatus is not (PlanLifecycleStatus.Executing or
+                PlanLifecycleStatus.AwaitingApproval) ||
+            HasFailedValidation(plan))
+            return null;
+
+        var verificationRecovery =
+            PlanTaskVerificationBoundaryRecoveryPolicy.ResolveOrphaned(plan);
+        if (verificationRecovery is not null)
+        {
+            return new PlanBoundaryStopRecovery(
+                verificationRecovery.TaskId,
+                verificationRecovery.Reason,
+                verificationRecovery.AttentionCategory,
+                verificationRecovery.AttentionSummary,
+                verificationRecovery.CommitEvidence,
+                verificationRecovery.AffectedPaths);
+        }
+
+        var taskId = plan.Progress.ExecutingTaskId
+            ?? PlanStoreUpdater.InferUniqueRecoverableTaskId(plan)
+            ?? plan.Tasks.FirstOrDefault(task =>
+                task.Status is not (PlanTaskStatus.Complete or PlanTaskStatus.Superseded))?.TaskId
+            ?? plan.Tasks.LastOrDefault()?.TaskId;
+        if (string.IsNullOrWhiteSpace(taskId))
+            return null;
+
+        const string reason =
+            "Plan scheduling reached a blocked boundary without an approval, validation, or " +
+            "repository recovery action. Existing work is preserved for review.";
+        return new PlanBoundaryStopRecovery(
+            taskId,
+            reason,
+            PlanAttentionCategory.UnexpectedState,
+            "SquadDash could not determine the next safe plan transition.",
+            CommitEvidence: null,
+            AffectedPaths: []);
+    }
+
+    /// <summary>
     /// Classifies the next effect after an accepted plan revision. Revision application already
     /// activates a ready approval gate durably; presentation code must never recreate that state
     /// transition after the proposal has been deleted.
@@ -160,8 +324,42 @@ internal enum PlanPreIterationBoundaryAction
 {
     Continue,
     ActivateApproval,
+    Complete,
     Stop,
 }
+
+internal enum PlanBoundarySurfaceOwner
+{
+    None,
+    Approval,
+    Completion,
+    FailedValidation,
+    InterruptedPlan,
+    Recovery,
+    HostDiagnostics,
+    ExistingPlanBoundary,
+    Pause,
+    WorkspaceBlock,
+}
+
+internal sealed record PlanPreIterationBoundaryDecision(
+    PlanPreIterationBoundaryAction Action,
+    PlanBoundarySurfaceOwner SurfaceOwner,
+    string? BoundaryTaskId = null,
+    PlanBoundaryStopRecovery? Recovery = null)
+{
+    internal bool HasStopOwner =>
+        Action != PlanPreIterationBoundaryAction.Stop ||
+        SurfaceOwner != PlanBoundarySurfaceOwner.None;
+}
+
+internal sealed record PlanBoundaryStopRecovery(
+    string TaskId,
+    string Reason,
+    string AttentionCategory,
+    string AttentionSummary,
+    PlanTaskCommitEvidence? CommitEvidence,
+    IReadOnlyList<string> AffectedPaths);
 
 internal enum PlanRevisionContinuationAction
 {

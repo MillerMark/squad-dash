@@ -69,6 +69,23 @@ internal sealed class PlanInboxLinkRepairPolicyTests
     }
 
     [Test]
+    public void FreshIterationDiscardDecision_IsOwnedByInboxPolicy()
+    {
+        var fresh = new ActiveLoopExecutionState(
+            "D:/repo/.squad/loop-executing-plan.md",
+            "PLAN-1",
+            DecomposeGroupId: "PLAN-1",
+            PendingInboxDeliveryRawResponse: "INBOX_MESSAGE_JSON:\n{}");
+        var repairing = fresh with { RepairRequestCount = 1 };
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(PlanInboxLinkRepairPolicy.ShouldDiscardAtFreshIteration(fresh), Is.True);
+            Assert.That(PlanInboxLinkRepairPolicy.ShouldDiscardAtFreshIteration(repairing), Is.False);
+        });
+    }
+
+    [Test]
     public void FirstBrokenDelivery_RequiresRepair()
     {
         var decision = PlanInboxLinkRepairPolicy.Evaluate(

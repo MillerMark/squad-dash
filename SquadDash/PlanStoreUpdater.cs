@@ -2227,6 +2227,7 @@ internal static class PlanStoreUpdater
         plan = RepairInterruptedMissingTaskIdentity(plan);
         plan = RepairLegacyImplicitHumanProofApproval(plan);
         plan = RepairTasklessAcceptedWorkBoundary(plan);
+        plan = RepairOrphanedTaskVerificationBoundary(plan);
         plan = RepairAwaitingApprovalPendingBoundary(plan);
 
         // A terminal plan cannot legitimately have a recovery action. This also repairs plans
@@ -2377,6 +2378,33 @@ internal static class PlanStoreUpdater
         return readyPendingGateIds.Length == 0
             ? plan
             : ApplyFullStopAtGates(plan, readyPendingGateIds);
+    }
+
+    /// <summary>
+    /// Repairs the persisted shape left when verification selected human review but the host
+    /// stopped before recording an interruption. With no awaiting gate and no interruption,
+    /// neither approval restoration nor interrupted-plan restoration can render an action card.
+    /// </summary>
+    private static Plan RepairOrphanedTaskVerificationBoundary(Plan plan)
+    {
+        var recovery = PlanTaskVerificationBoundaryRecoveryPolicy.ResolveOrphaned(plan);
+        if (recovery is null)
+            return plan;
+
+        return ApplyInterrupted(
+            plan,
+            recovery.Reason,
+            loopIteration: 0,
+            interruptedTaskId: recovery.TaskId,
+            lastCommit: recovery.CommitEvidence?.BaselineCommit ??
+                        plan.Tasks.First(task => string.Equals(
+                            task.TaskId,
+                            recovery.TaskId,
+                            StringComparison.Ordinal)).Handoff?.BaselineCommit,
+            affectedPaths: recovery.AffectedPaths,
+            taskCommitEvidence: recovery.CommitEvidence,
+            attentionCategory: recovery.AttentionCategory,
+            attentionSummary: recovery.AttentionSummary);
     }
 
     /// <summary>

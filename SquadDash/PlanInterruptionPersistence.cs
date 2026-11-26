@@ -28,8 +28,59 @@ internal sealed record PlanInterruptionPersistenceResult(
         new(PlanInterruptionPersistenceOutcome.Failed, Error: error);
 }
 
+internal sealed record PlanRecoveryInterruptionRequest(
+    string GroupId,
+    string TaskId,
+    string Reason,
+    int LoopIteration,
+    string? LastCommit = null,
+    IReadOnlyList<string>? AffectedPaths = null,
+    PlanTaskCommitEvidence? TaskCommitEvidence = null,
+    PlanWorkCompletePendingAcceptance? WorkCompletePendingAcceptance = null,
+    string? AttentionCategory = null,
+    string? AttentionSummary = null);
+
 internal static class PlanInterruptionPersistence
 {
+    internal static PlanInterruptionPersistenceResult ApplyRecovery(
+        Plan? existing,
+        PlanRecoveryInterruptionRequest request,
+        Func<Plan, (bool Succeeded, string? Error)> persist)
+    {
+        if (existing is null)
+        {
+            return PlanInterruptionPersistenceResult.Failed(
+                $"Plan {request.GroupId} could not be loaded from the durable plan store.");
+        }
+
+        if (PlanLifecycleStatus.IsTerminal(existing.LifecycleStatus))
+            return PlanInterruptionPersistenceResult.NotNeeded;
+
+        var interrupted = PlanStoreUpdater.ApplyInterrupted(
+            existing,
+            request.Reason,
+            Math.Max(0, request.LoopIteration),
+            request.TaskId,
+            lastCommit: request.LastCommit,
+            affectedPaths: request.AffectedPaths,
+            taskCommitEvidence: request.TaskCommitEvidence,
+            workCompletePendingAcceptance: request.WorkCompletePendingAcceptance,
+            attentionCategory: request.AttentionCategory,
+            attentionSummary: request.AttentionSummary);
+        try
+        {
+            var result = persist(interrupted);
+            return result.Succeeded
+                ? PlanInterruptionPersistenceResult.Persisted(interrupted)
+                : PlanInterruptionPersistenceResult.Failed(
+                    result.Error ?? "The recovery interruption could not be saved.");
+        }
+        catch (Exception ex)
+        {
+            return PlanInterruptionPersistenceResult.Failed(ex.Message);
+        }
+    }
+
     internal static PlanInterruptionPersistenceResult Apply(
         Plan? existing,
         string groupId,

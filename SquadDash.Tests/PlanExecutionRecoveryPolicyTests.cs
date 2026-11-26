@@ -58,6 +58,32 @@ internal sealed class PlanExecutionRecoveryPolicyTests
     }
 
     [Test]
+    public void PersistedRecoveryCountOverridesStaleWorkspaceCounter()
+    {
+        var plan = PlanWithRepairCount(
+            PlanExecutionRecoveryPolicy.MaxEnvelopeRepairRequestsPerAttempt);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                PlanExecutionRecoveryPolicy.ResolvePersisted(
+                    plan,
+                    Attempt(),
+                    [Assignment],
+                    legacyRepairRequestCount: 0,
+                    freshAttemptCount: 0),
+                Is.EqualTo(PlanExecutionRecoveryAction.Block));
+            Assert.That(
+                PlanResultInterruptionPolicy.ResolvePersisted(
+                    plan,
+                    "The completion record remained invalid.",
+                    legacyEnvelopeRepairCount: 0,
+                    freshAttemptCount: 0).AttentionCategory,
+                Is.EqualTo(PlanAttentionCategory.AutomaticWorkExhausted));
+        });
+    }
+
+    [Test]
     public void HostEvidenceFailure_DoesNotSpendSchemaRepairBudget()
     {
         Assert.That(
@@ -340,4 +366,30 @@ internal sealed class PlanExecutionRecoveryPolicyTests
                 "C:\\repo\\.squad\\agents\\vesper-knox\\charter.md",
                 "hash",
                 [])]);
+
+    private static Plan PlanWithRepairCount(int repairCount)
+    {
+        var task = new PlanTask(
+            "PLAN-1-007", "Task", "Task", [], "high", PlanTaskStatus.Executing);
+        var plan = new Plan(
+            "PLAN-1",
+            "revision-1",
+            PlanSource.TasksJson,
+            PlanLifecycleStatus.Executing,
+            "Plan",
+            "feature/plan",
+            "Summary",
+            [task],
+            [],
+            new PlanProgress(0, 1, task.TaskId),
+            new PlanTimestamps(DateTimeOffset.UtcNow));
+        return plan with
+        {
+            RuntimeState = PlanRuntimeState.FromLegacy(plan) with
+            {
+                Recovery = new PlanRuntimeRecoveryState(
+                    ResultEnvelopeRepairRequests: repairCount),
+            },
+        };
+    }
 }

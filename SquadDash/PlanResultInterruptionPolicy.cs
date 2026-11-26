@@ -71,4 +71,22 @@ internal static class PlanResultInterruptionPolicy
             "SquadDash stopped at a host validation boundary before spending an automatic correction attempt. " +
             "Existing repository state and plan progress were preserved.");
     }
+
+    internal static Decision ResolvePersisted(
+        Plan? plan,
+        string? validationError,
+        int legacyEnvelopeRepairCount,
+        int freshAttemptCount,
+        IReadOnlyList<string>? dirtyNoOpPaths = null,
+        bool repositoryTrustFailure = false)
+    {
+        var envelopeRepairCount = plan?.RuntimeState?.Recovery?.ResultEnvelopeRepairRequests
+                                  ?? legacyEnvelopeRepairCount;
+        return Resolve(
+            validationError,
+            envelopeRepairCount,
+            freshAttemptCount,
+            dirtyNoOpPaths,
+            repositoryTrustFailure);
+    }
 }

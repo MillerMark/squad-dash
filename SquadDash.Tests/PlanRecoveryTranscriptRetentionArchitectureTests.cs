@@ -72,7 +72,7 @@ internal sealed class PlanRecoveryTranscriptRetentionArchitectureTests
         var source = ReadSource("MainWindow.xaml.cs");
         var restoration = SourceRegion(
             source,
-            "private void RestoreInterruptedPlanRecoverySurfaces()",
+            "private void RestoreInterruptedPlanRecoverySurfaces(string? onlyPlanId = null)",
             "private async Task RestoreWaitingForCleanWorktreeRecoverySurfaceAsync()");
 
         Assert.Multiple(() =>

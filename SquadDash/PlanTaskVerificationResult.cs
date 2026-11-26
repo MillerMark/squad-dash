@@ -60,6 +60,32 @@ internal static class PlanTaskVerificationRecoveryPolicy
                 report.Verdict,
                 PlanTaskVerificationVerdict.ReworkRequired,
                 StringComparison.Ordinal)) ?? 0;
+
+    /// <summary>
+    /// Resolves host continuation from the authoritative task state written by the plan state
+    /// machine. Presentation code must use this after a verdict is persisted; recalculating from
+    /// a workspace-local retry counter can disagree with durable verification history after a
+    /// restart or recovery.
+    /// </summary>
+    internal static PlanTaskVerificationNextAction ResolvePersisted(PlanTask task)
+    {
+        var report = task.VerificationHistory?.LastOrDefault()
+            ?? throw new InvalidOperationException(
+                $"Task '{task.TaskId}' has no persisted verification report.");
+
+        return (task.Status, report.Verdict) switch
+        {
+            (PlanTaskStatus.Executing, PlanTaskVerificationVerdict.Accepted) =>
+                PlanTaskVerificationNextAction.Accept,
+            (PlanTaskStatus.Reworking, PlanTaskVerificationVerdict.ReworkRequired) =>
+                PlanTaskVerificationNextAction.AutomaticRework,
+            (PlanTaskStatus.HumanReviewRequired, _) =>
+                PlanTaskVerificationNextAction.HumanReview,
+            _ => throw new InvalidOperationException(
+                $"Task '{task.TaskId}' has incompatible persisted verification state " +
+                $"status='{task.Status}', verdict='{report.Verdict}'."),
+        };
+    }
 }
 
 internal enum PlanTaskVerificationRetryKind

@@ -66,6 +66,29 @@ internal static class PlanExecutionRecoveryPolicy
             : PlanExecutionRecoveryAction.Block;
     }
 
+    /// <summary>
+    /// Resolves a live plan result failure from the authoritative runtime recovery state. The
+    /// workspace execution count is accepted only for legacy plans that do not yet carry a
+    /// runtime aggregate; it must not override a durable count.
+    /// </summary>
+    internal static PlanExecutionRecoveryAction ResolvePersisted(
+        Plan? plan,
+        PlanExecutionAttemptState? attempt,
+        IReadOnlyList<DecomposedAgentAssignment>? expectedAssignments,
+        int legacyRepairRequestCount,
+        int freshAttemptCount,
+        PlanExecutionFailureKind failureKind = PlanExecutionFailureKind.EnvelopeContract)
+    {
+        var repairRequestCount = plan?.RuntimeState?.Recovery?.ResultEnvelopeRepairRequests
+                                 ?? legacyRepairRequestCount;
+        return Resolve(
+            attempt,
+            expectedAssignments,
+            repairRequestCount,
+            freshAttemptCount,
+            failureKind);
+    }
+
     internal static bool HasTerminalEvidenceContamination(
         PlanExecutionAttemptState? attempt,
         IReadOnlyList<DecomposedAgentAssignment>? expectedAssignments)

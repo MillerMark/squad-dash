@@ -114,6 +114,7 @@
     <Compile Include="..\SquadDash\PlanValidationReadinessEvaluator.cs" Link="Source\PlanValidationReadinessEvaluator.cs" />
     <Compile Include="..\SquadDash\PlanValidationScheduler.cs" Link="Source\PlanValidationScheduler.cs" />
     <Compile Include="..\SquadDash\PlanExecutionBoundaryPolicy.cs" Link="Source\PlanExecutionBoundaryPolicy.cs" />
+    <Compile Include="..\SquadDash\PlanLoopStopSurfacePolicy.cs" Link="Source\PlanLoopStopSurfacePolicy.cs" />
     <Compile Include="..\SquadDash\PlanExecutionSchedulePolicy.cs" Link="Source\PlanExecutionSchedulePolicy.cs" />
     <Compile Include="..\SquadDash\AssessedPlanContinuationPolicy.cs" Link="Source\AssessedPlanContinuationPolicy.cs" />
     <Compile Include="..\SquadDash\PlanTaskActivityPulseEvent.cs" Link="Source\PlanTaskActivityPulseEvent.cs" />
@@ -134,7 +135,9 @@
     <Compile Include="..\SquadDash\PlanValidationProviderFailurePresentation.cs" Link="Source\PlanValidationProviderFailurePresentation.cs" />
     <Compile Include="..\SquadDash\PlanValidationDetailsPresentation.cs" Link="Source\PlanValidationDetailsPresentation.cs" />
     <Compile Include="..\SquadDash\PlanValidationDetailsWindow.cs" Link="Source\PlanValidationDetailsWindow.cs" />
+    <Compile Include="..\SquadDash\PlanValidationTurnRecoveryPolicy.cs" Link="Source\PlanValidationTurnRecoveryPolicy.cs" />
     <Compile Include="..\SquadDash\PlanTaskVerificationResult.cs" Link="Source\PlanTaskVerificationResult.cs" />
+    <Compile Include="..\SquadDash\PlanTaskVerificationBoundaryRecovery.cs" Link="Source\PlanTaskVerificationBoundaryRecovery.cs" />
     <Compile Include="..\SquadDash\PlanTaskVerificationResponseCapture.cs" Link="Source\PlanTaskVerificationResponseCapture.cs" />
     <Compile Include="..\SquadDash\PlanProviderResponseCaptureHost.cs" Link="Source\PlanProviderResponseCaptureHost.cs" />
     <Compile Include="..\SquadDash\PlanProtocolHostCommandPolicy.cs" Link="Source\PlanProtocolHostCommandPolicy.cs" />

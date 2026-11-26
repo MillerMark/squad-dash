@@ -37,6 +37,219 @@ internal sealed class PlanTaskVerificationTests
         });
     }
 
+    [Test]
+    public void RecoveryPolicy_PersistedHumanReviewCannotBeReopenedByTransientZeroCounter()
+    {
+        var task = new PlanTask(
+            "P-2", "Task", "Task", [], "high", PlanTaskStatus.HumanReviewRequired,
+            VerificationHistory:
+            [
+                new PlanTaskVerificationReport(
+                    PlanTaskVerificationVerdict.ReworkRequired,
+                    "Remaining integration defects were found.",
+                    [],
+                    ["Missing guard"],
+                    "Tests do not cover the guard.",
+                    ["Add the guard"],
+                    "abcdef1",
+                    DateTimeOffset.UtcNow),
+            ]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                PlanTaskVerificationRecoveryPolicy.Resolve(
+                    PlanTaskVerificationVerdict.ReworkRequired,
+                    completedAutomaticReworks: 0),
+                Is.EqualTo(PlanTaskVerificationNextAction.AutomaticRework),
+                "This demonstrates why a transient counter must not own post-persistence routing.");
+            Assert.That(
+                PlanTaskVerificationRecoveryPolicy.ResolvePersisted(task),
+                Is.EqualTo(PlanTaskVerificationNextAction.HumanReview));
+        });
+    }
+
+    [TestCase(PlanTaskStatus.Executing, PlanTaskVerificationVerdict.Accepted,
+        PlanTaskVerificationNextAction.Accept)]
+    [TestCase(PlanTaskStatus.Reworking, PlanTaskVerificationVerdict.ReworkRequired,
+        PlanTaskVerificationNextAction.AutomaticRework)]
+    public void RecoveryPolicy_PersistedStateOwnsHostContinuation(
+        string taskStatus,
+        string verdict,
+        PlanTaskVerificationNextAction expected)
+    {
+        var task = new PlanTask(
+            "P-2", "Task", "Task", [], "high", taskStatus,
+            VerificationHistory:
+            [
+                new PlanTaskVerificationReport(
+                    verdict, "Review result", [], [], "Assessment", [], "abcdef1",
+                    DateTimeOffset.UtcNow),
+            ]);
+
+        Assert.That(
+            PlanTaskVerificationRecoveryPolicy.ResolvePersisted(task),
+            Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void RecoveryPolicy_ContradictoryHumanReviewStatusStillChoosesVisibleReviewBoundary()
+    {
+        var task = new PlanTask(
+            "P-2", "Task", "Task", [], "high", PlanTaskStatus.HumanReviewRequired,
+            VerificationHistory:
+            [
+                new PlanTaskVerificationReport(
+                    PlanTaskVerificationVerdict.Accepted,
+                    "Accepted", [], [], "Adequate", [], "abcdef1",
+                    DateTimeOffset.UtcNow),
+            ]);
+
+        Assert.That(
+            PlanTaskVerificationRecoveryPolicy.ResolvePersisted(task),
+            Is.EqualTo(PlanTaskVerificationNextAction.HumanReview),
+            "A defensive mismatch must remain visible to the user instead of throwing after persistence.");
+    }
+
+    [Test]
+    public void InconsistentState_OrphanedVerificationReviewBecomesDurableInterruption()
+    {
+        var reviewedTask = MakePlan().Tasks[1] with
+        {
+            Status = PlanTaskStatus.HumanReviewRequired,
+            Handoff = new PlanTaskHandoff(
+                "abcdef1",
+                "Implemented the candidate.",
+                ["src/Feature.cs"],
+                new DecomposeStepVerification("passed", "dotnet test", "green"),
+                DateTimeOffset.UtcNow,
+                BaselineCommit: "1234567",
+                CompletionKind: DecomposeStepCompletionKind.Changed),
+            VerificationHistory =
+            [
+                new PlanTaskVerificationReport(
+                    PlanTaskVerificationVerdict.ReworkRequired,
+                    "Remaining integration defects were found.",
+                    [],
+                    ["Missing guard"],
+                    "Tests do not cover the guard.",
+                    ["Add the guard"],
+                    "abcdef1",
+                    DateTimeOffset.UtcNow),
+            ],
+        };
+        var plan = MakePlan() with
+        {
+            LifecycleStatus = PlanLifecycleStatus.AwaitingApproval,
+            Tasks = [MakePlan().Tasks[0], reviewedTask],
+            Progress = new PlanProgress(1, 2, reviewedTask.TaskId),
+        };
+        plan = plan with { RuntimeState = PlanRuntimeState.FromLegacy(plan) };
+
+        var liveBoundary = PlanTaskVerificationBoundaryRecoveryPolicy.Resolve(
+            plan,
+            reviewedTask.TaskId);
+
+        var repaired = PlanAggregateInvariantValidator.ReconcileLoadedPlan(
+            PlanStoreUpdater.RepairInconsistentState(plan),
+            DateTimeOffset.UtcNow);
+        var card = PlanRecoveryPresentationBuilder.BuildHumanReviewCard(
+            repaired,
+            reviewedTask.TaskId);
+        var actions = PlanRecoveryActionSetBuilder.Build(repaired, reviewedTask.TaskId);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(repaired.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Interrupted));
+            Assert.That(repaired.RuntimeState?.Phase, Is.EqualTo(PlanRuntimePhase.Interrupted));
+            Assert.That(repaired.InterruptionData?.InterruptedTaskId, Is.EqualTo(reviewedTask.TaskId));
+            Assert.That(repaired.InterruptionData?.AttentionCategory,
+                Is.EqualTo(PlanAttentionCategory.RecoveryDecisionRequired));
+            Assert.That(repaired.InterruptionData?.TaskCommitEvidence?.Commit, Is.EqualTo("abcdef1"));
+            Assert.That(repaired.InterruptionData?.Reason,
+                Does.Contain("after the permitted automatic rework"));
+            Assert.That(repaired.InterruptionData?.Reason, Is.EqualTo(liveBoundary?.Reason));
+            Assert.That(repaired.InterruptionData?.AttentionCategory,
+                Is.EqualTo(liveBoundary?.AttentionCategory));
+            Assert.That(repaired.InterruptionData?.AttentionSummary,
+                Is.EqualTo(liveBoundary?.AttentionSummary));
+            Assert.That(card, Is.Not.Null);
+            Assert.That(card!.AnalysisBullets.Select(item => item.Text),
+                Has.Some.Contains("Missing guard"));
+            Assert.That(actions.Actions, Is.Not.Empty,
+                "The repaired boundary must render at least one way to continue.");
+        });
+    }
+
+    [Test]
+    public void InconsistentState_ActionableHumanGateRemainsApprovalBoundary()
+    {
+        var reviewedTask = MakeReviewedTaskForBoundary();
+        var plan = MakePlan() with
+        {
+            LifecycleStatus = PlanLifecycleStatus.AwaitingApproval,
+            Tasks = [MakePlan().Tasks[0], reviewedTask],
+            Progress = new PlanProgress(1, 2, reviewedTask.TaskId),
+            ApprovalGates =
+            [
+                new PlanApprovalGate(
+                    "P-GATE", "Observe the corrected behavior", [reviewedTask.TaskId], [],
+                    PlanGateStatus.Pending,
+                    ProofRequirements:
+                    [
+                        new PlanTaskProofRequirement(
+                            "observe", "human-observation", "Observe the corrected behavior.",
+                            Question: "Does the corrected behavior work?",
+                            AccessMode: HumanVerificationAccessMode.DirectlyReachable),
+                    ]),
+            ],
+        };
+
+        var repaired = PlanStoreUpdater.RepairInconsistentState(plan);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(repaired.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.AwaitingApproval));
+            Assert.That(repaired.InterruptionData, Is.Null);
+            Assert.That(repaired.ApprovalGates.Single().Status,
+                Is.EqualTo(PlanGateStatus.AwaitingApproval));
+        });
+    }
+
+    [Test]
+    public void InconsistentState_UnusableHumanGateBecomesRepairableInterruption()
+    {
+        var reviewedTask = MakeReviewedTaskForBoundary();
+        var plan = MakePlan() with
+        {
+            LifecycleStatus = PlanLifecycleStatus.AwaitingApproval,
+            Tasks = [MakePlan().Tasks[0], reviewedTask],
+            Progress = new PlanProgress(1, 2, reviewedTask.TaskId),
+            ApprovalGates =
+            [
+                new PlanApprovalGate(
+                    "P-GATE", "Observe the corrected behavior", [reviewedTask.TaskId], [],
+                    PlanGateStatus.Pending,
+                    ProofRequirements:
+                    [
+                        new PlanTaskProofRequirement(
+                            "observe", "human-observation", "Observe the corrected behavior.",
+                            AccessMode: HumanVerificationAccessMode.Recipe),
+                    ]),
+            ],
+        };
+
+        var repaired = PlanStoreUpdater.RepairInconsistentState(plan);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(repaired.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Interrupted));
+            Assert.That(repaired.InterruptionData?.AttentionCategory,
+                Is.EqualTo(PlanAttentionCategory.HumanVerificationRequired));
+            Assert.That(repaired.ApprovalGates.Single().Status, Is.EqualTo(PlanGateStatus.Pending));
+        });
+    }
+
     [TestCase(null, PlanTaskVerificationRetryKind.MissingResultRecovery)]
     [TestCase("", PlanTaskVerificationRetryKind.MissingResultRecovery)]
     [TestCase("   ", PlanTaskVerificationRetryKind.MissingResultRecovery)]
@@ -70,6 +283,20 @@ internal sealed class PlanTaskVerificationTests
             [parent, child], [], new PlanProgress(1, 2, "P-2"),
             new PlanTimestamps(DateTimeOffset.UtcNow));
     }
+
+    private static PlanTask MakeReviewedTaskForBoundary() =>
+        MakePlan().Tasks[1] with
+        {
+            Status = PlanTaskStatus.HumanReviewRequired,
+            VerificationHistory =
+            [
+                new PlanTaskVerificationReport(
+                    PlanTaskVerificationVerdict.HumanReviewRequired,
+                    "A human observation is required.",
+                    [], [], "Automated checks passed.", [], "abcdef1",
+                    DateTimeOffset.UtcNow),
+            ],
+        };
 
     [Test]
     public void Context_IncludesGuidingIntentAndAcceptedAncestorHandoff()

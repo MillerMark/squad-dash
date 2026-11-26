@@ -4567,24 +4567,11 @@ public partial class MainWindow : Window
             var durablePlan = _planStore?.Load(_activeDecomposeGroupId);
             if (durablePlan is not null && TryActivateValidationForNextIteration(durablePlan))
                 return;
-            if (durablePlan is not null && PlanExecutionBoundaryPolicy.HasFailedValidation(durablePlan))
-            {
-                SquadDashTrace.Write(
-                    "Loop",
-                    $"Executing Plan stopped at failed validation group={_activeDecomposeGroupId}.");
-                AppendLoopOutputLine(
-                    "⏹ Executing Plan stopped — a contract validation failed.",
-                    LoopLifecycleBrush);
-                SuppressLoopResume("plan-validation-failed");
-                _loopController.RequestStop();
-                return;
-            }
-
             var groupState = TrackFirstEligiblePlanStep(_activeDecomposeGroupId);
-            var boundaryAction = PlanExecutionBoundaryPolicy.ResolvePreIteration(
+            var boundary = PlanExecutionBoundaryPolicy.ResolvePreIterationDecision(
                 durablePlan,
                 groupState);
-            if (boundaryAction == PlanPreIterationBoundaryAction.Continue)
+            if (boundary.Action == PlanPreIterationBoundaryAction.Continue)
             {
                 if (groupState == DecomposeGroupExecutionState.AwaitingApproval)
                 {
@@ -4594,39 +4581,80 @@ public partial class MainWindow : Window
                 }
                 return;
             }
-            if (boundaryAction == PlanPreIterationBoundaryAction.ActivateApproval &&
+            if (boundary.Action == PlanPreIterationBoundaryAction.ActivateApproval &&
                 durablePlan is not null)
             {
-                var readyGateIds = ApprovalGateReadinessEvaluator.GetReadyGateIds(
-                    ApprovalGateReadinessEvaluator.EvaluateGates(durablePlan));
-                var boundaryTaskId = durablePlan.ApprovalGates
-                    .Where(gate => readyGateIds.Contains(gate.GateId, StringComparer.Ordinal))
-                    .SelectMany(gate => gate.AfterTaskIds)
-                    .LastOrDefault()
-                    ?? durablePlan.Tasks.LastOrDefault(task =>
-                        task.Status is PlanTaskStatus.Complete or PlanTaskStatus.Superseded)?.TaskId
-                    ?? _activeDecomposeGroupId;
                 SquadDashTrace.Write(
                     "Loop",
-                    $"Executing Plan activating approval before next iteration group={_activeDecomposeGroupId} task={boundaryTaskId}.");
+                    $"Executing Plan activating approval before next iteration group={_activeDecomposeGroupId} task={boundary.BoundaryTaskId}.");
                 await ProcessPlanApprovalsAfterStepAsync(
                     _activeDecomposeGroupId,
                     durablePlan.Revision,
-                    boundaryTaskId,
+                    boundary.BoundaryTaskId!,
                     groupState,
                     durablePlan);
                 return;
             }
-            if (boundaryAction == PlanPreIterationBoundaryAction.Stop)
+            if (boundary.Action == PlanPreIterationBoundaryAction.Complete &&
+                durablePlan is not null)
             {
+                var completedPlan = _planRuntimeCoordinator!.ApplyCompleted(durablePlan);
+                if (!TryPublishPlanProgress(completedPlan, out var completionError))
+                {
+                    var boundaryTaskId = durablePlan.Tasks.LastOrDefault()?.TaskId
+                                         ?? durablePlan.PlanId;
+                    StopAndOfferDecomposeRecovery(
+                        durablePlan.PlanId,
+                        boundaryTaskId,
+                        durablePlan.Revision,
+                        "SquadDash reached the completed plan boundary but could not persist it: " +
+                        completionError);
+                    return;
+                }
+
+                RequestPlanLoopStop(PlanLoopStopReason.Completed);
+                PublishPlanCompletionSummary(completedPlan);
+                ScheduleDecomposeSystemEntry(
+                    PlanLoopTranscriptPresentation.BuildPlanCompleteMessage(completedPlan));
+                return;
+            }
+            if (boundary.Action == PlanPreIterationBoundaryAction.Stop)
+            {
+                var recovery = boundary.Recovery;
+                if (recovery is not null && durablePlan is not null)
+                {
+                    StopAndOfferDecomposeRecovery(
+                        durablePlan.PlanId,
+                        recovery.TaskId,
+                        durablePlan.Revision,
+                        recovery.Reason,
+                        recovery.CommitEvidence,
+                        attentionCategory: recovery.AttentionCategory,
+                        attentionSummary: recovery.AttentionSummary,
+                        affectedPaths: recovery.AffectedPaths);
+                    return;
+                }
+
+                if (boundary.SurfaceOwner == PlanBoundarySurfaceOwner.FailedValidation)
+                {
+                    SquadDashTrace.Write(
+                        "Loop",
+                        $"Executing Plan stopped at failed validation group={_activeDecomposeGroupId}.");
+                    AppendLoopOutputLine(
+                        "⏹ Executing Plan stopped — a contract validation failed.",
+                        LoopLifecycleBrush);
+                    RequestPlanLoopStop(PlanLoopStopReason.FailedValidation);
+                    return;
+                }
+
                 SquadDashTrace.Write(
                     "Loop",
-                    $"Executing Plan stopped before next iteration group={_activeDecomposeGroupId} state={groupState}; no unrelated task will be selected.");
+                    $"Executing Plan stopped before next iteration group={_activeDecomposeGroupId} state={groupState} owner={boundary.SurfaceOwner}; no unrelated task will be selected.");
                 AppendLoopOutputLine(
                     $"⏹ Executing Plan stopped — group {_activeDecomposeGroupId} is {groupState.ToString().ToLowerInvariant()}.",
                     LoopLifecycleBrush);
-                SuppressLoopResume($"plan-{groupState.ToString().ToLowerInvariant()}");
-                _loopController.RequestStop();
+                RequestPlanLoopStop(
+                    PlanLoopStopSurfacePolicy.ResolveBoundaryReason(boundary.SurfaceOwner));
             }
         }
     }
@@ -8384,20 +8412,26 @@ public partial class MainWindow : Window
                 $"Required plan agent provider throttling is pausing execution task={thread.AssignedPlanTaskId} " +
                 $"agent={thread.AgentName ?? agentLabel} category={failure.Category}");
 
-            SuppressLoopResume("required-plan-agent-provider-wait");
             DiscardObsoletePlanQueueItems("required-plan-agent-provider-wait");
             SetQueueRecoveryHoldForRequiredPlan(thread, providerWaitReason);
             if (IsLoopRunning)
             {
                 if (_activeLoopMode == LoopMode.NativeAgents)
                 {
-                    _loopController.RequestStop();
+                    RequestPlanLoopStop(PlanLoopStopReason.ProviderWait);
                     _loopFollowUpTcs?.TrySetResult(false);
                 }
                 else
                 {
+                    var stop = PlanLoopStopSurfacePolicy.Resolve(PlanLoopStopReason.ProviderWait);
+                    SuppressLoopResume(stop.SuppressionReason);
                     _ = _bridge.StopLoopAsync();
                 }
+            }
+            else
+            {
+                var stop = PlanLoopStopSurfacePolicy.Resolve(PlanLoopStopReason.ProviderWait);
+                SuppressLoopResume(stop.SuppressionReason);
             }
 
             ScheduleDecomposeSystemEntry(
@@ -8523,8 +8557,7 @@ public partial class MainWindow : Window
         Plan plan,
         PlanRuntimeEffect effect)
     {
-        SuppressLoopResume("authoritative-plan-runtime-stop");
-        _loopController.RequestStop();
+        RequestPlanLoopStop(PlanLoopStopReason.AuthoritativeRuntimeInterruption);
         return Task.FromResult(new PlanRuntimeDecision(plan, [], Applied: true));
     }
 
@@ -8596,19 +8629,23 @@ public partial class MainWindow : Window
 
         context ??= BuildProviderFailureContext(new SquadSdkEvent());
         var failure = ProviderFailurePresentation.Analyze(rawError, context);
-        if (!confirmedProviderEvent && failure.Category == ProviderFailureCategory.Unknown)
+        var decision = PlanValidationTurnRecoveryPolicy.ResolveProviderFailure(
+            confirmedProviderEvent,
+            failure.Category,
+            activeExecution.ValidationProviderFailureReason,
+            activeExecution.ValidationProviderRetryCount);
+        if (decision.Action == PlanValidationProviderFailureAction.Ignore)
             return false;
 
         // Both the bridge event and ExecutePromptAsync can report the same provider exit.
         // Record it once and replace the two generic error surfaces with one phase-aware path.
-        if (!string.IsNullOrWhiteSpace(activeExecution.ValidationProviderFailureReason))
+        if (decision.Action == PlanValidationProviderFailureAction.AlreadyRecorded)
             return true;
 
-        var retryCount = activeExecution.ValidationProviderRetryCount + 1;
         _conversationManager.UpdateActiveLoopExecutionState(
             activeExecution with
             {
-                ValidationProviderRetryCount = retryCount,
+                ValidationProviderRetryCount = decision.RetryCount,
                 ValidationProviderFailureReason = failure.RawError,
             });
 
@@ -8622,11 +8659,11 @@ public partial class MainWindow : Window
             PlanValidationProviderFailurePresentation.BuildAttemptMessage(
                 title,
                 failure.RawError,
-                willRetry: retryCount <= 1,
+                decision.WillRetry,
                 context));
         SquadDashTrace.Write(
             "PlanValidation",
-            $"Provider failure registered validation={activeExecution.ActiveValidationId} retry={retryCount} error={failure.RawError}");
+            $"Provider failure registered validation={activeExecution.ActiveValidationId} retry={decision.RetryCount} error={failure.RawError}");
         return true;
     }
 
@@ -9219,6 +9256,14 @@ public partial class MainWindow : Window
                 stoppedExecution?.Revision,
                 interruptedTaskId);
         }
+        else if (interruptionResult.Outcome == PlanInterruptionPersistenceOutcome.NotNeeded &&
+                 stoppedPlanId is not null)
+        {
+            // An authoritative runtime transition may have persisted the interruption before
+            // its StopExecution effect reaches the loop. Reconstruct that plan's existing
+            // durable surface now; startup restoration must not be the first time it appears.
+            RestoreInterruptedPlanRecoverySurfaces(stoppedPlanId);
+        }
 
         if (_restartPending &&
             TryCompletePendingRestart("native-loop-stopped", emergencySaveBeforeClose: true))
@@ -9403,6 +9448,11 @@ public partial class MainWindow : Window
                 blockedRevision,
                 blockedTaskId,
                 interruptionReason);
+        }
+        else if (interruptionResult.Outcome == PlanInterruptionPersistenceOutcome.NotNeeded &&
+                 blockedGroupId is not null)
+        {
+            RestoreInterruptedPlanRecoverySurfaces(blockedGroupId);
         }
         _planAbortRequestedByUser = false;
         _planBranchLeasePausePending = false;
@@ -12193,8 +12243,7 @@ public partial class MainWindow : Window
             $"changes={result.AppliedChangeCount} source={responseSource ?? "inline"}.");
         if (current.LifecycleStatus == PlanLifecycleStatus.Executing && IsLoopRunning)
         {
-            SuppressLoopResume("plan-revision-awaiting-approval");
-            _loopController.RequestStop();
+            RequestPlanLoopStop(PlanLoopStopReason.RevisionApproval);
             SquadDashTrace.Write("PlanRevision",
                 $"Requested safe loop stop for proposal={pending.ProposalId} plan={payload.PlanId}.");
         }
@@ -17254,12 +17303,9 @@ public partial class MainWindow : Window
         _capturedTaskVerificationResultError = null;
 
         var activeExec = _conversationManager.ConversationState.ActiveLoopExecution;
-        if (activeExec?.PendingInboxDeliveryRawResponse is not null &&
-            activeExec.PendingInboxLinkRepairError is null &&
-            activeExec.RepairRequestCount == 0 &&
-            activeExec.PendingRepairResult is null)
+        if (PlanInboxLinkRepairPolicy.ShouldDiscardAtFreshIteration(activeExec))
         {
-            activeExec = PlanInboxLinkRepairPolicy.ClearPendingDelivery(activeExec);
+            activeExec = PlanInboxLinkRepairPolicy.ClearPendingDelivery(activeExec!);
             _conversationManager.UpdateActiveLoopExecutionState(activeExec);
             SquadDashTrace.Write(
                 TraceCategory.Inbox,
@@ -17374,8 +17420,9 @@ public partial class MainWindow : Window
                 string.Equals(candidate.ValidationId, activeValidationId, StringComparison.Ordinal))
                 ?? throw new InvalidOperationException(
                     $"Plan {_activeDecomposeGroupId} is missing active validation {activeValidationId}.");
-            if (activeExec.ValidationRepairCount > 0 &&
-                !string.IsNullOrWhiteSpace(activeExec.ValidationRepairReason))
+            if (PlanValidationTurnRecoveryPolicy.SelectPrompt(
+                    activeExec.ValidationRepairCount,
+                    activeExec.ValidationRepairReason) == PlanValidationPromptKind.ResultRepair)
             {
                 var repairHead = (await RunGitAsync(
                     _currentWorkspace.FolderPath,
@@ -17383,7 +17430,7 @@ public partial class MainWindow : Window
                 return PlanValidationRepairPrompt.Build(
                     plan,
                     validation,
-                    activeExec.ValidationRepairReason,
+                    activeExec.ValidationRepairReason!,
                     repairHead);
             }
 
@@ -18106,7 +18153,8 @@ public partial class MainWindow : Window
             }
 
             var repairError = error ?? "no result envelope was returned";
-            var recoveryAction = PlanExecutionRecoveryPolicy.Resolve(
+            var recoveryAction = PlanExecutionRecoveryPolicy.ResolvePersisted(
+                canonicalPlan,
                 executionAttempt,
                 routingPolicy == PlanAgentRoutingPolicy.Off ? null : expectedAssignments,
                 activeExecution.RepairRequestCount,
@@ -18371,7 +18419,8 @@ public partial class MainWindow : Window
                     taskId,
                     "work-complete-pending-acceptance",
                     PlanExecutionJournal.Serialize(pendingAcceptance));
-            var interruption = PlanResultInterruptionPolicy.Resolve(
+            var interruption = PlanResultInterruptionPolicy.ResolvePersisted(
+                canonicalPlan,
                 error,
                 activeExecution.RepairRequestCount,
                 activeExecution.FreshAttemptCount,
@@ -18681,8 +18730,7 @@ public partial class MainWindow : Window
         LoadTasksPanel();
         if (_pausePlanAfterCurrentStepRequested || durableAfterAcceptance?.IsPaused == true)
         {
-            SuppressLoopResumeAfterExplicitStop("pause-plan-after-step");
-            _loopController.RequestStop();
+            RequestPlanLoopStop(PlanLoopStopReason.PauseAfterStep);
             ScheduleDecomposeSystemEntry(
                 $"Plan will pause after accepted task \"{_CodeHealthGroupRunner.GetCurrentStepTitle() ?? result.TaskId}\".");
             return;
@@ -18697,8 +18745,7 @@ public partial class MainWindow : Window
         }
         if (completedPlan is not null)
         {
-            SuppressLoopResume("plan-complete");
-            _loopController.RequestStop();
+            RequestPlanLoopStop(PlanLoopStopReason.Completed);
             PublishPlanCompletionSummary(completedPlan);
             ScheduleDecomposeSystemEntry(
                 PlanLoopTranscriptPresentation.BuildPlanCompleteMessage(completedPlan));
@@ -19000,9 +19047,12 @@ public partial class MainWindow : Window
                 verificationDecision?.RejectionReason ??
                 "The authoritative plan runtime could not record the verification result.");
         plan = verificationDecision.Plan;
-        var nextVerificationAction = PlanTaskVerificationRecoveryPolicy.Resolve(
-            verification.Verdict,
-            activeExecution.VerificationReworkCount);
+        var reviewedTask = plan.Tasks.FirstOrDefault(candidateTask =>
+            string.Equals(candidateTask.TaskId, taskId, StringComparison.Ordinal))
+            ?? throw new InvalidOperationException(
+                $"The authoritative plan no longer contains verification task '{taskId}'.");
+        var nextVerificationAction =
+            PlanTaskVerificationRecoveryPolicy.ResolvePersisted(reviewedTask);
         var automaticReworkAvailable =
             nextVerificationAction == PlanTaskVerificationNextAction.AutomaticRework;
         var reviewedPlan = plan;
@@ -19051,7 +19101,8 @@ public partial class MainWindow : Window
                 {
                     PendingTaskVerification = null,
                     ActiveVerificationTaskId = null,
-                    VerificationReworkCount = activeExecution.VerificationReworkCount + 1,
+                    VerificationReworkCount =
+                        PlanTaskVerificationRecoveryPolicy.CountCompletedAutomaticReworks(reviewedTask),
                     VerificationReworkInstructions = instructions,
                     VerificationEnvelopeRepairCount = 0,
                 });
@@ -19071,8 +19122,7 @@ public partial class MainWindow : Window
                     VerificationReworkInstructions = null,
                     VerificationEnvelopeRepairCount = 0,
                 });
-            SuppressLoopResume("human-review-required");
-            _loopController.RequestStop();
+            RequestPlanLoopStop(PlanLoopStopReason.HumanReview);
             ScheduleDecomposeSystemEntry(
                 $"Review required · \"{_CodeHealthGroupRunner.GetCurrentStepTitle() ?? taskId}\". " +
                 "Implementation and automated verification passed; complete the human observation checklist to continue.");
@@ -19087,19 +19137,9 @@ public partial class MainWindow : Window
 
         _conversationManager.UpdateActiveLoopExecutionState(
             activeExecution with { ActiveVerificationTaskId = null });
-        var discrepancies = verification.MissingOrOverstatedWork.Count == 0
-            ? "- The evidence was inconclusive."
-            : string.Join("\n", verification.MissingOrOverstatedWork.Select(item => "- " + item));
-        var humanReviewReason = verification.HumanReview is { } operatorBrief
-            ? operatorBrief.Situation + " " + operatorBrief.Impact
-            : string.Equals(
-            verification.Summary,
-            "Independent verification could not produce a trustworthy structured verdict after one envelope repair.",
-            StringComparison.Ordinal)
-            ? "Independent verification did not return the required structured result after two attempts. " +
-              "Test adequacy could not be independently classified."
-            : $"Independent verification requires human review: {verification.Summary} " +
-              $"Missing or overstated work: {discrepancies} Test assessment: {verification.TestAssessment}";
+        var reviewRecovery = PlanTaskVerificationBoundaryRecoveryPolicy.Resolve(reviewedPlan, taskId)
+            ?? throw new InvalidOperationException(
+                $"Task '{taskId}' reached human review without a durable recovery boundary.");
         var commitEvidence = candidate.IsVerifiedNoOp
             ? null
             : new PlanTaskCommitEvidence(
@@ -19114,11 +19154,11 @@ public partial class MainWindow : Window
             groupId,
             taskId,
             pending.Revision,
-            humanReviewReason,
+            reviewRecovery.Reason,
             commitEvidence,
-            attentionCategory: humanReviewWorkflow is { HasActionableInstructions: false }
-                ? PlanAttentionCategory.HumanVerificationRequired
-                : PlanAttentionCategory.RecoveryDecisionRequired);
+            attentionCategory: reviewRecovery.AttentionCategory,
+            attentionSummary: reviewRecovery.AttentionSummary,
+            affectedPaths: reviewRecovery.AffectedPaths);
     }
 
     private void PublishPlanCompletionSummary(Plan plan)
@@ -19251,82 +19291,70 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (!string.IsNullOrWhiteSpace(activeExecution.ValidationProviderFailureReason))
-        {
-            if (activeExecution.ValidationProviderRetryCount <= 1)
-            {
-                // A provider/process failure is not malformed JSON. Retry the complete
-                // assignment once and retain the envelope-repair budget for a response that
-                // actually completed but violated the structured contract.
-                _conversationManager.UpdateActiveLoopExecutionState(
-                    activeExecution with { ValidationProviderFailureReason = null });
-                return;
-            }
-
-            FailValidationWithRecovery(
-                groupId,
-                validationId,
-                activeExecution,
-                PlanValidationProviderFailurePresentation.BuildRecoveryReason(
-                    activeExecution.ValidationProviderFailureReason,
-                    activeExecution.ValidationProviderRetryCount,
-                    BuildProviderFailureContext(new SquadSdkEvent())),
-                validatedCommit: null);
-            return;
-        }
-
-        if (valResult is null && valError is not null)
-        {
-            // Tolerant repair: attempt one envelope repair before failing
-            if (activeExecution.ValidationRepairCount < 1)
-            {
-                _conversationManager.UpdateActiveLoopExecutionState(
-                    activeExecution with
-                    {
-                        ValidationRepairCount = activeExecution.ValidationRepairCount + 1,
-                        ValidationRepairReason = valError,
-                    });
-                ScheduleDecomposeSystemEntry(
-                    $"⚙ Requesting missing validation result envelope for {validationId}.");
-                return;
-            }
-
-            SquadDashTrace.Write("PlanValidation",
-                $"Validation {validationId} failed after repair attempt: {valError}");
-            FailValidationWithRecovery(groupId, validationId, activeExecution,
-                $"The validation response was still missing its required result after one repair. {valError}", null);
-            return;
-        }
-
-        if (valResult is not null)
-        {
-            var contractValidation = _planStore?.Load(groupId)?.Validations?.FirstOrDefault(candidate =>
-                string.Equals(candidate.ValidationId, validationId, StringComparison.Ordinal));
-            var evidenceContractError = PlanValidationResultContractPolicy.Validate(
+        var contractValidation = _planStore?.Load(groupId)?.Validations?.FirstOrDefault(candidate =>
+            string.Equals(candidate.ValidationId, validationId, StringComparison.Ordinal));
+        var evidenceContractError = valResult is null
+            ? null
+            : PlanValidationResultContractPolicy.Validate(
                 groupId,
                 validationId,
                 contractValidation,
                 valResult);
-            if (evidenceContractError is not null)
-            {
-                if (activeExecution.ValidationRepairCount < 1)
-                {
-                    _conversationManager.UpdateActiveLoopExecutionState(
-                        activeExecution with
-                        {
-                            ValidationRepairCount = activeExecution.ValidationRepairCount + 1,
-                            ValidationRepairReason = evidenceContractError,
-                        });
-                    ScheduleDecomposeSystemEntry(
-                        $"⚙ Requesting corrected validation evidence for {validationId}.");
-                    return;
-                }
-
-                FailValidationWithRecovery(groupId, validationId, activeExecution,
-                    $"The corrected validation result still did not match the approved evidence contract. {evidenceContractError}",
-                    valResult.ValidatedCommit);
+        var recoveryDecision = PlanValidationTurnRecoveryPolicy.Resolve(
+            activeExecution.ValidationProviderRetryCount,
+            activeExecution.ValidationProviderFailureReason,
+            activeExecution.ValidationRepairCount,
+            hasResult: valResult is not null,
+            valError,
+            evidenceContractError);
+        switch (recoveryDecision.Action)
+        {
+            case PlanValidationTurnAction.RetryProvider:
+                // A provider/process failure is not malformed JSON. Retry the complete
+                // assignment while retaining the result-envelope repair budget.
+                _conversationManager.UpdateActiveLoopExecutionState(
+                    activeExecution with { ValidationProviderFailureReason = null });
                 return;
-            }
+
+            case PlanValidationTurnAction.RequestResultRepair:
+                _conversationManager.UpdateActiveLoopExecutionState(
+                    activeExecution with
+                    {
+                        ValidationRepairCount = recoveryDecision.NextRepairCount,
+                        ValidationRepairReason = recoveryDecision.Reason,
+                    });
+                ScheduleDecomposeSystemEntry(
+                    $"⚙ {recoveryDecision.StatusMessage} for {validationId}.");
+                return;
+
+            case PlanValidationTurnAction.Fail:
+                var failureReason = !string.IsNullOrWhiteSpace(
+                    activeExecution.ValidationProviderFailureReason)
+                    ? PlanValidationProviderFailurePresentation.BuildRecoveryReason(
+                        activeExecution.ValidationProviderFailureReason,
+                        activeExecution.ValidationProviderRetryCount,
+                        BuildProviderFailureContext(new SquadSdkEvent()))
+                    : recoveryDecision.Reason ?? "Validation recovery was exhausted.";
+                SquadDashTrace.Write(
+                    "PlanValidation",
+                    $"Validation {validationId} failed after bounded recovery: {failureReason}");
+                FailValidationWithRecovery(
+                    groupId,
+                    validationId,
+                    activeExecution,
+                    failureReason,
+                    valResult?.ValidatedCommit);
+                return;
+
+            case PlanValidationTurnAction.AcceptResult:
+                break;
+
+            default:
+                throw new ArgumentOutOfRangeException();
+        }
+
+        if (valResult is not null)
+        {
 
             var evidence = valResult.AssertionEvidence
                 .Select(e => $"[{(e.Passed ? "PASS" : "FAIL")}] {e.Assertion}: {e.Evidence}")
@@ -19367,8 +19395,7 @@ public partial class MainWindow : Window
 
             if (resultingPlan?.LifecycleStatus == PlanLifecycleStatus.Completed)
             {
-                SuppressLoopResume("plan-complete");
-                _loopController.RequestStop();
+                RequestPlanLoopStop(PlanLoopStopReason.Completed);
                 PublishPlanCompletionSummary(resultingPlan);
                 ScheduleDecomposeSystemEntry(
                     $"Plan validation passed · {contractValidation!.Title}. {valResult.Summary}\n\n" +
@@ -19409,22 +19436,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        // No result and no error — treat as missing envelope
-        if (activeExecution.ValidationRepairCount < 1)
-        {
-            _conversationManager.UpdateActiveLoopExecutionState(
-                activeExecution with
-                {
-                    ValidationRepairCount = activeExecution.ValidationRepairCount + 1,
-                    ValidationRepairReason = "No validation result was returned.",
-                });
-            ScheduleDecomposeSystemEntry(
-                $"⚙ Requesting missing validation result envelope for {validationId}.");
-            return;
-        }
-
-        FailValidationWithRecovery(groupId, validationId, activeExecution,
-            "No validation result was returned after one bounded repair.", null);
+        throw new InvalidOperationException(
+            $"Validation recovery policy accepted {validationId} without a result payload.");
     }
 
     private void FailValidationWithRecovery(
@@ -19940,6 +19953,19 @@ public partial class MainWindow : Window
         }
     }
 
+    private void RequestPlanLoopStop(PlanLoopStopReason reason)
+    {
+        var decision = PlanLoopStopSurfacePolicy.Resolve(reason);
+        if (decision.IsExplicitUserPause)
+            SuppressLoopResumeAfterExplicitStop(decision.SuppressionReason);
+        else
+            SuppressLoopResume(decision.SuppressionReason);
+        SquadDashTrace.Write(
+            "PlanRuntime",
+            $"Plan loop stop requested reason={reason} owner={decision.SurfaceOwner}.");
+        _loopController.RequestStop();
+    }
+
     private void StopAndOfferDecomposeRecovery(
         string groupId,
         string taskId,
@@ -19951,27 +19977,54 @@ public partial class MainWindow : Window
         string? attentionSummary = null,
         IReadOnlyList<string>? affectedPaths = null)
     {
-        SuppressLoopResume("plan-blocked");
-        _loopController.RequestStop();
         var blockedPlan = _planStore?.Load(groupId);
         var blockedTask = blockedPlan?.Tasks.FirstOrDefault(task =>
             string.Equals(task.TaskId, taskId, StringComparison.Ordinal));
         var blockedStepLabel = PlanRecoveryPresentationBuilder.FormatStepLabel(
             blockedTask?.DisplayStepLabel,
             blockedTask?.Title ?? "the current step");
+        var persistence = PlanInterruptionPersistence.ApplyRecovery(
+            blockedPlan,
+            new PlanRecoveryInterruptionRequest(
+                groupId,
+                taskId,
+                reason,
+                _loopCurrentIteration,
+                _decomposeIterationBaselineCommit,
+                affectedPaths,
+                taskCommitEvidence,
+                workCompletePendingAcceptance,
+                attentionCategory,
+                attentionSummary ?? reason),
+            candidate =>
+            {
+                var succeeded = TryPublishPlanProgress(candidate, out var error);
+                return (succeeded, error);
+            });
+        if (persistence.Outcome == PlanInterruptionPersistenceOutcome.NotNeeded)
+        {
+            SquadDashTrace.Write(
+                "PlanRecovery",
+                $"Ignored stale recovery stop for terminal plan={groupId} task={taskId}.");
+            return;
+        }
+        if (persistence.Outcome != PlanInterruptionPersistenceOutcome.Persisted)
+        {
+            var persistenceError = persistence.Error ?? "The recovery state could not be saved.";
+            AppendLoopOutputLine(
+                $"⏹ Plan execution stopped because its recovery state could not be saved: {persistenceError}",
+                LoopLifecycleBrush);
+            RequestPlanLoopStop(PlanLoopStopReason.RecoveryPersistenceFailure);
+            ScheduleDecomposeSystemEntry(
+                "Plan recovery could not be saved. Existing repository work was not changed. " +
+                persistenceError);
+            return;
+        }
+
         AppendLoopOutputLine($"⏹ Plan blocked at {blockedStepLabel}: {reason}", LoopLifecycleBrush);
-        // Persist the final recovery state and its task-scoped commit evidence before rendering
-        // transcript or Inbox actions. The UI must describe the durable state it will operate on.
-        TryPublishPlanBlocked(groupId, taskId);
-        TryPublishPlanInterrupted(
-            groupId,
-            taskId,
-            reason,
-            taskCommitEvidence,
-            workCompletePendingAcceptance,
-            attentionCategory,
-            attentionSummary,
-            affectedPaths);
+        // The durable recovery owner must exist before the loop can publish its stopped callback.
+        // Otherwise a fast callback can observe an ownerless boundary and race the recovery card.
+        RequestPlanLoopStop(PlanLoopStopReason.Recovery);
         ScheduleDecomposeSystemEntry(
             PlanRecoveryPresentationBuilder.BuildStatusMessage(taskCommitEvidence is not null),
             groupId,
@@ -20421,8 +20474,7 @@ public partial class MainWindow : Window
         }
 
         _activePlanAwaitingGateApproval = activeGates[0].GateId;
-        SuppressLoopResume("gate-approval-required");
-        _loopController.RequestStop();
+        RequestPlanLoopStop(PlanLoopStopReason.GateApproval);
         AppendLoopOutputLine(
             $"⏸ Plan paused for {activeGates.Length} approval checkpoint(s).",
             LoopLifecycleBrush);
@@ -23463,12 +23515,16 @@ public partial class MainWindow : Window
         await StartOrResumeDurablePlanAsync(_planStore?.Load(plan.PlanId) ?? plan);
     }
 
-    private void RestoreInterruptedPlanRecoverySurfaces()
+    private void RestoreInterruptedPlanRecoverySurfaces(string? onlyPlanId = null)
     {
         if (_currentWorkspace is null || _planStore is null) return;
         var branch = ReadGitBranch(_currentWorkspace.FolderPath);
         var plan = _planStore.LoadAll()
             .Where(candidate =>
+                (onlyPlanId is null || string.Equals(
+                    candidate.PlanId,
+                    onlyPlanId,
+                    StringComparison.Ordinal)) &&
                 (candidate.LifecycleStatus is PlanLifecycleStatus.Interrupted or PlanLifecycleStatus.Blocked) &&
                 !PlanExecutionBoundaryPolicy.HasFailedValidation(candidate) &&
                 (string.Equals(candidate.Branch, branch, StringComparison.Ordinal) ||
@@ -23500,8 +23556,13 @@ public partial class MainWindow : Window
         // A virtualized history batch must never own current actions. Remove any recovery
         // surface left by an older build or an earlier restoration pass, then append exactly
         // one authoritative surface at the true end of the coordinator transcript.
-        TranscriptQuickReplyFactory.RemoveDecomposeRecoveryContainers(
-            CoordinatorThread.Document.Blocks);
+        if (onlyPlanId is null)
+            TranscriptQuickReplyFactory.RemoveDecomposeRecoveryContainers(
+                CoordinatorThread.Document.Blocks);
+        else
+            TranscriptQuickReplyFactory.RemoveDecomposeRecoveryContainers(
+                CoordinatorThread.Document.Blocks,
+                onlyPlanId);
 
         if (HasCurrentRecoveryEntry())
         {
@@ -25760,8 +25821,7 @@ public partial class MainWindow : Window
             ActivateValidationForNextIteration(plan.PlanId, durable, readyValidation);
         else if (durable.LifecycleStatus == PlanLifecycleStatus.Completed)
         {
-            SuppressLoopResume("plan-complete");
-            _loopController.RequestStop();
+            RequestPlanLoopStop(PlanLoopStopReason.Completed);
             PublishPlanCompletionSummary(durable);
             ScheduleDecomposeSystemEntry(PlanLoopTranscriptPresentation.BuildPlanCompleteMessage(durable));
         }
@@ -66280,64 +66340,6 @@ public partial class MainWindow : Window
             SquadDashTrace.Write(TraceCategory.General, $"TryPublishPlanStepAccepted: {ex.Message}");
             error = ex.Message;
             return false;
-        }
-    }
-
-    /// <summary>
-    /// Called when a plan is blocked. Transitions the Plan to
-    /// <see cref="PlanLifecycleStatus.Blocked"/> and fires a progress event.
-    /// </summary>
-    private void TryPublishPlanBlocked(string groupId, string taskId)
-    {
-        if (_currentWorkspace is null || _planStore is null) return;
-        try
-        {
-            var existing = _planStore.Load(groupId);
-            if (existing is null) return;
-            var updated = _planRuntimeCoordinator!.ApplyBlocked(existing, taskId);
-            PublishPlanProgress(updated);
-        }
-        catch (Exception ex)
-        {
-            SquadDashTrace.Write(TraceCategory.General, $"TryPublishPlanBlocked: {ex.Message}");
-        }
-    }
-
-    /// <summary>
-    /// Transitions the plan to <see cref="PlanLifecycleStatus.Interrupted"/> and fires a
-    /// progress event. Called when the plan loop stops unexpectedly mid-execution.
-    /// </summary>
-    private void TryPublishPlanInterrupted(
-        string groupId,
-        string taskId,
-        string reason,
-        PlanTaskCommitEvidence? taskCommitEvidence = null,
-        PlanWorkCompletePendingAcceptance? workCompletePendingAcceptance = null,
-        string attentionCategory = PlanAttentionCategory.UnexpectedState,
-        string? attentionSummary = null,
-        IReadOnlyList<string>? affectedPaths = null)
-    {
-        if (_currentWorkspace is null || _planStore is null) return;
-        try
-        {
-            var existing = _planStore.Load(groupId);
-            if (existing is null) return;
-            var updated = _planRuntimeCoordinator!.ApplyInterrupted(
-                existing,
-                reason:            reason,
-                loopIteration:     _loopCurrentIteration,
-                interruptedTaskId: taskId,
-                lastCommit:        _decomposeIterationBaselineCommit,
-                affectedPaths:     affectedPaths,
-                taskCommitEvidence: taskCommitEvidence,
-                workCompletePendingAcceptance: workCompletePendingAcceptance,
-                attentionCategory: attentionCategory,
-                attentionSummary: attentionSummary ?? reason);
-            PublishPlanProgress(updated);
-        }
-        catch (Exception ex)
-        {
-            SquadDashTrace.Write(TraceCategory.General, $"TryPublishPlanInterrupted: {ex.Message}");
         }
     }
 

@@ -225,6 +225,74 @@ internal sealed class PlanInterruptionPersistenceTests
         });
     }
 
+    [Test]
+    public void ApplyRecovery_PersistsDetailedOwnerBeforeHostStops()
+    {
+        var task = new PlanTask(
+            "PLAN-1-002", "Step 2", "Implement feature", [], "high",
+            PlanTaskStatus.HumanReviewRequired);
+        var plan = PlanFactory.CreateExecuting("PLAN-1", task.TaskId) with
+        {
+            LifecycleStatus = PlanLifecycleStatus.AwaitingApproval,
+            Tasks = [task],
+            Progress = new PlanProgress(0, 1, task.TaskId),
+        };
+        var evidence = new PlanTaskCommitEvidence(
+            task.TaskId,
+            "attempt-1",
+            "abc1234",
+            "def5678",
+            "Implemented the candidate.",
+            new DecomposeStepVerification("passed", "dotnet test", "green"),
+            ChangedFiles: ["src/Feature.cs"]);
+        Plan? persisted = null;
+
+        var result = PlanInterruptionPersistence.ApplyRecovery(
+            plan,
+            new PlanRecoveryInterruptionRequest(
+                plan.PlanId,
+                task.TaskId,
+                "Automated review requires a decision.",
+                4,
+                "abc1234",
+                ["src/Feature.cs"],
+                evidence,
+                AttentionCategory: PlanAttentionCategory.RecoveryDecisionRequired,
+                AttentionSummary: "Review could not safely accept the candidate."),
+            updated =>
+            {
+                persisted = updated;
+                return (true, null);
+            });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Outcome, Is.EqualTo(PlanInterruptionPersistenceOutcome.Persisted));
+            Assert.That(persisted?.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Interrupted));
+            Assert.That(persisted?.InterruptionData?.InterruptedTaskId, Is.EqualTo(task.TaskId));
+            Assert.That(persisted?.InterruptionData?.TaskCommitEvidence, Is.EqualTo(evidence));
+            Assert.That(persisted?.InterruptionData?.AttentionCategory,
+                Is.EqualTo(PlanAttentionCategory.RecoveryDecisionRequired));
+        });
+    }
+
+    [Test]
+    public void ApplyRecovery_PersistenceFailureDoesNotClaimRecoveryOwnerExists()
+    {
+        var result = PlanInterruptionPersistence.ApplyRecovery(
+            PlanFactory.CreateExecuting("PLAN-1", "PLAN-1-002"),
+            new PlanRecoveryInterruptionRequest(
+                "PLAN-1", "PLAN-1-002", "Recovery required.", 2),
+            _ => (false, "disk full"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Outcome, Is.EqualTo(PlanInterruptionPersistenceOutcome.Failed));
+            Assert.That(result.Plan, Is.Null);
+            Assert.That(result.Error, Is.EqualTo("disk full"));
+        });
+    }
+
     private static class PlanFactory
     {
         internal static Plan CreateExecuting(string planId, string? executingTaskId)

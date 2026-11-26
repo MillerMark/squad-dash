@@ -1494,6 +1494,62 @@ internal sealed class PlanStateMachineTests
     }
 
     [Test]
+    public void VerificationResultReceived_SecondReworkUsesDurableHistoryAndRequiresHumanReview()
+    {
+        var priorReport = new PlanTaskVerificationReport(
+            PlanTaskVerificationVerdict.ReworkRequired,
+            "The first review found a bounded defect.",
+            [], ["Missing guard"], "Focused tests missed the guard.", ["Add the guard"],
+            "abcdef1234567890", Now.AddMinutes(-2));
+        var task = MakeAutomatedReviewFailurePlan().Tasks.Single() with
+        {
+            Status = PlanTaskStatus.Verifying,
+            VerificationHistory = [priorReport],
+        };
+        var activeReview = MakeAutomatedReviewFailurePlan() with
+        {
+            LifecycleStatus = PlanLifecycleStatus.Executing,
+            InterruptionData = null,
+            Tasks = [task],
+            Progress = new PlanProgress(0, 1, task.TaskId),
+        };
+        var source = BeginSend(activeReview);
+        var result = new PlanTaskVerificationResult(
+            source.PlanId,
+            task.TaskId,
+            source.Revision,
+            "abcdef1234567890",
+            PlanTaskVerificationVerdict.ReworkRequired,
+            "The corrected candidate still has an integration defect.",
+            [],
+            ["Normal navigation still bypasses the coordinator."],
+            "Focused tests still miss the production entry point.",
+            ["Connect normal navigation to coordinator activation."]);
+
+        var received = _machine.Decide(source, new VerificationResultReceivedEvent(
+            "verification-received-after-rework",
+            "operation-1",
+            source.PlanId,
+            source.Revision,
+            Now.AddSeconds(2),
+            "send-1",
+            task.TaskId,
+            JsonSerializer.Serialize(result)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(received.Applied, Is.True, received.RejectionReason);
+            Assert.That(received.Plan.LifecycleStatus,
+                Is.EqualTo(PlanLifecycleStatus.AwaitingApproval));
+            Assert.That(received.Plan.Tasks.Single().Status,
+                Is.EqualTo(PlanTaskStatus.HumanReviewRequired));
+            Assert.That(received.Plan.RuntimeState!.Phase,
+                Is.EqualTo(PlanRuntimePhase.AwaitingApproval));
+            Assert.That(received.Plan.Tasks.Single().VerificationHistory, Has.Count.EqualTo(2));
+        });
+    }
+
+    [Test]
     public void VerificationResultReceived_LateSendCannotOverwriteNewerOperation()
     {
         var source = BeginSend(MakeAutomatedReviewFailurePlan());
