@@ -12,7 +12,7 @@ internal sealed class DocRevisePopup : Window {
     private readonly string _selectedText;
     private readonly string _documentText;
     private readonly string _documentPath;
-    private readonly Func<string, string, string, string, CancellationToken, Task<string>> _reviseCallback;
+    private readonly Func<string, string, string, string, CancellationToken, Task<SquadDocRevisionResult>> _reviseCallback;
     private readonly Action<string> _onRevised;
     private readonly Action<Point>? _onSubmitting;
     private readonly Action? _onRevisionComplete;
@@ -38,7 +38,7 @@ internal sealed class DocRevisePopup : Window {
         string selectedText,
         string documentText,
         string documentPath,
-        Func<string, string, string, string, CancellationToken, Task<string>> reviseCallback,
+        Func<string, string, string, string, CancellationToken, Task<SquadDocRevisionResult>> reviseCallback,
         Action<string> onRevised,
         Action<Point>? onSubmitting = null,
         Action? onRevisionComplete = null,
@@ -262,8 +262,9 @@ internal sealed class DocRevisePopup : Window {
                 var cwd = string.IsNullOrEmpty(_documentPath)
                     ? string.Empty : System.IO.Path.GetDirectoryName(_documentPath) ?? string.Empty;
 
-                var revised = await _reviseCallback(
+                var result = await _reviseCallback(
                     instructions, _selectedText, _documentText, cwd, capturedToken);
+                var revised = result.Text;
 
                 if (string.IsNullOrWhiteSpace(revised)) {
                     ShowError("AI returned an empty response. Try rephrasing your instructions.");
@@ -291,8 +292,9 @@ internal sealed class DocRevisePopup : Window {
             var cwd = string.IsNullOrEmpty(_documentPath)
                 ? string.Empty : System.IO.Path.GetDirectoryName(_documentPath) ?? string.Empty;
 
-            var revised = await _reviseCallback(
+            var result = await _reviseCallback(
                 instructions, _selectedText, _documentText, cwd, ct);
+            var revised = result.Text;
 
             if (!string.IsNullOrWhiteSpace(revised))
                 _onRevised(revised);

@@ -50,7 +50,8 @@ internal sealed class SquadCliAdapter {
                 ++_runtimeGeneration;
             var runtimeGeneration = _runtimeGeneration;
             _runtimeBinding = new SquadRuntimeBinding(workspaceDirectory, runtimeGeneration, candidate,
-                assessment, safety, () => IsRuntimeCurrent(runtimeGeneration, workspaceDirectory));
+                assessment, safety, () => IsRuntimeCurrent(runtimeGeneration, workspaceDirectory),
+                () => InvalidateRuntime(runtimeGeneration, workspaceDirectory));
             return true;
         }
     }
@@ -59,6 +60,18 @@ internal sealed class SquadCliAdapter {
         lock (_runtimeLock)
             return _runtimeBinding is not null && generation == _runtimeGeneration &&
                 string.Equals(workspaceDirectory, _runtimeWorkspace, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool InvalidateRuntime(long generation, string workspaceDirectory) {
+        lock (_runtimeLock) {
+            if (!IsRuntimeCurrent(generation, workspaceDirectory))
+                return false;
+            _runtimeBinding = null;
+            ++_runtimeGeneration;
+            ++_refreshGeneration;
+            SquadDashTrace.Write("CliResolution", "Invalidated contradicted selected-runtime assessment.");
+            return true;
+        }
     }
 
     public string? LastObservedModel {

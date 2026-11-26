@@ -2,6 +2,113 @@ namespace SquadDash.Tests;
 
 [TestFixture, NonParallelizable]
 internal sealed class SquadRuntimeCapabilityConsistencyTests {
+    [TestCase("changed", false)]
+    [TestCase("failed", false)]
+    [TestCase("exception", false)]
+    [TestCase("changed", true)]
+    [TestCase("failed", true)]
+    [TestCase("exception", true)]
+    public async Task UpgradeProbeContradiction_RevokesPersonalAndPromptPrivilegesUntilAuthoritativeRefresh(
+        string failure, bool afterApply) {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(@".squad\universes\squaddash.md", "# SquadDash");
+        var fixture = SquadCompatibilityFixtureTests.ReadCases()
+            .Select(c => (SquadCompatibilityFixtureTests.Layout)c.Arguments[0]!)
+            .First(l => l.Id == "local");
+        workspace.CreateFile(@".squad\config.json", fixture.Config!);
+        workspace.CreateFile(@".squad\team.md", "# Squad Team\n");
+        var roots = new Dictionary<string, string> { ["workspace"] = workspace.RootPath };
+        var before = CompatibilityTreeSnapshot.Capture(roots);
+        var legacy = Candidate("0.13.0");
+        var observed = failure == "changed" ? Candidate("2.0.0")
+            : legacy with { ProbeError = "Selected executable probe failed" };
+        var probes = 0;
+        var resolver = new Resolver(observed) {
+            Probe = input => {
+                if (++probes == 1 && afterApply)
+                    return Task.FromResult(input);
+                if (failure == "exception")
+                    throw new IOException("Probe process failed");
+                return Task.FromResult(observed);
+            }
+        };
+        var adapter = new SquadCliAdapter(new WorkspacePathsProvider(workspace.RootPath), resolver);
+        var captured = Publish(adapter, workspace.RootPath, legacy);
+        var refreshInFlight = adapter.BeginRuntimeRefresh(workspace.RootPath, invalidateRuntime: false);
+        var builder = new SquadBridgePromptBuilder { RuntimeBindingProvider = () => adapter.RuntimeBinding };
+        string BuildPrompt() => builder.Build("Hire a teammate", "", null, null, null, workspace.RootPath).PromptText;
+        Assert.That(BuildPrompt(), Does.Contain(Path.Combine("casting", "policy.json")));
+        var commands = new Commands();
+        var service = Upgrade(adapter, resolver, commands);
+
+        Assert.That(async () => await service.UpgradeAsync(legacy, workspace.RootPath),
+            failure == "exception" ? Throws.TypeOf<IOException>() : Throws.TypeOf<SquadRuntimeChangedException>());
+        Assert.Multiple(() => {
+            Assert.That(adapter.RuntimeBinding, Is.Null);
+            Assert.That(captured.IsCurrent(), Is.False);
+            Assert.That(commands.Candidates.Count, Is.EqualTo(afterApply ? 2 : 0));
+            Assert.That(BuildPrompt(), Does.Contain("casting writes are blocked"));
+            Assert.That(BuildPrompt(), Does.Not.Contain(Path.Combine("casting", "policy.json")));
+            Assert.That(adapter.TryPublishRuntime(refreshInFlight, workspace.RootPath, legacy,
+                new SquadInstallationStateService().GetState(workspace.RootPath, legacy)), Is.False);
+            Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+        });
+        await using var bridge = new SquadSdkProcess(() => throw new AssertionException("Personal request must not start a process.")) {
+            RuntimeBindingProvider = () => adapter.RuntimeBinding
+        };
+        var events = new List<SquadSdkEvent>();
+        bridge.EventReceived += (_, evt) => events.Add(evt);
+        await bridge.ListPersonalAgentsAsync();
+        await bridge.InitPersonalSquadAsync();
+        Assert.That(events.Select(e => e.Type), Is.EqualTo(new[] { "personal_error", "personal_error" }));
+        Assert.That(events.All(e => e.Message!.Contains("Refresh the selected CLI assessment first.", StringComparison.Ordinal)), Is.True);
+
+        await adapter.ResolveSquadVersionAsync(workspace.RootPath);
+        Assert.That(adapter.RuntimeBinding!.Assessment, Is.EqualTo(SquadRuntimeCompatibility.Assess(observed)));
+        Assert.That(adapter.RuntimeBinding.Assessment.PersonalSquadEligible, Is.False);
+        Assert.That(BuildPrompt(), Does.Contain("Do not follow legacy direct-edit"));
+        await bridge.ListPersonalAgentsAsync();
+        Assert.That(events.Last().Type, Is.EqualTo("personal_error"));
+        Assert.That(events.Last().Message, Does.Contain("unsupported"));
+        Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task LateProbeContradiction_DoesNotInvalidateNewerSelection(bool probeThrows) {
+        using var workspace = new TestWorkspace();
+        var legacy = Candidate("0.13.0");
+        var release = new TaskCompletionSource<ResolvedCliCandidate>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resolver = new Resolver(legacy) { Probe = _ => release.Task };
+        var adapter = new SquadCliAdapter(new WorkspacePathsProvider(workspace.RootPath), resolver);
+        Publish(adapter, workspace.RootPath, legacy);
+        var commands = new Commands();
+        var pending = Upgrade(adapter, resolver, commands).UpgradeAsync(legacy, workspace.RootPath);
+        var newer = Publish(adapter, workspace.RootPath, Candidate("2.0.0"));
+        if (probeThrows)
+            release.SetException(new IOException("Old executable is gone"));
+        else
+            release.SetResult(Candidate("1.0.0"));
+        Assert.That(async () => await pending,
+            probeThrows ? Throws.TypeOf<IOException>() : Throws.TypeOf<SquadRuntimeChangedException>());
+        Assert.That(adapter.RuntimeBinding, Is.SameAs(newer));
+        Assert.That(newer.IsCurrent(), Is.True);
+        Assert.That(commands.Candidates, Is.Empty);
+    }
+
+    [Test]
+    public void OldPreviewInput_DoesNotInvalidateCurrentSelection() {
+        using var workspace = new TestWorkspace();
+        var legacy = Candidate("0.13.0");
+        var resolver = new Resolver(legacy);
+        var adapter = new SquadCliAdapter(new WorkspacePathsProvider(workspace.RootPath), resolver);
+        var newer = Publish(adapter, workspace.RootPath, Candidate("2.0.0"));
+        Assert.That(async () => await Upgrade(adapter, resolver, new Commands()).UpgradeAsync(legacy, workspace.RootPath),
+            Throws.TypeOf<SquadRuntimeChangedException>());
+        Assert.That(adapter.RuntimeBinding, Is.SameAs(newer));
+        Assert.That(newer.IsCurrent(), Is.True);
+    }
+
     [TestCase("0.12.0", SquadRuntimeLane.Legacy012, true)]
     [TestCase("0.13.1", SquadRuntimeLane.Legacy013, true)]
     [TestCase("1.9.7", SquadRuntimeLane.One, true)]
@@ -381,9 +488,10 @@ internal sealed class SquadRuntimeCapabilityConsistencyTests {
         };
 
     internal sealed class Resolver(ResolvedCliCandidate candidate) : ISquadCliResolutionService {
+        public Func<ResolvedCliCandidate, Task<ResolvedCliCandidate>> Probe { get; init; } = Task.FromResult;
         public Task<ResolvedCliCandidate> ResolveAsync(string workspaceDir) => Task.FromResult(candidate);
         public Task<ResolvedCliCandidate> ResolveWithModeAsync(CliSelectionMode mode, string workspaceDir) => Task.FromResult(candidate);
-        public Task<ResolvedCliCandidate> ProbeVersionAsync(ResolvedCliCandidate input) => Task.FromResult(input);
+        public Task<ResolvedCliCandidate> ProbeVersionAsync(ResolvedCliCandidate input) => Probe(input);
     }
 
     private sealed class Commands : ISquadCommandRunner {

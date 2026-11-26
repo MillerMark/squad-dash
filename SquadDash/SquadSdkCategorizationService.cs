@@ -15,10 +15,12 @@ using System.Threading.Tasks;
 internal sealed class SquadSdkCategorizationService
 {
     private readonly IWorkspacePaths _paths;
+    private readonly Func<SquadSdkProcess>? _bridgeFactory;
 
-    public SquadSdkCategorizationService(IWorkspacePaths paths)
+    public SquadSdkCategorizationService(IWorkspacePaths paths, Func<SquadSdkProcess>? bridgeFactory = null)
     {
         _paths = paths ?? throw new ArgumentNullException(nameof(paths));
+        _bridgeFactory = bridgeFactory;
     }
 
     /// <summary>
@@ -30,12 +32,15 @@ internal sealed class SquadSdkCategorizationService
     public async Task<IReadOnlyList<(string Sha, string Group)>> CategorizeAsync(
         IReadOnlyList<(string Sha, string Description)> commits,
         IReadOnlyList<FeatureGroupUsage> groups,
+        SquadRuntimeBinding runtime,
         CancellationToken ct = default)
     {
+        runtime.EnsureCurrent();
         if (commits.Count == 0) return [];
 
         var prompt = BuildPrompt(commits, groups);
-        var responseText = await RunPromptAndCollectResponseAsync(prompt, ct).ConfigureAwait(false);
+        var responseText = await RunPromptAndCollectResponseAsync(prompt, runtime, ct).ConfigureAwait(false);
+        runtime.EnsureCurrent();
         return ParseResponse(responseText);
     }
 
@@ -64,10 +69,11 @@ internal sealed class SquadSdkCategorizationService
         return sb.ToString();
     }
 
-    private async Task<string> RunPromptAndCollectResponseAsync(string prompt, CancellationToken ct)
+    private async Task<string> RunPromptAndCollectResponseAsync(string prompt, SquadRuntimeBinding runtime, CancellationToken ct)
     {
         var responseSb = new StringBuilder();
-        await using var sdk = new SquadSdkProcess(_paths);
+        await using var sdk = _bridgeFactory?.Invoke() ?? new SquadSdkProcess(_paths);
+        sdk.RuntimeBindingProvider = () => runtime;
 
         sdk.EventReceived += (_, evt) =>
         {
@@ -79,7 +85,10 @@ internal sealed class SquadSdkCategorizationService
             }
         };
 
-        await sdk.RunPromptAsync(prompt, _paths.ApplicationRoot).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        await sdk.RunPromptAsync(prompt, runtime.WorkspaceDirectory).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        runtime.EnsureCurrent();
 
         string text;
         lock (responseSb)

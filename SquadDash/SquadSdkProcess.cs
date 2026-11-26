@@ -2335,6 +2335,20 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         string workingDirectory,
         CancellationToken cancellationToken = default) {
         WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
+        return (await RunBoundDocRevisionAsync(instructions, selectedText, fullDocumentText,
+            workingDirectory, cancellationToken).ConfigureAwait(false)).Text;
+    }
+
+    internal async Task<SquadDocRevisionResult> RunBoundDocRevisionAsync(
+        string instructions,
+        string selectedText,
+        string fullDocumentText,
+        string workingDirectory,
+        CancellationToken cancellationToken = default) {
+        WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
+        var runtimeBinding = RuntimeBindingProvider is null ? null
+            : RuntimeBindingProvider() ?? throw new SquadRuntimeChangedException();
+        runtimeBinding?.EnsureCurrent();
         var prompt =
             $"""
              You are a precise document editor. The user wants a specific passage in a markdown document revised.
@@ -2357,7 +2371,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         var sessionId = "doc-revision-" + Guid.NewGuid().ToString("N")[..8];
         // Do NOT override WorkingDirectory — runPrompt.js must run from the SDK directory.
         // workingDirectory is only used as context in the prompt request payload.
-        var psi = BuildDefaultStartInfo();
+        var psi = _processStartInfoFactory?.Invoke() ?? BuildDefaultStartInfo();
 
         var process = new Process { StartInfo = psi };
         var accumulated = new StringBuilder();
@@ -2391,15 +2405,18 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         SquadDashTrace.Write("DocRevision", $"Starting doc-revision session {sessionId}, cwd={workingDirectory}, selLen={selectedText.Length}");
 
         try {
+            runtimeBinding?.EnsureCurrent();
             process.Start();
 
             var request = new SquadSdkPromptRequest(
                 prompt,
-                workingDirectory,
+                runtimeBinding?.WorkspaceDirectory ?? workingDirectory,
                 sessionId,
                 Model: ResolveRequestModel(ActiveProfile?.Model ?? CopilotDefaultModel),
                 ReasoningEffort: NormalizeReasoningEffort(ActiveProfile?.ReasoningEffort));
-            var payload = JsonSerializer.Serialize(request);
+            var payload = JsonSerializer.Serialize(runtimeBinding is null
+                ? request : BuildRuntimeBoundRequest(request, runtimeBinding));
+            runtimeBinding?.EnsureCurrent();
             await process.StandardInput.WriteLineAsync(payload).ConfigureAwait(false);
             await process.StandardInput.FlushAsync().ConfigureAwait(false);
 
@@ -2417,6 +2434,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
                 } else {
                     line = await readTask.ConfigureAwait(false);
                 }
+                runtimeBinding?.EnsureCurrent();
 
                 if (line is null) {
                     SquadDashTrace.Write("DocRevision", "stdout EOF — process exited");
@@ -2453,14 +2471,14 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
                     else if (string.Equals(evt.Type, "error", StringComparison.Ordinal)) {
                         FlushDocRevisionDeltaTrace(force: true);
                         SquadDashTrace.Write("DocRevision", $"error event: {evt.Message}");
-                        break;
+                        throw new InvalidOperationException(evt.Message ?? "Document revision failed.");
                     }
                     else {
                         FlushDocRevisionDeltaTrace(force: true);
                         SquadDashTrace.Write("DocRevision", $"event type={evt.Type ?? "(null)"} requestId={evt.RequestId ?? "(none)"}");
                     }
                 }
-                catch {
+                catch (JsonException) {
                     FlushDocRevisionDeltaTrace(force: true);
                     SquadDashTrace.Write("DocRevision", $"non-json: {(line.Length > 200 ? line[..200] : line)}");
                 }
@@ -2472,9 +2490,11 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
             process.Dispose();
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
+        runtimeBinding?.EnsureCurrent();
         var result = accumulated.ToString().Trim();
         SquadDashTrace.Write("DocRevision", $"Returning {result.Length} chars");
-        return result;
+        return new SquadDocRevisionResult(result, runtimeBinding);
     }
 }
 

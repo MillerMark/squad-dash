@@ -59,7 +59,7 @@ internal static class ProviderSessionContinuityDiagnostic
                 sessionId: null,
                 configDirectory).ConfigureAwait(false);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not SquadRuntimeChangedException)
         {
             return new ProviderSessionContinuityResult(
                 ProviderSessionContinuityStatus.InitialTurnFailed,
@@ -104,7 +104,7 @@ internal static class ProviderSessionContinuityDiagnostic
                 initial.SessionId,
                 configDirectory).ConfigureAwait(false);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not SquadRuntimeChangedException)
         {
             resumeError = ex.Message;
         }
@@ -181,7 +181,7 @@ internal static class ProviderSessionContinuityDiagnostic
                 configDirectory).ConfigureAwait(false);
             return (turn, null);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not SquadRuntimeChangedException)
         {
             return (null, ex.Message);
         }

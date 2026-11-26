@@ -9,7 +9,8 @@ internal sealed record SquadRuntimeBinding(
     ResolvedCliCandidate Candidate,
     SquadRuntimeAssessment Assessment,
     SquadWorkspaceMutationSafety WorkspaceSafety,
-    Func<bool> IsCurrent) {
+    Func<bool> IsCurrent,
+    Func<bool>? InvalidateIfCurrent = null) {
     public const string StaleMessage = "The selected Squad CLI or workspace changed. Refresh and retry; the previous runtime will not be substituted.";
     public bool ProtectCasting => Assessment.RequiresManagedCasting || WorkspaceSafety.ProtectCasting;
 

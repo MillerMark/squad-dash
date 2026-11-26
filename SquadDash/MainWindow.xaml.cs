@@ -7040,7 +7040,7 @@ public partial class MainWindow : Window
                 FinalizeCurrentTurnResponse();
                 CollapseCurrentTurnThinking();
                 _conversationManager.SaveCurrentTurnToConversation(DateTimeOffset.Now, "bridge-done-event",
-                    completedProviderTurn: true);
+                    completedProviderTurn: !_pec.HasPendingCoordinatorFinalization);
                 _pec.PressureMonitor.NotifyHistoryChanged(_conversationManager.ConversationState);
                 _backgroundTaskPresenter.RefreshLeadAgentBackgroundStatus();
                 FlushDeferredSystemLines();
@@ -42240,7 +42240,8 @@ public partial class MainWindow : Window
                 workspaceStateDirectory: _conversationManager.ConversationStore.GetWorkspaceStateDirectory(_currentWorkspace!.FolderPath),
                 onCategoriesAssigned: assignments => Dispatcher.Invoke(() => ApplyCommitCategories(assignments)),
                 onCategoriesMerged:   merges      => Dispatcher.Invoke(() => ApplyFeatureCategoryMerges(merges)),
-                settingsStore:        _settingsStore);
+                settingsStore:        _settingsStore,
+                runtimeBindingProvider: () => _squadCliAdapter.RuntimeBinding);
             if (CanShowOwnedWindow())
                 _commitActivityGraphWindow.Owner = this;
             _commitActivityGraphWindow.Closed += (_, _) =>
@@ -43624,7 +43625,7 @@ public partial class MainWindow : Window
             return;
 
         DocSourceEditor.ReviseWithAiCallback = (instructions, sel, doc, cwd, ct) =>
-            _bridge.RunDocRevisionAsync(instructions, sel, doc, cwd, ct);
+            _bridge.RunBoundDocRevisionAsync(instructions, sel, doc, cwd, ct);
         DocSourceEditor.StartPttCallback = tb => {
             _pttTargetTextBox = tb;
             _sessionCaretIndex = tb.SelectionStart;
@@ -43775,14 +43776,9 @@ public partial class MainWindow : Window
         bridge.SelectRange(
             MapRawOffsetToNormalizedOffset(currentDocument.Text, editor.SelectionStart),
             NormalizeLineEndings(selection.OriginalText).Length);
-        string? revisedText = null;
         MarkdownRevisionExecutor.DirectRevise(bridge, currentDocPath, instructions,
-            async (prompt, selected, document, cwd, token) =>
-            {
-                revisedText = await _bridge.RunDocRevisionAsync(prompt, selected, document, cwd, token);
-                return revisedText;
-            }, this,
-            onCompleted: () =>
+            _bridge.RunBoundDocRevisionAsync, this,
+            onRevised: revisedText =>
             {
                 if (string.IsNullOrWhiteSpace(revisedText))
                     return;
@@ -43827,7 +43823,7 @@ public partial class MainWindow : Window
             fullText,
             filePath,
             (instructions, sel, doc, workingDir, ct) =>
-                _bridge.RunDocRevisionAsync(instructions, sel, doc, workingDir, ct),
+                _bridge.RunBoundDocRevisionAsync(instructions, sel, doc, workingDir, ct),
             onRevised: revised => Dispatcher.Invoke(
                 () => ApplyDocRevision(textBox, capturedStart, capturedLen, originalText, revised)),
             onSubmitting: popupCenter => {
@@ -43883,7 +43879,7 @@ public partial class MainWindow : Window
             fullText,
             filePath,
             (instructions, sel, doc, workingDir, ct) =>
-                _bridge.RunDocRevisionAsync(instructions, sel, doc, workingDir, ct),
+                _bridge.RunBoundDocRevisionAsync(instructions, sel, doc, workingDir, ct),
             onRevised: revised => Dispatcher.Invoke(() => {
                 indicator?.Detach();
                 indicator = null;
@@ -44297,10 +44293,13 @@ public partial class MainWindow : Window
                 var cwd = string.IsNullOrEmpty(filePath)
                     ? string.Empty
                     : System.IO.Path.GetDirectoryName(filePath) ?? string.Empty;
-                var revised = await _bridge.RunDocRevisionAsync(
+                var result = await _bridge.RunBoundDocRevisionAsync(
                     instructions, originalText, fullText, cwd, cts.Token);
-                if (!string.IsNullOrWhiteSpace(revised))
-                    Dispatcher.Invoke(() => ApplyDocRevision(textBox, capturedStart, capturedLen, originalText, revised));
+                Dispatcher.Invoke(() => {
+                    var revised = result.Text;
+                    if (!string.IsNullOrWhiteSpace(revised))
+                        ApplyDocRevision(textBox, capturedStart, capturedLen, originalText, revised);
+                });
             }
             catch (Exception ex)
             {
@@ -44322,7 +44321,7 @@ public partial class MainWindow : Window
     {
         MarkdownRevisionExecutor.DirectRevise(
             textBox, filePath, instructions,
-            (instr, sel, doc, cwd, ct) => _bridge.RunDocRevisionAsync(instr, sel, doc, cwd, ct),
+            (instr, sel, doc, cwd, ct) => _bridge.RunBoundDocRevisionAsync(instr, sel, doc, cwd, ct),
             this);
     }
 
@@ -56043,6 +56042,11 @@ public partial class MainWindow : Window
                 panel.CurrentState = WorkspaceUpgradeSummaryPanelState.Failed;
                 panel.ErrorMessage = ex.Message;
                 SquadDashTrace.Write(TraceCategory.General, $"Workspace upgrade apply failed: {ex.Message}");
+                if (!runtime.IsCurrent())
+                    panel.SetApplyAvailability(false, SquadRuntimeBinding.StaleMessage);
+                if (_squadCliAdapter.RuntimeBinding is null &&
+                    string.Equals(_currentWorkspace?.FolderPath, workspacePath, StringComparison.OrdinalIgnoreCase))
+                    await RefreshInstallationStateAndHandleErrorsAsync().ConfigureAwait(true);
                 return;
             }
             if (!RequirePreviewRuntime())
@@ -61155,7 +61159,7 @@ public partial class MainWindow : Window
             }),
             AddToNotesCallback = text => Dispatcher.Invoke(() => AddNoteFromText(text)),
             ReviseWithAiCallback = (instructions, sel, doc, cwd, ct) =>
-                _bridge.RunDocRevisionAsync(instructions, sel, doc, cwd, ct),
+                _bridge.RunBoundDocRevisionAsync(instructions, sel, doc, cwd, ct),
             StartPttCallback = tb => {
                 _pttTargetTextBox = tb;
                 _sessionCaretIndex = tb.SelectionStart;
@@ -69881,6 +69885,7 @@ public partial class MainWindow : Window
         ProviderSessionContinuityTestMenuItem.IsEnabled = false;
         try
         {
+            var runtime = CaptureWorkspaceRuntime();
             var profile = _bridge.ActiveProfile;
             var profileLabel = profile is null
                 ? $"Copilot ({_bridge.CopilotDefaultModel ?? "automatic model"})"
@@ -69894,13 +69899,15 @@ public partial class MainWindow : Window
                 ByokProviderSettings = _bridge.ByokProviderSettings,
                 CopilotDefaultModel = _bridge.CopilotDefaultModel,
                 BridgeDiagnosticsEnabled = _bridge.BridgeDiagnosticsEnabled,
+                RuntimeBindingProvider = () => runtime,
             };
 
             var result = await ProviderSessionContinuityDiagnostic.RunAsync(
                 diagnosticBridge,
-                _currentWorkspace.FolderPath,
+                runtime.WorkspaceDirectory,
                 configDirectory,
                 profileLabel);
+            runtime.EnsureCurrent();
             ShowTextWindow(
                 "Provider Session Continuity",
                 ProviderSessionContinuityPresentation.Build(result));

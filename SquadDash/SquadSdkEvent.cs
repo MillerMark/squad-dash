@@ -33,7 +33,8 @@ public sealed class SquadSdkEvent {
         }
 
         return new SquadSdkEvent {
-            Type = Type?.StartsWith("personal_", StringComparison.Ordinal) == true ? "personal_error" : "error",
+            Type = Type is "loop_stopped" or "loop_error" ? "loop_error"
+                : Type?.StartsWith("personal_", StringComparison.Ordinal) == true ? "personal_error" : "error",
             Message = SquadRuntimeBinding.StaleMessage,
             DiagnosticPhase = "runtime_changed",
             RequestId = RequestId,

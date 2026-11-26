@@ -27,7 +27,7 @@ internal static class MarkdownRevisionExecutor
     /// <param name="textBox">The editor to revise.</param>
     /// <param name="filePath">Full path of the document, or empty string when not file-backed.</param>
     /// <param name="instructions">Revision prompt to pass to the AI.</param>
-    /// <param name="reviseCallback">AI call delegate — same signature as <c>RunDocRevisionAsync</c>.</param>
+    /// <param name="reviseCallback">AI call delegate retaining the selected runtime through UI application.</param>
     /// <param name="owner">The host window (used for overlay anchoring and RevisionResultWindow ownership).</param>
     /// <param name="doc">
     ///   Optional tab state — when supplied the selected range is locked for the duration of the
@@ -35,14 +35,16 @@ internal static class MarkdownRevisionExecutor
     /// </param>
     /// <param name="onCompleted">Optional action fired on the UI thread once the revision
     ///   finishes (whether it succeeded, returned empty, or threw).</param>
+    /// <param name="onRevised">Optional action receiving a current-runtime result on the UI thread.</param>
     public static void DirectRevise(
         RichTextBox textBox,
         string filePath,
         string instructions,
-        Func<string, string, string, string, CancellationToken, Task<string>> reviseCallback,
+        Func<string, string, string, string, CancellationToken, Task<SquadDocRevisionResult>> reviseCallback,
         Window owner,
         MarkdownDocumentTabState? doc = null,
-        Action? onCompleted = null)
+        Action? onCompleted = null,
+        Action<string>? onRevised = null)
     {
         var selStart = textBox.GetSelectionStart();
         var selLen   = textBox.GetSelectionLength();
@@ -67,32 +69,32 @@ internal static class MarkdownRevisionExecutor
         var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         _ = Task.Run(async () =>
         {
-            string? revised = null;
             try
             {
-                revised = await reviseCallback(instructions, originalText, fullText, cwd, cts.Token);
-                if (!string.IsNullOrWhiteSpace(revised))
+                var result = await reviseCallback(instructions, originalText, fullText, cwd, cts.Token);
+                owner.Dispatcher.Invoke(() =>
                 {
-                    owner.Dispatcher.Invoke(() =>
-                    {
-                        // TextRange.Text may contain \r\n; normalise to \n so the comparison
-                        // against originalText (which comes from GetSubstring / GetPlainText
-                        // and is always \n-only) is reliable.
-                        var currentText = new TextRange(startPointer, endPointer).Text
-                            .Replace("\r\n", "\n");
+                    var revised = result.Text;
+                    if (string.IsNullOrWhiteSpace(revised))
+                        return;
+                    // TextRange.Text may contain \r\n; normalise to \n so the comparison
+                    // against originalText (which comes from GetSubstring / GetPlainText
+                    // and is always \n-only) is reliable.
+                    var currentText = new TextRange(startPointer, endPointer).Text
+                        .Replace("\r\n", "\n");
 
-                        if (currentText == originalText)
-                        {
-                            new TextRange(startPointer, endPointer).Text = revised;
-                        }
-                        else
-                        {
-                            var win = new RevisionResultWindow(revised) { Owner = owner };
-                            WindowPlacementHelper.CenterOnOwnerAndEnsureOnScreen(win, owner);
-                            win.Show();
-                        }
-                    });
-                }
+                    if (currentText == originalText)
+                    {
+                        new TextRange(startPointer, endPointer).Text = revised;
+                    }
+                    else
+                    {
+                        var win = new RevisionResultWindow(revised) { Owner = owner };
+                        WindowPlacementHelper.CenterOnOwnerAndEnsureOnScreen(win, owner);
+                        win.Show();
+                    }
+                    onRevised?.Invoke(revised);
+                });
             }
             catch (Exception ex)
             {

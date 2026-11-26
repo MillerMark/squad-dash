@@ -15,6 +15,106 @@ internal sealed class SquadSdkProcessTests {
     [TearDown]
     public void TearDown() => _workspace.Dispose();
 
+    [TestCase("revision", "none")]
+    [TestCase("revision", "runtime")]
+    [TestCase("revision", "workspace")]
+    [TestCase("categorization", "none")]
+    [TestCase("categorization", "runtime")]
+    [TestCase("categorization", "workspace")]
+    public async Task IsolatedRequests_BindSelectedWorkspaceAndRejectStaleResults(string consumer, string change) {
+        var candidate = SquadRuntimeCapabilityConsistencyTests.Candidate(change == "none" ? "2.0.0" : "0.13.0");
+        var adapter = new SquadCliAdapter(new WorkspacePathsProvider(_workspace.RootPath),
+            new SquadRuntimeCapabilityConsistencyTests.Resolver(candidate));
+        var binding = SquadRuntimeCapabilityConsistencyTests.Publish(adapter, _workspace.RootPath, candidate);
+        var requestFile = _workspace.GetPath("isolated-request.json");
+        var ready = _workspace.GetPath("isolated-ready");
+        var release = _workspace.GetPath("isolated-release");
+        var response = consumer == "revision" ? "Revised passage" : """[{"sha":"abc","group":"Runtime Compatibility"}]""";
+        SquadSdkProcess CreateBridge() => new(() => BuildPowerShellScriptStartInfo($$"""
+            $line = [Console]::In.ReadLine()
+            Set-Content -LiteralPath {{PowerShellSingleQuoted(requestFile)}} -Value $line
+            $request = $line | ConvertFrom-Json
+            Set-Content -LiteralPath {{PowerShellSingleQuoted(ready)}} -Value 'ready'
+            while (!(Test-Path -LiteralPath {{PowerShellSingleQuoted(release)}})) { Start-Sleep -Milliseconds 10 }
+            @{type='response_delta'; requestId=$request.requestId; chunk={{PowerShellSingleQuoted(response)}}} | ConvertTo-Json -Compress
+            @{type='done'; requestId=$request.requestId} | ConvertTo-Json -Compress
+            [Console]::In.ReadLine() | Out-Null
+            """)) { RuntimeBindingProvider = () => adapter.RuntimeBinding };
+        await using var bridge = CreateBridge();
+        var service = new SquadSdkCategorizationService(new WorkspacePathsProvider(_workspace.GetPath("application")), CreateBridge);
+        Task<SquadDocRevisionResult>? revision = null;
+        Task<IReadOnlyList<(string Sha, string Group)>>? categories = null;
+        Task pending = consumer == "revision"
+            ? revision = bridge.RunBoundDocRevisionAsync("Rewrite", "Old", "Full", _workspace.GetPath("docs"))
+            : categories = service.CategorizeAsync([("abc", "Fix runtime")], [], binding);
+        async Task WaitForRequest() {
+            while (!File.Exists(ready)) await Task.Delay(10);
+        }
+        await WaitForRequest().WaitAsync(TimeSpan.FromSeconds(10));
+        using var request = JsonDocument.Parse(File.ReadAllText(requestFile));
+        Assert.That(request.RootElement.GetProperty("cwd").GetString(), Is.EqualTo(_workspace.RootPath));
+        Assert.That(request.RootElement.GetProperty("prompt").GetString()!.Contains("Do not follow legacy"),
+            Is.EqualTo(binding.ProtectCasting));
+        if (change != "none")
+            SquadRuntimeCapabilityConsistencyTests.Publish(adapter,
+                change == "workspace" ? _workspace.GetPath("other") : _workspace.RootPath,
+                change == "workspace" ? candidate : SquadRuntimeCapabilityConsistencyTests.Candidate("2.0.0"));
+        File.WriteAllText(release, "release");
+        if (change != "none")
+            Assert.That(async () => await pending.WaitAsync(TimeSpan.FromSeconds(10)), Throws.TypeOf<SquadRuntimeChangedException>());
+        else {
+            await pending.WaitAsync(TimeSpan.FromSeconds(10));
+            if (revision is not null)
+                Assert.That((await revision).Text, Is.EqualTo(response));
+            else
+                Assert.That(await categories!, Is.EqualTo(new[] { ("abc", "Runtime Compatibility") }));
+            if (revision is not null) {
+                var result = await revision;
+                adapter.BeginRuntimeRefresh(_workspace.RootPath);
+                Assert.That(() => result.Text, Throws.TypeOf<SquadRuntimeChangedException>(),
+                    "A successful request must still reject delayed editor application after a switch.");
+            }
+        }
+    }
+
+    [TestCase(1)]
+    [TestCase(2)]
+    [TestCase(3)]
+    public async Task ContinuityDiagnostic_RejectsRuntimeSwitchWithoutRecoveryOnReplacement(int switchOnTurn) {
+        var candidate = SquadRuntimeCapabilityConsistencyTests.Candidate("0.13.0");
+        var adapter = new SquadCliAdapter(new WorkspacePathsProvider(_workspace.RootPath),
+            new SquadRuntimeCapabilityConsistencyTests.Resolver(candidate));
+        var binding = SquadRuntimeCapabilityConsistencyTests.Publish(adapter, _workspace.RootPath, candidate);
+        var log = _workspace.GetPath("diagnostic-requests.jsonl");
+        var ready = _workspace.GetPath("diagnostic-ready");
+        var release = _workspace.GetPath("diagnostic-release");
+        await using var bridge = new SquadSdkProcess(() => BuildPowerShellScriptStartInfo($$"""
+            $turn = 0
+            while ($line = [Console]::In.ReadLine()) {
+                $turn++
+                Add-Content -LiteralPath {{PowerShellSingleQuoted(log)}} -Value $line
+                $request = $line | ConvertFrom-Json
+                if ($turn -eq {{switchOnTurn}}) {
+                    Set-Content -LiteralPath {{PowerShellSingleQuoted(ready)}} -Value 'ready'
+                    while (!(Test-Path -LiteralPath {{PowerShellSingleQuoted(release)}})) { Start-Sleep -Milliseconds 10 }
+                }
+                @{type='session_ready'; sessionId='diagnostic'; sessionResumed=($turn -gt 1); requestId=$request.requestId} | ConvertTo-Json -Compress
+                @{type='response_delta'; chunk='READY'; requestId=$request.requestId} | ConvertTo-Json -Compress
+                @{type='done'; requestId=$request.requestId} | ConvertTo-Json -Compress
+            }
+            """)) { RuntimeBindingProvider = () => binding };
+        var pending = ProviderSessionContinuityDiagnostic.RunAsync(bridge, _workspace.RootPath, null, "fake");
+        async Task WaitForRequest() {
+            while (!File.Exists(ready)) await Task.Delay(10);
+        }
+        await WaitForRequest().WaitAsync(TimeSpan.FromSeconds(10));
+        SquadRuntimeCapabilityConsistencyTests.Publish(adapter, _workspace.RootPath,
+            SquadRuntimeCapabilityConsistencyTests.Candidate("2.0.0"));
+        File.WriteAllText(release, "release");
+        Assert.That(async () => await pending.WaitAsync(TimeSpan.FromSeconds(10)), Throws.TypeOf<SquadRuntimeChangedException>());
+        Assert.That(File.ReadAllLines(log).Length, Is.EqualTo(switchOnTurn), "Runtime rejection must not launch a recovery turn.");
+    }
+
     [TestCase("2.0.0")]
     [TestCase("3.0.0")]
     [TestCase(null)]
@@ -190,9 +290,9 @@ internal sealed class SquadSdkProcessTests {
         Assert.That(async () => await pending, Throws.TypeOf<SquadRuntimeChangedException>());
         Assert.That(resets, Is.Zero);
         Assert.That(process.HasExited, Is.False);
-        Assert.That(events.Select(evt => evt.Type), Is.EqualTo(new[] { "session_ready", "error" }),
+        Assert.That(events.Select(evt => evt.Type), Is.EqualTo(new[] { "session_ready", loop ? "loop_error" : "error" }),
             "Stale streaming, diagnostics, child terminals and loop iteration completions must not become coordinator failures.");
-        Assert.That(events.Single(evt => evt.Type == "error").Message, Is.EqualTo(SquadRuntimeBinding.StaleMessage));
+        Assert.That(events.Last().Message, Is.EqualTo(SquadRuntimeBinding.StaleMessage));
     }
 
     [TestCase(false, false)]
@@ -226,7 +326,7 @@ internal sealed class SquadSdkProcessTests {
 
         Assert.That(queue.TryDequeue(out var delivered), Is.True);
         Assert.Multiple(() => {
-            Assert.That(delivered.Type, Is.EqualTo("error"), "The production UI queue must not deliver completed-turn or plan-result success.");
+            Assert.That(delivered.Type, Is.EqualTo(loop ? "loop_error" : "error"), "The production UI queue must clean up loops without reporting current-runtime success.");
             Assert.That(delivered.Message, Is.EqualTo(SquadRuntimeBinding.StaleMessage));
             Assert.That(delivered.DiagnosticPhase, Is.EqualTo("runtime_changed"));
             Assert.That(delivered.RequestId, Is.Not.Null);

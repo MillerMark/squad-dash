@@ -9,6 +9,64 @@ namespace SquadDash.Tests;
 internal sealed class WorkspaceUpgradeUiRegressionTests
 {
     [Test]
+    public void UpgradeFailure_RefreshesInvalidatedRuntimeBeforeReturning() {
+        var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        var failure = source.IndexOf("Workspace upgrade apply failed:", StringComparison.Ordinal);
+        Assert.That(failure, Is.GreaterThan(0));
+        var block = source[failure..source.IndexOf("if (!RequirePreviewRuntime())", failure, StringComparison.Ordinal)];
+        Assert.Multiple(() => {
+            Assert.That(block, Does.Contain("_squadCliAdapter.RuntimeBinding is null"));
+            Assert.That(block, Does.Contain("_currentWorkspace?.FolderPath, workspacePath"));
+            Assert.That(block, Does.Contain("await RefreshInstallationStateAndHandleErrorsAsync()"));
+            Assert.That(block, Does.Contain("SetApplyAvailability(false, SquadRuntimeBinding.StaleMessage)"));
+        });
+    }
+
+    [Test]
+    public void StaleLoopErrors_RetainLocalCleanupWithoutSuccessPublication() {
+        var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        var cleanup = ExtractMethod(source, "private void HandleLoopError(");
+        Assert.Multiple(() => {
+            Assert.That(source, Does.Contain("HandleLoopError(evt)"));
+            Assert.That(cleanup, Does.Contain("_pec.SetIsLoopRunning(false)"));
+            Assert.That(cleanup, Does.Contain("SaveLoopActive(false)"));
+            Assert.That(cleanup, Does.Contain("CleanupActiveLoopCliProjection"));
+            Assert.That(cleanup, Does.Contain("_loopInterruptedByQueue = false"));
+            Assert.That(cleanup, Does.Not.Contain("SoundEvent.LoopStopped"));
+            Assert.That(source, Does.Contain("completedProviderTurn: !_pec.HasPendingCoordinatorFinalization"));
+        });
+    }
+
+    [Test]
+    public void IsolatedBridgeConsumers_RecheckCapturedRuntimeBeforeUiPublication() {
+        var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        var diagnostic = source.IndexOf("var result = await ProviderSessionContinuityDiagnostic.RunAsync(", StringComparison.Ordinal);
+        Assert.That(diagnostic, Is.GreaterThan(0));
+        Assert.That(source[diagnostic..source.IndexOf("ShowTextWindow(", diagnostic, StringComparison.Ordinal)],
+            Does.Contain("runtime.EnsureCurrent()"));
+        Assert.That(source, Does.Contain("RuntimeBindingProvider = () => runtime"));
+        Assert.That(source, Does.Contain("runtimeBindingProvider: () => _squadCliAdapter.RuntimeBinding"));
+        var graph = File.ReadAllText(FindRepoFile("SquadDash", "CommitActivityGraphWindow.cs"));
+        var categorize = graph.IndexOf("_categorizationService.CategorizeAsync(", StringComparison.Ordinal);
+        Assert.That(categorize, Is.GreaterThan(0));
+        Assert.That(graph[categorize..graph.IndexOf("if (results.Count", categorize, StringComparison.Ordinal)],
+            Does.Contain("runtime.EnsureCurrent()"));
+    }
+
+    [Test]
+    public void RevisionConsumers_KeepBoundResultsUntilEditorApplication() {
+        var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        Assert.That(source, Does.Not.Contain("_bridge.RunDocRevisionAsync("));
+        Assert.That(source, Does.Match(@"Dispatcher\.Invoke\(\(\) => \{\s+var revised = result\.Text;"));
+        var executor = File.ReadAllText(FindRepoFile("SquadDash", "MarkdownRevisionExecutor.cs"));
+        Assert.That(executor.IndexOf("var revised = result.Text", StringComparison.Ordinal),
+            Is.GreaterThan(executor.IndexOf("owner.Dispatcher.Invoke", StringComparison.Ordinal)));
+        var editor = File.ReadAllText(FindRepoFile("SquadDash", "AvalonEditMarkdownEditor.Revision.cs"));
+        Assert.That(editor, Does.Contain("onRevised: revisedText => ApplyRevision"));
+        Assert.That(editor, Does.Not.Contain("revisedText = await"));
+    }
+
+    [Test]
     public void RuntimeRefresh_SeparatesObservationFromSelectionInvalidation() {
         var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
         var selectionSource = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.RuntimeCompatibility.cs"));

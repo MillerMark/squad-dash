@@ -84,7 +84,8 @@ internal sealed class PromptExecutionControllerTests {
         var store = new WorkspaceConversationStore(sandbox.GetPath("private"));
         TranscriptConversationManager? manager = null;
         TranscriptTurnView? turn = null;
-        var controller = BuildPromptExecutionControllerForLocalCommandTests(
+        PromptExecutionController? controller = null;
+        controller = BuildPromptExecutionControllerForLocalCommandTests(
             () => null, [], workspace: new SessionWorkspace(folder, null, null), store: store,
             persistConversation: true, observeConversation: value => manager = value,
             beginTurn: (thread, prompt) => turn = new TranscriptTurnView(
@@ -97,7 +98,7 @@ internal sealed class PromptExecutionControllerTests {
                 Assert.That(manager.ConversationState.CompletedCoordinatorTurnCount, Is.Zero);
                 for (var i = 0; i < doneNotifications; i++)
                     manager.SaveCurrentTurnToConversation(DateTimeOffset.UtcNow, "bridge-done-event",
-                        completedProviderTurn: true);
+                        completedProviderTurn: !controller!.HasPendingCoordinatorFinalization);
                 return Task.CompletedTask;
             });
 
@@ -114,6 +115,55 @@ internal sealed class PromptExecutionControllerTests {
                 Does.Not.Contain("hidden coordinator prompt").And.Not.Contain("hidden provider result"));
             Assert.That(controller.PressureMonitor.Evaluate(restored, DateTimeOffset.UtcNow).Score,
                 Is.EqualTo(50d / 30).Within(.000001));
+        });
+    }
+
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    [Apartment(System.Threading.ApartmentState.STA)]
+    public async Task CoordinatorFinalization_RejectsSwitchDuringDrainWithoutPersistingCompletion(
+        bool switchWorkspace, bool idleDrain) {
+        using var sandbox = new TestWorkspace();
+        var folder = sandbox.GetPath("repo");
+        Directory.CreateDirectory(folder);
+        var store = new WorkspaceConversationStore(sandbox.GetPath("private"));
+        var adapter = new SquadCliAdapter(new FakeWorkspacePaths(), new StubResolutionService());
+        var candidate = SquadRuntimeCapabilityConsistencyTests.Candidate("0.13.0");
+        SquadRuntimeCapabilityConsistencyTests.Publish(adapter, folder, candidate);
+        TranscriptConversationManager? manager = null;
+        PromptExecutionController? controller = null;
+        Task SwitchRuntime() {
+            Assert.That(controller!.LastDispatchSucceeded, Is.False, "Success must wait for finalization.");
+            SquadRuntimeCapabilityConsistencyTests.Publish(adapter,
+                switchWorkspace ? sandbox.GetPath("other") : folder,
+                switchWorkspace ? candidate : SquadRuntimeCapabilityConsistencyTests.Candidate("2.0.0"));
+            return Task.CompletedTask;
+        }
+        controller = BuildPromptExecutionControllerForLocalCommandTests(
+            () => null, [], workspace: new SessionWorkspace(folder, null, null), store: store,
+            persistConversation: true, observeConversation: value => manager = value,
+            squadCliAdapter: adapter,
+            waitForBridgeUiEventsApplied: idleDrain ? null : SwitchRuntime,
+            beginTurn: (thread, prompt) => new TranscriptTurnView(
+                thread, prompt, DateTimeOffset.UtcNow, new System.Windows.Documents.Section(), []),
+            runProvider: () => {
+                manager!.SaveCurrentTurnToConversation(DateTimeOffset.UtcNow, "bridge-done-event",
+                    completedProviderTurn: !controller!.HasPendingCoordinatorFinalization);
+                Assert.That(manager.ConversationState.CompletedCoordinatorTurnCount, Is.Zero);
+                return Task.CompletedTask;
+            });
+        if (idleDrain)
+            controller.WaitForWorkspaceFullyIdleAsync = SwitchRuntime;
+
+        var outcome = await controller.ExecutePromptAsync("test", clearPromptBox: false, addToHistory: false);
+        var restored = new WorkspaceConversationStore(sandbox.GetPath("private")).Load(folder);
+        Assert.Multiple(() => {
+            Assert.That(controller.LastDispatchSucceeded, Is.False);
+            Assert.That(outcome.Status, Is.EqualTo(PromptDispatchStatus.Failed));
+            Assert.That(outcome.Error, Is.EqualTo(SquadRuntimeBinding.StaleMessage));
+            Assert.That(restored.CompletedCoordinatorTurnCount, Is.Zero);
+            Assert.That(restored.CompletedCoordinatorTurnIds, Is.Null.Or.Empty);
         });
     }
 
@@ -1054,7 +1104,8 @@ internal sealed class PromptExecutionControllerTests {
         Func<string, string?, string?, Task<string>>? prepareSession = null,
         Func<TranscriptThreadState, string, TranscriptTurnView>? beginTurn = null,
         SquadCliAdapter? squadCliAdapter = null,
-        ISquadBridgePromptBuilder? promptBuilder = null) {
+        ISquadBridgePromptBuilder? promptBuilder = null,
+        Func<Task>? waitForBridgeUiEventsApplied = null) {
         IWorkspaceContext workspaceContext = new StubWorkspaceContext(workspace);
         IPromptBoxState promptBoxState = new StubPromptBoxState();
 
@@ -1139,7 +1190,7 @@ internal sealed class PromptExecutionControllerTests {
             waitForRoutingRepairSettleAsync: () => Task.CompletedTask,
             maybePublishRoutingIssue: (_, _) => { },
             promptHealthTimer: new DispatcherTimer(),
-            waitForBridgeUiEventsAppliedAsync: () => Task.CompletedTask,
+            waitForBridgeUiEventsAppliedAsync: waitForBridgeUiEventsApplied ?? (() => Task.CompletedTask),
             getModelObservedThisSession: () => false,
             workspacePaths: new FakeWorkspacePaths(),
             getVisibleCoordinatorResponseLength: getVisibleCoordinatorResponseLength,

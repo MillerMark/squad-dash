@@ -164,6 +164,7 @@ internal sealed class CommitActivityGraphWindow : ChromedWindow
 
     // ── AI categorization ─────────────────────────────────────────────────────
     private SquadSdkCategorizationService? _categorizationService;
+    private readonly Func<SquadRuntimeBinding?>? _runtimeBindingProvider;
     private CommitCategoryCache?           _categoryCache;
     private bool                           _categorizationInFlight;
     internal bool IsCategorizationInFlight => _categorizationInFlight;
@@ -187,7 +188,8 @@ internal sealed class CommitActivityGraphWindow : ChromedWindow
         Func<IReadOnlyList<string>>?    getFeatureGroups    = null,
         Action<IReadOnlyList<(string Sha, string Group)>>? onCategoriesAssigned = null,
         Action<IReadOnlyList<(string Source, string Target)>>? onCategoriesMerged = null,
-        ApplicationSettingsStore?       settingsStore       = null)
+        ApplicationSettingsStore?       settingsStore       = null,
+        Func<SquadRuntimeBinding?>?     runtimeBindingProvider = null)
         : base(captionHeight: ChromedWindow.CloseButtonHeight)
     {
         _statService         = statService ?? throw new ArgumentNullException(nameof(statService));
@@ -195,6 +197,7 @@ internal sealed class CommitActivityGraphWindow : ChromedWindow
         _isDark              = isDark;
         _workspaceFolderPath = workspaceFolderPath;
         _settingsStore       = settingsStore;
+        _runtimeBindingProvider = runtimeBindingProvider;
         _onCategoriesAssigned = onCategoriesAssigned;
         _onCategoriesMerged   = onCategoriesMerged;
         _getFeatureGroups     = getFeatureGroups;
@@ -1822,9 +1825,12 @@ internal sealed class CommitActivityGraphWindow : ChromedWindow
             if (_categorizeStatusText is not null)
                 _spinnerBaseText = $"Categorizing {uncategorized.Count} commits\u2026";
 
+            var runtime = _runtimeBindingProvider?.Invoke() ?? throw new SquadRuntimeChangedException();
+            runtime.EnsureCurrent();
             var results = await Task.Run(() =>
-                _categorizationService.CategorizeAsync(uncategorized, groupUsages))
+                _categorizationService.CategorizeAsync(uncategorized, groupUsages, runtime))
                 .ConfigureAwait(true); // back on UI thread
+            runtime.EnsureCurrent();
 
             if (results.Count == 0)
             {

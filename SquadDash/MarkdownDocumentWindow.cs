@@ -790,7 +790,7 @@ internal sealed class MarkdownDocumentWindow : ChromedWindow {
 
     private void TriggerReviseWithAi(
         RichTextBox tb,
-        Func<string, string, string, string, CancellationToken, Task<string>> reviseCallback)
+        Func<string, string, string, string, CancellationToken, Task<SquadDocRevisionResult>> reviseCallback)
     {
         if (tb.GetSelectionLength() == 0) return;
         var doc          = tb.Tag as MarkdownDocumentTabState;
@@ -861,7 +861,7 @@ internal sealed class MarkdownDocumentWindow : ChromedWindow {
 
     private void TriggerDirectReviseWithAi(
         RichTextBox tb,
-        Func<string, string, string, string, CancellationToken, Task<string>> reviseCallback,
+        Func<string, string, string, string, CancellationToken, Task<SquadDocRevisionResult>> reviseCallback,
         string instructions)
     {
         if (string.IsNullOrWhiteSpace(instructions)) return;
@@ -2804,7 +2804,7 @@ internal sealed record MarkdownDocumentCaptureContext(
     /// editor context menu. Parameters: instructions, selectedText, fullDocumentText, workingDirectory.
     /// Returns the revised text.
     /// </summary>
-    public Func<string, string, string, string, CancellationToken, Task<string>>? ReviseWithAiCallback { get; init; }
+    public Func<string, string, string, string, CancellationToken, Task<SquadDocRevisionResult>>? ReviseWithAiCallback { get; init; }
 
     /// <summary>
     /// Optional callbacks for starting/stopping push-to-talk voice inside the Revise-with-AI popup.

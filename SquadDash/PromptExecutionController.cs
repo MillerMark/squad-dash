@@ -36,6 +36,7 @@ internal sealed class PromptExecutionController {
     internal Func<bool> IsWorkspaceFullyIdle { get; set; } = () => true;
     internal Func<Task> WaitForWorkspaceFullyIdleAsync { get; set; } = () => Task.CompletedTask;
     internal bool LastDispatchSucceeded { get; private set; }
+    internal bool HasPendingCoordinatorFinalization => _coordinatorTurnGate.CurrentCount == 0;
     internal PlanRuntimeDispatchContext? CurrentPlanRuntimeDispatch { get; private set; }
     internal WorkstreamPressureMonitor PressureMonitor { get; } = new();
     private LocalCommandDispatch? _localCommandDispatch;
@@ -2366,7 +2367,9 @@ internal sealed class PromptExecutionController {
 
         await BeginWorkstreamExecutionAsync(WorkstreamCoordinator?.ExecutionWorkstreamId, null);
         var succeeded = false;
+        var runtimeBinding = _squadCliAdapter.RuntimeBinding;
         try {
+            runtimeBinding?.EnsureMatches(runtimeBinding.Candidate, workspace.FolderPath);
             _prepareBridgeForTurn();
             _setIsPromptRunning(true);
             _updateInteractiveControlState();
@@ -2398,6 +2401,10 @@ internal sealed class PromptExecutionController {
             await WaitForWorkspaceFullyIdleAsync();
             await _waitForBridgeUiEventsAppliedAsync();
             await _conversationManager.WaitForPendingSavesAsync();
+            if (runtimeBinding?.IsCurrent() == false) {
+                succeeded = false;
+                SquadDashTrace.Write("UI", SquadRuntimeBinding.StaleMessage);
+            }
             _transcriptSink.CoordinatorThread.CurrentTurn = null;
             if (WorkstreamCoordinator?.RunningWorkstreamId is not null)
                 WorkstreamCoordinator.FinishWorkstreamDispatch(succeeded);
@@ -2519,6 +2526,8 @@ internal sealed class PromptExecutionController {
         }
 
         SessionWorkspace? workspace = null;
+        SquadRuntimeBinding? runtimeBinding = null;
+        var providerCompleted = false;
         var submittedAttachments = _getSubmittedAttachments().ToArray();
         try {
             DisableTranscriptQuickReplies(_transcriptSink.CoordinatorThread);
@@ -2604,15 +2613,14 @@ internal sealed class PromptExecutionController {
             }
             else {
                 WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
+                runtimeBinding = _squadCliAdapter.RuntimeBinding;
+                runtimeBinding?.EnsureMatches(runtimeBinding.Candidate, workspace.FolderPath);
                 await runBridgeTurnAsync(workspace, configDirectory, forceFreshSession);
                 _clearRuntimeIssue();
                 _refreshAgentCards();
                 _refreshSidebar();
             }
-            ClearInterruptedPromptRecovery(workspace, "prompt-completed");
-            LastDispatchSucceeded = true;
-            dispatchCapture.MarkSucceeded();
-            SquadDashTrace.Write("UI", "ExecutePromptAsync completed successfully.");
+            providerCompleted = true;
         }
         catch (OperationCanceledException ex) {
             var userRequestedAbort = IsUserRequestedAbort(ex);
@@ -2717,6 +2725,21 @@ internal sealed class PromptExecutionController {
                 // Apply terminal UI events and persistence before exposing an idle workspace.
                 await WaitForWorkspaceFullyIdleAsync();
                 await _waitForBridgeUiEventsAppliedAsync();
+
+                if (providerCompleted) {
+                    LastDispatchSucceeded = runtimeBinding?.IsCurrent() != false;
+                    if (LastDispatchSucceeded) {
+                        ClearInterruptedPromptRecovery(workspace!, "prompt-completed");
+                        dispatchCapture.MarkSucceeded();
+                        SquadDashTrace.Write("UI", "ExecutePromptAsync completed successfully.");
+                    }
+                    else {
+                        dispatchCapture.MarkFailed(SquadRuntimeBinding.StaleMessage, PromptDispatchFailureKind.ProviderFailure);
+                        SquadDashTrace.Write("UI", SquadRuntimeBinding.StaleMessage);
+                        _transcriptSink.AppendLine("[error] " + SquadRuntimeBinding.StaleMessage, Brushes.Red);
+                        _updateSessionState("Error");
+                    }
+                }
 
                 if (_currentPromptStartedAt is not null)
                     StopPromptHealthMonitoring("completed");

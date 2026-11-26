@@ -15,7 +15,7 @@ internal sealed partial class AvalonEditMarkdownEditor
     private readonly List<AvalonEditRevisionSelection> _revisions = [];
     private readonly List<DocRevisePopup> _revisionPopups = [];
 
-    public Func<string, string, string, string, CancellationToken, Task<string>>? ReviseWithAiCallback { get; set; }
+    public Func<string, string, string, string, CancellationToken, Task<SquadDocRevisionResult>>? ReviseWithAiCallback { get; set; }
     public string DocumentPath { get; set; } = string.Empty;
     public string? CleanupPrompt { get; set; }
     public Action<TextBox>? StartPttCallback { get; set; }
@@ -73,20 +73,10 @@ internal sealed partial class AvalonEditMarkdownEditor
         _revisions.Add(selection);
         Editor.TextArea.TextView.Redraw();
         var callback = ReviseWithAiCallback!;
-        string? revisedText = null;
         MarkdownRevisionExecutor.DirectRevise(bridge, DocumentPath, CleanupPrompt,
-            async (instructions, selected, document, cwd, token) => {
-                revisedText = await callback(instructions, selected, document, cwd, token);
-                return revisedText;
-            }, owner,
-            onCompleted: () => {
-                try
-                {
-                    if (!string.IsNullOrWhiteSpace(revisedText))
-                        ApplyRevision(selection, revisedText, owner);
-                }
-                finally { CompleteRevision(selection); }
-            });
+            callback, owner,
+            onRevised: revisedText => ApplyRevision(selection, revisedText, owner),
+            onCompleted: () => CompleteRevision(selection));
     }
 
     private void ApplyRevision(AvalonEditRevisionSelection selection, string revised, Window owner)

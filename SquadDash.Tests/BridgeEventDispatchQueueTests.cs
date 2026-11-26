@@ -69,10 +69,10 @@ internal sealed class BridgeEventDispatchQueueTests {
     }
 
     [TestCase("done", "error")]
-    [TestCase("loop_stopped", "error")]
+    [TestCase("loop_stopped", "loop_error")]
     [TestCase("aborted", "error")]
     [TestCase("error", "error")]
-    [TestCase("loop_error", "error")]
+    [TestCase("loop_error", "loop_error")]
     [TestCase("personal_agents_listed", "personal_error")]
     [TestCase("personal_init_done", "personal_error")]
     [TestCase("personal_error", "personal_error")]

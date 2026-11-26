@@ -113,12 +113,8 @@ internal sealed class WorkspaceUpgradeService : IWorkspaceUpgradeService
         var assessment = binding?.Assessment ?? SquadRuntimeCompatibility.Assess(candidate);
         if (binding is not null && assessment.WorkspaceUpgradeDryRun)
         {
-            // An in-place CLI update need not invalidate the selected runtime generation.
-            var probedCandidate = await _cliResolutionService
-                .ProbeVersionAsync(candidate)
-                .ConfigureAwait(false);
             try {
-                binding.EnsureMatches(probedCandidate, workspaceDir);
+                await ProbeBoundRuntimeAsync(binding).ConfigureAwait(false);
             }
             catch (SquadRuntimeChangedException) {
                 throw new SquadRuntimeChangedException(
@@ -166,7 +162,7 @@ internal sealed class WorkspaceUpgradeService : IWorkspaceUpgradeService
 
         var resolvedCandidate = binding is null
             ? await _cliResolutionService.ResolveAsync(workspaceDir).ConfigureAwait(false)
-            : await _cliResolutionService.ProbeVersionAsync(candidate).ConfigureAwait(false);
+            : await ProbeBoundRuntimeAsync(binding).ConfigureAwait(false);
         binding?.EnsureCurrent();
         if (binding is not null) {
             binding.EnsureMatches(resolvedCandidate, workspaceDir);
@@ -205,6 +201,20 @@ internal sealed class WorkspaceUpgradeService : IWorkspaceUpgradeService
             SafeAdditionsOrRefreshes: parsed.SafeAdditionsOrRefreshes,
             TrackedLocalChangesAtRisk: parsed.TrackedLocalChangesAtRisk,
             GeneratedFilesAtRisk: parsed.GeneratedFilesAtRisk);
+    }
+
+    private async Task<ResolvedCliCandidate> ProbeBoundRuntimeAsync(SquadRuntimeBinding binding) {
+        var confirmed = false;
+        try {
+            var candidate = await _cliResolutionService.ProbeVersionAsync(binding.Candidate).ConfigureAwait(false);
+            binding.EnsureMatches(candidate, binding.WorkspaceDirectory);
+            confirmed = true;
+            return candidate;
+        }
+        finally {
+            if (!confirmed)
+                binding.InvalidateIfCurrent?.Invoke();
+        }
     }
 
     internal static WorkspaceUpgradeDryRunResult ParseDryRunOutput(params string?[] outputs)
