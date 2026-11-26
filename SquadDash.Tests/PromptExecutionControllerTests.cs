@@ -9,6 +9,71 @@ namespace SquadDash.Tests;
 
 [TestFixture]
 internal sealed class PromptExecutionControllerTests {
+    [TestCase("0.12.0", false, true)]
+    [TestCase("0.13.0", false, true)]
+    [TestCase("1.0.0", false, true)]
+    [TestCase("2.0.0", false, true)]
+    [TestCase("0.12.0", true, true)]
+    [TestCase("0.12.0", false, false)]
+    [TestCase("2.0.0", false, false)]
+    [Apartment(System.Threading.ApartmentState.STA)]
+    public void Constructor_ConfiguresConcretePromptBuilderWithLiveRuntime(
+        string version, bool managedWorkspace, bool injectBuilder) {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(@".squad\universes\squaddash.md", "# SquadDash Universe");
+        var adapter = new SquadCliAdapter(new FakeWorkspacePaths(), new StubResolutionService());
+        var injectedBuilder = injectBuilder ? new SquadBridgePromptBuilder() : null;
+        var controller = BuildPromptExecutionControllerForLocalCommandTests(
+            () => null, [], squadCliAdapter: adapter, promptBuilder: injectedBuilder);
+        var builder = (SquadBridgePromptBuilder)typeof(PromptExecutionController)
+            .GetField("_promptBuilder", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(controller)!;
+        if (injectBuilder)
+            Assert.That(builder, Is.SameAs(injectedBuilder));
+
+        string BuildPrompt() => builder.Build(
+            "Please hire a lead architect.", "Quick replies enabled.", null, null, null,
+            workspace.RootPath).PromptText;
+
+        Assert.That(BuildPrompt(), Does.Contain("casting writes are blocked"));
+        var candidate = new ResolvedCliCandidate(
+            CliSelectionMode.Auto, CliInstallSource.Unknown, CliRuntimeType.NativeExecutable,
+            "squad", null, version, true, CliCapabilityStatus.Unknown, null,
+            new CliUpdateInstruction(null, false, null, null));
+        var state = new SquadInstallationState(
+            workspace.RootPath, workspace.GetPath(".squad"), workspace.GetPath(".squad", "team.md"),
+            workspace.GetPath("package.json"), "squad", true, false, false, true,
+            MutationSafety: new SquadWorkspaceMutationSafety(managedWorkspace, "Test workspace safety."));
+        var generation = adapter.BeginRuntimeRefresh(workspace.RootPath);
+        Assert.That(adapter.TryPublishRuntime(generation, workspace.RootPath, candidate, state), Is.True);
+
+        var prompt = BuildPrompt();
+        var protectCasting = managedWorkspace || version == "2.0.0";
+        Assert.Multiple(() => {
+            Assert.That(builder.RuntimeBindingProvider!(), Is.SameAs(adapter.RuntimeBinding));
+            Assert.That(prompt.Contains("Squad casting safety:"), Is.EqualTo(protectCasting));
+            Assert.That(prompt.Contains(workspace.GetPath(".squad", "universes", "squaddash.md")),
+                Is.EqualTo(!protectCasting));
+            Assert.That(prompt.Contains(workspace.GetPath(".squad", "casting", "policy.json")),
+                Is.EqualTo(!protectCasting));
+            Assert.That(prompt, Does.EndWith("Quick replies enabled."));
+        });
+
+        adapter.BeginRuntimeRefresh(workspace.RootPath);
+        Assert.That(BuildPrompt(), Does.Contain("casting writes are blocked"));
+    }
+
+    [Test, Apartment(System.Threading.ApartmentState.STA)]
+    public void Constructor_PreservesCustomPromptBuilder() {
+        var builder = new StubPromptBuilder();
+        var controller = BuildPromptExecutionControllerForLocalCommandTests(
+            () => null, [], promptBuilder: builder);
+
+        Assert.That(typeof(PromptExecutionController)
+            .GetField("_promptBuilder", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(controller), Is.SameAs(builder));
+    }
+
     [TestCase(0)]
     [TestCase(2)]
     [Apartment(System.Threading.ApartmentState.STA)]
@@ -987,7 +1052,9 @@ internal sealed class PromptExecutionControllerTests {
         bool persistConversation = false,
         Action<TranscriptConversationManager>? observeConversation = null,
         Func<string, string?, string?, Task<string>>? prepareSession = null,
-        Func<TranscriptThreadState, string, TranscriptTurnView>? beginTurn = null) {
+        Func<TranscriptThreadState, string, TranscriptTurnView>? beginTurn = null,
+        SquadCliAdapter? squadCliAdapter = null,
+        ISquadBridgePromptBuilder? promptBuilder = null) {
         IWorkspaceContext workspaceContext = new StubWorkspaceContext(workspace);
         IPromptBoxState promptBoxState = new StubPromptBoxState();
 
@@ -1024,7 +1091,7 @@ internal sealed class PromptExecutionControllerTests {
             conversationManager.CurrentSessionId = "test-session";
         }
         var backgroundTaskPresenter = MakeBackgroundTaskPresenter();
-        var squadCliAdapter = new SquadCliAdapter(new FakeWorkspacePaths(), new StubResolutionService());
+        squadCliAdapter ??= new SquadCliAdapter(new FakeWorkspacePaths(), new StubResolutionService());
 
         return new PromptExecutionController(
             runPromptAsync: (_, _, _, _) => runProvider?.Invoke() ?? Task.CompletedTask,
@@ -1076,7 +1143,8 @@ internal sealed class PromptExecutionControllerTests {
             getModelObservedThisSession: () => false,
             workspacePaths: new FakeWorkspacePaths(),
             getVisibleCoordinatorResponseLength: getVisibleCoordinatorResponseLength,
-            prepareSessionAsync: prepareSession);
+            prepareSessionAsync: prepareSession,
+            promptBuilder: promptBuilder);
     }
 
     private static TranscriptThreadState BuildCompletedBackgroundAgentThread() {
@@ -1163,6 +1231,17 @@ internal sealed class PromptExecutionControllerTests {
             renderConversationHistory: (_, _) => Task.CompletedTask,
             resolveBackgroundAgentDisplayLabel: _ => string.Empty,
             buildAgentLabel: _ => string.Empty);
+
+    private sealed class StubPromptBuilder : ISquadBridgePromptBuilder {
+        public BuildResult Build(
+            string prompt,
+            string quickReplyInstruction,
+            string? quickReplyRoutingInstruction,
+            string? quickReplyRouteMode,
+            string? supplementalInstruction,
+            string? workspaceFolder,
+            string? coordinatorDelegationAccountabilityInstruction = null) => new(prompt, "custom");
+    }
 
     private sealed class StubResolutionService : ISquadCliResolutionService {
         private static readonly ResolvedCliCandidate Candidate = new(

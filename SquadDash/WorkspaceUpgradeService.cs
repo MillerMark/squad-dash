@@ -109,7 +109,23 @@ internal sealed class WorkspaceUpgradeService : IWorkspaceUpgradeService
     public async Task<WorkspaceUpgradeResult> UpgradeAsync(ResolvedCliCandidate candidate, string workspaceDir)
     {
         var binding = CaptureRuntime(candidate, workspaceDir);
+        candidate = binding?.Candidate ?? candidate;
         var assessment = binding?.Assessment ?? SquadRuntimeCompatibility.Assess(candidate);
+        if (binding is not null && assessment.WorkspaceUpgradeDryRun)
+        {
+            // An in-place CLI update need not invalidate the selected runtime generation.
+            var probedCandidate = await _cliResolutionService
+                .ProbeVersionAsync(candidate)
+                .ConfigureAwait(false);
+            try {
+                binding.EnsureMatches(probedCandidate, workspaceDir);
+            }
+            catch (SquadRuntimeChangedException) {
+                throw new SquadRuntimeChangedException(
+                    SquadRuntimeBinding.StaleMessage + " Generate a new workspace upgrade preview before applying.");
+            }
+        }
+
         var safety = SquadWorkspaceMutationSafety.Observe(workspaceDir);
         if (!assessment.WorkspaceUpgradeDryRun || safety.ProtectCasting || binding?.WorkspaceSafety.ProtectCasting == true)
         {
@@ -122,6 +138,7 @@ internal sealed class WorkspaceUpgradeService : IWorkspaceUpgradeService
                 GeneratedFilesAtRisk: []);
         }
 
+        binding?.EnsureCurrent();
         var upgradeCommandResult = await _commandRunner
             .RunAsync(candidate, workspaceDir, "Apply Workspace Upgrade", SquadCliCommands.WorkspaceUpgradeApplyArguments)
             .ConfigureAwait(false);
@@ -147,9 +164,9 @@ internal sealed class WorkspaceUpgradeService : IWorkspaceUpgradeService
         if (binding is null)
             SquadInstallerService.EnsureSquadDashUniverseFiles(workspaceDir);
 
-        var resolvedCandidate = await _cliResolutionService
-            .ResolveAsync(workspaceDir)
-            .ConfigureAwait(false);
+        var resolvedCandidate = binding is null
+            ? await _cliResolutionService.ResolveAsync(workspaceDir).ConfigureAwait(false)
+            : await _cliResolutionService.ProbeVersionAsync(candidate).ConfigureAwait(false);
         binding?.EnsureCurrent();
         if (binding is not null) {
             binding.EnsureMatches(resolvedCandidate, workspaceDir);

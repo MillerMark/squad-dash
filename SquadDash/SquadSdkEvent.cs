@@ -12,6 +12,38 @@ public sealed class SquadSdkEvent {
     public long? WorkstreamContextRevision { get; internal set; }
     [JsonIgnore]
     public int BridgeProcessGeneration { get; set; }
+    [JsonIgnore]
+    internal SquadRuntimeBinding? RuntimeBinding { get; set; }
+    [JsonIgnore]
+    internal bool IsLoopIterationDone { get; set; }
+
+    private bool IsRequestTerminal =>
+        (Type == "done" && !IsLoopIterationDone) ||
+        Type is "loop_stopped" or "aborted" or "error" or "loop_error" or
+            "personal_agents_listed" or "personal_init_done" or "personal_error";
+
+    internal SquadSdkEvent? ForCurrentRuntime() {
+        if (RuntimeBinding is null || RuntimeBinding.IsCurrent())
+            return this;
+
+        if (!IsRequestTerminal) {
+            SquadDashTrace.Write("Bridge",
+                $"Discarding stale runtime event type={Type} requestId={RequestId} sessionId={SessionId}.");
+            return null;
+        }
+
+        return new SquadSdkEvent {
+            Type = Type?.StartsWith("personal_", StringComparison.Ordinal) == true ? "personal_error" : "error",
+            Message = SquadRuntimeBinding.StaleMessage,
+            DiagnosticPhase = "runtime_changed",
+            RequestId = RequestId,
+            SessionId = SessionId,
+            BridgeProcessGeneration = BridgeProcessGeneration,
+            WorkstreamStableId = WorkstreamStableId,
+            WorkstreamContextBoundaryId = WorkstreamContextBoundaryId,
+            WorkstreamContextRevision = WorkstreamContextRevision
+        };
+    }
 
     public string? Type { get; set; }
     public string? RequestId { get; set; }

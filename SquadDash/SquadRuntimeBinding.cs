@@ -1,6 +1,7 @@
 namespace SquadDash;
 
-internal sealed class SquadRuntimeChangedException() : InvalidOperationException(SquadRuntimeBinding.StaleMessage);
+internal sealed class SquadRuntimeChangedException(string? message = null)
+    : InvalidOperationException(message ?? SquadRuntimeBinding.StaleMessage);
 
 internal sealed record SquadRuntimeBinding(
     string WorkspaceDirectory,

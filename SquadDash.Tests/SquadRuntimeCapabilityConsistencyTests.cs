@@ -380,7 +380,7 @@ internal sealed class SquadRuntimeCapabilityConsistencyTests {
             RuntimeBindingProvider = () => adapter.RuntimeBinding
         };
 
-    private sealed class Resolver(ResolvedCliCandidate candidate) : ISquadCliResolutionService {
+    internal sealed class Resolver(ResolvedCliCandidate candidate) : ISquadCliResolutionService {
         public Task<ResolvedCliCandidate> ResolveAsync(string workspaceDir) => Task.FromResult(candidate);
         public Task<ResolvedCliCandidate> ResolveWithModeAsync(CliSelectionMode mode, string workspaceDir) => Task.FromResult(candidate);
         public Task<ResolvedCliCandidate> ProbeVersionAsync(ResolvedCliCandidate input) => Task.FromResult(input);

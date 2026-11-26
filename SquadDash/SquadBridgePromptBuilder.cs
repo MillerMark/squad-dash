@@ -10,7 +10,7 @@ namespace SquadDash;
 internal sealed record BuildResult(string PromptText, string RoutingSummary);
 
 internal sealed class SquadBridgePromptBuilder : ISquadBridgePromptBuilder {
-    internal Func<SquadRuntimeBinding?>? RuntimeBindingProvider { get; init; }
+    internal Func<SquadRuntimeBinding?>? RuntimeBindingProvider { get; set; }
     private static readonly Regex MentionRegex = new(@"(?<![A-Za-z0-9_-])@(?<handle>[a-z0-9][a-z0-9_-]{1,63})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex BacktickTokenRegex = new(@"`(?<token>[^`\r\n]{3,})`", RegexOptions.CultureInvariant);
     private static readonly Regex[] HiringIntentRegexes = [

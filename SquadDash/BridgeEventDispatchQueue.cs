@@ -40,13 +40,18 @@ internal sealed class BridgeEventDispatchQueue {
 
     public bool TryDequeue(out SquadSdkEvent evt) {
         lock (_gate) {
-            if (_events.Count == 0) {
-                evt = null!;
-                return false;
+            while (_events.Count > 0) {
+                // Selection can change after publication but before the UI dispatcher runs.
+                var publication = _events.Dequeue().ForCurrentRuntime();
+                if (publication is null)
+                    continue;
+
+                evt = publication;
+                return true;
             }
 
-            evt = _events.Dequeue();
-            return true;
+            evt = null!;
+            return false;
         }
     }
 

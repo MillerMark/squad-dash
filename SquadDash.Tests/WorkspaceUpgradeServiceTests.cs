@@ -188,6 +188,170 @@ internal sealed class WorkspaceUpgradeServiceTests
         });
     }
 
+    [TestCase("0.13.1")]
+    [TestCase("0.13.0-rc.1")]
+    [TestCase("0.13.0+build.2")]
+    [TestCase("1.0.0")]
+    [TestCase("2.0.0")]
+    public void UpgradeAsync_BoundRuntimeRejectsInPlaceVersionChange(string version)
+    {
+        AssertBoundProbeRejected(candidate => candidate with { Version = version });
+    }
+
+    [TestCase("selection")]
+    [TestCase("source")]
+    [TestCase("runtime")]
+    [TestCase("executable")]
+    [TestCase("entry")]
+    public void UpgradeAsync_BoundRuntimeRejectsChangedIdentity(string field)
+    {
+        AssertBoundProbeRejected(candidate => field switch
+        {
+            "selection" => candidate with { SelectionMode = CliSelectionMode.CustomPath },
+            "source" => candidate with { DetectedSource = CliInstallSource.GlobalNpm },
+            "runtime" => candidate with { RuntimeType = CliRuntimeType.NpmShim },
+            "executable" => candidate with { ExecutablePath = @"C:\other\node.exe" },
+            "entry" => candidate with { EntryScriptPath = @"C:\other\cli-entry.js" },
+            _ => throw new ArgumentOutOfRangeException(nameof(field))
+        });
+    }
+
+    [TestCase("Timed out while probing CLI version.")]
+    [TestCase("Unable to parse CLI version output.")]
+    [TestCase("CLI exited with code 1.")]
+    public void UpgradeAsync_BoundRuntimeRejectsFailedProbeWithRetainedVersion(string error)
+    {
+        AssertBoundProbeRejected(candidate => candidate with
+        {
+            ProbeError = error,
+            AgentCmdSupport = CliCapabilityStatus.Unknown
+        });
+    }
+
+    [Test]
+    public void UpgradeAsync_BoundRuntimeRejectsUnavailableProbe()
+    {
+        AssertBoundProbeRejected(candidate => candidate with { IsAvailable = false });
+    }
+
+    [Test]
+    public void UpgradeAsync_BoundRuntimeRejectsStaleGenerationDuringProbe()
+    {
+        using var workspace = new TestWorkspace();
+        var candidate = CreateAvailableCandidate();
+        var completion = new TaskCompletionSource<ResolvedCliCandidate>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resolver = new StubCliResolutionService(candidate) { Probe = _ => completion.Task };
+        var runner = new RecordingCommandRunner();
+        var current = true;
+        var service = CreateBoundService(runner, resolver, candidate, workspace.RootPath, () => current);
+
+        var pending = service.UpgradeAsync(candidate, workspace.RootPath);
+        Assert.That(resolver.ProbedCandidates, Has.Count.EqualTo(1));
+        Assert.That(pending.IsCompleted, Is.False);
+        Assert.That(runner.Invocations, Is.Empty);
+        current = false;
+        completion.SetResult(candidate);
+
+        Assert.ThrowsAsync<SquadRuntimeChangedException>(async () => await pending);
+        Assert.Multiple(() =>
+        {
+            Assert.That(runner.Invocations, Is.Empty);
+            Assert.That(resolver.ResolveCalls, Is.Zero);
+            Assert.That(Directory.EnumerateFileSystemEntries(workspace.RootPath), Is.Empty);
+        });
+    }
+
+    [Test]
+    public void UpgradeAsync_BoundRuntimeProbeExceptionDoesNotMutateOrResolve()
+    {
+        using var workspace = new TestWorkspace();
+        var candidate = CreateAvailableCandidate();
+        var resolver = new StubCliResolutionService(candidate)
+        {
+            Probe = _ => Task.FromException<ResolvedCliCandidate>(new IOException("probe failed"))
+        };
+        var runner = new RecordingCommandRunner();
+        var service = CreateBoundService(runner, resolver, candidate, workspace.RootPath);
+
+        Assert.ThrowsAsync<IOException>(() => service.UpgradeAsync(candidate, workspace.RootPath));
+        Assert.Multiple(() =>
+        {
+            Assert.That(resolver.ProbedCandidates, Has.Count.EqualTo(1));
+            Assert.That(runner.Invocations, Is.Empty);
+            Assert.That(resolver.ResolveCalls, Is.Zero);
+            Assert.That(Directory.EnumerateFileSystemEntries(workspace.RootPath), Is.Empty);
+        });
+    }
+
+    [Test]
+    public async Task UpgradeAsync_BoundRuntimeKeepsCapturedCandidateWithoutResolving()
+    {
+        using var workspace = new TestWorkspace();
+        var candidate = CreateAvailableCandidate();
+        var resolver = new StubCliResolutionService(CreateUnavailableCandidate())
+        {
+            Probe = input => Task.FromResult(input with
+            {
+                UpdateInstruction = new CliUpdateInstruction(null, false, "New update available", "2.0.0")
+            })
+        };
+        var runner = new RecordingCommandRunner();
+        var service = CreateBoundService(runner, resolver, candidate, workspace.RootPath);
+
+        var result = await service.UpgradeAsync(candidate with { }, workspace.RootPath);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.True);
+            Assert.That(resolver.ResolveCalls, Is.Zero);
+            Assert.That(resolver.ProbedCandidates, Has.Count.EqualTo(2));
+            Assert.That(resolver.ProbedCandidates.All(input => ReferenceEquals(input, candidate)), Is.True);
+            Assert.That(runner.Invocations.Select(call => call.DisplayName),
+                Is.EqualTo(new[] { "Apply Workspace Upgrade", "Run Squad Doctor" }));
+            Assert.That(runner.Candidates, Has.Count.EqualTo(2));
+            Assert.That(runner.Candidates.All(input => ReferenceEquals(input, candidate)), Is.True);
+        });
+    }
+
+    private static void AssertBoundProbeRejected(Func<ResolvedCliCandidate, ResolvedCliCandidate> probe)
+    {
+        using var workspace = new TestWorkspace();
+        var candidate = CreateAvailableCandidate();
+        var resolver = new StubCliResolutionService(candidate) { Probe = input => Task.FromResult(probe(input)) };
+        var runner = new RecordingCommandRunner();
+        var service = CreateBoundService(runner, resolver, candidate, workspace.RootPath);
+
+        var error = Assert.ThrowsAsync<SquadRuntimeChangedException>(
+            () => service.UpgradeAsync(candidate, workspace.RootPath));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(error!.Message, Does.StartWith(SquadRuntimeBinding.StaleMessage));
+            Assert.That(error.Message, Does.Contain("Generate a new workspace upgrade preview"));
+            Assert.That(resolver.ProbedCandidates, Has.Count.EqualTo(1));
+            Assert.That(resolver.ProbedCandidates[0], Is.SameAs(candidate));
+            Assert.That(resolver.ResolveCalls, Is.Zero);
+            Assert.That(runner.Invocations, Is.Empty);
+            Assert.That(Directory.EnumerateFileSystemEntries(workspace.RootPath), Is.Empty);
+        });
+    }
+
+    private static WorkspaceUpgradeService CreateBoundService(
+        RecordingCommandRunner runner,
+        StubCliResolutionService resolver,
+        ResolvedCliCandidate candidate,
+        string workspaceDir,
+        Func<bool>? isCurrent = null)
+    {
+        var binding = new SquadRuntimeBinding(workspaceDir, 1, candidate,
+            SquadRuntimeCompatibility.Assess(candidate), SquadWorkspaceMutationSafety.Observe(workspaceDir),
+            isCurrent ?? (() => true));
+        return new WorkspaceUpgradeService(runner, new SquadInstallerService(runner, resolver), resolver)
+        {
+            RuntimeBindingProvider = () => binding
+        };
+    }
+
     [Test]
     public void ParseDryRunOutput_ClassifiesRepresentativeLinesIntoAllThreeCategories()
     {
@@ -317,6 +481,8 @@ internal sealed class WorkspaceUpgradeServiceTests
             Assert.That(runner.Invocations[1].Arguments, Is.EqualTo(new[] { "doctor" }));
             Assert.That(result.SafeAdditionsOrRefreshes, Contains.Item("templates\\charter.md"));
             Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(afterApply));
+            Assert.That(finalResolver.ResolveCalls, Is.EqualTo(1));
+            Assert.That(finalResolver.ProbedCandidates, Is.Empty);
         });
     }
 
@@ -346,11 +512,23 @@ internal sealed class WorkspaceUpgradeServiceTests
 
         public StubCliResolutionService(ResolvedCliCandidate candidate) => _candidate = candidate;
 
-        public Task<ResolvedCliCandidate> ResolveAsync(string workspaceDir) => Task.FromResult(_candidate);
+        public Func<ResolvedCliCandidate, Task<ResolvedCliCandidate>> Probe { get; init; } = Task.FromResult;
+        public List<ResolvedCliCandidate> ProbedCandidates { get; } = new();
+        public int ResolveCalls { get; private set; }
 
-        public Task<ResolvedCliCandidate> ResolveWithModeAsync(CliSelectionMode mode, string workspaceDir) => Task.FromResult(_candidate);
+        public Task<ResolvedCliCandidate> ResolveAsync(string workspaceDir)
+        {
+            ResolveCalls++;
+            return Task.FromResult(_candidate);
+        }
 
-        public Task<ResolvedCliCandidate> ProbeVersionAsync(ResolvedCliCandidate candidate) => Task.FromResult(candidate);
+        public Task<ResolvedCliCandidate> ResolveWithModeAsync(CliSelectionMode mode, string workspaceDir) => ResolveAsync(workspaceDir);
+
+        public Task<ResolvedCliCandidate> ProbeVersionAsync(ResolvedCliCandidate candidate)
+        {
+            ProbedCandidates.Add(candidate);
+            return Probe(candidate);
+        }
     }
 
     private sealed record CommandInvocation(string DisplayName, IReadOnlyList<string> Arguments);
@@ -368,6 +546,7 @@ internal sealed class WorkspaceUpgradeServiceTests
         }
 
         public List<CommandInvocation> Invocations { get; } = new();
+        public List<ResolvedCliCandidate> Candidates { get; } = new();
 
         public Task<SquadCommandResult> RunAsync(SquadCliCommandDefinition command, string activeDirectory)
         {
@@ -381,6 +560,7 @@ internal sealed class WorkspaceUpgradeServiceTests
             string displayName,
             IReadOnlyList<string> commandArguments)
         {
+            Candidates.Add(candidate);
             Invocations.Add(new CommandInvocation(displayName, commandArguments.ToArray()));
             return Task.FromResult(NextResult());
         }

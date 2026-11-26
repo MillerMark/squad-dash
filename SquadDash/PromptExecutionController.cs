@@ -567,9 +567,9 @@ internal sealed class PromptExecutionController {
         _workspacePaths                        = workspacePaths;
         _instructionProvider                   = instructionProvider ?? new DefaultPromptInstructionProvider();
         _getSubmittedAttachments               = getSubmittedAttachments ?? (() => Array.Empty<FollowUpAttachment>());
-        _promptBuilder                         = promptBuilder ?? new SquadBridgePromptBuilder {
-            RuntimeBindingProvider = () => _squadCliAdapter.RuntimeBinding
-        };
+        _promptBuilder                         = promptBuilder ?? new SquadBridgePromptBuilder();
+        if (_promptBuilder is SquadBridgePromptBuilder concretePromptBuilder)
+            concretePromptBuilder.RuntimeBindingProvider = () => _squadCliAdapter.RuntimeBinding;
 
         _promptHealthTimer.Tick += PromptHealthTimer_Tick;
     }

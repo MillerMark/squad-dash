@@ -66,7 +66,9 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
     private readonly HashSet<string> _sessionPreparationRequestIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PendingBackgroundCancelRequest> _pendingBackgroundCancels = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TaskCompletionSource<bool>> _pendingBridgeHealthChecks = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, TaskCompletionSource<SquadSdkSteerResult>> _pendingSteers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, PendingSteerRequest> _pendingSteers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, SquadRuntimeBinding> _requestRuntimeBindings = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, SquadRuntimeBinding> _sessionRuntimeBindings = new(StringComparer.Ordinal);
     private readonly Dictionary<string, SquadRuntimeBinding> _personalRequests = new(StringComparer.Ordinal);
     internal Func<SquadRuntimeBinding?>? RuntimeBindingProvider { get; set; }
     private readonly HashSet<string> _userAbortRequestIds = new(StringComparer.Ordinal);
@@ -387,7 +389,10 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         lock (_stateLock) {
             if (_activeProcess is null || _activeProcessInput is null)
                 throw new InvalidOperationException("The Squad bridge is not running.");
-            _pendingSteers[requestId] = completion;
+        }
+        var runtimeBinding = CaptureSessionRuntime(normalizedSessionId);
+        lock (_stateLock) {
+            _pendingSteers[requestId] = new PendingSteerRequest(completion, runtimeBinding, normalizedSessionId);
         }
 
         SquadDashTrace.Write(
@@ -398,9 +403,11 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
                     normalizedSessionId,
                     normalizedSteeringTurnId,
                     prompt,
-                    requestId))
+                    requestId), runtimeBinding)
                 .ConfigureAwait(false);
-            return await completion.Task.ConfigureAwait(false);
+            var result = await completion.Task.ConfigureAwait(false);
+            runtimeBinding?.EnsureCurrent();
+            return result;
         }
         finally {
             lock (_stateLock) {
@@ -484,6 +491,16 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
             return null;
         var binding = RuntimeBindingProvider() ?? throw new SquadRuntimeChangedException();
         binding.EnsureMatches(binding.Candidate, workingDirectory);
+        return binding;
+    }
+
+    private SquadRuntimeBinding? CaptureSessionRuntime(string sessionId) {
+        SquadRuntimeBinding? binding;
+        lock (_stateLock)
+            _sessionRuntimeBindings.TryGetValue(sessionId, out binding);
+        if (binding is null && RuntimeBindingProvider is not null)
+            throw new SquadRuntimeChangedException();
+        binding?.EnsureCurrent();
         return binding;
     }
 
@@ -659,8 +676,14 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         pendingRequest.ContextBoundaryId = ExecutionContextBoundaryId;
         pendingRequest.ContextRevision = ExecutionContextRevision;
         pendingRequest.IsLoop = request is SquadSdkRunLoopRequest;
+        pendingRequest.RuntimeBinding = runtimeBinding;
 
         lock (_stateLock) {
+            if (runtimeBinding is not null) {
+                _requestRuntimeBindings[requestId] = runtimeBinding;
+                if (sessionId is not null)
+                    _sessionRuntimeBindings[sessionId] = runtimeBinding;
+            }
             if (sessionId is not null && pendingRequest.WorkstreamStableId is { } owner)
                 _sessionWorkstreamOwners[sessionId] = owner;
             _pendingRequests[requestId] = pendingRequest;
@@ -1186,8 +1209,14 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
     private async Task SendBridgeRequestAsync<TRequest>(TRequest request, SquadRuntimeBinding? runtimeBinding = null) {
         RequireProviderOrControlledContextReview();
         object outgoing = request!;
-        if (RuntimeBindingProvider is not null && request is SquadSdkPromptRequest or SquadSdkDelegateRequest or SquadSdkNamedAgentRequest or SquadSdkPrepareSessionRequest or SquadSdkRunLoopRequest) {
-            runtimeBinding ??= RuntimeBindingProvider() ?? throw new SquadRuntimeChangedException();
+        if (request is SquadSdkSteerRequest steer) {
+            runtimeBinding ??= CaptureSessionRuntime(steer.SessionId);
+            if (runtimeBinding is not null)
+                outgoing = BuildRuntimeBoundRequest(outgoing, runtimeBinding);
+        }
+        else if ((runtimeBinding is not null || RuntimeBindingProvider is not null) &&
+                 request is SquadSdkPromptRequest or SquadSdkDelegateRequest or SquadSdkNamedAgentRequest or SquadSdkPrepareSessionRequest or SquadSdkRunLoopRequest) {
+            runtimeBinding ??= RuntimeBindingProvider?.Invoke() ?? throw new SquadRuntimeChangedException();
             outgoing = BuildRuntimeBoundRequest(outgoing, runtimeBinding);
         }
         var payload = JsonSerializer.Serialize(outgoing);
@@ -1226,6 +1255,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
             SquadSdkPromptRequest prompt => BindPrompt(prompt, binding),
             SquadSdkDelegateRequest delegation => BindDelegation(delegation, binding),
             SquadSdkNamedAgentRequest namedAgent => BindNamedAgent(namedAgent, binding),
+            SquadSdkSteerRequest steer => steer with { Prompt = steer.Prompt + Environment.NewLine + binding.CastingInstruction },
             _ => request
         };
     }
@@ -1298,6 +1328,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
                 });
                 return;
             }
+            evt.RuntimeBinding = binding;
         }
         _workstreamActivity.Observe(evt);
         if (TryCompleteBridgeHealthCheck(evt))
@@ -1315,6 +1346,18 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         }
         bool suppressPreparationPublication;
         lock (_stateLock) {
+            if (evt.RequestId is { } requestId && _requestRuntimeBindings.TryGetValue(requestId, out var requestBinding))
+                evt.RuntimeBinding = requestBinding;
+            else if (evt.SessionId is { } sessionId && _sessionRuntimeBindings.TryGetValue(sessionId, out var sessionBinding))
+                evt.RuntimeBinding = sessionBinding;
+            evt.RuntimeBinding ??= pendingRequest?.RuntimeBinding;
+            var boundSession = evt.Type switch {
+                "session_ready" => evt.SessionId,
+                "subagent_session_ready" => evt.ProviderSessionId,
+                _ => null
+            };
+            if (boundSession is not null && evt.RuntimeBinding is { } runtimeBinding)
+                _sessionRuntimeBindings[boundSession] = runtimeBinding;
             if (evt.SessionId is { } eventSession &&
                 _sessionWorkstreamOwners.TryGetValue(eventSession, out var sessionOwner))
                 evt.WorkstreamStableId = sessionOwner;
@@ -1325,6 +1368,18 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
                 _sessionWorkstreamOwners[readySession] = evt.WorkstreamStableId = readyOwner;
             suppressPreparationPublication = pendingRequest?.SuppressSessionReadyPublication == true ||
                 (evt.RequestId is not null && _sessionPreparationRequestIds.Contains(evt.RequestId));
+        }
+        // Retain the distinction when a loop's iteration completion is queued for UI delivery.
+        evt.IsLoopIterationDone = evt.Type == "done" && pendingRequest?.IsLoop == true;
+        var publication = evt.ForCurrentRuntime();
+        if (!ReferenceEquals(publication, evt)) {
+            if (publication is not null)
+                EventReceived?.Invoke(this, publication);
+            pendingRequest?.MarkActivity();
+            if (evt.Type is "done" && pendingRequest?.IsLoop != true ||
+                evt.Type is "loop_stopped" or "aborted" or "error" or "loop_error")
+                pendingRequest?.Completion.TrySetException(new SquadRuntimeChangedException());
+            return;
         }
         var isRecoverableSessionReset =
             pendingRequest is not null &&
@@ -1413,11 +1468,11 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         if (!isSteerResult && !string.Equals(evt.Type, "error", StringComparison.Ordinal))
             return false;
 
-        TaskCompletionSource<SquadSdkSteerResult>? completion;
+        PendingSteerRequest? pending;
         lock (_stateLock) {
-            _pendingSteers.TryGetValue(evt.RequestId, out completion);
+            _pendingSteers.TryGetValue(evt.RequestId, out pending);
         }
-        if (completion is null) {
+        if (pending is null) {
             if (isSteerResult) {
                 SquadDashTrace.Write(
                     "Bridge",
@@ -1425,6 +1480,17 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
                 return true;
             }
             return false;
+        }
+
+        var completion = pending.Completion;
+        if (pending.RuntimeBinding is { } binding && !binding.IsCurrent()) {
+            completion.TrySetException(new SquadRuntimeChangedException());
+            return true;
+        }
+        if (evt.SessionId is { } acknowledgedSession &&
+            !string.Equals(acknowledgedSession, pending.SessionId, StringComparison.Ordinal)) {
+            completion.TrySetException(new InvalidOperationException("The steering acknowledgement targeted a different provider session."));
+            return true;
         }
 
         if (isSteerResult) {
@@ -1536,7 +1602,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
             pendingHealthChecks = _pendingBridgeHealthChecks.Values.ToArray();
             _pendingBridgeHealthChecks.Clear();
             pendingSteerIds = _pendingSteers.Keys.ToArray();
-            pendingSteers = _pendingSteers.Values.ToArray();
+            pendingSteers = _pendingSteers.Values.Select(request => request.Completion).ToArray();
             outputReaderTask = _outputReaderTask;
             processGeneration = _activeProcessGeneration;
             _processFinalizations++;
@@ -1753,7 +1819,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
             _pendingBackgroundCancels.Clear();
             pendingHealthChecks = _pendingBridgeHealthChecks.Values.ToArray();
             _pendingBridgeHealthChecks.Clear();
-            pendingSteers = _pendingSteers.Values.ToArray();
+            pendingSteers = _pendingSteers.Values.Select(request => request.Completion).ToArray();
             _pendingSteers.Clear();
             pendingPersonalRequests = _personalRequests.Keys.ToArray();
             _personalRequests.Clear();
@@ -2417,7 +2483,13 @@ internal enum BridgeRequestOutcome {
     Aborted
 }
 
+internal sealed record PendingSteerRequest(
+    TaskCompletionSource<SquadSdkSteerResult> Completion,
+    SquadRuntimeBinding? RuntimeBinding,
+    string SessionId);
+
 internal sealed class PendingBridgeRequest {
+    public SquadRuntimeBinding? RuntimeBinding { get; set; }
     public bool IsLoop { get; set; }
     public string? WorkstreamStableId { get; set; }
     public string? ContextBoundaryId { get; set; }

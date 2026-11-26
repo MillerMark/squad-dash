@@ -150,8 +150,9 @@ internal sealed class SquadSdkProcessTests {
         Assert.That(async () => await pending, Throws.TypeOf<SquadRuntimeChangedException>());
     }
 
-    [Test]
-    public async Task DispatchedRequest_RejectsStaleCompletionWithoutStoppingSession() {
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task DispatchedRequest_RejectsStaleCompletionWithoutStoppingSession(bool loop) {
         var release = _workspace.GetPath("request-release");
         var candidate = SquadRuntimeCapabilityConsistencyTests.Candidate("0.13.0");
         var current = true;
@@ -161,20 +162,176 @@ internal sealed class SquadSdkProcessTests {
             $request = [Console]::In.ReadLine() | ConvertFrom-Json
             Write-Output ('{"type":"session_ready","sessionId":"still-active","requestId":"' + $request.requestId + '"}')
             while (!(Test-Path -LiteralPath {{PowerShellSingleQuoted(release)}})) { Start-Sleep -Milliseconds 10 }
-            Write-Output ('{"type":"done","requestId":"' + $request.requestId + '"}')
+            foreach ($type in @('response_delta', 'thinking_delta', 'sdk_diagnostics', 'response_delta', 'subagent_response_delta', 'subagent_completed', 'subagent_failed')) {
+                Write-Output ('{"type":"' + $type + '","sessionId":"still-active","requestId":"' + $request.requestId + '"}')
+            }
+            {{(loop ? "Write-Output ('{\"type\":\"done\",\"requestId\":\"' + $request.requestId + '\"}')" : "")}}
+            Write-Output ('{"type":"{{(loop ? "loop_stopped" : "done")}}","requestId":"' + $request.requestId + '"}')
             [Console]::In.ReadLine() | Out-Null
             """)) { RuntimeBindingProvider = () => binding };
         var accepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        sut.EventReceived += (_, evt) => { if (evt.Type == "session_ready") accepted.TrySetResult(); };
+        var events = new System.Collections.Concurrent.ConcurrentQueue<SquadSdkEvent>();
+        sut.EventReceived += (_, evt) => {
+            events.Enqueue(evt);
+            if (evt.Type == "session_ready") accepted.TrySetResult();
+        };
         var resets = 0;
         sut.ProcessReset += (_, _) => resets++;
-        var pending = sut.RunPromptAsync("fake prompt", _workspace.RootPath);
+        var pending = loop
+            ? sut.RunLoopAsync("fake-loop.md", _workspace.RootPath)
+            : sut.RunPromptAsync("fake prompt", _workspace.RootPath);
         await accepted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var process = (Process)typeof(SquadSdkProcess)
+            .GetField("_activeProcess", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .GetValue(sut)!;
         current = false;
         Assert.That(pending.IsCompleted, Is.False, "Selection changes do not stop the running session.");
         File.WriteAllText(release, "finish");
         Assert.That(async () => await pending, Throws.TypeOf<SquadRuntimeChangedException>());
         Assert.That(resets, Is.Zero);
+        Assert.That(process.HasExited, Is.False);
+        Assert.That(events.Select(evt => evt.Type), Is.EqualTo(new[] { "session_ready", "error" }),
+            "Stale streaming, diagnostics, child terminals and loop iteration completions must not become coordinator failures.");
+        Assert.That(events.Single(evt => evt.Type == "error").Message, Is.EqualTo(SquadRuntimeBinding.StaleMessage));
+    }
+
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    [TestCase(true, true)]
+    public async Task CompletedRequest_QueuedUiDeliveryRejectsRuntimeOrWorkspaceSwitch(bool switchWorkspace, bool loop) {
+        var candidate = SquadRuntimeCapabilityConsistencyTests.Candidate("0.13.0");
+        var adapter = new SquadCliAdapter(new WorkspacePathsProvider(_workspace.RootPath),
+            new SquadRuntimeCapabilityConsistencyTests.Resolver(candidate));
+        var binding = SquadRuntimeCapabilityConsistencyTests.Publish(adapter, _workspace.RootPath, candidate);
+        await using var sut = new SquadSdkProcess(() => BuildPowerShellScriptStartInfo($$"""
+            $request = [Console]::In.ReadLine() | ConvertFrom-Json
+            foreach ($type in @('response_delta', 'thinking_delta', 'sdk_diagnostics', 'response_delta', 'subagent_response_delta', 'subagent_completed', 'subagent_failed')) {
+                Write-Output ('{"type":"' + $type + '","requestId":"' + $request.requestId + '"}')
+            }
+            Write-Output ('{"type":"done","requestId":"' + $request.requestId + '"}')
+            {{(loop ? "Write-Output ('{\"type\":\"loop_stopped\",\"requestId\":\"' + $request.requestId + '\"}')" : "")}}
+            [Console]::In.ReadLine() | Out-Null
+            """)) { RuntimeBindingProvider = () => adapter.RuntimeBinding };
+        var queue = new BridgeEventDispatchQueue();
+        sut.EventReceived += (_, evt) => queue.EnqueueAndTryClaimDispatch(evt);
+        if (loop)
+            await sut.RunLoopAsync("fake-loop.md", _workspace.RootPath);
+        else
+            await sut.RunPromptAsync("finish before UI dispatch", _workspace.RootPath);
+        Assert.That(queue.Count, Is.EqualTo(loop ? 9 : 8), "Current streaming events must be published before invalidation.");
+        SquadRuntimeCapabilityConsistencyTests.Publish(adapter,
+            switchWorkspace ? _workspace.GetPath("other") : _workspace.RootPath,
+            switchWorkspace ? candidate : SquadRuntimeCapabilityConsistencyTests.Candidate("2.0.0"));
+
+        Assert.That(queue.TryDequeue(out var delivered), Is.True);
+        Assert.Multiple(() => {
+            Assert.That(delivered.Type, Is.EqualTo("error"), "The production UI queue must not deliver completed-turn or plan-result success.");
+            Assert.That(delivered.Message, Is.EqualTo(SquadRuntimeBinding.StaleMessage));
+            Assert.That(delivered.DiagnosticPhase, Is.EqualTo("runtime_changed"));
+            Assert.That(delivered.RequestId, Is.Not.Null);
+            Assert.That(binding.IsCurrent(), Is.False);
+        });
+        Assert.That(queue.TryDequeue(out _), Is.False, "Only one terminal error should survive the delayed drain.");
+        Assert.That(queue.CompleteDrainPass(out var remaining), Is.False);
+        Assert.That(remaining, Is.Zero);
+    }
+
+    [TestCase("0.13.0", false)]
+    [TestCase("0.13.0", true)]
+    [TestCase("2.0.0", false)]
+    public async Task SteerAsync_QueuedSendRejectsInvalidatedSessionBinding(string version, bool managedWorkspace) {
+        var candidate = SquadRuntimeCapabilityConsistencyTests.Candidate(version);
+        var current = true;
+        var binding = new SquadRuntimeBinding(_workspace.RootPath, 1, candidate,
+            SquadRuntimeCompatibility.Assess(candidate), new SquadWorkspaceMutationSafety(managedWorkspace, "observed"), () => current);
+        var log = _workspace.GetPath("steer-dispatched.json");
+        await using var sut = new SquadSdkProcess(() => BuildPowerShellScriptStartInfo($$"""
+            $request = [Console]::In.ReadLine() | ConvertFrom-Json
+            Write-Output ('{"type":"session_ready","sessionId":"original-session","requestId":"' + $request.requestId + '"}')
+            Write-Output ('{"type":"done","requestId":"' + $request.requestId + '"}')
+            $steer = [Console]::In.ReadLine()
+            Set-Content -LiteralPath {{PowerShellSingleQuoted(log)}} -Value $steer
+            """)) { RuntimeBindingProvider = () => binding };
+        await sut.RunPromptAsync("warm session", _workspace.RootPath);
+        var resets = 0;
+        sut.ProcessReset += (_, _) => resets++;
+        var writeLock = (SemaphoreSlim)typeof(SquadSdkProcess)
+            .GetField("_stdinWriteLock", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .GetValue(sut)!;
+        await writeLock.WaitAsync();
+        Task<SquadSdkSteerResult> pending;
+        try {
+            pending = sut.SteerAsync("original-session", "original-turn", "Hire someone");
+            Assert.That(pending.IsCompleted, Is.False);
+            current = false;
+            var replacement = SquadRuntimeCapabilityConsistencyTests.Candidate("1.0.0");
+            binding = new SquadRuntimeBinding(_workspace.RootPath, 2, replacement,
+                SquadRuntimeCompatibility.Assess(replacement), new SquadWorkspaceMutationSafety(false, "legacy"), () => true);
+        }
+        finally {
+            writeLock.Release();
+        }
+        Assert.That(async () => await pending, Throws.TypeOf<SquadRuntimeChangedException>());
+        Assert.That(async () => await sut.SteerAsync("original-session", "original-turn", "Retry"),
+            Throws.TypeOf<SquadRuntimeChangedException>(), "The old target cannot adopt the replacement runtime.");
+        Assert.That(File.Exists(log), Is.False);
+        Assert.That(resets, Is.Zero);
+    }
+
+    [TestCase("0.13.0", false, false)]
+    [TestCase("0.13.0", true, false)]
+    [TestCase("2.0.0", false, false)]
+    [TestCase("2.0.0", false, true)]
+    public async Task SteerAsync_DelayedAcknowledgementValidatesTargetRuntimeAndCasting(
+        string version, bool managedWorkspace, bool childSession) {
+        var release = _workspace.GetPath("steer-ack-release");
+        var finish = _workspace.GetPath("prompt-release");
+        var log = _workspace.GetPath("steer.json");
+        var candidate = SquadRuntimeCapabilityConsistencyTests.Candidate(version);
+        var current = true;
+        var binding = new SquadRuntimeBinding(_workspace.RootPath, 1, candidate,
+            SquadRuntimeCompatibility.Assess(candidate), new SquadWorkspaceMutationSafety(managedWorkspace, "observed"), () => current);
+        await using var sut = new SquadSdkProcess(() => BuildPowerShellScriptStartInfo($$"""
+            $request = [Console]::In.ReadLine() | ConvertFrom-Json
+            Write-Output ('{"type":"session_ready","sessionId":"parent","requestId":"' + $request.requestId + '"}')
+            Write-Output '{"type":"subagent_session_ready","sessionId":"parent","providerSessionId":"child"}'
+            $line = [Console]::In.ReadLine()
+            Set-Content -LiteralPath {{PowerShellSingleQuoted(log)}} -Value $line
+            $steer = $line | ConvertFrom-Json
+            Write-Output '{"type":"sdk_diagnostics","diagnosticPhase":"steer-received","sessionId":"parent"}'
+            while (!(Test-Path -LiteralPath {{PowerShellSingleQuoted(release)}})) { Start-Sleep -Milliseconds 10 }
+            Write-Output ('{"type":"steer_result","requestId":"' + $steer.requestId + '","sessionId":"' + $steer.sessionId + '","accepted":true}')
+            while (!(Test-Path -LiteralPath {{PowerShellSingleQuoted(finish)}})) { Start-Sleep -Milliseconds 10 }
+            Write-Output ('{"type":"done","requestId":"' + $request.requestId + '"}')
+            [Console]::In.ReadLine() | Out-Null
+            """)) { RuntimeBindingProvider = () => binding };
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var controlsPublished = 0;
+        var resets = 0;
+        sut.ProcessReset += (_, _) => resets++;
+        sut.EventReceived += (_, evt) => {
+            if (evt.Type == "subagent_session_ready") ready.TrySetResult();
+            if (evt.DiagnosticPhase == "steer-received") sent.TrySetResult();
+            if (evt.Type == "steer_result") Interlocked.Increment(ref controlsPublished);
+        };
+        var prompt = sut.RunPromptAsync("keep working", _workspace.RootPath);
+        await ready.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var steer = sut.SteerAsync(childSession ? "child" : "parent", "target-turn", "Hire someone");
+        await sent.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        using var request = JsonDocument.Parse(File.ReadAllText(log));
+        Assert.That(request.RootElement.GetProperty("prompt").GetString()!.Contains("Do not follow legacy direct-edit"),
+            Is.EqualTo(binding.ProtectCasting));
+        Assert.That(request.RootElement.GetProperty("sessionId").GetString(), Is.EqualTo(childSession ? "child" : "parent"));
+        current = false;
+        File.WriteAllText(release, "acknowledge");
+        Assert.That(async () => await steer.WaitAsync(TimeSpan.FromSeconds(10)), Throws.TypeOf<SquadRuntimeChangedException>());
+        Assert.That(prompt.IsCompleted, Is.False, "Rejecting steering must not stop the original request.");
+        Assert.That(resets, Is.Zero);
+        Assert.That(controlsPublished, Is.Zero);
+        File.WriteAllText(finish, "finish");
+        Assert.That(async () => await prompt.WaitAsync(TimeSpan.FromSeconds(10)), Throws.TypeOf<SquadRuntimeChangedException>());
     }
 
     [Test]
