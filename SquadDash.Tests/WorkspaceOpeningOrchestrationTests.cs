@@ -191,25 +191,100 @@ internal sealed class WorkspaceOpeningOrchestrationTests
                 Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
             });
 
-            // Prove this fixture exposes ordinary status's index-refresh side effect.
-            var startInfo = new ProcessStartInfo("git", "status --porcelain --untracked-files=all")
-            {
-                WorkingDirectory = workspace.RootPath,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            startInfo.Environment["GIT_OPTIONAL_LOCKS"] = "1";
-            using var ordinaryStatus = Process.Start(startInfo)!;
-            var output = ordinaryStatus.StandardOutput.ReadToEndAsync();
-            var error = ordinaryStatus.StandardError.ReadToEndAsync();
-            await Task.WhenAll(output, error, ordinaryStatus.WaitForExitAsync()).WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.That(ordinaryStatus.ExitCode, Is.Zero, await error);
-            Assert.That(File.ReadAllBytes(index), Is.Not.EqualTo(indexBytes));
+            await AssertOrdinaryStatusRefreshesIndexAsync(workspace.RootPath, indexBytes);
         }
         finally
         {
+            foreach (var file in Directory.EnumerateFiles(workspace.RootPath, "*", SearchOption.AllDirectories))
+                File.SetAttributes(file, FileAttributes.Normal);
+        }
+    }
+
+    [Test]
+    public async Task RestoredInterruptedPrompt_StaleGitIndex_EnrichmentDrained_PreservesAllResolvedTrees()
+    {
+        using var workspace = new TestWorkspace();
+        var project = workspace.GetPath("project");
+        var external = workspace.GetPath("profile");
+        var team = Path.Combine(external, "squad", "projects", "opening");
+        Directory.CreateDirectory(Path.Combine(project, ".squad"));
+        Directory.CreateDirectory(team);
+        File.WriteAllText(Path.Combine(project, ".squad", "config.json"),
+            """{"version":1,"teamRoot":".","stateLocation":"external","projectKey":"opening"}""");
+        File.WriteAllText(Path.Combine(team, "team.md"), "# Existing team\n");
+        var query = new App.PlanRecoveryGitQuery(timeout: TimeSpan.FromSeconds(10));
+        var previousAppData = Environment.GetEnvironmentVariable("APPDATA");
+        Environment.SetEnvironmentVariable("APPDATA", external);
+        try
+        {
+            await query.RunRequiredAsync(project, "init --quiet");
+            await query.RunRequiredAsync(project, "config core.autocrlf false");
+            await query.RunRequiredAsync(project, "config core.fsmonitor false");
+            await query.RunRequiredAsync(project, "config core.untrackedCache false");
+            var tracked = Path.Combine(project, "tracked.txt");
+            File.WriteAllText(tracked, "unchanged tracked content\n");
+            File.WriteAllText(Path.Combine(project, "changed.txt"), "original content\n");
+            await query.RunRequiredAsync(project, "add -- .");
+            await query.RunRequiredAsync(project,
+                "-c user.name=Test -c user.email=test@example.invalid -c commit.gpgSign=false -c core.hooksPath=NUL commit --quiet -m baseline");
+            File.SetLastWriteTimeUtc(tracked, DateTime.UtcNow.AddHours(-2));
+            File.WriteAllText(Path.Combine(project, "changed.txt"), "pending modified content\n");
+            File.WriteAllText(Path.Combine(project, "untracked.txt"), "pending new content\n");
+
+            var interruptedAt = DateTimeOffset.UtcNow;
+            var recovery = new App.InterruptedPromptRecoveryState(
+                App.InterruptedPromptRecoveryState.CurrentSchemaVersion, "current-recovery", interruptedAt,
+                App.InterruptedPromptExecutionKind.Coordinator, "Finish the change", "Finish the change",
+                [], null, null, null, "session-1", [], "Squad", null, 2,
+                "Timed out waiting for Squad to finish responding after 600 seconds without bridge activity.",
+                600, OriginalTurnStartedAt: interruptedAt.AddMinutes(-10));
+            var conversation = new App.WorkspaceConversationState("session-1", interruptedAt, null, [],
+                [new App.TranscriptTurnRecord(interruptedAt.AddMinutes(-10), interruptedAt,
+                    recovery.Prompt, string.Empty,
+                    "[error] The prompt stopped before Squad returned a complete answer.", false, [])]);
+            // Recovery checkpoints are host state, outside both workspace-owned roots.
+            var store = new App.InterruptedPromptRecoveryStore(workspace.GetPath("host-state"));
+            store.Save(recovery);
+            var roots = new Dictionary<string, string> { ["project"] = project, ["external"] = external };
+            var absent = new[] { Path.Combine(project, ".git", "index.lock"), Path.Combine(team, "inbox") };
+            var before = CompatibilityTreeSnapshot.Capture(roots, absent);
+            var indexBytes = File.ReadAllBytes(Path.Combine(project, ".git", "index"));
+            var candidate = new App.ResolvedCliCandidate(
+                App.CliSelectionMode.Auto, App.CliInstallSource.Custom, App.CliRuntimeType.NativeExecutable,
+                Path.Combine(project, "never-execute.exe"), null, "2.0.0", true,
+                App.CliCapabilityStatus.Unknown, null, new App.CliUpdateInstruction(null, false, null, null));
+            for (var reopen = 0; reopen < 2; reopen++)
+            {
+                var opening = new App.SquadWorkspaceOpeningService().Open(project, candidate);
+                Assert.That(opening.InstallationState.SquadFolderPath, Is.EqualTo(team));
+                var restored = store.Load();
+                Assert.That(restored, Is.Not.Null);
+                Assert.That(App.InterruptedPromptRecoveryPresentation.IsStillLatestUnresolved(restored!, conversation),
+                    Is.True);
+                var callbacks = new ControlledCallbacks();
+                App.InterruptedPromptRecoveryState? presented = null;
+                callbacks.Post(async () =>
+                {
+                    var enriched = await App.WorkspaceOpeningPresentation.EnrichInterruptedPromptRecoveryAsync(
+                        query, project, restored!);
+                    store.Save(enriched);
+                    presented = enriched;
+                });
+                Assert.That(presented, Is.Null);
+                await callbacks.DrainAsync();
+                Assert.Multiple(() =>
+                {
+                    Assert.That(presented, Is.EqualTo(restored! with { PendingChangedFileCount = 2 }));
+                    Assert.That(store.Load()!.PendingChangedFileCount, Is.EqualTo(2));
+                    Assert.That(CompatibilityTreeSnapshot.Capture(roots, absent), Is.EqualTo(before));
+                });
+            }
+
+            await AssertOrdinaryStatusRefreshesIndexAsync(project, indexBytes);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("APPDATA", previousAppData);
             foreach (var file in Directory.EnumerateFiles(workspace.RootPath, "*", SearchOption.AllDirectories))
                 File.SetAttributes(file, FileAttributes.Normal);
         }
@@ -333,6 +408,10 @@ internal sealed class WorkspaceOpeningOrchestrationTests
         Assert.That(Region("private async Task<IReadOnlyList<string>?> GetPlanPreflightDirtyPathsAsync(",
             "private async Task ShowPlanPreflightChangesAsync("),
             Does.Contain("WorkspaceOpeningPresentation.ReadPreflightDirtyPathsAsync(").And.Not.Contain("RunGitAsync("));
+        Assert.That(Region("private async Task<InterruptedPromptRecoveryState> EnrichInterruptedPromptRecoveryAsync(",
+            "private void TryStartPendingAutomaticInterruptedPromptRecovery()"),
+            Does.Contain("WorkspaceOpeningPresentation.EnrichInterruptedPromptRecoveryAsync(")
+                .And.Not.Contain("RunGitAsync(").And.Not.Contain("status --porcelain --untracked-files=all"));
         Assert.That(Region("private async Task RefreshRecoveryGitSnapshotAsync(",
             "private async Task RefreshBranchIfChangedAsync()"),
             Does.Contain("WorkspaceOpeningPresentation.ApplyRecoverySnapshot("));
@@ -343,6 +422,26 @@ internal sealed class WorkspaceOpeningOrchestrationTests
         Assert.That(restoration, Does.Contain("DispatcherPriority.ApplicationIdle"));
         Assert.That(restoration, Does.Contain("WorkspaceOpeningPresentation.RestoreInboxWindows(")
             .And.Not.Contain(".MarkRead(").And.Not.Contain("onMarkedRead:"));
+    }
+
+    private static async Task AssertOrdinaryStatusRefreshesIndexAsync(string project, byte[] indexBytes)
+    {
+        // Negative control: ordinary status must expose the stale-index mutation.
+        var startInfo = new ProcessStartInfo("git", "status --porcelain --untracked-files=all")
+        {
+            WorkingDirectory = project,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        startInfo.Environment["GIT_OPTIONAL_LOCKS"] = "1";
+        using var ordinaryStatus = Process.Start(startInfo)!;
+        var output = ordinaryStatus.StandardOutput.ReadToEndAsync();
+        var error = ordinaryStatus.StandardError.ReadToEndAsync();
+        await Task.WhenAll(output, error, ordinaryStatus.WaitForExitAsync()).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(ordinaryStatus.ExitCode, Is.Zero, await error);
+        Assert.That(File.ReadAllBytes(Path.Combine(project, ".git", "index")), Is.Not.EqualTo(indexBytes));
     }
 
     private static void RestoreRealWindows(

@@ -51348,14 +51348,8 @@ public partial class MainWindow : Window
 
         try
         {
-            var status = await RunGitAsync(
-                _currentWorkspace.FolderPath,
-                "status --porcelain --untracked-files=all");
-            DecomposeWorktreePolicy.HasOnlyAllowedChanges(
-                status,
-                Array.Empty<string>(),
-                out var userOwnedPaths);
-            return recovery with { PendingChangedFileCount = userOwnedPaths.Count };
+            return await WorkspaceOpeningPresentation.EnrichInterruptedPromptRecoveryAsync(
+                PlanRecoveryGit, _currentWorkspace.FolderPath, recovery);
         }
         catch (Exception ex)
         {

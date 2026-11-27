@@ -22,6 +22,14 @@ internal enum RecoveryInboxRefreshMode
 
 internal static class WorkspaceOpeningPresentation
 {
+    internal static async Task<InterruptedPromptRecoveryState> EnrichInterruptedPromptRecoveryAsync(
+        PlanRecoveryGitQuery query, string workspace, InterruptedPromptRecoveryState recovery)
+    {
+        var status = await query.RunRequiredAsync(workspace, "status --porcelain --untracked-files=all");
+        DecomposeWorktreePolicy.HasOnlyAllowedChanges(status, Array.Empty<string>(), out var userOwnedPaths);
+        return recovery with { PendingChangedFileCount = userOwnedPaths.Count };
+    }
+
     internal static async Task<IReadOnlyList<string>> ReadPreflightDirtyPathsAsync(
         PlanRecoveryGitQuery query, string workspace, IReadOnlyList<string> allowedPaths)
     {
