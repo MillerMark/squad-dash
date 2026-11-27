@@ -67,7 +67,8 @@ internal static class MarkdownRevisionExecutor
             : Path.GetDirectoryName(filePath) ?? string.Empty;
 
         var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
-        _ = Task.Run(async () =>
+        _ = ReviseAsync();
+        async Task ReviseAsync()
         {
             try
             {
@@ -114,6 +115,6 @@ internal static class MarkdownRevisionExecutor
                     onCompleted?.Invoke();
                 });
             }
-        });
+        }
     }
 }

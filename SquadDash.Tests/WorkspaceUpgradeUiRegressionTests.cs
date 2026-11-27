@@ -59,6 +59,14 @@ internal sealed class WorkspaceUpgradeUiRegressionTests
         Assert.That(source, Does.Not.Contain("_bridge.RunDocRevisionAsync("));
         Assert.That(source, Does.Match(@"Dispatcher\.Invoke\(\(\) => \{\s+var revised = result\.Text;"));
         var executor = File.ReadAllText(FindRepoFile("SquadDash", "MarkdownRevisionExecutor.cs"));
+        var directTextBox = source[source.IndexOf("private void DirectReviseTextBox(", StringComparison.Ordinal)..
+            source.IndexOf("private void DirectReviseRichTextBox(", StringComparison.Ordinal)];
+        Assert.Multiple(() => {
+            Assert.That(directTextBox, Does.Contain("_ = ReviseAsync();").And.Not.Contain("Task.Run("));
+            Assert.That(executor, Does.Contain("_ = ReviseAsync();").And.Not.Contain("Task.Run("));
+            Assert.That(source.Split("ExecuteCodeHealthTurnAndCaptureAsync(", StringSplitOptions.None), Has.Length.EqualTo(3),
+                "Both code-health callbacks must use the executable capture guard.");
+        });
         Assert.That(executor.IndexOf("var revised = result.Text", StringComparison.Ordinal),
             Is.GreaterThan(executor.IndexOf("owner.Dispatcher.Invoke", StringComparison.Ordinal)));
         var editor = File.ReadAllText(FindRepoFile("SquadDash", "AvalonEditMarkdownEditor.Revision.cs"));
@@ -103,15 +111,17 @@ internal sealed class WorkspaceUpgradeUiRegressionTests
     public void CliUpdateCommand_RunsInsideActiveWorkspace()
     {
         var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
-        var update = ExtractMethod(source, "private void RunSquadCliUpdate(");
+        var update = ExtractMethod(source, "private async void RunSquadCliUpdate(");
 
         Assert.Multiple(() =>
         {
             Assert.That(update, Does.Contain(
-                "LaunchPowerShellCommandWindow(action, workspaceFolder)"));
+                "LaunchPowerShellCommandWindow(action, workspaceFolder, keepOpen: false)"));
             Assert.That(update, Does.Contain(
                 "runtime.EnsureCurrent()"));
             Assert.That(update, Does.Contain("CompleteCliChangeAsync(workspaceFolder, previousVersion)"));
+            Assert.That(update, Does.Contain("await updateProcess.WaitForExitAsync()"));
+            Assert.That(update, Does.Not.Contain("updateProcess.Exited +="));
         });
     }
 
@@ -137,7 +147,7 @@ internal sealed class WorkspaceUpgradeUiRegressionTests
     public void GlobalCliActions_PersistSelectionOnlyAfterSuccessfulDetection()
     {
         var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
-        var install = ExtractMethod(source, "private void InstallOrUpdateGlobalSquadCliAndUse(");
+        var install = ExtractMethod(source, "private async void InstallOrUpdateGlobalSquadCliAndUse(");
         var select = ExtractMethod(source, "private async Task UseGlobalSquadCliAsync(");
 
         Assert.Multiple(() =>

@@ -130,16 +130,18 @@ internal sealed class SquadCliAdapter {
 
     public Process? LaunchPowerShellCommandWindow(
         WorkspaceIssueAction action,
-        string? workingDirectory = null) {
+        string? workingDirectory = null,
+        bool keepOpen = true) {
         var commandDirectory = string.IsNullOrWhiteSpace(workingDirectory)
             ? _workspacePaths.ApplicationRoot
             : workingDirectory;
-        return Process.Start(CreatePowerShellCommandStartInfo(commandDirectory, action));
+        return Process.Start(CreatePowerShellCommandStartInfo(commandDirectory, action, keepOpen));
     }
 
     internal static ProcessStartInfo CreatePowerShellCommandStartInfo(
         string appRoot,
-        WorkspaceIssueAction action) {
+        WorkspaceIssueAction action,
+        bool keepOpen = true) {
         var completionMessage = action.Label switch {
             "Run Build in PowerShell" => "Build check completed successfully.",
             "Install PowerShell 7" => "PowerShell install command completed.",
@@ -160,11 +162,13 @@ internal sealed class SquadCliAdapter {
             "Write-Host ''",
             $"if ($LASTEXITCODE -eq 0) {{ Write-Host {ToPowerShellSingleQuotedLiteral(completionMessage)} -ForegroundColor Green }} else {{ Write-Host ({ToPowerShellSingleQuotedLiteral(failureMessage)} + $LASTEXITCODE + '.') -ForegroundColor Red }}"
         ]);
+        if (!keepOpen)
+            script = "$ErrorActionPreference = 'Stop'; " + script + "; exit $LASTEXITCODE";
         var encodedScript = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
 
         return new ProcessStartInfo {
             FileName = "powershell.exe",
-            Arguments = $"-NoExit -EncodedCommand {encodedScript}",
+            Arguments = $"{(keepOpen ? "-NoExit " : string.Empty)}-EncodedCommand {encodedScript}",
             WorkingDirectory = appRoot,
             UseShellExecute = true
         };

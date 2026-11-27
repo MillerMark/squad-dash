@@ -15,6 +15,49 @@ internal sealed class SquadSdkProcessTests {
     [TearDown]
     public void TearDown() => _workspace.Dispose();
 
+    [TestCase("runtime")]
+    [TestCase("workspace")]
+    public async Task DocRevisionSubmission_RejectsSwitchBeforeWorkerEntryWithoutStartingReplacement(string change) {
+        var candidate = SquadRuntimeCapabilityConsistencyTests.Candidate("0.13.0");
+        var adapter = new SquadCliAdapter(new WorkspacePathsProvider(_workspace.RootPath),
+            new SquadRuntimeCapabilityConsistencyTests.Resolver(candidate));
+        var submitted = SquadRuntimeCapabilityConsistencyTests.Publish(adapter, _workspace.RootPath, candidate);
+        var processStarts = 0;
+        var bindingReads = 0;
+        await using var bridge = new SquadSdkProcess(() => {
+            processStarts++;
+            throw new AssertionException("Rejected revision must not create a bridge process.");
+        }) {
+            RuntimeBindingProvider = () => {
+                bindingReads++;
+                return adapter.RuntimeBinding;
+            }
+        };
+        // This is the operation handed to Task.Run, held here until selection changes.
+        var worker = bridge.PrepareDocRevision("Rewrite", "Old", "Full", _workspace.GetPath("docs"));
+        Assert.That(bindingReads, Is.EqualTo(1), "Submission must synchronously capture the runtime.");
+        var replacement = SquadRuntimeCapabilityConsistencyTests.Publish(adapter,
+            change == "workspace" ? _workspace.GetPath("other") : _workspace.RootPath,
+            change == "workspace" ? candidate : SquadRuntimeCapabilityConsistencyTests.Candidate("2.0.0"));
+
+        Assert.That(async () => await Task.Run(worker), Throws.TypeOf<SquadRuntimeChangedException>());
+        Assert.Multiple(() => {
+            Assert.That(processStarts, Is.Zero);
+            Assert.That(bindingReads, Is.EqualTo(1), "Worker entry must not reacquire the replacement binding.");
+            Assert.That(submitted.IsCurrent(), Is.False);
+            Assert.That(replacement.IsCurrent(), Is.True);
+        });
+    }
+
+    [Test]
+    public async Task DocRevisionSubmission_RejectsMissingAssessmentSynchronously() {
+        await using var bridge = new SquadSdkProcess(() => throw new AssertionException("Must not start.")) {
+            RuntimeBindingProvider = () => null
+        };
+        Assert.That(() => bridge.RunBoundDocRevisionAsync("Rewrite", "Old", "Full", _workspace.RootPath),
+            Throws.TypeOf<SquadRuntimeChangedException>());
+    }
+
     [TestCase("revision", "none")]
     [TestCase("revision", "runtime")]
     [TestCase("revision", "workspace")]

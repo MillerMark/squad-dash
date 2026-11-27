@@ -134,6 +134,20 @@ internal sealed class WorkspaceUpgradeService : IWorkspaceUpgradeService
                 GeneratedFilesAtRisk: []);
         }
 
+        var confirmed = false;
+        try {
+            var result = await ApplyUpgradeAsync(candidate, workspaceDir, binding).ConfigureAwait(false);
+            confirmed = result.Success;
+            return result;
+        }
+        finally {
+            if (!confirmed)
+                binding?.InvalidateIfCurrent?.Invoke();
+        }
+    }
+
+    private async Task<WorkspaceUpgradeResult> ApplyUpgradeAsync(
+        ResolvedCliCandidate candidate, string workspaceDir, SquadRuntimeBinding? binding) {
         binding?.EnsureCurrent();
         var upgradeCommandResult = await _commandRunner
             .RunAsync(candidate, workspaceDir, "Apply Workspace Upgrade", SquadCliCommands.WorkspaceUpgradeApplyArguments)
@@ -150,6 +164,12 @@ internal sealed class WorkspaceUpgradeService : IWorkspaceUpgradeService
                 SafeAdditionsOrRefreshes: parsed.SafeAdditionsOrRefreshes,
                 TrackedLocalChangesAtRisk: parsed.TrackedLocalChangesAtRisk,
                 GeneratedFilesAtRisk: parsed.GeneratedFilesAtRisk);
+        }
+
+        if (binding is not null) {
+            var postApplySafety = SquadWorkspaceMutationSafety.Observe(workspaceDir);
+            if (postApplySafety.ProtectCasting)
+                throw new InvalidOperationException(postApplySafety.Diagnostic);
         }
 
         var doctorResult = binding is null

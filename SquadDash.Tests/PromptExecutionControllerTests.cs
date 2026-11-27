@@ -167,6 +167,123 @@ internal sealed class PromptExecutionControllerTests {
         });
     }
 
+    [Test, Apartment(System.Threading.ApartmentState.STA)]
+    public async Task CodeHealthFinalization_RejectsStaleWorkBeforeCapturePersistenceAndDecomposition(
+        [Values("none", "idle", "ui", "provider", "handoff", "decomposition")] string phase,
+        [Values(false, true)] bool switchWorkspace,
+        [Values(false, true)] bool captureResponse) {
+        using var sandbox = new TestWorkspace();
+        var folder = sandbox.GetPath("repo");
+        Directory.CreateDirectory(folder);
+        var store = new WorkspaceConversationStore(sandbox.GetPath("private"));
+        var stateDirectory = sandbox.GetPath("health-state");
+        var state = new CodeHealthStateStore(stateDirectory);
+        var adapter = new SquadCliAdapter(new FakeWorkspacePaths(), new StubResolutionService());
+        var candidate = SquadRuntimeCapabilityConsistencyTests.Candidate("0.13.0");
+        SquadRuntimeCapabilityConsistencyTests.Publish(adapter, folder, candidate);
+        var runtime = adapter.RuntimeBinding!;
+        var pendingHandoff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resumeHandoff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task WaitForSwitch() {
+            pendingHandoff.SetResult();
+            await resumeHandoff.Task;
+        }
+        var host = new PromptQueueCoordinator(new PromptQueue());
+        host.ConfigureWorkstreams(store, folder, () => true);
+        var isRunning = false;
+        var providerCalls = 0;
+        Task SwitchRuntime() {
+            SquadRuntimeCapabilityConsistencyTests.Publish(adapter,
+                switchWorkspace ? sandbox.GetPath("other") : folder,
+                switchWorkspace ? candidate : SquadRuntimeCapabilityConsistencyTests.Candidate("2.0.0"));
+            return Task.CompletedTask;
+        }
+        var controller = BuildPromptExecutionControllerForLocalCommandTests(
+            () => null, [], workspace: new SessionWorkspace(folder, null, null), store: store,
+            squadCliAdapter: adapter, setIsPromptRunning: value => isRunning = value,
+            waitForBridgeUiEventsApplied: phase == "ui" ? SwitchRuntime : null,
+            runProvider: async () => {
+                providerCalls++;
+                if (phase == "provider") {
+                    await SwitchRuntime();
+                    throw new SquadRuntimeChangedException();
+                }
+            });
+        controller.WorkstreamCoordinator = host;
+        if (phase == "idle")
+            controller.WaitForWorkspaceFullyIdleAsync = SwitchRuntime;
+
+        const string response = """
+            TASKS_JSON:
+            {"groupId":"HEALTH-20260101","groupTitle":"Follow-up","branch":"health",
+             "summary":"Follow-up work","tasks":[
+               {"id":"HEALTH-20260101-001","title":"Fix","description":"Fix it","dependsOn":[],"priority":"high"}]}
+            """;
+        Assert.That(TasksJsonParser.TryParse(response, out _), Is.True);
+        var inboxSaves = 0;
+        var decompositions = 0;
+        var completionAnchors = new List<int>();
+        CodeHealthReport? report = null;
+        async Task<int> Execute(string prompt, CancellationToken _) {
+            var result = await controller.ExecuteCodeHealthTurnAndCaptureAsync("argus-weld", prompt, () => {
+                inboxSaves++;
+                return 7;
+            });
+            if (phase == "handoff") await WaitForSwitch();
+            return result;
+        }
+        async Task<(int, string)> Capture(string prompt, CancellationToken _) {
+            var result = await controller.ExecuteCodeHealthTurnAndCaptureAsync("argus-weld", prompt, () => {
+                inboxSaves++;
+                return (7, response);
+            });
+            if (phase == "handoff") await WaitForSwitch();
+            return result;
+        }
+        var runner = new CodeHealthRunner(Execute, state, _ => { },
+            (_, _, anchor, _, _) => completionAnchors.Add(anchor), value => report = value,
+            wasInboxSavedSince: _ => inboxSaves > 0,
+            executePromptAndCaptureAsync: captureResponse ? Capture : null,
+            onDecomposeGroupReady: async _ => {
+                if (phase == "decomposition") await WaitForSwitch();
+                runtime.EnsureCurrent();
+                decompositions++;
+            },
+            ensureRuntimeCurrent: runtime.EnsureCurrent);
+        var run = runner.StartAsync(new CodeHealthMdConfig(IdleTimeout: 15, MaxTasksPerSession: 1, Safety: "report-only",
+            Tasks: [new CodeHealthTask("health", true, "daily", "report-only", "Review", "Review code")]),
+            folder, CancellationToken.None);
+        if (phase == "handoff" || (phase == "decomposition" && captureResponse)) {
+            await pendingHandoff.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await SwitchRuntime();
+            resumeHandoff.SetResult();
+        }
+        await run;
+
+        var accepted = phase == "none" || (phase == "decomposition" && !captureResponse);
+        var restored = new CodeHealthStateStore(stateDirectory);
+        restored.Reload();
+        Assert.Multiple(() => {
+            Assert.That(report!.TaskResults.Single().Outcome,
+                Is.EqualTo(accepted ? CodeHealthTaskOutcome.Completed : CodeHealthTaskOutcome.Error));
+            if (!accepted)
+                Assert.That(report.TaskResults.Single().ErrorMessage, Is.EqualTo(SquadRuntimeBinding.StaleMessage));
+            Assert.That(inboxSaves, Is.EqualTo(accepted || phase is "handoff" or "decomposition" ? 1 : 0));
+            Assert.That(decompositions, Is.EqualTo(accepted && captureResponse ? 1 : 0));
+            Assert.That(state.GetLastRunAt("health").HasValue, Is.EqualTo(accepted));
+            Assert.That(restored.GetLastRunAt("health").HasValue, Is.EqualTo(accepted));
+            Assert.That(File.Exists(Path.Combine(stateDirectory, "code-health-state.json")), Is.EqualTo(accepted));
+            Assert.That(completionAnchors, Is.EqualTo(new[] { accepted ? 7 : -1 }));
+            Assert.That(providerCalls, Is.EqualTo(1), "Rejected work must not launch an inbox recovery prompt.");
+            Assert.That(store.Load(folder).CompletedCoordinatorTurnCount, Is.Zero);
+            Assert.That(host.RunningWorkstreamId, Is.Null, "Rejection must release local execution ownership.");
+            Assert.That(isRunning, Is.False);
+            Assert.That(runner.IsRunning, Is.False);
+        });
+        using var lease = WorkspaceExecutionLease.TryAcquire(folder);
+        Assert.That(lease, Is.Not.Null);
+    }
+
     [TestCase("prompt")]
     [TestCase("delegation")]
     [TestCase("direct")]
@@ -1105,7 +1222,8 @@ internal sealed class PromptExecutionControllerTests {
         Func<TranscriptThreadState, string, TranscriptTurnView>? beginTurn = null,
         SquadCliAdapter? squadCliAdapter = null,
         ISquadBridgePromptBuilder? promptBuilder = null,
-        Func<Task>? waitForBridgeUiEventsApplied = null) {
+        Func<Task>? waitForBridgeUiEventsApplied = null,
+        Action<bool>? setIsPromptRunning = null) {
         IWorkspaceContext workspaceContext = new StubWorkspaceContext(workspace);
         IPromptBoxState promptBoxState = new StubPromptBoxState();
 
@@ -1156,7 +1274,7 @@ internal sealed class PromptExecutionControllerTests {
             backgroundTaskPresenter: backgroundTaskPresenter,
             squadCliAdapter: squadCliAdapter,
             getIsPromptRunning: getIsPromptRunning ?? (() => false),
-            setIsPromptRunning: _ => { },
+            setIsPromptRunning: setIsPromptRunning ?? (_ => { }),
             getIsClosing: () => false,
             getRestartPending: () => false,
             close: () => { },

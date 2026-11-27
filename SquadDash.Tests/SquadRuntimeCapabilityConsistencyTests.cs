@@ -2,6 +2,56 @@ namespace SquadDash.Tests;
 
 [TestFixture, NonParallelizable]
 internal sealed class SquadRuntimeCapabilityConsistencyTests {
+    [TestCase("failed", false)]
+    [TestCase("partial", false)]
+    [TestCase("exception", false)]
+    [TestCase("managed", false)]
+    [TestCase("exception", true)]
+    public async Task UpgradeMutationFailure_RevokesOldSafetyWithoutInvalidatingReplacement(
+        string failure, bool switchRuntime) {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(@".squad\team.md", "# Squad Team");
+        var legacy = Candidate("0.13.0");
+        var resolver = new Resolver(legacy);
+        var adapter = new SquadCliAdapter(new WorkspacePathsProvider(workspace.RootPath), resolver);
+        var original = Publish(adapter, workspace.RootPath, legacy);
+        SquadRuntimeBinding? replacement = null;
+        var commands = new Commands {
+            Run = () => {
+                if (switchRuntime)
+                    replacement = Publish(adapter, workspace.GetPath("other"), Candidate("2.0.0"));
+                if (failure == "exception")
+                    throw new IOException("Interrupted mutation");
+                if (failure == "managed")
+                    workspace.CreateFile(@".squad\config.json", """{"version":1}""");
+                return Task.FromResult(new SquadCommandResult(
+                    failure == "managed", failure == "managed" ? 0 : 1,
+                    failure == "partial" ? "Added: .squad/new.md" : "", "Mutation failed", "fake"));
+            }
+        };
+
+        if (failure is "exception" or "managed")
+            Assert.That(async () => await Upgrade(adapter, resolver, commands).UpgradeAsync(legacy, workspace.RootPath),
+                failure == "exception" ? Throws.TypeOf<IOException>() : Throws.TypeOf<InvalidOperationException>());
+        else {
+            var result = await Upgrade(adapter, resolver, commands).UpgradeAsync(legacy, workspace.RootPath);
+            Assert.That(result.Success, Is.False);
+        }
+
+        Assert.Multiple(() => {
+            Assert.That(original.IsCurrent(), Is.False);
+            Assert.That(adapter.RuntimeBinding, Is.SameAs(replacement));
+            Assert.That(commands.Candidates, Has.Count.EqualTo(1),
+                "Newly managed or uncertain state must not reach post-upgrade doctor.");
+        });
+        if (replacement is not null)
+            Assert.That(replacement.IsCurrent(), Is.True);
+        else {
+            var refreshed = Publish(adapter, workspace.RootPath, legacy);
+            Assert.That(refreshed.ProtectCasting, Is.EqualTo(failure == "managed"));
+        }
+    }
+
     [TestCase("changed", false)]
     [TestCase("failed", false)]
     [TestCase("exception", false)]

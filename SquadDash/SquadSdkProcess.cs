@@ -2339,7 +2339,16 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
             workingDirectory, cancellationToken).ConfigureAwait(false)).Text;
     }
 
-    internal async Task<SquadDocRevisionResult> RunBoundDocRevisionAsync(
+    internal Task<SquadDocRevisionResult> RunBoundDocRevisionAsync(
+        string instructions,
+        string selectedText,
+        string fullDocumentText,
+        string workingDirectory,
+        CancellationToken cancellationToken = default) =>
+        Task.Run(PrepareDocRevision(instructions, selectedText, fullDocumentText,
+            workingDirectory, cancellationToken), cancellationToken);
+
+    internal Func<Task<SquadDocRevisionResult>> PrepareDocRevision(
         string instructions,
         string selectedText,
         string fullDocumentText,
@@ -2348,6 +2357,18 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         var runtimeBinding = RuntimeBindingProvider is null ? null
             : RuntimeBindingProvider() ?? throw new SquadRuntimeChangedException();
+        runtimeBinding?.EnsureCurrent();
+        return () => RunDocRevisionCoreAsync(instructions, selectedText, fullDocumentText,
+            workingDirectory, runtimeBinding, cancellationToken);
+    }
+
+    private async Task<SquadDocRevisionResult> RunDocRevisionCoreAsync(
+        string instructions,
+        string selectedText,
+        string fullDocumentText,
+        string workingDirectory,
+        SquadRuntimeBinding? runtimeBinding,
+        CancellationToken cancellationToken) {
         runtimeBinding?.EnsureCurrent();
         var prompt =
             $"""

@@ -11265,8 +11265,10 @@ public partial class MainWindow : Window
         string? continuationTaskId = null,
         IReadOnlyList<string>? continuationPaths = null,
         AssessedRecoveryContinuationState? assessedRecoveryContinuation = null,
-        PlanRecoveryRepositorySnapshot? continuationSnapshot = null)
+        PlanRecoveryRepositorySnapshot? continuationSnapshot = null,
+        SquadRuntimeBinding? runtimeBinding = null)
     {
+        runtimeBinding?.EnsureCurrent();
         if (_currentWorkspace is null) return false;
         if (_isPromptRunning || IsLoopRunning || _queueDrainActive)
         {
@@ -11341,6 +11343,7 @@ public partial class MainWindow : Window
                 $"Reclaiming persisted terminal result before mutation preflight plan={groupId} " +
                 $"task={priorExecution!.RecoveryTaskId} revision={priorExecution.DecomposeRevision}.");
 
+        runtimeBinding?.EnsureCurrent();
         string loopPath;
         try
         {
@@ -11444,6 +11447,7 @@ public partial class MainWindow : Window
         var branchHead = (await RunGitAsync(
             _currentWorkspace.FolderPath,
             "rev-parse HEAD")).Trim();
+        runtimeBinding?.EnsureCurrent();
         var executionBranch = executionGroup?.Branch?.Trim();
         if (string.IsNullOrWhiteSpace(executionBranch))
             throw new InvalidOperationException($"Plan {groupId} has no canonical branch.");
@@ -11576,6 +11580,7 @@ public partial class MainWindow : Window
         await _loopController.StartAsync(config, continuousContext: true,
             _currentWorkspace?.FolderPath, resumeFromIteration, filterText: groupId,
             featureGroups: _featureGroupStore?.Load(), hostAssignsExactPlanTask: true);
+        runtimeBinding?.EnsureCurrent();
         if (_conversationManager.ConversationState.PendingPlanContinuation is { } continuation &&
             string.Equals(continuation.PlanId, groupId, StringComparison.Ordinal) &&
             string.Equals(continuation.Revision, revision, StringComparison.Ordinal))
@@ -44301,7 +44306,8 @@ public partial class MainWindow : Window
         ShowRevisionWorkingOverlay(new Point(Left + Width / 2, Top + Height / 2));
 
         var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(120));
-        _ = Task.Run(async () =>
+        _ = ReviseAsync();
+        async Task ReviseAsync()
         {
             try
             {
@@ -44326,7 +44332,7 @@ public partial class MainWindow : Window
             {
                 cts.Dispose();
             }
-        });
+        }
     }
 
     private void DirectReviseRichTextBox(
@@ -55704,7 +55710,7 @@ public partial class MainWindow : Window
         SearchStackPanel.Visibility = showSearch ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void RunSquadCliUpdate(CliUpdateInstruction updateInstruction)
+    private async void RunSquadCliUpdate(CliUpdateInstruction updateInstruction)
     {
         var command = updateInstruction.UpdateCommand
             ?? $"npm install @bradygaster/squad-cli@{updateInstruction.TargetVersion}";
@@ -55715,28 +55721,15 @@ public partial class MainWindow : Window
             "Update Squad CLI",
             WorkspaceIssueActionKind.LaunchPowerShellCommand,
             command);
-        var updateProcess = _squadCliAdapter.LaunchPowerShellCommandWindow(action, workspaceFolder);
-        if (updateProcess is null)
-            return;
-
         try
         {
-            updateProcess.EnableRaisingEvents = true;
-            updateProcess.Exited += (_, _) =>
-            {
-                _ = Dispatcher.InvokeAsync(async () =>
-                {
-                    try
-                    {
-                        runtime.EnsureCurrent();
-                        await CompleteCliChangeAsync(workspaceFolder, previousVersion).ConfigureAwait(true);
-                    }
-                    catch (Exception ex)
-                    {
-                        HandleUiCallbackException(nameof(RunSquadCliUpdate), ex);
-                    }
-                });
-            };
+            using var updateProcess = _squadCliAdapter.LaunchPowerShellCommandWindow(action, workspaceFolder, keepOpen: false)
+                ?? throw new InvalidOperationException("Could not start the Squad CLI update.");
+            await updateProcess.WaitForExitAsync();
+            runtime.EnsureCurrent();
+            await CompleteCliChangeAsync(workspaceFolder, previousVersion).ConfigureAwait(true);
+            if (updateProcess.ExitCode != 0)
+                throw new InvalidOperationException($"Squad CLI update failed with exit code {updateProcess.ExitCode}.");
         }
         catch (Exception ex)
         {
@@ -55744,7 +55737,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void InstallOrUpdateGlobalSquadCliAndUse(string targetVersion)
+    private async void InstallOrUpdateGlobalSquadCliAndUse(string targetVersion)
     {
         var workspaceFolder = _currentWorkspace?.FolderPath;
         if (string.IsNullOrWhiteSpace(workspaceFolder) || string.IsNullOrWhiteSpace(targetVersion))
@@ -55756,46 +55749,30 @@ public partial class MainWindow : Window
             "Install global Squad CLI",
             WorkspaceIssueActionKind.LaunchPowerShellCommand,
             $"npm install -g @bradygaster/squad-cli@{targetVersion}");
-        var updateProcess = _squadCliAdapter.LaunchPowerShellCommandWindow(action, workspaceFolder);
-        if (updateProcess is null)
-            return;
-
         try
         {
-            updateProcess.EnableRaisingEvents = true;
-            updateProcess.Exited += (_, _) =>
+            using var updateProcess = _squadCliAdapter.LaunchPowerShellCommandWindow(action, workspaceFolder, keepOpen: false)
+                ?? throw new InvalidOperationException("Could not start the global Squad CLI installation.");
+            await updateProcess.WaitForExitAsync();
+            runtime.EnsureCurrent();
+            var globalCandidate = await _cliResolutionService
+                .ResolveWithModeAsync(CliSelectionMode.GlobalNpm, workspaceFolder)
+                .ConfigureAwait(true);
+            runtime.EnsureCurrent();
+            if (updateProcess.ExitCode != 0 || !globalCandidate.IsAvailable ||
+                globalCandidate.DetectedSource != CliInstallSource.GlobalNpm ||
+                !WorkspaceUpgradeVersionPolicy.MatchesActiveCandidate(targetVersion, globalCandidate.Version))
             {
-                _ = Dispatcher.InvokeAsync(async () =>
-                {
-                    try
-                    {
-                        runtime.EnsureCurrent();
-                        var globalCandidate = await _cliResolutionService
-                            .ResolveWithModeAsync(CliSelectionMode.GlobalNpm, workspaceFolder)
-                            .ConfigureAwait(true);
-                        runtime.EnsureCurrent();
-                        if (!globalCandidate.IsAvailable ||
-                            globalCandidate.DetectedSource != CliInstallSource.GlobalNpm ||
-                            !WorkspaceUpgradeVersionPolicy.MatchesActiveCandidate(
-                                targetVersion,
-                                globalCandidate.Version))
-                        {
-                            throw new InvalidOperationException(
-                                $"Global Squad CLI v{targetVersion} was not detected after installation. " +
-                                "This workspace is still using its previous CLI selection.");
-                        }
+                await CompleteCliChangeAsync(workspaceFolder, previousVersion).ConfigureAwait(true);
+                throw new InvalidOperationException(
+                    $"Global Squad CLI v{targetVersion} was not detected after installation (exit code {updateProcess.ExitCode}). " +
+                    "This workspace is still using its previous CLI selection.");
+            }
 
-                        await _cliSelectionStore
-                            .SaveSelectionAsync(workspaceFolder, CliSelectionMode.GlobalNpm, customPath: null)
-                            .ConfigureAwait(true);
-                        await CompleteCliChangeAsync(workspaceFolder, previousVersion).ConfigureAwait(true);
-                    }
-                    catch (Exception ex)
-                    {
-                        HandleUiCallbackException(nameof(InstallOrUpdateGlobalSquadCliAndUse), ex);
-                    }
-                });
-            };
+            await _cliSelectionStore
+                .SaveSelectionAsync(workspaceFolder, CliSelectionMode.GlobalNpm, customPath: null)
+                .ConfigureAwait(true);
+            await CompleteCliChangeAsync(workspaceFolder, previousVersion).ConfigureAwait(true);
         }
         catch (Exception ex)
         {
@@ -56059,6 +56036,22 @@ public partial class MainWindow : Window
                 SquadDashTrace.Write(TraceCategory.General, $"Workspace upgrade apply failed: {ex.Message}");
                 if (!runtime.IsCurrent())
                     panel.SetApplyAvailability(false, SquadRuntimeBinding.StaleMessage);
+                if (_squadCliAdapter.RuntimeBinding is null &&
+                    string.Equals(_currentWorkspace?.FolderPath, workspacePath, StringComparison.OrdinalIgnoreCase))
+                    await RefreshInstallationStateAndHandleErrorsAsync().ConfigureAwait(true);
+                return;
+            }
+            if (!applyResult.Success && !runtime.IsCurrent())
+            {
+                panel.CurrentState = applyResult.IsPartial
+                    ? WorkspaceUpgradeSummaryPanelState.PartiallyApplied
+                    : WorkspaceUpgradeSummaryPanelState.Failed;
+                panel.ErrorMessage = applyResult.ErrorMessage ?? "Workspace upgrade failed.";
+                panel.SetPartiallyAppliedFiles(CollectWorkspaceUpgradePaths(
+                    applyResult.SafeAdditionsOrRefreshes,
+                    applyResult.TrackedLocalChangesAtRisk,
+                    applyResult.GeneratedFilesAtRisk));
+                panel.SetApplyAvailability(false, SquadRuntimeBinding.StaleMessage);
                 if (_squadCliAdapter.RuntimeBinding is null &&
                     string.Equals(_currentWorkspace?.FolderPath, workspacePath, StringComparison.OrdinalIgnoreCase))
                     await RefreshInstallationStateAndHandleErrorsAsync().ConfigureAwait(true);
@@ -67835,6 +67828,14 @@ public partial class MainWindow : Window
         }
 
         string? latestMaintenanceThreadId = null;
+        var runtime = CaptureWorkspaceRuntime();
+        bool CanPublishResults()
+        {
+            if (runtime.IsCurrent())
+                return true;
+            SquadDashTrace.Write("CodeHealth", SquadRuntimeBinding.StaleMessage);
+            return false;
+        }
         var stubRecords = new System.Collections.Generic.List<CodeHealthStubRecord>();
         var enabledTasks = config.Tasks?.Where(t => t.Enabled).ToList() ?? [];
 
@@ -67846,17 +67847,18 @@ public partial class MainWindow : Window
                 {
                     try
                     {
-                        var anchorIndex = -1;
+                        runtime.EnsureCurrent();
                         latestMaintenanceThreadId = null;
-                        await _pec.ExecuteCodeHealthTurnAsync("argus-weld", prompt);
-                        if (FindLatestArgusWeldRunThread() is { } argusThread)
+                        var anchorIndex = await _pec.ExecuteCodeHealthTurnAndCaptureAsync("argus-weld", prompt, () =>
                         {
+                            if (FindLatestArgusWeldRunThread() is not { } argusThread)
+                                return -1;
                             latestMaintenanceThreadId = argusThread.ThreadId;
-                            anchorIndex = argusThread.PromptParagraphs.Count - 1;
                             TrySaveInboxMessageFromResponse(
                                 argusThread.CurrentTurn?.ResponseTextBuilder.ToString()
                                 ?? argusThread.LatestResponse);
-                        }
+                            return argusThread.PromptParagraphs.Count - 1;
+                        });
                         tcs.TrySetResult(anchorIndex);
                     }
                     catch (OperationCanceledException) { tcs.TrySetCanceled(ct); }
@@ -67866,11 +67868,13 @@ public partial class MainWindow : Window
             },
             stateStore:      _CodeHealthStateStore,
             onTaskStarted:   title => Dispatcher.InvokeAsync(() => {
+                if (!CanPublishResults()) return;
                 EnsureArgusWeldRegistered(workspacePath);
                 _codeHealthPanel?.OnRunnerStarted(title);
             }),
             onTaskCompleted: (id, title, anchorIndex, startedAt, duration) => Dispatcher.InvokeAsync(() => {
                 _codeHealthPanel?.OnRunnerCompleted();
+                if (!CanPublishResults()) return;
                 AppendMaintenanceStub(title, latestMaintenanceThreadId, anchorIndex, startedAt, duration);
                 stubRecords.Add(new CodeHealthStubRecord {
                     TaskTitle       = title,
@@ -67884,6 +67888,9 @@ public partial class MainWindow : Window
             {
                 Dispatcher.InvokeAsync(async () =>
                 {
+                    _idleDetectionService?.SetRunnerActive(false);
+                    _codeHealthPanel?.OnRunnerCompleted();
+                    if (!CanPublishResults()) return;
                     // Skip the report file when nothing actually ran (e.g. all tasks skipped).
                     // Empty reports add noise.
                     var hasActivity = report.TaskResults.Any(
@@ -67901,8 +67908,6 @@ public partial class MainWindow : Window
                         stubState.Save();
                     }
                     _pendingCodeHealthBannerReport = report;
-                    _idleDetectionService?.SetRunnerActive(false);
-                    _codeHealthPanel?.OnRunnerCompleted();
                     var updatedConfig = CodeHealthMdParser.ParseWithAllSources(workspacePath);
                     _codeHealthPanel?.Refresh(updatedConfig, _CodeHealthStateStore);
                     if (isManual && report.RanTaskIds.Count == 0 && report.SkippedTaskIds.Count > 0)
@@ -67927,32 +67932,33 @@ public partial class MainWindow : Window
                 {
                     try
                     {
-                        var anchorIndex = -1;
-                        var responseText = string.Empty;
+                        runtime.EnsureCurrent();
                         latestMaintenanceThreadId = null;
-                        await _pec.ExecuteCodeHealthTurnAsync("argus-weld", prompt);
-                        if (FindLatestArgusWeldRunThread() is { } argusThread)
+                        var result = await _pec.ExecuteCodeHealthTurnAndCaptureAsync("argus-weld", prompt, () =>
                         {
+                            if (FindLatestArgusWeldRunThread() is not { } argusThread)
+                                return (-1, string.Empty);
                             latestMaintenanceThreadId = argusThread.ThreadId;
-                            anchorIndex = argusThread.PromptParagraphs.Count - 1;
-                            responseText =
+                            var responseText =
                                 argusThread.CurrentTurn?.ResponseTextBuilder.ToString()
                                 ?? argusThread.LatestResponse
                                 ?? string.Empty;
                             TrySaveInboxMessageFromResponse(responseText);
-                        }
-                        tcs.TrySetResult((anchorIndex, responseText));
+                            return (argusThread.PromptParagraphs.Count - 1, responseText);
+                        });
+                        tcs.TrySetResult(result);
                     }
                     catch (OperationCanceledException) { tcs.TrySetCanceled(ct); }
                     catch (Exception ex) { tcs.TrySetException(ex); }
                 });
                 return tcs.Task;
             },
-            onDecomposeGroupReady: group => Dispatcher.InvokeAsync(() =>
+            onDecomposeGroupReady: group => Dispatcher.InvokeAsync(async () =>
             {
+                runtime.EnsureCurrent();
                 if (!_loopController.IsRunning)
-                    _ = StartDecomposeLoopAsync(group.GroupId, group);
-            }),
+                    await StartDecomposeLoopAsync(group.GroupId, group, runtimeBinding: runtime);
+            }).Task.Unwrap(),
             getUncategorizedApprovals: () => {
                 var items = _approvalItems
                     .Where(i => !i.IsApproved && !i.IsRejected && string.IsNullOrEmpty(i.FeatureGroup))
@@ -67963,7 +67969,8 @@ public partial class MainWindow : Window
                     sb.AppendLine($"- SHA: {item.CommitSha} | \"{item.Description}\"");
                 return sb.ToString().TrimEnd();
             },
-            getFeatureCategoryInventory: BuildFeatureCategoryInventory);
+            getFeatureCategoryInventory: BuildFeatureCategoryInventory,
+            ensureRuntimeCurrent: runtime.EnsureCurrent);
 
         _idleDetectionService?.SetRunnerActive(true);
         _codeHealthPanel?.OnRunnerStarted("starting…");

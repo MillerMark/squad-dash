@@ -2352,6 +2352,17 @@ internal sealed class PromptExecutionController {
             });
     }
 
+    internal async Task<T> ExecuteCodeHealthTurnAndCaptureAsync<T>(
+        string targetAgentHandle,
+        string prompt,
+        Func<T> captureResponse) {
+        var runtime = _squadCliAdapter.RuntimeBinding ?? throw new SquadRuntimeChangedException();
+        runtime.EnsureCurrent();
+        await ExecuteCodeHealthTurnAsync(targetAgentHandle, prompt);
+        runtime.EnsureCurrent();
+        return captureResponse();
+    }
+
     /// <summary>
     /// Runs a code health task as a named-agent direct turn in the target agent's own thread.
     /// Does NOT write anything to the coordinator transcript — the coordinator only receives
@@ -2363,11 +2374,13 @@ internal sealed class PromptExecutionController {
         string prompt) {
         WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         var workspace = _workspaceContext.GetCurrentWorkspace();
-        if (workspace is null) return;
+        if (workspace is null)
+            throw new InvalidOperationException("Code health requires an active workspace.");
 
+        var runtimeBinding = _squadCliAdapter.RuntimeBinding;
+        runtimeBinding?.EnsureMatches(runtimeBinding.Candidate, workspace.FolderPath);
         await BeginWorkstreamExecutionAsync(WorkstreamCoordinator?.ExecutionWorkstreamId, null);
         var succeeded = false;
-        var runtimeBinding = _squadCliAdapter.RuntimeBinding;
         try {
             runtimeBinding?.EnsureMatches(runtimeBinding.Candidate, workspace.FolderPath);
             _prepareBridgeForTurn();
@@ -2395,23 +2408,30 @@ internal sealed class PromptExecutionController {
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex) {
+            succeeded = false;
             SquadDashTrace.Write("UI", $"ExecuteCodeHealthTurnAsync failed: {ex}");
+            throw;
         }
         finally {
-            await WaitForWorkspaceFullyIdleAsync();
-            await _waitForBridgeUiEventsAppliedAsync();
-            await _conversationManager.WaitForPendingSavesAsync();
-            if (runtimeBinding?.IsCurrent() == false) {
-                succeeded = false;
-                SquadDashTrace.Write("UI", SquadRuntimeBinding.StaleMessage);
+            try {
+                await WaitForWorkspaceFullyIdleAsync();
+                await _waitForBridgeUiEventsAppliedAsync();
+                await _conversationManager.WaitForPendingSavesAsync();
+                runtimeBinding?.EnsureCurrent();
             }
-            _transcriptSink.CoordinatorThread.CurrentTurn = null;
-            if (WorkstreamCoordinator?.RunningWorkstreamId is not null)
-                WorkstreamCoordinator.FinishWorkstreamDispatch(succeeded);
-            _setIsPromptRunning(false);
-            _updateInteractiveControlState();
-            if (_promptBoxState.IsPromptTextBoxEnabled)
-                _promptBoxState.FocusPromptTextBox();
+            catch {
+                succeeded = false;
+                throw;
+            }
+            finally {
+                _transcriptSink.CoordinatorThread.CurrentTurn = null;
+                if (WorkstreamCoordinator?.RunningWorkstreamId is not null)
+                    WorkstreamCoordinator.FinishWorkstreamDispatch(succeeded);
+                _setIsPromptRunning(false);
+                _updateInteractiveControlState();
+                if (_promptBoxState.IsPromptTextBoxEnabled)
+                    _promptBoxState.FocusPromptTextBox();
+            }
         }
     }
 

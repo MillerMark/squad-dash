@@ -75,4 +75,34 @@ internal sealed class SquadCliAdapterTests {
         var encodedScript = arguments[(markerIndex + marker.Length)..];
         return Encoding.Unicode.GetString(Convert.FromBase64String(encodedScript));
     }
+
+    [TestCase("cmd.exe /c exit 0", 0)]
+    [TestCase("cmd.exe /c exit 7", 7)]
+    [TestCase("SquadDash_MissingCommand_Regression", 1)]
+    public async Task UpdateCommand_ExitsAtCommandCompletionWithNativeExitCode(string command, int exitCode) {
+        var action = new WorkspaceIssueAction("Update Squad CLI",
+            WorkspaceIssueActionKind.LaunchPowerShellCommand, command);
+        var startInfo = SquadCliAdapter.CreatePowerShellCommandStartInfo(
+            TestContext.CurrentContext.WorkDirectory, action, keepOpen: false);
+        Assert.That(startInfo.Arguments, Does.Not.Contain("-NoExit"));
+        startInfo.UseShellExecute = false;
+        startInfo.CreateNoWindow = true;
+        startInfo.RedirectStandardOutput = true;
+        startInfo.RedirectStandardError = true;
+        using var process = Process.Start(startInfo)!;
+        var output = process.StandardOutput.ReadToEndAsync();
+        var error = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        var standardOutput = await output;
+        var standardError = await error;
+        Assert.Multiple(() => {
+            Assert.That(process.ExitCode, Is.EqualTo(exitCode), standardError);
+            if (exitCode == 1) {
+                Assert.That(standardOutput, Does.Not.Contain("completed"));
+                Assert.That(standardError, Does.Contain("CommandNotFoundException"));
+            } else {
+                Assert.That(standardOutput, Does.Contain(exitCode == 0 ? "completed" : "failed with exit code 7"));
+            }
+        });
+    }
 }

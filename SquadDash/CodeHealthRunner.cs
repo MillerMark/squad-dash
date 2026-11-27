@@ -18,7 +18,8 @@ internal sealed class CodeHealthRunner {
     private readonly Action<CodeHealthReport>                   _onCompleted;
     private readonly Func<string, CancellationToken, Task<string?>> _getCommitShaAsync;
     private readonly Func<DateTimeOffset, bool>?                 _wasInboxSavedSince;
-    private readonly Action<DecomposedTaskGroup>?                _onDecomposeGroupReady;
+    private readonly Func<DecomposedTaskGroup, Task>?            _onDecomposeGroupReady;
+    private readonly Action?                                    _ensureRuntimeCurrent;
     private readonly Func<string>?                               _getUncategorizedApprovals;
     private readonly Func<string>?                               _getFeatureCategoryInventory;
 
@@ -35,9 +36,10 @@ internal sealed class CodeHealthRunner {
         Func<string, CancellationToken, Task<string?>>? getCommitShaAsync = null,
         Func<DateTimeOffset, bool>?                     wasInboxSavedSince = null,
         Func<string, CancellationToken, Task<(int, string)>>? executePromptAndCaptureAsync = null,
-        Action<DecomposedTaskGroup>?                                  onDecomposeGroupReady = null,
+        Func<DecomposedTaskGroup, Task>?                              onDecomposeGroupReady = null,
         Func<string>?                                                 getUncategorizedApprovals = null,
-        Func<string>?                                                 getFeatureCategoryInventory = null) {
+        Func<string>?                                                 getFeatureCategoryInventory = null,
+        Action?                                                       ensureRuntimeCurrent = null) {
 
         _executePromptAsync            = executePromptAsync;
         _executePromptAndCaptureAsync  = executePromptAndCaptureAsync;
@@ -50,6 +52,7 @@ internal sealed class CodeHealthRunner {
         _onDecomposeGroupReady         = onDecomposeGroupReady;
         _getUncategorizedApprovals     = getUncategorizedApprovals;
         _getFeatureCategoryInventory   = getFeatureCategoryInventory;
+        _ensureRuntimeCurrent          = ensureRuntimeCurrent;
     }
 
     /// <summary>
@@ -104,13 +107,14 @@ internal sealed class CodeHealthRunner {
                 if (runCount >= config.MaxTasksPerSession)
                     break;
 
-                _onTaskStarted(task.Title);
                 runCount++;
 
                 var taskStartedAt = DateTimeOffset.UtcNow;
                 var taskStart = Stopwatch.GetTimestamp();
                 string? safetyOverrideNote = null;
                 try {
+                    _ensureRuntimeCurrent?.Invoke();
+                    _onTaskStarted(task.Title);
                     // Read safety override from state store (set by user via UI)
                     var safetyOverride = _stateStore.GetSafetyOverride(task.Id);
                     
@@ -138,6 +142,7 @@ internal sealed class CodeHealthRunner {
                         featureCategoryInventory: _getFeatureCategoryInventory?.Invoke() ?? string.Empty);
                     int anchorIndex;
                     string? responseText = null;
+                    _ensureRuntimeCurrent?.Invoke();
 
                     // When a capture delegate is available, use it to also collect the response
                     // text so we can scan for a TASKS_JSON decompose block.
@@ -147,6 +152,7 @@ internal sealed class CodeHealthRunner {
                     } else {
                         anchorIndex = await _executePromptAsync(prompt, ct).ConfigureAwait(false);
                     }
+                    _ensureRuntimeCurrent?.Invoke();
 
                     // Fix 2: post-completion fallback — if this was a report-only task and no inbox
                     // message was saved during the turn, send a short recovery prompt to recover it.
@@ -157,6 +163,7 @@ internal sealed class CodeHealthRunner {
                         SquadDashTrace.Write(TraceCategory.General,
                             $"CodeHealthRunner: report-only task '{task.Id}' produced no inbox message — sending recovery prompt.");
                         await _executePromptAsync(BuildInboxRecoveryPrompt(task.Title), ct).ConfigureAwait(false);
+                        _ensureRuntimeCurrent?.Invoke();
                     }
 
                     // Check response for a TASKS_JSON decompose block.
@@ -168,9 +175,11 @@ internal sealed class CodeHealthRunner {
 
                         SquadDashTrace.Write(TraceCategory.General,
                             $"CodeHealthRunner: TASKS_JSON found for group '{decomposeGroup.GroupId}' — notifying caller.");
-                        _onDecomposeGroupReady(decomposeGroup);
+                        _ensureRuntimeCurrent?.Invoke();
+                        await _onDecomposeGroupReady(decomposeGroup).ConfigureAwait(false);
                     }
 
+                    _ensureRuntimeCurrent?.Invoke();
                     var elapsed = Stopwatch.GetElapsedTime(taskStart);
                     _stateStore.RecordRun(task.Id, commitSha);
                     ranIds.Add(task.Id);
