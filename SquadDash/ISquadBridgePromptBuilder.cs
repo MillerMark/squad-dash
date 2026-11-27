@@ -8,5 +8,6 @@ internal interface ISquadBridgePromptBuilder {
         string? quickReplyRouteMode,
         string? supplementalInstruction,
         string? workspaceFolder,
-        string? coordinatorDelegationAccountabilityInstruction = null);
+        string? coordinatorDelegationAccountabilityInstruction = null,
+        SquadRuntimeBinding? expectedRuntimeBinding = null);
 }

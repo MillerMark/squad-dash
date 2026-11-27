@@ -635,6 +635,7 @@
     <Compile Include="..\SquadDash\DecomposeWorktreePolicy.cs" Link="Source\DecomposeWorktreePolicy.cs" />
     <Compile Include="..\SquadDash\DecomposePlanRevision.cs" Link="Source\DecomposePlanRevision.cs" />
     <Compile Include="..\SquadDash\CodeHealthGroupRunner.cs" Link="Source\CodeHealthGroupRunner.cs" />
+    <Compile Include="..\SquadDash\DecomposeStartupCoordinator.cs" Link="Source\DecomposeStartupCoordinator.cs" />
     <Compile Include="..\SquadDash\DecomposeDecisionParser.cs" Link="Source\DecomposeDecisionParser.cs" />
     <Compile Include="..\SquadDash\PendingDecomposePlanStore.cs" Link="Source\PendingDecomposePlanStore.cs" />
     <Compile Include="..\SquadDash\StagedPlanEditor.cs" Link="Source\StagedPlanEditor.cs" />

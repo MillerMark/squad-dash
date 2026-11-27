@@ -183,6 +183,18 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         string? configDirectory = null,
         SquadSdkPlanDelegationGuard? planDelegationGuard = null) {
         RequireProviderOrControlledContextReview(workingDirectory);
+        await RunBoundPromptAsync(prompt, workingDirectory, null, sessionId, configDirectory, planDelegationGuard)
+            .ConfigureAwait(false);
+    }
+
+    internal async Task RunBoundPromptAsync(
+        string prompt,
+        string workingDirectory,
+        SquadRuntimeBinding? expectedRuntimeBinding,
+        string? sessionId = null,
+        string? configDirectory = null,
+        SquadSdkPlanDelegationGuard? planDelegationGuard = null) {
+        RequireProviderOrControlledContextReview(workingDirectory);
         if (string.IsNullOrWhiteSpace(prompt))
             throw new ArgumentException("Prompt cannot be empty.", nameof(prompt));
         if (string.IsNullOrWhiteSpace(workingDirectory))
@@ -193,7 +205,8 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
             $"RunPromptAsync requested promptChars={prompt.Length} promptLines={CountLines(prompt)} " +
             $"promptPreview=\"{BuildTracePreview(prompt)}\" cwd={workingDirectory} sessionId={sessionId ?? "(new)"}");
 
-        var runtimeBinding = CaptureRuntime(workingDirectory);
+        var runtimeBinding = expectedRuntimeBinding ?? CaptureRuntime(workingDirectory);
+        runtimeBinding?.EnsureMatches(runtimeBinding.Candidate, workingDirectory);
         await _promptLock.WaitAsync().ConfigureAwait(false);
         try {
             ThrowIfDisposed();

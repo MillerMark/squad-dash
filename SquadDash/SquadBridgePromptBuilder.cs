@@ -40,7 +40,9 @@ internal sealed class SquadBridgePromptBuilder : ISquadBridgePromptBuilder {
         string? quickReplyRouteMode,
         string? supplementalInstruction,
         string? workspaceFolder,
-        string? coordinatorDelegationAccountabilityInstruction = null) {
+        string? coordinatorDelegationAccountabilityInstruction = null,
+        SquadRuntimeBinding? expectedRuntimeBinding = null) {
+        expectedRuntimeBinding?.EnsureMatches(expectedRuntimeBinding.Candidate, workspaceFolder ?? string.Empty);
         var trimmedPrompt = string.IsNullOrWhiteSpace(prompt)
             ? null
             : prompt.TrimEnd();
@@ -68,16 +70,17 @@ internal sealed class SquadBridgePromptBuilder : ISquadBridgePromptBuilder {
         AppendSegment(builder, routingContext.GenericInstruction);
         AppendSegment(builder, coordinatorDelegationAccountabilityInstruction);
 
-        var customUniverseContext = BuildCustomUniverseContext(prompt, workspaceFolder);
+        var customUniverseContext = BuildCustomUniverseContext(prompt, workspaceFolder, expectedRuntimeBinding);
         AppendSegment(builder, customUniverseContext);
         AppendSegment(builder, quickReplyInstruction);
 
         return new BuildResult(builder.ToString(), routingContext.Summary);
     }
 
-    internal string? BuildCustomUniverseContext(string prompt, string? workspaceFolder) {
-        if (RuntimeBindingProvider is not null) {
-            var binding = RuntimeBindingProvider();
+    internal string? BuildCustomUniverseContext(
+        string prompt, string? workspaceFolder, SquadRuntimeBinding? expectedRuntimeBinding = null) {
+        if (expectedRuntimeBinding is not null || RuntimeBindingProvider is not null) {
+            var binding = expectedRuntimeBinding ?? RuntimeBindingProvider!();
             if (binding is null)
                 return "Squad casting writes are blocked until the selected runtime assessment has refreshed. Do not use legacy direct-edit hiring instructions.";
             binding.EnsureMatches(binding.Candidate, workspaceFolder ?? string.Empty);

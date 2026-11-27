@@ -417,7 +417,11 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, InboxMessage> _detailFixtureInboxMessages = new(StringComparer.Ordinal);
 
     // ── Decompose mode ─────────────────────────────────────────────────────────
-    private string?                  _activeDecomposeGroupId;
+    private readonly DecomposeStartupCoordinator _decomposeStartup = new();
+    private string? _activeDecomposeGroupId {
+        get => _decomposeStartup.ActiveGroupId;
+        set => _decomposeStartup.ActiveGroupId = value;
+    }
     private readonly PlanRevisionWorkflowCoordinator _planRevisionWorkflowCoordinator = new();
     private bool                     _stagedPlanRevisionRepairPending;
     private StagedPlanRevisionProposalPayload? _stagedPlanRevisionRepairProposal;
@@ -425,7 +429,10 @@ public partial class MainWindow : Window
     private readonly StagedPlanRevisionCollectionLedger _stagedPlanRevisionCollectionLedger = new();
     private readonly StagedPlanRevisionTurnCollectionState _stagedPlanRevisionTurnCollectionState = new();
     private PlanExecutionLog?        _planExecutionLog;
-    private CodeHealthGroupRunner?  _CodeHealthGroupRunner;
+    private CodeHealthGroupRunner? _CodeHealthGroupRunner {
+        get => _decomposeStartup.GroupRunner;
+        set => _decomposeStartup.GroupRunner = value;
+    }
     private DecomposeStepResult?    _capturedDecomposeStepResult;
     private string?                 _capturedDecomposeStepResultError;
     private IReadOnlyList<DecomposeStepResultViolation> _capturedDecomposeStepResultViolations = [];
@@ -1770,11 +1777,12 @@ public partial class MainWindow : Window
             });
 
         _pec = new PromptExecutionController(
-            runPromptAsync: (prompt, cwd, sessionId, configDir) => {
+            runPromptAsync: (prompt, cwd, sessionId, configDir, runtimeBinding) => {
                 RefreshBridgeNamedAgentRoutes();
-                return _bridge.RunPromptAsync(
+                return _bridge.RunBoundPromptAsync(
                     prompt,
                     cwd,
+                    runtimeBinding ?? throw new SquadRuntimeChangedException(),
                     sessionId,
                     configDir,
                     BuildPlanDelegationGuard());
@@ -4305,7 +4313,7 @@ public partial class MainWindow : Window
     private async Task DrainQueueIfNeededAsync()
     {
         // During a decompose loop the queue must not auto-drain — the loop orchestrates iterations.
-        if (_activeDecomposeGroupId is not null) return;
+        if (_decomposeStartup.BlocksQueueDispatch) return;
 
         while (CanAutoDispatchPromptQueue(nameof(DrainQueueIfNeededAsync)) && !LastTurnNeedsInput())
         {
@@ -11373,9 +11381,24 @@ public partial class MainWindow : Window
         }
 
         var tasksPath = System.IO.Path.Combine(_currentWorkspace.SquadFolderPath, "tasks.md");
-        _CodeHealthGroupRunner = new CodeHealthGroupRunner(
+        var startupRunner = new CodeHealthGroupRunner(
             new DecomposedTasksWriter(),
             tasksPath);
+        // Keep plan publication, loop state and start logging after asynchronous preparation.
+        // A stale runtime can then release this reservation without undoing durable user work.
+        var startupWorkspace = _currentWorkspace;
+        void EnsureStartupCurrent() {
+            runtimeBinding?.EnsureCurrent();
+            if (!ReferenceEquals(_currentWorkspace, startupWorkspace))
+                throw new SquadRuntimeChangedException();
+        }
+        var branchHead = await _decomposeStartup.PrepareAsync(
+            groupId,
+            startupRunner,
+            () => RunGitAsync(startupWorkspace.FolderPath, "rev-parse HEAD"),
+            EnsureStartupCurrent);
+        EnsureStartupCurrent();
+        _CodeHealthGroupRunner = startupRunner;
 
         if (durablePlan is not null)
             durablePlan = RepairPlanSchemaBeforeExecution(durablePlan);
@@ -11444,10 +11467,6 @@ public partial class MainWindow : Window
                 ? $"Resumed from completed iteration {resumeFromIteration}."
                 : null,
             Outcome: null));
-        var branchHead = (await RunGitAsync(
-            _currentWorkspace.FolderPath,
-            "rev-parse HEAD")).Trim();
-        runtimeBinding?.EnsureCurrent();
         var executionBranch = executionGroup?.Branch?.Trim();
         if (string.IsNullOrWhiteSpace(executionBranch))
             throw new InvalidOperationException($"Plan {groupId} has no canonical branch.");

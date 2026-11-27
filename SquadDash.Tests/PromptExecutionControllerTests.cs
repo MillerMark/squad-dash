@@ -1207,7 +1207,7 @@ internal sealed class PromptExecutionControllerTests {
         Assert.That(historyText, Is.EqualTo(visiblePrompt));
     }
 
-    private static PromptExecutionController BuildPromptExecutionControllerForLocalCommandTests(
+    internal static PromptExecutionController BuildPromptExecutionControllerForLocalCommandTests(
         Func<CastAgentWindow.CastAgentSubmission?> showCastAgentWindow,
         List<string> transcriptLines,
         Func<bool>? getIsPromptRunning = null,
@@ -1223,7 +1223,9 @@ internal sealed class PromptExecutionControllerTests {
         SquadCliAdapter? squadCliAdapter = null,
         ISquadBridgePromptBuilder? promptBuilder = null,
         Func<Task>? waitForBridgeUiEventsApplied = null,
-        Action<bool>? setIsPromptRunning = null) {
+        Action<bool>? setIsPromptRunning = null,
+        Func<Task<string?>>? consumeFreshness = null,
+        Func<string, SquadRuntimeBinding?, Task>? runBoundProvider = null) {
         IWorkspaceContext workspaceContext = new StubWorkspaceContext(workspace);
         IPromptBoxState promptBoxState = new StubPromptBoxState();
 
@@ -1263,7 +1265,8 @@ internal sealed class PromptExecutionControllerTests {
         squadCliAdapter ??= new SquadCliAdapter(new FakeWorkspacePaths(), new StubResolutionService());
 
         return new PromptExecutionController(
-            runPromptAsync: (_, _, _, _) => runProvider?.Invoke() ?? Task.CompletedTask,
+            runPromptAsync: (prompt, _, _, _, binding) =>
+                runBoundProvider?.Invoke(prompt, binding) ?? runProvider?.Invoke() ?? Task.CompletedTask,
             runNamedAgentDelegationAsync: (_, _, _, _, _) => runProvider?.Invoke() ?? Task.CompletedTask,
             runNamedAgentDirectAsync: (_, _, _, _, _, _) => runProvider?.Invoke() ?? Task.CompletedTask,
             workspaceContext: workspaceContext,
@@ -1313,7 +1316,8 @@ internal sealed class PromptExecutionControllerTests {
             workspacePaths: new FakeWorkspacePaths(),
             getVisibleCoordinatorResponseLength: getVisibleCoordinatorResponseLength,
             prepareSessionAsync: prepareSession,
-            promptBuilder: promptBuilder);
+            promptBuilder: promptBuilder,
+            consumeInterruptedPromptFreshnessInstructionAsync: consumeFreshness);
     }
 
     private static TranscriptThreadState BuildCompletedBackgroundAgentThread() {
@@ -1409,7 +1413,8 @@ internal sealed class PromptExecutionControllerTests {
             string? quickReplyRouteMode,
             string? supplementalInstruction,
             string? workspaceFolder,
-            string? coordinatorDelegationAccountabilityInstruction = null) => new(prompt, "custom");
+            string? coordinatorDelegationAccountabilityInstruction = null,
+            SquadRuntimeBinding? expectedRuntimeBinding = null) => new(prompt, "custom");
     }
 
     private sealed class StubResolutionService : ISquadCliResolutionService {

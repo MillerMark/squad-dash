@@ -217,7 +217,7 @@ internal sealed class PromptExecutionController {
     private static readonly TimeSpan PromptHealthDeltaTraceInterval   = TimeSpan.FromSeconds(1);
 
     // ── Injected — Bridge ─────────────────────────────────────────────────
-    private readonly Func<string, string, string?, string?, Task> _runPromptAsync;
+    private readonly Func<string, string, string?, string?, SquadRuntimeBinding?, Task> _runPromptAsync;
     private readonly Func<string, string?, string?, Task<string>> _prepareSessionAsync;
     private readonly Func<string, string, string, string?, string?, Task> _runNamedAgentDelegationAsync;
     private readonly Func<string, string, string?, string, string?, string?, Task> _runNamedAgentDirectAsync;
@@ -441,7 +441,7 @@ internal sealed class PromptExecutionController {
 
     internal PromptExecutionController(
         // Bridge
-        Func<string, string, string?, string?, Task> runPromptAsync,
+        Func<string, string, string?, string?, SquadRuntimeBinding?, Task> runPromptAsync,
         Func<string, string, string, string?, string?, Task> runNamedAgentDelegationAsync,
         Func<string, string, string?, string, string?, string?, Task> runNamedAgentDirectAsync,
         // Core interfaces
@@ -2242,7 +2242,7 @@ internal sealed class PromptExecutionController {
                 SessionId: sessionIdOverride ?? _conversationManager.CurrentSessionId,
                 PreserveExistingRecovery: preserveExistingRecovery,
                 WorkstreamStableId: targetWorkstreamIdOverride),
-            async (workspace, configDirectory, forceFreshSession) => {
+            async (workspace, configDirectory, forceFreshSession, runtimeBinding) => {
                 var allowInterruptedPromptFreshness = ShouldConsumeInterruptedPromptFreshness(
                     planRuntimeDispatch,
                     IsLoopRunning,
@@ -2251,10 +2251,12 @@ internal sealed class PromptExecutionController {
                                            _consumeInterruptedPromptFreshnessInstructionAsync is null
                     ? null
                     : await _consumeInterruptedPromptFreshnessInstructionAsync();
+                EnsureAdmittedRuntimeCurrent(runtimeBinding);
                 var bridgePrompt = BuildBridgePrompt(
                     prompt,
                     freshnessInstruction,
-                    allowInterruptedPromptFreshness);
+                    allowInterruptedPromptFreshness,
+                    runtimeBinding);
                 var sessionId = forceFreshSession
                     ? null
                     : sessionIdOverride ?? _conversationManager.CurrentSessionId;
@@ -2266,11 +2268,14 @@ internal sealed class PromptExecutionController {
                     PendingQueueItemCount,
                     displayPrompt ?? prompt,
                     bridgePrompt);
+                EnsureAdmittedRuntimeCurrent(runtimeBinding);
                 await _runPromptAsync(
                     bridgePrompt,
                     workspace.FolderPath,
                     sessionId,
-                    configDirectory);
+                    configDirectory,
+                    runtimeBinding);
+                EnsureAdmittedRuntimeCurrent(runtimeBinding);
             },
             capture);
         return capture.ToOutcome();
@@ -2300,7 +2305,7 @@ internal sealed class PromptExecutionController {
                 SessionId: sessionIdOverride ?? _conversationManager.CurrentSessionId,
                 PreserveExistingRecovery: preserveExistingRecovery,
                 WorkstreamStableId: targetWorkstreamIdOverride),
-            async (workspace, configDirectory, _) => {
+            async (workspace, configDirectory, _, _) => {
                 var currentSessionId = sessionIdOverride ?? _conversationManager.CurrentSessionId;
                 if (string.IsNullOrWhiteSpace(currentSessionId))
                     throw new InvalidOperationException(
@@ -2340,7 +2345,7 @@ internal sealed class PromptExecutionController {
                 handoffContext,
                 sessionIdOverride ?? _conversationManager.CurrentSessionId,
                 preserveExistingRecovery, targetWorkstreamIdOverride),
-            async (workspace, configDirectory, _) => {
+            async (workspace, configDirectory, _, _) => {
                 var currentSessionId = sessionIdOverride ?? _conversationManager.CurrentSessionId;
                 await _runNamedAgentDirectAsync(
                     targetAgentHandle,
@@ -2435,16 +2440,23 @@ internal sealed class PromptExecutionController {
         }
     }
 
+    private void EnsureAdmittedRuntimeCurrent(SquadRuntimeBinding? binding) {
+        if (binding is null && _squadCliAdapter.RuntimeBinding is not null)
+            throw new SquadRuntimeChangedException();
+        binding?.EnsureCurrent();
+    }
+
     private async Task ExecuteCoordinatorTurnAsync(
         string visiblePrompt,
         bool addToHistory,
         bool clearPromptBox,
         bool allowLocalCommandHandling,
         InterruptedPromptDispatch recoveryDispatch,
-        Func<SessionWorkspace, string?, bool, Task> runBridgeTurnAsync,
+        Func<SessionWorkspace, string?, bool, SquadRuntimeBinding?, Task> runBridgeTurnAsync,
         PromptDispatchCapture? dispatchCapture = null) {
         if (CurrentDispatchedItem?.IsSimEntry != true && _activeDraftSimEntry is null)
             WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
+        var runtimeBinding = _squadCliAdapter.RuntimeBinding;
         dispatchCapture ??= new PromptDispatchCapture(null);
         if (_workspaceContext.GetCurrentWorkspace() is null)
             return;
@@ -2530,8 +2542,26 @@ internal sealed class PromptExecutionController {
         LastDispatchSucceeded = false;
         bool gateHeld = true;
         var previousPlanRuntimeDispatch = CurrentPlanRuntimeDispatch;
+        var workstreamStarted = false;
         try {
+            EnsureAdmittedRuntimeCurrent(runtimeBinding);
             await BeginWorkstreamExecutionAsync(targetWorkstreamId, dispatchItem);
+            workstreamStarted = true;
+            EnsureAdmittedRuntimeCurrent(runtimeBinding);
+        }
+        catch (SquadRuntimeChangedException ex) {
+            dispatchCapture.MarkFailed(ex.Message, PromptDispatchFailureKind.ProviderFailure);
+            SquadDashTrace.Write("UI", $"Coordinator admission rejected: {ex.Message}");
+            if (dispatchItem is not null)
+                dispatchItem.DispatchError = ex.Message;
+            try {
+                if (workstreamStarted && WorkstreamCoordinator?.RunningWorkstreamId is not null)
+                    WorkstreamCoordinator.FinishWorkstreamDispatch(false, ex.Message);
+            }
+            finally {
+                _coordinatorTurnGate.Release();
+            }
+            return;
         }
         catch {
             _coordinatorTurnGate.Release();
@@ -2546,7 +2576,6 @@ internal sealed class PromptExecutionController {
         }
 
         SessionWorkspace? workspace = null;
-        SquadRuntimeBinding? runtimeBinding = null;
         var providerCompleted = false;
         var submittedAttachments = _getSubmittedAttachments().ToArray();
         try {
@@ -2633,9 +2662,10 @@ internal sealed class PromptExecutionController {
             }
             else {
                 WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
-                runtimeBinding = _squadCliAdapter.RuntimeBinding;
+                EnsureAdmittedRuntimeCurrent(runtimeBinding);
                 runtimeBinding?.EnsureMatches(runtimeBinding.Candidate, workspace.FolderPath);
-                await runBridgeTurnAsync(workspace, configDirectory, forceFreshSession);
+                await runBridgeTurnAsync(workspace, configDirectory, forceFreshSession, runtimeBinding);
+                EnsureAdmittedRuntimeCurrent(runtimeBinding);
                 _clearRuntimeIssue();
                 _refreshAgentCards();
                 _refreshSidebar();
@@ -3015,7 +3045,8 @@ internal sealed class PromptExecutionController {
     private string BuildBridgePrompt(
         string prompt,
         string? interruptedPromptFreshnessInstruction = null,
-        bool allowInterruptedPromptFreshness = true) {
+        bool allowInterruptedPromptFreshness = true,
+        SquadRuntimeBinding? runtimeBinding = null) {
         var pending   = _getPendingSupplementalInstruction();
         var docsCtx   = DocumentationModeActive ? BuildDocumentationContextInstruction() : null;
         var tasksCtx  = ShouldInjectTasksContext(SuppressTasksContextForCurrentPrompt)
@@ -3086,7 +3117,8 @@ internal sealed class PromptExecutionController {
             _getPendingQuickReplyRouteMode(),
             supplemental,
             _workspaceContext.GetCurrentWorkspace()?.FolderPath,
-            _instructionProvider.Get().CoordinatorDelegationAccountability);
+            _instructionProvider.Get().CoordinatorDelegationAccountability,
+            runtimeBinding);
         SquadDashTrace.Write("Routing", $"Bridge prompt context: {buildResult.RoutingSummary} accountability=included");
         return buildResult.PromptText;
     }
