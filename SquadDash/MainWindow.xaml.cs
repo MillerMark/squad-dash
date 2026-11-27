@@ -4310,11 +4310,11 @@ public partial class MainWindow : Window
         string.IsNullOrWhiteSpace(item.Text) &&
         (!_followUpAttachments.TryGetValue(item.Id, out var atts) || atts.Count == 0);
 
-    private async Task DrainQueueIfNeededAsync()
-    {
-        // During a decompose loop the queue must not auto-drain — the loop orchestrates iterations.
-        if (_decomposeStartup.BlocksQueueDispatch) return;
+    private Task DrainQueueIfNeededAsync() =>
+        _decomposeStartup.DrainQueueIfAllowedAsync(DrainQueueCoreAsync);
 
+    private async Task DrainQueueCoreAsync()
+    {
         while (CanAutoDispatchPromptQueue(nameof(DrainQueueIfNeededAsync)) && !LastTurnNeedsInput())
         {
             var item = GetAutoDispatchCandidate();
@@ -11391,218 +11391,26 @@ public partial class MainWindow : Window
             runtimeBinding?.EnsureCurrent();
             if (!ReferenceEquals(_currentWorkspace, startupWorkspace))
                 throw new SquadRuntimeChangedException();
+            if (_isPromptRunning || IsLoopRunning || _queueDrainActive)
+                throw new InvalidOperationException("The coordinator slot became busy before decomposition startup completed.");
         }
-        var branchHead = await _decomposeStartup.PrepareAsync(
+        string? startedRevision = null;
+        var started = await _decomposeStartup.StartAsync(
             groupId,
             startupRunner,
             () => RunGitAsync(startupWorkspace.FolderPath, "rev-parse HEAD"),
-            EnsureStartupCurrent);
-        EnsureStartupCurrent();
-        _CodeHealthGroupRunner = startupRunner;
-
-        if (durablePlan is not null)
-            durablePlan = RepairPlanSchemaBeforeExecution(durablePlan);
-        if (durablePlan is null && group is not null)
-        {
-            var approvedAt = DateTimeOffset.UtcNow;
-            var initialRevision = group.HostRevision
-                ?? PendingDecomposePlanStore.ComputeRevision(group);
-            var approved = PendingDecomposePlanAdapter.ToPlan(
-                new PendingDecomposePlan(initialRevision, group),
-                approvedAt) with
-            {
-                LifecycleStatus = PlanLifecycleStatus.Approved,
-                Timestamps = new PlanTimestamps(approvedAt, AcceptedAt: approvedAt),
-            };
-            if (!PendingDecomposePlanAdapter.RevisionIsValid(approved))
-                throw new InvalidDataException(
-                    $"Plan {groupId} does not match its approved durable revision.");
-            if (!TryPublishPlanProgress(approved, out var initializationError))
-                throw new InvalidDataException(
-                    $"Plan {groupId} could not initialize its durable execution contract: {initializationError}");
-            durablePlan = approved;
-        }
-        if (durablePlan is null)
-        {
-            _CodeHealthGroupRunner = null;
-            _conversationManager.UpdateActiveLoopExecutionState(null);
-            throw new InvalidDataException($"Plan {groupId} has no durable execution contract.");
-        }
-        var executionGroup = PendingDecomposePlanAdapter.FromPlan(durablePlan).Group with
-        {
-            HostRevision = durablePlan.Revision,
-        };
-        if (!CodeHealthGroupRunner.HasNoDependencyCycle(executionGroup, out var cycleIds))
-        {
-            _CodeHealthGroupRunner = null;
-            _conversationManager.UpdateActiveLoopExecutionState(null);
-            throw new InvalidDataException(
-                $"Plan {groupId} contains a dependency cycle: {string.Join(", ", cycleIds ?? [])}.");
-        }
-
-        var revision = durablePlan.Revision;
-        _CodeHealthGroupRunner.RefreshTaskDefinitions(executionGroup);
-        RefreshPlanProjectionBestEffort(durablePlan, "loop-start");
-
-        if (!string.IsNullOrWhiteSpace(expectedRevision) &&
-            !string.Equals(expectedRevision, revision, StringComparison.Ordinal))
-            SquadDashTrace.Write(
-                "Loop",
-                $"Reconciling live plan revision group={groupId} persistedRevision={expectedRevision} " +
-                $"currentRevision={revision} action={revisionDriftAction}.");
-
-        _loopResumeSuppressed = false;
-        _planBranchLeasePausePending = false;
-        _activeDecomposeGroupId = groupId;
-        _planExecutionLog = new PlanExecutionLog(_currentWorkspace.FolderPath);
-        _planExecutionLog.Append(new PlanExecutionLogEntry(
-            Kind: "plan_started",
-            Timestamp: DateTimeOffset.UtcNow.ToString("O"),
-            PlanId: groupId,
-            Revision: revision,
-            Round: resumeFromIteration > 0 ? resumeFromIteration : null,
-            TaskId: _CodeHealthGroupRunner?.CurrentStepId,
-            TaskTitle: _CodeHealthGroupRunner?.GetCurrentStepTitle(),
-            Message: resumeFromIteration > 0
-                ? $"Resumed from completed iteration {resumeFromIteration}."
-                : null,
-            Outcome: null));
-        var executionBranch = executionGroup?.Branch?.Trim();
-        if (string.IsNullOrWhiteSpace(executionBranch))
-            throw new InvalidOperationException($"Plan {groupId} has no canonical branch.");
-        var executionRevision = replayPendingResult || reclaimInFlightReview
-            ? priorExecution?.DecomposeRevision ?? revision
-            : revision;
-        var branchLease = (replayPendingResult || reclaimInFlightReview) &&
-                          priorExecution?.BranchLease is { } persistedLease &&
-                          string.Equals(persistedLease.PlanId, groupId, StringComparison.Ordinal) &&
-                          string.Equals(persistedLease.Revision, executionRevision, StringComparison.Ordinal) &&
-                          string.Equals(persistedLease.CanonicalBranch, executionBranch, StringComparison.Ordinal)
-            ? persistedLease
-            : new PlanBranchLease(
-                groupId,
-                executionRevision,
-                executionBranch,
-                branchHead,
-                DateTimeOffset.UtcNow);
-        if (replayPendingResult)
-            _decomposeIterationBaselineCommit = priorExecution?.TaskBaselineCommit ?? branchLease.BaselineCommit;
-        var requestedRecoveryContinuation = hasRequestedRecoveryContinuation
-            ? new PlanRecoveryContinuationState(
-                groupId,
-                revision,
-                continuationTaskId!,
-                continuationSnapshot!,
-                continuationPaths!)
-            : null;
-        // A restart/manual start may reclaim a durable recovery transaction without rebuilding
-        // it from UI state. Never skip mutation preflight because of the persisted lease and then
-        // discard that same lease when the new execution envelope is saved.
-        var effectiveRecoveryContinuation = requestedRecoveryContinuation ?? persistedRecoveryContinuation;
-        var resumeEnvelope = PlanExecutionResumeEnvelope.Create(
-                loopPath,
-                groupId,
-                executionRevision,
-                resumeFromIteration,
-                priorExecution,
-                reclaimPersistedExecution: replayPendingResult || reclaimInFlightReview ||
-                                             !string.IsNullOrWhiteSpace(expectedRevision),
-                assessedRecoveryContinuation,
-                effectiveRecoveryContinuation) with
-            {
-                BranchLease = branchLease,
-                PendingDecomposeRevision = replayPendingResult || reclaimInFlightReview
-                    ? revision
-                    : null,
-            };
-        _conversationManager.UpdateActiveLoopExecutionState(resumeEnvelope);
-        if (revisionDriftAction == PlanRevisionDriftAction.ReplayCompletedTask)
-        {
-            ScheduleDecomposeSystemEntry(
-                $"Plan ‘{durablePlan.DisplayName}’ changed while the current step was finishing. " +
-                "SquadDash preserved the completed work, is validating it against the latest plan, " +
-                "and will continue automatically.");
-        }
-        else if (revisionDriftAction == PlanRevisionDriftAction.ContinueInFlightReview)
-        {
-            ScheduleDecomposeSystemEntry(
-                $"Plan ‘{durablePlan.DisplayName}’ changed during verification. " +
-                "SquadDash preserved the completed work and verification state and will continue automatically.");
-        }
-        else if (revisionDriftAction == PlanRevisionDriftAction.RebaseToLatest)
-        {
-            ScheduleDecomposeSystemEntry(
-                $"Plan ‘{durablePlan.DisplayName}’ changed while work was in progress. " +
-                "SquadDash preserved the repository work and is continuing from the latest plan. " +
-                "The active step will be rechecked against its updated contract.");
-        }
-
-        // A reconstructed verification envelope has no in-memory runner identity from the
-        // implementation round. Re-track the same pending task before the verifier starts so
-        // an accepted verdict can apply the preserved candidate instead of failing with
-        // "no tracked plan step" after verification succeeds.
-        if (_conversationManager.ConversationState.ActiveLoopExecution?.ActiveVerificationTaskId is { } verificationTaskId)
-        {
-            TrackFirstEligiblePlanStep(groupId);
-            if (!string.Equals(
-                    _CodeHealthGroupRunner?.CurrentStepId,
-                    verificationTaskId,
-                    StringComparison.Ordinal))
-            {
-                _activeDecomposeGroupId = null;
-                _CodeHealthGroupRunner = null;
-                _conversationManager.UpdateActiveLoopExecutionState(null);
-                throw new InvalidOperationException(
-                    $"SquadDash could not restore task {verificationTaskId} as the active verification candidate.");
-            }
-        }
-
-        if (!TryPublishPlanStarted(
-                groupId,
-                executionGroup,
-                revision,
-                branchHead,
-                out var planStartError))
-        {
-            _planExecutionLog.Append(new PlanExecutionLogEntry(
-                Kind: "plan_start_failed",
-                Timestamp: DateTimeOffset.UtcNow.ToString("O"),
-                PlanId: groupId,
-                Revision: revision,
-                Round: resumeFromIteration > 0 ? resumeFromIteration : null,
-                TaskId: _CodeHealthGroupRunner?.CurrentStepId,
-                TaskTitle: _CodeHealthGroupRunner?.GetCurrentStepTitle(),
-                Message: planStartError,
-                Outcome: "blocked"));
-            ScheduleDecomposeSystemEntry(
-                $"Plan {groupId} did not start because its durable state could not be initialized: " +
-                (planStartError ?? "unknown persistence failure"));
-            _activeDecomposeGroupId = null;
-            _CodeHealthGroupRunner = null;
-            _conversationManager.UpdateActiveLoopExecutionState(null);
+            EnsureStartupCurrent,
+            PublishPreparedPlan,
+            () => _loopController.StartAsync(config, continuousContext: true,
+                startupWorkspace.FolderPath, resumeFromIteration, filterText: groupId,
+                featureGroups: _featureGroupStore?.Load(), hostAssignsExactPlanTask: true));
+        if (!started)
             return false;
-        }
 
-        // A resumed or assessed plan can arrive here with every implementation task complete
-        // and a ready validation as its only executable work. Activate that validation before
-        // the first loop iteration so the runner never fabricates or repeats a task turn.
-        if (_planStore?.Load(groupId) is { } startedPlan &&
-            PlanExecutionBoundaryPolicy.SelectValidation(startedPlan) is { } boundaryValidation)
-        {
-            ActivateValidationForNextIteration(groupId, startedPlan, boundaryValidation);
-        }
-
-        _activeLoopMode = LoopMode.NativeAgents;
-        SyncLoopPanel();
-        BackupAndClearLoopOutput();
-
-        await _loopController.StartAsync(config, continuousContext: true,
-            _currentWorkspace?.FolderPath, resumeFromIteration, filterText: groupId,
-            featureGroups: _featureGroupStore?.Load(), hostAssignsExactPlanTask: true);
         runtimeBinding?.EnsureCurrent();
         if (_conversationManager.ConversationState.PendingPlanContinuation is { } continuation &&
             string.Equals(continuation.PlanId, groupId, StringComparison.Ordinal) &&
-            string.Equals(continuation.Revision, revision, StringComparison.Ordinal))
+            string.Equals(continuation.Revision, startedRevision, StringComparison.Ordinal))
         {
             _conversationManager.UpdatePendingPlanContinuationState(null);
             _pendingDecomposeRecoveryResponse = null;
@@ -11613,7 +11421,7 @@ public partial class MainWindow : Window
             _pendingPlanContinuationDispatchAttempts = 0;
             SquadDashTrace.Write(
                 "PlanRecovery",
-                $"Cleared durable plan continuation after confirmed plan start plan={groupId} revision={revision}.");
+                $"Cleared durable plan continuation after confirmed plan start plan={groupId} revision={startedRevision}.");
         }
         var resumedTaskId = _conversationManager.ConversationState.ActiveLoopExecution?
             .PlanExecutionAttempt?.TaskId
@@ -11622,6 +11430,200 @@ public partial class MainWindow : Window
         // ordinary prompt queue here; the normal turn-completion path will resume draining.
         ClearQueueRecoveryHoldForPlan(groupId, resumedTaskId, "plan-started");
         return true;
+
+        bool PublishPreparedPlan(string branchHead)
+        {
+            if (durablePlan is not null)
+                durablePlan = RepairPlanSchemaBeforeExecution(durablePlan);
+            if (durablePlan is null && group is not null)
+            {
+                var approvedAt = DateTimeOffset.UtcNow;
+                var initialRevision = group.HostRevision
+                    ?? PendingDecomposePlanStore.ComputeRevision(group);
+                var approved = PendingDecomposePlanAdapter.ToPlan(
+                    new PendingDecomposePlan(initialRevision, group),
+                    approvedAt) with
+                {
+                    LifecycleStatus = PlanLifecycleStatus.Approved,
+                    Timestamps = new PlanTimestamps(approvedAt, AcceptedAt: approvedAt),
+                };
+                if (!PendingDecomposePlanAdapter.RevisionIsValid(approved))
+                    throw new InvalidDataException(
+                        $"Plan {groupId} does not match its approved durable revision.");
+                if (!TryPublishPlanProgress(approved, out var initializationError))
+                    throw new InvalidDataException(
+                        $"Plan {groupId} could not initialize its durable execution contract: {initializationError}");
+                durablePlan = approved;
+            }
+            if (durablePlan is null)
+            {
+                _conversationManager.UpdateActiveLoopExecutionState(null);
+                throw new InvalidDataException($"Plan {groupId} has no durable execution contract.");
+            }
+            var executionGroup = PendingDecomposePlanAdapter.FromPlan(durablePlan).Group with
+            {
+                HostRevision = durablePlan.Revision,
+            };
+            if (!CodeHealthGroupRunner.HasNoDependencyCycle(executionGroup, out var cycleIds))
+            {
+                _conversationManager.UpdateActiveLoopExecutionState(null);
+                throw new InvalidDataException(
+                    $"Plan {groupId} contains a dependency cycle: {string.Join(", ", cycleIds ?? [])}.");
+            }
+
+            var revision = durablePlan.Revision;
+            startedRevision = revision;
+            startupRunner.RefreshTaskDefinitions(executionGroup);
+            RefreshPlanProjectionBestEffort(durablePlan, "loop-start");
+
+            if (!string.IsNullOrWhiteSpace(expectedRevision) &&
+                !string.Equals(expectedRevision, revision, StringComparison.Ordinal))
+                SquadDashTrace.Write(
+                    "Loop",
+                    $"Reconciling live plan revision group={groupId} persistedRevision={expectedRevision} " +
+                    $"currentRevision={revision} action={revisionDriftAction}.");
+
+            _loopResumeSuppressed = false;
+            _planBranchLeasePausePending = false;
+            _planExecutionLog = new PlanExecutionLog(startupWorkspace.FolderPath);
+            _planExecutionLog.Append(new PlanExecutionLogEntry(
+                Kind: "plan_started",
+                Timestamp: DateTimeOffset.UtcNow.ToString("O"),
+                PlanId: groupId,
+                Revision: revision,
+                Round: resumeFromIteration > 0 ? resumeFromIteration : null,
+                TaskId: _CodeHealthGroupRunner?.CurrentStepId,
+                TaskTitle: _CodeHealthGroupRunner?.GetCurrentStepTitle(),
+                Message: resumeFromIteration > 0
+                    ? $"Resumed from completed iteration {resumeFromIteration}."
+                    : null,
+                Outcome: null));
+            var executionBranch = executionGroup?.Branch?.Trim();
+            if (string.IsNullOrWhiteSpace(executionBranch))
+                throw new InvalidOperationException($"Plan {groupId} has no canonical branch.");
+            var executionRevision = replayPendingResult || reclaimInFlightReview
+                ? priorExecution?.DecomposeRevision ?? revision
+                : revision;
+            var branchLease = (replayPendingResult || reclaimInFlightReview) &&
+                              priorExecution?.BranchLease is { } persistedLease &&
+                              string.Equals(persistedLease.PlanId, groupId, StringComparison.Ordinal) &&
+                              string.Equals(persistedLease.Revision, executionRevision, StringComparison.Ordinal) &&
+                              string.Equals(persistedLease.CanonicalBranch, executionBranch, StringComparison.Ordinal)
+                ? persistedLease
+                : new PlanBranchLease(
+                    groupId,
+                    executionRevision,
+                    executionBranch,
+                    branchHead,
+                    DateTimeOffset.UtcNow);
+            if (replayPendingResult)
+                _decomposeIterationBaselineCommit = priorExecution?.TaskBaselineCommit ?? branchLease.BaselineCommit;
+            var requestedRecoveryContinuation = hasRequestedRecoveryContinuation
+                ? new PlanRecoveryContinuationState(
+                    groupId,
+                    revision,
+                    continuationTaskId!,
+                    continuationSnapshot!,
+                    continuationPaths!)
+                : null;
+            // A restart/manual start may reclaim a durable recovery transaction without rebuilding
+            // it from UI state. Never skip mutation preflight because of the persisted lease and then
+            // discard that same lease when the new execution envelope is saved.
+            var effectiveRecoveryContinuation = requestedRecoveryContinuation ?? persistedRecoveryContinuation;
+            var resumeEnvelope = PlanExecutionResumeEnvelope.Create(
+                    loopPath,
+                    groupId,
+                    executionRevision,
+                    resumeFromIteration,
+                    priorExecution,
+                    reclaimPersistedExecution: replayPendingResult || reclaimInFlightReview ||
+                                                 !string.IsNullOrWhiteSpace(expectedRevision),
+                    assessedRecoveryContinuation,
+                    effectiveRecoveryContinuation) with
+                {
+                    BranchLease = branchLease,
+                    PendingDecomposeRevision = replayPendingResult || reclaimInFlightReview
+                        ? revision
+                        : null,
+                };
+            _conversationManager.UpdateActiveLoopExecutionState(resumeEnvelope);
+            if (revisionDriftAction == PlanRevisionDriftAction.ReplayCompletedTask)
+            {
+                ScheduleDecomposeSystemEntry(
+                    $"Plan ‘{durablePlan.DisplayName}’ changed while the current step was finishing. " +
+                    "SquadDash preserved the completed work, is validating it against the latest plan, " +
+                    "and will continue automatically.");
+            }
+            else if (revisionDriftAction == PlanRevisionDriftAction.ContinueInFlightReview)
+            {
+                ScheduleDecomposeSystemEntry(
+                    $"Plan ‘{durablePlan.DisplayName}’ changed during verification. " +
+                    "SquadDash preserved the completed work and verification state and will continue automatically.");
+            }
+            else if (revisionDriftAction == PlanRevisionDriftAction.RebaseToLatest)
+            {
+                ScheduleDecomposeSystemEntry(
+                    $"Plan ‘{durablePlan.DisplayName}’ changed while work was in progress. " +
+                    "SquadDash preserved the repository work and is continuing from the latest plan. " +
+                    "The active step will be rechecked against its updated contract.");
+            }
+
+            // A reconstructed verification envelope has no in-memory runner identity from the
+            // implementation round. Re-track the same pending task before the verifier starts so
+            // an accepted verdict can apply the preserved candidate instead of failing with
+            // "no tracked plan step" after verification succeeds.
+            if (_conversationManager.ConversationState.ActiveLoopExecution?.ActiveVerificationTaskId is { } verificationTaskId)
+            {
+                TrackFirstEligiblePlanStep(groupId);
+                if (!string.Equals(
+                        _CodeHealthGroupRunner?.CurrentStepId,
+                        verificationTaskId,
+                        StringComparison.Ordinal))
+                {
+                    _conversationManager.UpdateActiveLoopExecutionState(null);
+                    throw new InvalidOperationException(
+                        $"SquadDash could not restore task {verificationTaskId} as the active verification candidate.");
+                }
+            }
+
+            if (!TryPublishPlanStarted(
+                    groupId,
+                    executionGroup,
+                    revision,
+                    branchHead,
+                    out var planStartError))
+            {
+                _planExecutionLog.Append(new PlanExecutionLogEntry(
+                    Kind: "plan_start_failed",
+                    Timestamp: DateTimeOffset.UtcNow.ToString("O"),
+                    PlanId: groupId,
+                    Revision: revision,
+                    Round: resumeFromIteration > 0 ? resumeFromIteration : null,
+                    TaskId: _CodeHealthGroupRunner?.CurrentStepId,
+                    TaskTitle: _CodeHealthGroupRunner?.GetCurrentStepTitle(),
+                    Message: planStartError,
+                    Outcome: "blocked"));
+                ScheduleDecomposeSystemEntry(
+                    $"Plan {groupId} did not start because its durable state could not be initialized: " +
+                    (planStartError ?? "unknown persistence failure"));
+                _conversationManager.UpdateActiveLoopExecutionState(null);
+                return false;
+            }
+
+            // A resumed or assessed plan can arrive here with every implementation task complete
+            // and a ready validation as its only executable work. Activate that validation before
+            // the first loop iteration so the runner never fabricates or repeats a task turn.
+            if (_planStore?.Load(groupId) is { } startedPlan &&
+                PlanExecutionBoundaryPolicy.SelectValidation(startedPlan) is { } boundaryValidation)
+            {
+                ActivateValidationForNextIteration(groupId, startedPlan, boundaryValidation);
+            }
+
+            _activeLoopMode = LoopMode.NativeAgents;
+            SyncLoopPanel();
+            BackupAndClearLoopOutput();
+            return true;
+        }
     }
 
     /// <summary>
