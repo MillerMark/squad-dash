@@ -1,9 +1,29 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
 
 namespace SquadDash;
+
+internal enum SquadWorkspaceConfigStatus { Missing, Valid, Invalid, Unreadable }
+
+internal sealed record SquadWorkspaceConfig(
+    SquadWorkspaceConfigStatus Status,
+    string? SchemaVersion = null,
+    string? TeamRoot = null,
+    string? StateBackend = null,
+    string? StateLocation = null,
+    string? ProjectKey = null,
+    bool IsKnownSchema = false,
+    bool HasUnknownProperties = false,
+    string Diagnostic = "") {
+
+    public bool IsBackendSupported => StateBackend is null ||
+        string.Equals(StateBackend, "local", StringComparison.OrdinalIgnoreCase);
+    public bool RequiresReadOnly => Status is SquadWorkspaceConfigStatus.Invalid or SquadWorkspaceConfigStatus.Unreadable ||
+        (Status == SquadWorkspaceConfigStatus.Valid && (!IsKnownSchema || HasUnknownProperties || !IsBackendSupported));
+}
 
 internal sealed record SquadWorkspaceLayout(
     string ActiveDirectory,
@@ -18,6 +38,9 @@ internal sealed record SquadWorkspaceLayout(
 
     public string TeamFilePath => Path.Combine(TeamSquadFolderPath, "team.md");
     public string ProjectConfigPath => Path.Combine(ProjectSquadFolderPath, "config.json");
+    public SquadWorkspaceConfig Config { get; init; } = new(SquadWorkspaceConfigStatus.Missing);
+    public bool IsTeamStateResolved { get; init; } = true;
+    public bool RequiresReadOnly => Config.RequiresReadOnly || !IsTeamStateResolved;
 }
 
 internal static class SquadWorkspaceLayoutResolver {
@@ -43,26 +66,45 @@ internal static class SquadWorkspaceLayoutResolver {
 
         var (projectSquadDir, directoryName, reason) = resolved.Value;
         var config = LoadConfig(projectSquadDir);
-        var teamRoot = config?.TeamRoot;
+        var teamRoot = config.TeamRoot;
         var teamSquadDir = projectSquadDir;
         var isRemote = false;
         var resolutionReason = reason;
+        var isTeamStateResolved = config.Status is SquadWorkspaceConfigStatus.Missing or SquadWorkspaceConfigStatus.Valid;
 
-        var isExternalState = config is not null &&
+        var isExternalState =
             string.Equals(config.StateLocation, "external", StringComparison.OrdinalIgnoreCase);
-        if (isExternalState) {
-            var externalStateDir = TryResolveExternalStateDir(config?.ProjectKey);
+        if (!isTeamStateResolved) {
+            resolutionReason = $"{reason}; {config.Diagnostic} Project state is available for inspection only.";
+        }
+        else if (config.StateLocation is not null && !isExternalState) {
+            isTeamStateResolved = false;
+            resolutionReason = $"Unsupported state location '{config.StateLocation}'; project state is available for inspection only.";
+        }
+        else if (isExternalState) {
+            var externalStateDir = TryResolveExternalStateDir(config.ProjectKey);
             if (!string.IsNullOrWhiteSpace(externalStateDir)) {
                 teamSquadDir = externalStateDir;
                 isRemote = true;
-                resolutionReason = "Resolved external Squad state from .squad/config.json";
+                isTeamStateResolved = File.Exists(Path.Combine(teamSquadDir, "team.md"));
+                resolutionReason = isTeamStateResolved
+                    ? $"Resolved external Squad state from {directoryName}/config.json"
+                    : $"External Squad state is unavailable at '{teamSquadDir}': team.md is missing or inaccessible. No local fallback.";
+            }
+            else {
+                isTeamStateResolved = false;
+                resolutionReason = "External Squad state is unavailable: projectKey is missing or invalid. Project state is available for inspection only; no local fallback.";
             }
         }
 
-        if (!isExternalState && !isRemote && !string.IsNullOrWhiteSpace(teamRoot)) {
-            var resolvedTeamSquadDir = TryResolveTeamSquadDirectory(projectSquadDir, teamRoot);
-            if (!string.IsNullOrWhiteSpace(resolvedTeamSquadDir)) {
-                if (ShouldPreferProjectSquadDirectory(projectSquadDir, resolvedTeamSquadDir)) {
+        if (isTeamStateResolved && !isExternalState && !string.IsNullOrWhiteSpace(teamRoot)) {
+            try {
+                var resolvedTeamSquadDir = TryResolveTeamSquadDirectory(projectSquadDir, teamRoot);
+                if (resolvedTeamSquadDir is null) {
+                    isTeamStateResolved = false;
+                    resolutionReason = "Configured teamRoot could not be resolved; project state is available for inspection only.";
+                }
+                else if (config.IsBackendSupported && ShouldPreferProjectSquadDirectory(projectSquadDir, resolvedTeamSquadDir)) {
                     teamSquadDir = projectSquadDir;
                     isRemote = false;
                     resolutionReason = "Using project .squad because configured teamRoot has no team.md";
@@ -71,9 +113,22 @@ internal static class SquadWorkspaceLayoutResolver {
                     teamSquadDir = resolvedTeamSquadDir;
                     isRemote = !PathsEqual(teamSquadDir, projectSquadDir);
                     resolutionReason = reason;
+                    // A resolved project-local path can still need explicit initialization.
+                    // Missing linked state must never be treated as a new local workspace.
+                    if (isRemote && !File.Exists(Path.Combine(teamSquadDir, "team.md"))) {
+                        isTeamStateResolved = false;
+                        resolutionReason = $"Configured team state is unavailable at '{teamSquadDir}': team.md is missing or inaccessible.";
+                    }
                 }
             }
+            catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException or UnauthorizedAccessException) {
+                isTeamStateResolved = false;
+                resolutionReason = $"Configured teamRoot is invalid or inaccessible: {ex.Message} Project state is available for inspection only.";
+            }
         }
+
+        if (!config.IsBackendSupported)
+            resolutionReason += $" State backend '{config.StateBackend}' is unsupported; read-only observation only. No local backend initialization or fallback.";
 
         return new SquadWorkspaceLayout(
             normalizedDirectory,
@@ -81,10 +136,13 @@ internal static class SquadWorkspaceLayoutResolver {
             teamSquadDir,
             directoryName,
             isRemote,
-            config?.StateBackend,
-            config?.StateLocation,
-            config?.ProjectKey,
-            resolutionReason);
+            config.StateBackend,
+            config.StateLocation,
+            config.ProjectKey,
+            resolutionReason) {
+            Config = config,
+            IsTeamStateResolved = isTeamStateResolved
+        };
     }
 
     private static (string Path, string DirectoryName, string Reason)? FindSquadDirectory(string startDirectory) {
@@ -155,35 +213,70 @@ internal static class SquadWorkspaceLayoutResolver {
         }
     }
 
-    private static SquadDirectoryConfig? LoadConfig(string projectSquadDir) {
+    internal static SquadWorkspaceConfig LoadConfig(string projectSquadDir) {
         var configPath = Path.Combine(projectSquadDir, "config.json");
-        if (!File.Exists(configPath))
-            return null;
-
         try {
             using var document = JsonDocument.Parse(File.ReadAllText(configPath));
             var root = document.RootElement;
-            if (!HasNumericProperty(root, "version") || string.IsNullOrWhiteSpace(TryGetString(root, "teamRoot")))
-                return null;
+            if (root.ValueKind != JsonValueKind.Object)
+                return new(SquadWorkspaceConfigStatus.Invalid, Diagnostic: "Squad config must be a JSON object.");
 
-            return new SquadDirectoryConfig(
-                TryGetString(root, "teamRoot"),
-                TryGetString(root, "stateBackend"),
-                TryGetString(root, "stateLocation"),
-                TryGetString(root, "projectKey"));
+            var errors = new List<string>();
+            var hasVersion = root.TryGetProperty("version", out var version) && version.ValueKind == JsonValueKind.Number;
+            if (!hasVersion)
+                errors.Add("'version' must be a number (config schema, not CLI version).");
+            var teamRoot = ReadOptionalString(root, "teamRoot", errors);
+            var backend = ReadOptionalString(root, "stateBackend", errors);
+            var location = ReadOptionalString(root, "stateLocation", errors);
+            var key = ReadOptionalString(root, "projectKey", errors);
+            var usedFields = new HashSet<string>(StringComparer.Ordinal);
+            var hasUnknownProperties = false;
+            foreach (var property in root.EnumerateObject()) {
+                if (property.Name is "version" or "teamRoot" or "stateBackend" or "stateLocation" or "projectKey") {
+                    if (!usedFields.Add(property.Name))
+                        errors.Add($"'{property.Name}' is duplicated and ambiguous.");
+                }
+                else {
+                    hasUnknownProperties = true;
+                }
+            }
+            return new SquadWorkspaceConfig(
+                errors.Count == 0 ? SquadWorkspaceConfigStatus.Valid : SquadWorkspaceConfigStatus.Invalid,
+                hasVersion ? version.GetRawText() : null,
+                teamRoot, backend, location, key,
+                hasVersion && version.TryGetInt32(out var schema) && schema == 1,
+                hasUnknownProperties,
+                errors.Count == 0
+                    ? "Squad config parsed; numeric version identifies the config schema, not the CLI. Unknown properties are left untouched."
+                    : string.Join(" ", errors));
         }
-        catch {
-            return null;
+        catch (FileNotFoundException) {
+            return new(SquadWorkspaceConfigStatus.Missing, Diagnostic: "No Squad config; using existing workspace discovery.");
+        }
+        catch (DirectoryNotFoundException) {
+            return new(SquadWorkspaceConfigStatus.Missing, Diagnostic: "No Squad config; using existing workspace discovery.");
+        }
+        catch (JsonException ex) {
+            return new(SquadWorkspaceConfigStatus.Invalid, Diagnostic: $"Malformed Squad config JSON: {ex.Message}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) {
+            return new(SquadWorkspaceConfigStatus.Unreadable, Diagnostic: $"Squad config could not be read: {ex.Message}");
         }
     }
 
     private static string? TryResolveExternalStateDir(string? projectKey) {
-        var sanitized = SanitizeProjectKey(projectKey);
-        if (string.IsNullOrWhiteSpace(sanitized))
+        if (!IsValidProjectKey(projectKey))
             return null;
 
-        var globalDir = ResolveGlobalSquadPath();
-        return Path.Combine(globalDir, "projects", sanitized);
+        try {
+            var globalDir = ResolveGlobalSquadPath();
+            if (!Path.IsPathFullyQualified(globalDir))
+                return null;
+            return Path.GetFullPath(Path.Combine(globalDir, "projects", projectKey!));
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException) {
+            return null;
+        }
     }
 
     private static string? TryResolveTeamSquadDirectory(string projectSquadDir, string teamRoot) {
@@ -198,6 +291,10 @@ internal static class SquadWorkspaceLayoutResolver {
             Directory.Exists(nestedSquadDir)) {
             return Path.GetFullPath(nestedSquadDir);
         }
+
+        var legacySquadDir = Path.Combine(resolvedTeamRoot, ".ai-team");
+        if (Directory.Exists(legacySquadDir))
+            return Path.GetFullPath(legacySquadDir);
 
         if (File.Exists(Path.Combine(resolvedTeamRoot, "team.md")) ||
             Directory.Exists(resolvedTeamRoot)) {
@@ -223,28 +320,18 @@ internal static class SquadWorkspaceLayoutResolver {
         return string.Equals(normalizedLeft, normalizedRight, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string? SanitizeProjectKey(string? projectKey) {
-        if (string.IsNullOrWhiteSpace(projectKey) || projectKey.Contains("..", StringComparison.Ordinal))
-            return null;
+    private static bool IsValidProjectKey(string? projectKey) {
+        if (string.IsNullOrWhiteSpace(projectKey) || projectKey.Contains("..", StringComparison.Ordinal) ||
+            projectKey.EndsWith('.') ||
+            projectKey.Any(c => !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                (c >= '0' && c <= '9') || c is '.' or '_' or '-')))
+            return false;
 
-        var builder = new System.Text.StringBuilder(projectKey.Length);
-        foreach (var character in projectKey) {
-            if ((character >= 'a' && character <= 'z') ||
-                (character >= 'A' && character <= 'Z') ||
-                (character >= '0' && character <= '9') ||
-                character is '.' or '_' or '-') {
-                builder.Append(character);
-            }
-            else if (character is '/' or '\\') {
-                builder.Append('-');
-            }
-            else {
-                builder.Append('-');
-            }
-        }
-
-        var sanitized = builder.ToString().Trim('-');
-        return string.IsNullOrWhiteSpace(sanitized) ? null : sanitized;
+        // Never sanitize an invalid key into a different project's existing state.
+        var stem = projectKey.Split('.')[0];
+        return !new[] { "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5",
+            "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5",
+            "LPT6", "LPT7", "LPT8", "LPT9" }.Contains(stem, StringComparer.OrdinalIgnoreCase);
     }
 
     private static string ResolveGlobalSquadPath() {
@@ -268,23 +355,12 @@ internal static class SquadWorkspaceLayoutResolver {
         return Path.Combine(appData, "squad");
     }
 
-    private static string? TryGetString(JsonElement element, string propertyName) {
-        return element.ValueKind == JsonValueKind.Object &&
-               element.TryGetProperty(propertyName, out var value) &&
-               value.ValueKind == JsonValueKind.String
-            ? value.GetString()
-            : null;
+    private static string? ReadOptionalString(JsonElement element, string propertyName, List<string> errors) {
+        if (!element.TryGetProperty(propertyName, out var value))
+            return null;
+        if (value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString()))
+            return value.GetString();
+        errors.Add($"'{propertyName}' must be a non-empty string when present.");
+        return null;
     }
-
-    private static bool HasNumericProperty(JsonElement element, string propertyName) {
-        return element.ValueKind == JsonValueKind.Object &&
-               element.TryGetProperty(propertyName, out var value) &&
-               value.ValueKind == JsonValueKind.Number;
-    }
-
-    private sealed record SquadDirectoryConfig(
-        string? TeamRoot,
-        string? StateBackend,
-        string? StateLocation,
-        string? ProjectKey);
 }

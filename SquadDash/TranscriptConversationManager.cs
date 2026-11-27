@@ -2566,8 +2566,9 @@ internal sealed class TranscriptConversationManager {
         TranscriptResponseEntry entry,
         string? applicationRoot) {
         var rawText = entry.RawTextBuilder.ToString();
-        var text = MainWindow.SanitizeResponseText(rawText);
-        if (!string.IsNullOrWhiteSpace(applicationRoot))
+        var text = entry.Turn.HistoricalResponse?.ExpandResponse(rawText) ??
+                   MainWindow.SanitizeResponseText(rawText);
+        if (entry.Turn.HistoricalResponse is null && !string.IsNullOrWhiteSpace(applicationRoot))
             text = AgentArtifactBlockExpander.ExpandDisplayArtifacts(text, applicationRoot);
         var protocolJsonBlocks = TranscriptTextUtilities.ExtractInspectableProtocolJsonBlocks(rawText);
 

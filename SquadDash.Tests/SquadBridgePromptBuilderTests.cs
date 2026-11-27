@@ -2,6 +2,19 @@ namespace SquadDash.Tests;
 
 [TestFixture]
 internal sealed class SquadBridgePromptBuilderTests {
+    [TestCase("""{"version":1}""")]
+    [TestCase("""{"version":1,"stateBackend":"future-backend","unknownProperty":{"keep":true}}""")]
+    public void Build_LocalOptionalTeamRoot_DoesNotInitializeCasting(string config) {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(".squad\\config.json", config);
+        var roots = new Dictionary<string, string> { ["project"] = workspace.RootPath };
+        var before = CompatibilityTreeSnapshot.Capture(roots);
+        var prompt = new SquadBridgePromptBuilder().Build(
+            "Inspect this workspace", "Quick replies enabled.", null, null, null, workspace.RootPath).PromptText;
+        Assert.That(prompt, Does.Contain("Inspect this workspace"));
+        Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+    }
+
     [Test]
     public void Build_AppendsQuickReplyInstructionAndRoutingInstruction() {
         using var workspace = new TestWorkspace();

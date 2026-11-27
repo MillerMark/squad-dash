@@ -227,6 +227,29 @@ internal sealed class PlanApprovalRuntime
             ApprovalGateReadinessEvaluator.SelectNextUngatedTask(updated, currentStates));
     }
 
+    internal async Task RestoreReadOnlyAsync(
+        IEnumerable<Plan> plans,
+        CancellationToken cancellationToken = default)
+    {
+        foreach (var plan in plans)
+        {
+            _actions.Unregister(plan.PlanId);
+            var state = _requests.GetState(plan.PlanId);
+            var activeIds = plan.ApprovalGates
+                .Where(gate => gate.Status == PlanGateStatus.AwaitingApproval)
+                .Select(gate => gate.GateId).ToHashSet(StringComparer.Ordinal);
+            if (state is null || state.Archived || activeIds.Count == 0 ||
+                !activeIds.SetEquals(state.ActiveGateIds) || ShouldSuppressRuntimeMessageActions(plan))
+            {
+                SquadDashTrace.Write("Approval",
+                    $"Read-only restore preserved approval state for plan '{plan.PlanId}'; missing or inconsistent requests require explicit recovery.");
+                continue;
+            }
+            await _actions.RestoreAsync(plan.PlanId, plan.Revision, state.Version,
+                state.ActiveGateIds, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     /// <summary>Restores exact action versions and creates missing legacy Inbox requests.</summary>
     internal async Task RestoreAsync(
         IEnumerable<Plan> plans,

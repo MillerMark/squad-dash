@@ -149,7 +149,9 @@ internal sealed class SquadTeamRosterLoader {
             }
             return retired;
         }
-        catch {
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException
+                                   or InvalidOperationException or System.Security.SecurityException) {
+            SquadDashTrace.Write("Workspace", $"Cannot read casting registry '{registryPath}': {ex.Message}. Roster is diagnostic only; no repair was attempted.");
             return [];
         }
     }
@@ -412,7 +414,9 @@ internal sealed class SquadTeamRosterLoader {
                     }
                 }
             }
-            catch {
+            catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException
+                                       or InvalidOperationException or System.Security.SecurityException) {
+                SquadDashTrace.Write("Workspace", $"Cannot resolve agent from registry '{registryPath}': {ex.Message}. Using diagnostic folder lookup only.");
                 // A malformed optional registry must not prevent folder/name fallback below.
             }
         }

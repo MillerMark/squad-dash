@@ -10,35 +10,31 @@ internal sealed record SquadWorkspaceMutationSafety(bool ProtectCasting, string 
             var layout = SquadWorkspaceLayoutResolver.Resolve(workspaceDirectory);
             if (layout is null)
                 return new(false, "No existing Squad state.");
+            if (!layout.IsTeamStateResolved || !layout.Config.IsBackendSupported)
+                return Protected(layout.ResolutionReason);
             foreach (var root in new[] { layout.ProjectSquadFolderPath, layout.TeamSquadFolderPath }.Distinct(StringComparer.OrdinalIgnoreCase)) {
-                var configPath = Path.Combine(root, "config.json");
-                if (File.Exists(configPath)) {
-                    using var document = JsonDocument.Parse(File.ReadAllText(configPath));
-                    var config = document.RootElement;
-                    if (config.ValueKind != JsonValueKind.Object ||
-                        !config.TryGetProperty("version", out var schema) ||
-                        !schema.TryGetInt32(out var schemaVersion) || schemaVersion != 1 ||
-                        !config.TryGetProperty("teamRoot", out var teamRoot) ||
-                        teamRoot.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(teamRoot.GetString()))
-                        return Protected("Unrecognized or incomplete workspace configuration.");
-                    foreach (var property in config.EnumerateObject()) {
-                        if (property.Name is not ("version" or "teamRoot" or "stateBackend" or "stateLocation" or "projectKey"))
-                            return Protected("Workspace configuration has unqualified state metadata.");
-                        if (property.Name is "stateBackend" or "stateLocation" or "projectKey" &&
-                            property.Value.ValueKind != JsonValueKind.String)
-                            return Protected("Workspace state metadata has an unexpected type.");
+                var config = string.Equals(root, layout.ProjectSquadFolderPath, StringComparison.OrdinalIgnoreCase)
+                    ? layout.Config
+                    : SquadWorkspaceLayoutResolver.LoadConfig(root);
+                if (config.Status != SquadWorkspaceConfigStatus.Missing) {
+                    if (config.Status != SquadWorkspaceConfigStatus.Valid)
+                        return Protected(config.Diagnostic);
+                    if (!config.IsKnownSchema)
+                        return Protected("Workspace config schema is not qualified for legacy mutation (not CLI version evidence).");
+                    if (config.HasUnknownProperties)
+                        return Protected("Workspace configuration has unqualified state metadata.");
+                    if (!config.IsBackendSupported)
+                        return Protected($"Workspace state backend '{config.StateBackend}' is unsupported; read-only observation only.");
+                    if (config.StateLocation is not null &&
+                        (!string.Equals(root, layout.ProjectSquadFolderPath, StringComparison.OrdinalIgnoreCase) ||
+                         !string.Equals(config.StateLocation, "external", StringComparison.OrdinalIgnoreCase) ||
+                         !layout.IsRemote || !File.Exists(layout.TeamFilePath)))
+                         return Protected("Workspace state location is ambiguous.");
+                    if (config.TeamRoot is not null && config.StateLocation is null) {
+                        var configuredRoot = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(root)!, config.TeamRoot));
+                        if (!Directory.Exists(configuredRoot))
+                            return Protected("Configured team state is missing.");
                     }
-                    if (config.TryGetProperty("stateBackend", out var backend) &&
-                        backend.GetString() is not ("local" or "orphan" or "two-layer"))
-                        return Protected("Workspace state backend is not qualified for legacy mutation.");
-                    if (config.TryGetProperty("stateLocation", out var location) &&
-                        (location.GetString() != "external" ||
-                         !config.TryGetProperty("projectKey", out var key) || string.IsNullOrWhiteSpace(key.GetString()) ||
-                         !layout.IsRemote || !Directory.Exists(layout.TeamSquadFolderPath)))
-                        return Protected("Workspace state location is ambiguous.");
-                    var configuredRoot = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(root)!, teamRoot.GetString()!));
-                    if (!Directory.Exists(configuredRoot))
-                        return Protected("Configured team state is missing.");
                 }
                 foreach (var name in new[] { "policy.json", "registry.json", "history.json" }) {
                     var path = Path.Combine(root, "casting", name);
@@ -68,7 +64,7 @@ internal sealed record SquadWorkspaceMutationSafety(bool ProtectCasting, string 
             }
             return new(false, "Observed legacy workspace metadata; no managed ownership inferred from CLI selection.");
         }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException) {
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or NotSupportedException or System.Security.SecurityException) {
             return Protected($"Workspace state cannot be safely interpreted: {ex.Message}");
         }
     }

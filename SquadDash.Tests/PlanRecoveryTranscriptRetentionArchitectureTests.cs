@@ -72,7 +72,7 @@ internal sealed class PlanRecoveryTranscriptRetentionArchitectureTests
         var source = ReadSource("MainWindow.xaml.cs");
         var restoration = SourceRegion(
             source,
-            "private void RestoreInterruptedPlanRecoverySurfaces(string? onlyPlanId = null)",
+            "private void RestoreInterruptedPlanRecoverySurfaces(string? onlyPlanId = null, bool readOnly = false)",
             "private async Task RestoreWaitingForCleanWorktreeRecoverySurfaceAsync()");
 
         Assert.Multiple(() =>
@@ -81,6 +81,9 @@ internal sealed class PlanRecoveryTranscriptRetentionArchitectureTests
             Assert.That(restoration, Does.Contain("owner != PlanRecoverySurfaceOwner.InterruptedPlan"));
             Assert.That(restoration, Does.Contain("AppendDecomposeRecoveryActions(pendingPlan, taskId)"),
                 "Hydration must rebuild the live controls when the durable interruption remains actionable.");
+            Assert.That(source, Does.Contain(
+                "TraceWorkspaceLoadPhase(\"interrupted-plan-recovery-surfaces\", () => RestoreInterruptedPlanRecoverySurfaces(readOnly: true))"),
+                "Workspace hydration must reconstruct controls without persisting recovery repairs.");
         });
     }
 

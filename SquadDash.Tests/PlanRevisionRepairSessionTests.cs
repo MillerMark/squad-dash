@@ -280,6 +280,7 @@ internal sealed class PlanRevisionRepairSessionTests
 
         var suppressed = PlanRevisionWorkflowCoordinator.ResolveSuppressedApprovalPlanIds(
             Array.Empty<PendingPlanRevisionProposal>(),
+            currentPlans: [],
             persistedWorkflows: null,
             rejectedRecoveries: recoveries);
 

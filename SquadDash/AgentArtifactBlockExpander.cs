@@ -7,7 +7,7 @@ internal static class AgentArtifactBlockExpander
     private const string XmlDisplayArtifactStartTag = "<SQUADDASH_ARTIFACT_JSON>";
     private const string XmlDisplayArtifactEndTag = "</SQUADDASH_ARTIFACT_JSON>";
 
-    internal static string ExpandDisplayArtifacts(string text, string workspaceRoot)
+    internal static string ExpandDisplayArtifacts(string text, string workspaceRoot, bool archiveArtifacts = true)
     {
         if (string.IsNullOrWhiteSpace(text) ||
             !ContainsDisplayArtifactReference(text))
@@ -19,7 +19,7 @@ internal static class AgentArtifactBlockExpander
             if (!TryExtractDisplayArtifactReference(expanded, out var extraction) || extraction is null)
                 break;
 
-            var replacement = BuildReplacement(workspaceRoot, extraction.Payload);
+            var replacement = BuildReplacement(workspaceRoot, extraction.Payload, archiveArtifacts);
             expanded = Combine(
                 extraction.TextBeforeBlock,
                 replacement,
@@ -62,13 +62,13 @@ internal static class AgentArtifactBlockExpander
         return true;
     }
 
-    private static string BuildReplacement(string workspaceRoot, AgentArtifactReference reference)
+    private static string BuildReplacement(string workspaceRoot, AgentArtifactReference reference, bool archiveArtifacts)
     {
         if (!AgentArtifactStore.TryMaterialize(
                 workspaceRoot,
                 reference,
                 AgentArtifactStore.DefaultMaxDisplayBytes,
-                archive: true,
+                archive: archiveArtifacts,
                 out var artifact,
                 out var error) ||
             artifact is null)

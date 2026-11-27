@@ -28,12 +28,14 @@ internal sealed class SquadCompatibilityFixtureTests {
     public static IEnumerable<TestCaseData> ReadCases() {
         foreach (var layout in Layouts())
             foreach (var version in new string?[] { "0.12.0", "0.13.1", "1.0.0", "2.0.0", null })
-                yield return new TestCaseData(layout, version)
-                    .SetName($"OfflineRead_{layout.Id}_CLI_{version ?? "unknown"}");
+                foreach (var castingPresent in new[] { false, true })
+                    yield return new TestCaseData(layout, version, castingPresent)
+                        .SetName($"ProductionOpen_{layout.Id}_CLI_{version ?? "unknown"}_casting_{castingPresent}");
     }
 
     [TestCaseSource(nameof(ReadCases))]
-    public void ReadsAndReopen_PreserveAllResolvedTrees(Layout layout, string? cliVersion) {
+    [Property("requirementId", "workspace-open-preservation")]
+    public async Task ReadsAndReopen_PreserveAllResolvedTrees(Layout layout, string? cliVersion, bool castingPresent) {
         using var workspace = new TestWorkspace();
         var project = workspace.GetPath("project");
         var main = workspace.GetPath("main");
@@ -61,12 +63,14 @@ internal sealed class SquadCompatibilityFixtureTests {
             File.WriteAllText(Path.Combine(configRoot, ".squad", "config.json"), layout.Config);
         if (layout.Topology != "absent") {
             Directory.CreateDirectory(Path.Combine(team, "agents", "fixture-agent"));
-            Directory.CreateDirectory(Path.Combine(team, "casting"));
             File.WriteAllText(Path.Combine(team, "team.md"),
                 "# Squad Team\n\n## Members\n\n| Name | Role | Charter | Status |\n|---|---|---|---|\n| Fixture Agent | QA | `.squad/agents/fixture-agent/charter.md` | Active |\n");
             File.WriteAllText(Path.Combine(team, "agents", "fixture-agent", "charter.md"), "# Fixture Agent - QA\n");
-            File.WriteAllText(Path.Combine(team, "casting", "registry.json"),
-                """{"agents":{"fixture-agent":{"persistent_name":"Fixture Agent","status":"active"}}}""");
+            if (castingPresent) {
+                Directory.CreateDirectory(Path.Combine(team, "casting"));
+                File.WriteAllText(Path.Combine(team, "casting", "registry.json"),
+                    """{"agents":{"fixture-agent":{"persistent_name":"Fixture Agent","status":"active"}}}""");
+            }
         }
 
         var roots = new Dictionary<string, string> {
@@ -74,6 +78,9 @@ internal sealed class SquadCompatibilityFixtureTests {
             ["profile"] = appData, ["absent"] = absent
         };
         var watched = new[] { Path.Combine(team, "casting", "history.json"),
+            Path.Combine(team, "casting", "policy.json"), Path.Combine(team, "agents", "scribe"),
+            Path.Combine(team, "agents", "rory"), Path.Combine(team, "agents", "fact-checker"),
+            Path.Combine(team, "tmp", "host-instructions"), Path.Combine(team, "universes"),
             Path.Combine(configRoot, ".squad", "config.json"), Path.Combine(project, ".squad") };
         var before = CompatibilityTreeSnapshot.Capture(roots, watched);
         var originalAppData = Environment.GetEnvironmentVariable("APPDATA");
@@ -84,14 +91,23 @@ internal sealed class SquadCompatibilityFixtureTests {
                 Path.Combine(project, "never-execute-squad.exe"), null, cliVersion, true,
                 CliCapabilityStatus.Unknown, null, new CliUpdateInstruction(null, false, null, null));
             for (var reopen = 0; reopen < 2; reopen++) {
+                var opening = new SquadWorkspaceOpeningService().Open(project, candidate);
                 var resolved = SquadWorkspaceLayoutResolver.Resolve(project);
-                var state = new SquadInstallationStateService().GetState(project, candidate);
-                var members = new SquadTeamRosterLoader().Load(project);
+                var state = opening.InstallationState;
+                var members = opening.Members;
+                await SquadWorkspaceOpeningService.RestoreHostStateAsync(
+                    state.SquadFolderPath,
+                    new PlanApprovalRuntime(new DurableApprovalRequestManager(new InboxStore(state.SquadFolderPath)),
+                        new ApprovalActionCoordinator(), (_, _, _) =>
+                            throw new AssertionException("Opening must not regenerate durable approval evidence.")));
+                var expectedBackend = layout.Id == "absent-teamRoot" ? "local" : layout.ExpectedBackend;
                 Assert.Multiple(() => {
                     Assert.That(resolved, Is.Not.Null);
                     Assert.That(resolved!.TeamSquadFolderPath, Is.EqualTo(team));
-                    Assert.That(resolved.StateBackend, Is.EqualTo(layout.ExpectedBackend));
-                    Assert.That(state.IsWorkspaceInitialized, Is.EqualTo(layout.Topology != "absent"));
+                    Assert.That(resolved.StateBackend, Is.EqualTo(expectedBackend));
+                    Assert.That(state.IsWorkspaceInitialized,
+                        Is.EqualTo(layout.Topology != "absent" &&
+                            layout.Id is not ("external-missing-key" or "minimal-config" or "malformed-json" or "wrong-types" or "missing-version")));
                     Assert.That(members.Any(member => member.Name == "Fixture Agent"),
                         Is.EqualTo(layout.Topology != "absent"));
                     Assert.That(CompatibilityTreeSnapshot.Capture(roots, watched), Is.EqualTo(before));
@@ -112,6 +128,112 @@ internal sealed class SquadCompatibilityFixtureTests {
         Assert.That(hash, Is.EqualTo(contract.RootElement.GetProperty("layoutPayloadSha256").GetString()));
         Assert.That(Layouts().Select(layout => layout.Id), Is.Unique);
         Assert.That(contract.RootElement.GetProperty("embeddedSdk").GetString(), Is.EqualTo("0.9.5-insider.1"));
+    }
+
+    [TestCase("""{"version":1}""", null, false, TestName = "minimal-project-config")]
+    [TestCase("""{"version":1,"stateBackend":"future-backend","unknownProperty":{"keep":true}}""",
+        "future-backend", true, TestName = "unknown-backend")]
+    [Property("requirementId", "workspace-open-preservation")]
+    public void ContractExamples_UseProductionOpeningWithoutInitialization(string config, string? backend, bool readOnly) {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(".squad\\config.json", config);
+        var roots = new Dictionary<string, string> { ["project"] = workspace.RootPath };
+        var before = CompatibilityTreeSnapshot.Capture(roots);
+        for (var reopen = 0; reopen < 2; reopen++) {
+            var result = new SquadWorkspaceOpeningService().Open(workspace.RootPath, Candidate(workspace, "2.0.0"));
+            Assert.Multiple(() => {
+                Assert.That(result.InstallationState.WorkspaceLayout!.Config.Status, Is.EqualTo(SquadWorkspaceConfigStatus.Valid));
+                Assert.That(result.InstallationState.StateBackend, Is.EqualTo(backend));
+                Assert.That(result.InstallationState.RequiresReadOnly, Is.EqualTo(readOnly));
+                Assert.That(result.InstallationState.IsWorkspaceInitialized, Is.False);
+                Assert.That(result.InstallationState.WorkspaceLayout.Config.SchemaVersion, Is.EqualTo("1"));
+                Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+            });
+            if (readOnly) {
+                Assert.That(string.Join(" ", result.Diagnostics), Does.Contain("unsupported"));
+                var issue = WorkspaceIssueFactory.CreateStartupIssue(result.InstallationState);
+                Assert.That(issue!.ShowInstallButton, Is.False);
+                Assert.That(issue.Title, Does.Contain("read-only"));
+            }
+        }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    [Property("requirementId", "workspace-open-preservation")]
+    public void ProductionOpening_PreservesAbsentStateAndLegacyAiTeam(bool legacyAiTeam) {
+        using var workspace = new TestWorkspace();
+        Directory.CreateDirectory(workspace.GetPath(".git"));
+        if (legacyAiTeam)
+            workspace.CreateFile(".ai-team\\team.md", "# Existing legacy team");
+        var roots = new Dictionary<string, string> { ["project"] = workspace.RootPath };
+        var before = CompatibilityTreeSnapshot.Capture(roots, [workspace.GetPath(".squad")]);
+        for (var reopen = 0; reopen < 2; reopen++) {
+            var result = new SquadWorkspaceOpeningService().Open(workspace.RootPath, Candidate(workspace, "2.0.0"));
+            Assert.That(result.InstallationState.IsWorkspaceInitialized, Is.EqualTo(legacyAiTeam));
+            Assert.That(CompatibilityTreeSnapshot.Capture(roots, [workspace.GetPath(".squad")]), Is.EqualTo(before));
+        }
+    }
+
+    [Test]
+    [Property("requirementId", "workspace-open-preservation")]
+    public void ProductionOpening_ReportsReadFailureWithoutRepairOrFallbackInitialization() {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(".squad\\config.json", """{"version":1}""");
+        workspace.CreateFile(".squad\\team.md", "# Existing");
+        var roots = new Dictionary<string, string> { ["project"] = workspace.RootPath };
+        var before = CompatibilityTreeSnapshot.Capture(roots);
+        using (var locked = File.Open(workspace.GetPath(".squad", "config.json"), FileMode.Open, FileAccess.ReadWrite, FileShare.None)) {
+            for (var reopen = 0; reopen < 2; reopen++) {
+                var result = new SquadWorkspaceOpeningService().Open(workspace.RootPath, Candidate(workspace, "0.13.1"));
+                Assert.That(result.InstallationState.WorkspaceLayout!.Config.Status, Is.EqualTo(SquadWorkspaceConfigStatus.Unreadable));
+                Assert.That(result.InstallationState.RequiresReadOnly, Is.True);
+                Assert.That(result.InstallationState.IsSquadInstalledForActiveDirectory, Is.False);
+                Assert.That(string.Join(" ", result.Diagnostics), Does.Contain("could not be read"));
+            }
+        }
+        Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+    }
+
+    private static ResolvedCliCandidate Candidate(TestWorkspace workspace, string version) =>
+        new(CliSelectionMode.Auto, CliInstallSource.Custom, CliRuntimeType.NativeExecutable,
+            workspace.GetPath("never-execute.exe"), null, version, true,
+            CliCapabilityStatus.Unknown, null, new CliUpdateInstruction(null, false, null, null));
+
+    [TestCase(false)]
+    [TestCase(true)]
+    [Property("requirementId", "workspace-open-preservation")]
+    public async Task ProductionHostRestore_PreservesPlansInboxAndExpiredArtifacts(bool requestExists) {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(".squad\\config.json", """{"version":1}""");
+        workspace.CreateFile(".squad\\archive\\agent-artifacts\\old\\report.txt", "Retain on opening");
+        workspace.CreateFile(".squad\\codehealth-stub-state.json", """{"LastRenderedSidecarPath":"old"}""");
+        var squad = workspace.GetPath(".squad");
+        var now = DateTimeOffset.UtcNow;
+        var plan = new Plan("OPEN-PLAN", "revision", PlanSource.DecomposeDecision,
+            PlanLifecycleStatus.AwaitingApproval, "Opening", "main", "Preserve state",
+            [new PlanTask("A", "Done", "Done", [], "high", PlanTaskStatus.Complete),
+             new PlanTask("B", "Next", "Next", ["A"], "high", PlanTaskStatus.Pending)],
+            [new PlanApprovalGate("GATE", "Review", ["A"], ["B"], PlanGateStatus.AwaitingApproval)],
+            new PlanProgress(1, 2), new PlanTimestamps(now));
+        new PlanStore(squad).Save(plan);
+        var requests = new DurableApprovalRequestManager(new InboxStore(squad));
+        if (requestExists)
+            await requests.AppendCheckpointAsync(plan, plan.ApprovalGates[0],
+                new ApprovalReviewSnapshot(plan.PlanId, plan.Title, 1, 2, plan.LifecycleStatus,
+                    "GATE", "Review", ["A"], ["B"], [], [], [], [], now));
+        var roots = new Dictionary<string, string> { ["project"] = workspace.RootPath };
+        var before = CompatibilityTreeSnapshot.Capture(roots);
+        for (var reopen = 0; reopen < 2; reopen++) {
+            var opening = new SquadWorkspaceOpeningService().Open(workspace.RootPath, Candidate(workspace, "2.0.0"));
+            var actions = new ApprovalActionCoordinator();
+            var state = await SquadWorkspaceOpeningService.RestoreHostStateAsync(opening.InstallationState.SquadFolderPath,
+                new PlanApprovalRuntime(requests, actions, (_, _, _) =>
+                    throw new AssertionException("No approval evidence writes during opening.")));
+            Assert.That(state.Plans, Has.Count.EqualTo(1));
+            Assert.That(actions.GetCurrentToken(plan.PlanId) is not null, Is.EqualTo(requestExists));
+            Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+        }
     }
 
     [Test]
@@ -142,6 +264,97 @@ internal sealed class SquadCompatibilityFixtureTests {
         Assert.That(contract.GetProperty("authenticatedManual").GetProperty("defaultEnabled").GetBoolean(), Is.False);
     }
 
+    [TestCase("local", false)]
+    [TestCase("local", true)]
+    [TestCase("linked", false)]
+    [TestCase("linked", true)]
+    [TestCase("external", false)]
+    [TestCase("external", true)]
+    [Property("requirementId", "workspace-open-preservation")]
+    public async Task ProductionHistoricalRestore_PreservesArtifactsIncludingDeferredExpansion(
+        string topology, bool oldArchiveExists) {
+        using var workspace = new TestWorkspace();
+        var project = workspace.GetPath("project");
+        var linked = workspace.GetPath("linked", ".squad");
+        var profile = workspace.GetPath("profile");
+        var team = topology switch {
+            "linked" => linked,
+            "external" => Path.Combine(profile, "squad", "projects", "fixture"),
+            _ => Path.Combine(project, ".squad")
+        };
+        var config = topology switch {
+            "linked" => """{"version":1,"teamRoot":"..\\linked\\.squad","stateBackend":"orphan"}""",
+            "external" => """{"version":1,"teamRoot":".","stateLocation":"external","projectKey":"fixture"}""",
+            _ => """{"version":1,"teamRoot":".squad","stateBackend":"local"}"""
+        };
+        workspace.CreateFile("project\\.squad\\config.json", config);
+        Directory.CreateDirectory(team);
+        File.WriteAllText(Path.Combine(team, "team.md"), "# Existing team\n");
+        var temp = Path.Combine(".squad", "tmp", "agent-artifacts");
+        var archive = Path.Combine(".squad", "archive", "agent-artifacts");
+        const string planJson = """{"groupId":"HISTORY-20260806","title":"Historical plan","branch":"main","tasks":[{"id":"HISTORY-20260806-001","title":"Task","description":"Task","dependsOn":[],"priority":"high"}]}""";
+        workspace.CreateFile(Path.Combine("project", temp, "plan.json"), planJson);
+        workspace.CreateFile(Path.Combine("project", temp, "report.txt"), "Current report\r\nKeep exact bytes");
+        var yesterday = DateTimeOffset.Now.AddDays(-1).ToString("yyyy-MM-dd");
+        if (oldArchiveExists)
+            workspace.CreateFile(Path.Combine("project", archive, yesterday, "report.txt"), "Older report: do not replace");
+        if (topology != "local") {
+            Directory.CreateDirectory(Path.Combine(team, "tmp", "agent-artifacts"));
+            File.WriteAllText(Path.Combine(team, "tmp", "agent-artifacts", "report.txt"), "External team bytes");
+            Directory.CreateDirectory(Path.Combine(team, "archive", "agent-artifacts", yesterday));
+            File.WriteAllText(Path.Combine(team, "archive", "agent-artifacts", yesterday, "plan.json"), "External archive bytes");
+        }
+        static string Manifest(string marker, string path) =>
+            marker + "\n" + JsonSerializer.Serialize(new { path });
+        var planReference = Manifest(TaskPlanResponseResolver.FileMarker, Path.Combine(temp, "plan.json"));
+        var displayReference = Manifest(AgentArtifactStore.DisplayArtifactMarker, Path.Combine(temp, "report.txt"));
+        var legacyPlanReference = Manifest(AgentArtifactStore.DisplayArtifactMarker, Path.Combine(temp, "plan.json"));
+        var missingReference = Manifest(AgentArtifactStore.DisplayArtifactMarker, Path.Combine(temp, "absent.txt"));
+        var oldReference = Manifest(AgentArtifactStore.DisplayArtifactMarker, Path.Combine(archive, yesterday, "report.txt"));
+        var origin = DateTimeOffset.Now.AddDays(-30);
+        var turn = new TranscriptTurnRecord(origin, origin.AddMinutes(1), "Historical prompt", "",
+            planReference, true, [], ResponseSegments: [new(displayReference), new(missingReference), new(oldReference)]);
+        var roots = new Dictionary<string, string> { ["project"] = project, ["linked"] = linked, ["profile"] = profile };
+        var absent = new[] { Path.Combine(project, archive, DateTimeOffset.Now.ToString("yyyy-MM-dd")),
+            Path.Combine(project, temp, "absent.txt") };
+        var before = CompatibilityTreeSnapshot.Capture(roots, absent);
+        var originalAppData = Environment.GetEnvironmentVariable("APPDATA");
+        Environment.SetEnvironmentVariable("APPDATA", profile);
+        try {
+            for (var reopen = 0; reopen < 2; reopen++) {
+                var opening = new SquadWorkspaceOpeningService().Open(project, Candidate(workspace, "2.0.0"));
+                Assert.That(opening.InstallationState.SquadFolderPath, Is.EqualTo(team));
+                await SquadWorkspaceOpeningService.RestoreHostStateAsync(team,
+                    new PlanApprovalRuntime(new DurableApprovalRequestManager(new InboxStore(team)),
+                        new ApprovalActionCoordinator(), (_, _, _) =>
+                            throw new AssertionException("Historical opening must not generate approval evidence.")));
+                var restored = SquadWorkspaceOpeningService.RestoreHistoricalResponse(project, turn);
+                Assert.That(restored.PlanParserInput, Is.EqualTo("TASKS_JSON:\n" + planJson));
+                Assert.That(CompatibilityTreeSnapshot.Capture(roots, absent), Is.EqualTo(before));
+
+                // This is the same turn-owned production object used by deferred UI rendering.
+                await Task.Yield();
+                Assert.That(restored.ExpandResponse(displayReference), Does.Contain("Current report\nKeep exact bytes"));
+                Assert.That(restored.ExpandResponse(missingReference), Does.Contain("Artifact file was not found"));
+                Assert.That(restored.ExpandResponse(oldReference), oldArchiveExists
+                    ? Does.Contain("Older report: do not replace")
+                    : Does.Contain("Artifact file was not found"));
+                Assert.That(restored.ExpandResponse(legacyPlanReference), Is.Empty);
+                foreach (var historical in new[] {
+                    turn with { ResponseText = legacyPlanReference },
+                    turn with { ResponseText = "", ResponseSegments = [new(planReference)] }
+                }) {
+                    var fallback = SquadWorkspaceOpeningService.RestoreHistoricalResponse(project, historical);
+                    Assert.That(fallback.PlanParserInput, Is.EqualTo("TASKS_JSON:\n" + planJson));
+                }
+                Assert.That(CompatibilityTreeSnapshot.Capture(roots, absent), Is.EqualTo(before));
+            }
+        }
+        finally {
+            Environment.SetEnvironmentVariable("APPDATA", originalAppData);
+        }
+    }
+
     [TestCase("file")]
     [TestCase("directory")]
     [TestCase("deleted")]
@@ -160,8 +373,9 @@ internal sealed class SquadCompatibilityFixtureTests {
         Assert.That(CompatibilityTreeSnapshot.Capture(roots, [workspace.GetPath("absent")]), Is.Not.EqualTo(before));
     }
 
-    [Test, Category("CharacterizedDefect")]
-    public void OpeningHelpers_CurrentlyWriteLinkedState_NotAnApprovedOpeningContract() {
+    [Test]
+    [Property("requirementId", "workspace-open-preservation")]
+    public void ProductionOpening_PreservesLinkedStateWithAbsentBuiltins() {
         using var workspace = new TestWorkspace();
         workspace.CreateFile("project\\.squad\\config.json",
             """{"version":1,"teamRoot":"..\\linked\\.squad","stateBackend":"orphan"}""");
@@ -170,16 +384,13 @@ internal sealed class SquadCompatibilityFixtureTests {
             ["project"] = workspace.GetPath("project"), ["linked"] = workspace.GetPath("linked")
         };
         var before = CompatibilityTreeSnapshot.Capture(roots);
-        SquadScribeWorkspaceRepairService.Repair(workspace.GetPath("project"));
-        SquadPlanningWorkspaceRepairService.Repair(workspace.GetPath("project"));
-        SquadFactCheckerWorkspaceRepairService.Repair(workspace.GetPath("project"));
-        SquadInstallerService.EnsureSquadDashUniverseFiles(workspace.GetPath("project"));
-        var after = CompatibilityTreeSnapshot.Capture(roots);
-        var changes = after.Where(entry => !before.TryGetValue(entry.Key, out var value) || value != entry.Value);
-        TestContext.Out.WriteLine("DEFECT OPEN-WRITES (Step 3 must replace with no-write opening assertion):");
-        foreach (var change in changes) TestContext.Out.WriteLine(change.Key);
-        Assert.That(after, Is.Not.EqualTo(before),
-            "Characterization changed: update evidence, never require unsafe opening to stay unsafe.");
-        Assert.That(after.Keys.Except(before.Keys).Any(key => key.StartsWith("linked\\", StringComparison.Ordinal)), Is.True);
+        var candidate = new ResolvedCliCandidate(
+            CliSelectionMode.Auto, CliInstallSource.Custom, CliRuntimeType.NativeExecutable,
+            workspace.GetPath("never-execute.exe"), null, "2.0.0", true,
+            CliCapabilityStatus.Unknown, null, new CliUpdateInstruction(null, false, null, null));
+        for (var reopen = 0; reopen < 2; reopen++) {
+            _ = new SquadWorkspaceOpeningService().Open(workspace.GetPath("project"), candidate);
+            Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+        }
     }
 }

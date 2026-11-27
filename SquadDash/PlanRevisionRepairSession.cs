@@ -496,10 +496,16 @@ internal sealed class PlanRevisionWorkflowCoordinator
 
     internal static IReadOnlySet<string> ResolveSuppressedApprovalPlanIds(
         IEnumerable<PendingPlanRevisionProposal> pendingProposals,
+        IReadOnlyList<Plan> currentPlans,
         IReadOnlyList<PendingPlanRevisionWorkflowState>? persistedWorkflows,
         IEnumerable<RejectedPlanRevisionRecoveryState>? rejectedRecoveries = null)
     {
+        var plansById = currentPlans.ToDictionary(plan => plan.PlanId, StringComparer.Ordinal);
         var planIds = pendingProposals
+            .Where(proposal => proposal.Payload is { } payload &&
+                !string.IsNullOrWhiteSpace(payload.PlanId) &&
+                plansById.TryGetValue(payload.PlanId, out var current) &&
+                PendingPlanRevisionEligibility.IsEligible(current, proposal))
             .Select(proposal => proposal.Payload.PlanId)
             .Where(planId => !string.IsNullOrWhiteSpace(planId))
             .ToHashSet(StringComparer.Ordinal);

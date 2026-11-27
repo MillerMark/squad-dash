@@ -391,6 +391,8 @@
     <Compile Include="..\SquadDash\SquadCliAdapter.cs" Link="Source\SquadCliAdapter.cs" />
     <Compile Include="..\SquadDash\IntelliSenseController.cs" Link="Source\IntelliSenseController.cs" />
     <Compile Include="..\SquadDash\SquadWorkspaceLayout.cs" Link="Source\SquadWorkspaceLayout.cs" />
+    <Compile Include="..\SquadDash\SquadWorkspaceOpeningService.cs" Link="Source\SquadWorkspaceOpeningService.cs" />
+    <Compile Include="..\SquadDash\PendingPlanRevisionEligibility.cs" Link="Source\PendingPlanRevisionEligibility.cs" />
     <Compile Include="..\SquadDash\SquadInstallationStateService.cs" Link="Source\SquadInstallationStateService.cs" />
     <Compile Include="..\SquadDash\SquadInstallerService.cs" Link="Source\SquadInstallerService.cs" />
     <Compile Include="..\SquadDash\SquadWatchHealthService.cs" Link="Source\SquadWatchHealthService.cs" />

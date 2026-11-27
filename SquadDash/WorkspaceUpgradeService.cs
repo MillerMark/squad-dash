@@ -166,19 +166,15 @@ internal sealed class WorkspaceUpgradeService : IWorkspaceUpgradeService
                 GeneratedFilesAtRisk: parsed.GeneratedFilesAtRisk);
         }
 
-        if (binding is not null) {
-            var postApplySafety = SquadWorkspaceMutationSafety.Observe(workspaceDir);
-            if (postApplySafety.ProtectCasting)
-                throw new InvalidOperationException(postApplySafety.Diagnostic);
-        }
+        var postApplySafety = SquadWorkspaceMutationSafety.Observe(workspaceDir);
+        if (postApplySafety.ProtectCasting)
+            return new(false, true, postApplySafety.Diagnostic, parsed.SafeAdditionsOrRefreshes,
+                parsed.TrackedLocalChangesAtRisk, parsed.GeneratedFilesAtRisk);
 
         var doctorResult = binding is null
-            ? await _installerService.RunDoctorAsync(workspaceDir).ConfigureAwait(false)
+            ? await _installerService.RunDoctorAsync(workspaceDir, candidate, repairHostFiles: false).ConfigureAwait(false)
             : await _commandRunner.RunAsync(candidate, workspaceDir, "Run Squad Doctor", ["doctor"]).ConfigureAwait(false);
         binding?.EnsureCurrent();
-
-        if (binding is null)
-            SquadInstallerService.EnsureSquadDashUniverseFiles(workspaceDir);
 
         var resolvedCandidate = binding is null
             ? await _cliResolutionService.ResolveAsync(workspaceDir).ConfigureAwait(false)
@@ -189,7 +185,6 @@ internal sealed class WorkspaceUpgradeService : IWorkspaceUpgradeService
             var refreshedSafety = SquadWorkspaceMutationSafety.Observe(workspaceDir);
             if (refreshedSafety.ProtectCasting)
                 throw new InvalidOperationException(refreshedSafety.Diagnostic);
-            SquadInstallerService.EnsureSquadDashUniverseFiles(workspaceDir);
         }
 
         if (!doctorResult.Success)
@@ -213,6 +208,13 @@ internal sealed class WorkspaceUpgradeService : IWorkspaceUpgradeService
                 TrackedLocalChangesAtRisk: parsed.TrackedLocalChangesAtRisk,
                 GeneratedFilesAtRisk: parsed.GeneratedFilesAtRisk);
         }
+
+        binding?.EnsureCurrent();
+        var repairResult = SquadInstallerService.EnsureSquadDashUniverseFiles(
+            workspaceDir, binding?.Assessment ?? SquadRuntimeCompatibility.Assess(resolvedCandidate));
+        if (!repairResult.Success)
+            return new(false, true, repairResult.Message, parsed.SafeAdditionsOrRefreshes,
+                parsed.TrackedLocalChangesAtRisk, parsed.GeneratedFilesAtRisk);
 
         return new WorkspaceUpgradeResult(
             Success: true,

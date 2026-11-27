@@ -2,6 +2,19 @@ namespace SquadDash.Tests;
 
 [TestFixture]
 internal sealed class SquadTeamRosterLoaderTests {
+    [TestCase("""{"version":1}""")]
+    [TestCase("""{"version":1,"stateBackend":"future-backend","unknownProperty":{"keep":true}}""")]
+    public void Load_LocalOptionalTeamRoot_IsDiagnosticAndPreservesMissingBuiltIns(string config) {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(".squad\\config.json", config);
+        workspace.CreateFile(".squad\\agents\\fixture\\charter.md", "# Fixture");
+        var roots = new Dictionary<string, string> { ["project"] = workspace.RootPath };
+        var before = CompatibilityTreeSnapshot.Capture(roots);
+        var members = new SquadTeamRosterLoader().Load(workspace.RootPath);
+        Assert.That(members.Select(member => member.Name), Does.Contain("Fixture"));
+        Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+    }
+
     [Test]
     public void Load_UsesTeamFileNamesAndAppendsUtilityAgentsAtEnd() {
         using var workspace = new TestWorkspace();

@@ -140,7 +140,7 @@ internal sealed class PlanAggregateInvariantValidatorTests
     }
 
     [Test]
-    public void PlanStore_Load_MigratesContradictoryAggregateAndPersistsRepair()
+    public void PlanStore_Load_ReconcilesInMemoryWithoutPersistingRepair()
     {
         using var workspace = new TestWorkspace();
         var squad = workspace.GetPath(".squad");
@@ -149,17 +149,15 @@ internal sealed class PlanAggregateInvariantValidatorTests
         var plan = MakeContradictoryPlan();
         var path = Path.Combine(plans, plan.PlanId + ".json");
         File.WriteAllText(path, JsonSerializer.Serialize(plan));
+        var before = File.ReadAllBytes(path);
 
         var loaded = new PlanStore(squad).Load(plan.PlanId);
-        var persisted = JsonSerializer.Deserialize<Plan>(File.ReadAllText(path));
 
         Assert.Multiple(() =>
         {
             Assert.That(loaded!.RuntimeState!.Phase, Is.EqualTo(PlanRuntimePhase.Interrupted));
             Assert.That(loaded.RuntimeState.PendingEffects, Is.Empty);
-            Assert.That(persisted!.RuntimeState!.Phase, Is.EqualTo(PlanRuntimePhase.Interrupted));
-            Assert.That(persisted.RuntimeState.CurrentOperation!.Status,
-                Is.EqualTo(PlanRuntimeOperationStatus.Failed));
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
         });
     }
 

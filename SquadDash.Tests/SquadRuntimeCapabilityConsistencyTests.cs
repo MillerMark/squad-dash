@@ -23,19 +23,23 @@ internal sealed class SquadRuntimeCapabilityConsistencyTests {
                 if (failure == "exception")
                     throw new IOException("Interrupted mutation");
                 if (failure == "managed")
-                    workspace.CreateFile(@".squad\config.json", """{"version":1}""");
+                    workspace.CreateFile(@".squad\config.json", """{"version":1,"stateBackend":"two-layer"}""");
                 return Task.FromResult(new SquadCommandResult(
                     failure == "managed", failure == "managed" ? 0 : 1,
                     failure == "partial" ? "Added: .squad/new.md" : "", "Mutation failed", "fake"));
             }
         };
 
-        if (failure is "exception" or "managed")
+        if (failure == "exception")
             Assert.That(async () => await Upgrade(adapter, resolver, commands).UpgradeAsync(legacy, workspace.RootPath),
-                failure == "exception" ? Throws.TypeOf<IOException>() : Throws.TypeOf<InvalidOperationException>());
+                Throws.TypeOf<IOException>());
         else {
             var result = await Upgrade(adapter, resolver, commands).UpgradeAsync(legacy, workspace.RootPath);
             Assert.That(result.Success, Is.False);
+            if (failure == "managed") {
+                Assert.That(result.IsPartial, Is.True);
+                Assert.That(result.ErrorMessage, Does.Contain("unsupported"));
+            }
         }
 
         Assert.Multiple(() => {

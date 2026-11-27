@@ -833,6 +833,29 @@ public sealed class PlanApprovalRuntimeTests
         });
     }
 
+    [TestCase("existing")]
+    [TestCase("missing")]
+    [TestCase("stale")]
+    [Property("requirementId", "workspace-open-preservation")]
+    public async Task ReadOnlyRestore_PreservesApprovalArtifacts(string state)
+    {
+        var advanced = await _runtime.AdvanceAsync(MakePlan(PlanTaskStatus.Complete));
+        var plan = advanced.UpdatedPlan;
+        if (state == "missing")
+            _inbox.Delete(DurableApprovalRequestManager.BuildMessageId(plan.PlanId));
+        if (state == "stale")
+            plan = plan with { ApprovalGates = [] };
+        _actions.ClearAll();
+        var roots = new Dictionary<string, string> { ["workspace"] = _tempDir };
+        var before = CompatibilityTreeSnapshot.Capture(roots);
+        for (var reopen = 0; reopen < 2; reopen++)
+        {
+            await _runtime.RestoreReadOnlyAsync([plan]);
+            Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+            Assert.That(_actions.GetCurrentToken(plan.PlanId) is not null, Is.EqualTo(state == "existing"));
+        }
+    }
+
     private static Plan MakePlan(string taskBStatus)
     {
         var tasks = new[]

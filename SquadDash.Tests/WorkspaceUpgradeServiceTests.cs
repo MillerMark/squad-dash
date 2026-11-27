@@ -156,6 +156,67 @@ internal sealed class WorkspaceUpgradeServiceTests
         });
     }
 
+    [TestCase("2.0.0", """{"agents":{}}""")]
+    [TestCase(null, """{"agents":{}}""")]
+    [TestCase("unknown", """{"agents":{}}""")]
+    [TestCase("0.13.0", """{"agents":{},"owner":"runtime"}""")]
+    [TestCase("0.13.0", """{"version":2,"agents":{}}""")]
+    public async Task UpgradeAsync_UnsupportedRuntimeOrManagedState_PreservesEveryFile(string? version, string registry)
+    {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(@".squad\config.json", """{"version":1,"stateBackend":"local"}""");
+        workspace.CreateFile(@".squad\team.md", "# Existing team");
+        workspace.CreateFile(@".squad\casting\registry.json", registry);
+        workspace.CreateFile(@".squad\universes\squaddash.md", "# Existing custom universe");
+        var roots = new Dictionary<string, string> { ["workspace"] = workspace.RootPath };
+        var before = CompatibilityTreeSnapshot.Capture(roots);
+        var runner = new RecordingCommandRunner();
+        var service = CreateService(runner, dryRunSupported: true, dryRunArguments: ["upgrade", "--dry-run"]);
+
+        var result = await service.UpgradeAsync(CreateAvailableCandidate() with { Version = version }, workspace.RootPath);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.False);
+            Assert.That(result.IsPartial, Is.False);
+            Assert.That(result.ErrorMessage, Is.Not.Empty);
+            Assert.That(runner.Invocations, Is.Empty);
+            Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+        });
+    }
+
+    [TestCase("2.0.0")]
+    [TestCase(null)]
+    public async Task UpgradeAsync_PostApplyUnqualifiedRuntime_DoesNotBootstrapHostFiles(string? version)
+    {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(@".squad\config.json", """{"version":1,"stateBackend":"local"}""");
+        workspace.CreateFile(@".squad\team.md", "# Existing team");
+        var roots = new Dictionary<string, string> { ["workspace"] = workspace.RootPath };
+        var before = CompatibilityTreeSnapshot.Capture(roots);
+        var candidate = CreateAvailableCandidate() with
+        {
+            DetectedSource = CliInstallSource.NativeOther,
+            RuntimeType = CliRuntimeType.NativeExecutable
+        };
+        var runner = new RecordingCommandRunner();
+        var resolver = new StubCliResolutionService(candidate with { Version = version });
+        var service = new WorkspaceUpgradeService(runner, new SquadInstallerService(runner, resolver), resolver);
+
+        var result = await service.UpgradeAsync(candidate, workspace.RootPath);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.False);
+            Assert.That(result.IsPartial, Is.True);
+            Assert.That(result.ErrorMessage, Is.Not.Empty);
+            Assert.That(runner.Invocations.Select(call => call.DisplayName),
+                Is.EqualTo(new[] { "Apply Workspace Upgrade", "Run Squad Doctor" }));
+            Assert.That(runner.Candidates.All(input => ReferenceEquals(input, candidate)), Is.True);
+            Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+        });
+    }
+
     [Test]
     public async Task UpgradeAsync_WhenCommandFailsAfterPartialApply_PreservesParsedPartialLists()
     {

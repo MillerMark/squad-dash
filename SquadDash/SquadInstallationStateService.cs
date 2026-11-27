@@ -14,10 +14,11 @@ internal sealed class SquadInstallationStateService {
         var squadFolderPath = layout?.TeamSquadFolderPath ?? Path.Combine(normalizedDirectory, ".squad");
         var teamFilePath = layout?.TeamFilePath ?? Path.Combine(squadFolderPath, "team.md");
         var packageJsonPath = Path.Combine(normalizedDirectory, "package.json");
-        var workspaceInitialized = File.Exists(teamFilePath);
+        var workspaceInitialized = layout?.IsTeamStateResolved != false && File.Exists(teamFilePath);
         var hasPackageManifest = File.Exists(packageJsonPath);
         var resolvedCommandPath = resolvedCandidate.EntryScriptPath ?? resolvedCandidate.ExecutablePath;
         var hasResolvedCli = resolvedCandidate.IsAvailable && !string.IsNullOrWhiteSpace(resolvedCommandPath);
+        var mutationSafety = SquadWorkspaceMutationSafety.Observe(normalizedDirectory);
 
         return new SquadInstallationState(
             normalizedDirectory,
@@ -28,7 +29,7 @@ internal sealed class SquadInstallationStateService {
             workspaceInitialized,
             hasPackageManifest,
             hasResolvedCli,
-            workspaceInitialized && hasResolvedCli,
+            workspaceInitialized && hasResolvedCli && layout?.RequiresReadOnly != true && !mutationSafety.ProtectCasting,
             layout?.ProjectSquadFolderPath,
             layout?.TeamSquadFolderPath,
             layout?.IsRemote ?? false,
@@ -39,7 +40,8 @@ internal sealed class SquadInstallationStateService {
             resolvedCandidate.DetectedSource,
             resolvedCandidate.UpdateInstruction.DisplayMessage,
             SquadRuntimeCompatibility.Assess(resolvedCandidate),
-            SquadWorkspaceMutationSafety.Observe(normalizedDirectory));
+            mutationSafety,
+            layout);
     }
 
 }
@@ -64,7 +66,11 @@ internal sealed record SquadInstallationState(
     CliInstallSource DetectedCliSource = CliInstallSource.Unknown,
     string? CliUpdateGuidance = null,
     SquadRuntimeAssessment? RuntimeAssessment = null,
-    SquadWorkspaceMutationSafety? MutationSafety = null);
+    SquadWorkspaceMutationSafety? MutationSafety = null,
+    SquadWorkspaceLayout? WorkspaceLayout = null) {
+
+    public bool RequiresReadOnly => WorkspaceLayout?.RequiresReadOnly == true || MutationSafety?.ProtectCasting == true;
+}
 
 internal static class SquadInstallDiagnosticsFormatter {
     public static string Build(SquadInstallationState state) {
@@ -99,6 +105,17 @@ internal static class SquadInstallDiagnosticsFormatter {
         builder.AppendLine($"CLI version: {state.RuntimeAssessment?.FullVersion ?? "(unknown)"}");
         builder.AppendLine($"runtime assessment: {state.RuntimeAssessment?.Diagnostic ?? "Not yet assessed."}");
         builder.AppendLine($"workspace mutation safety: {state.MutationSafety?.Diagnostic ?? "Not yet observed."}");
+        builder.AppendLine($"workspace requires read-only observation: {YesOrNo(state.RequiresReadOnly)}");
+        if (state.WorkspaceLayout is { } layout) {
+            builder.AppendLine($"project config: {layout.Config.Status} ({layout.ProjectConfigPath})");
+            builder.AppendLine($"config schema version (not CLI version): {layout.Config.SchemaVersion ?? "(none)"}");
+            builder.AppendLine($"config diagnostic: {layout.Config.Diagnostic}");
+            builder.AppendLine($"team state resolved: {YesOrNo(layout.IsTeamStateResolved)}");
+            var backendSupport = layout.Config.Status is SquadWorkspaceConfigStatus.Invalid or SquadWorkspaceConfigStatus.Unreadable
+                ? "unknown (config invalid or unreadable)"
+                : YesOrNo(layout.Config.IsBackendSupported);
+            builder.AppendLine($"state backend supported: {backendSupport}");
+        }
 
         if (!string.IsNullOrWhiteSpace(state.SquadResolutionReason))
             builder.AppendLine($"resolution: {state.SquadResolutionReason}");

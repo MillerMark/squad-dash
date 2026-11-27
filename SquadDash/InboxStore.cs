@@ -59,7 +59,8 @@ public class InboxStore
     {
         lock (_sync)
         {
-            EnsureInboxDirectory();
+            if (!Directory.Exists(_inboxFolder))
+                return Array.Empty<InboxMessage>();
             var files = Directory.EnumerateFiles(
                 _inboxFolder, "*.json", SearchOption.TopDirectoryOnly);
             var archiveFolder = Path.Combine(_inboxFolder, ArchiveSubfolder);

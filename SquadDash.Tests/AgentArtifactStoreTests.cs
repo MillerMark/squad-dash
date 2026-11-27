@@ -189,7 +189,28 @@ internal sealed class AgentArtifactStoreTests
             Assert.That(expanded, Does.Contain("```json"));
             Assert.That(expanded, Does.Contain("{ \"marker\": \"INBOX_MESSAGE_JSON:\" }"));
             Assert.That(expanded, Does.Not.Contain("SQUADDASH_ARTIFACT_JSON:"));
+            Assert.That(Directory.GetFiles(workspace.GetPath(".squad", "archive", "agent-artifacts"),
+                "payload.json", SearchOption.AllDirectories), Has.Length.EqualTo(1));
         });
+    }
+
+    [Test]
+    public void TryResolve_ActivePlanExecution_StillArchivesTemporaryPayload()
+    {
+        using var workspace = new TestWorkspace();
+        const string content = """{"groupId":"ACTIVE-20260806","tasks":[]}""";
+        workspace.CreateFile(".squad\\tmp\\agent-artifacts\\plan.json", content);
+        const string response = """
+            TASKS_JSON_FILE:
+            {"path":".squad/tmp/agent-artifacts/plan.json"}
+            """;
+
+        Assert.That(TaskPlanResponseResolver.TryResolve(response, workspace.RootPath,
+            out var parserInput, out _), Is.True);
+        var archived = Directory.GetFiles(workspace.GetPath(".squad", "archive", "agent-artifacts"),
+            "plan.json", SearchOption.AllDirectories).Single();
+        Assert.That(File.ReadAllText(archived), Is.EqualTo(content));
+        Assert.That(parserInput, Is.EqualTo("TASKS_JSON:\n" + content));
     }
 
     [Test]

@@ -203,6 +203,7 @@ public partial class MainWindow : Window
     private readonly SquadTeamRosterLoader _teamRosterLoader;
     private readonly SquadRoutingDocumentService _routingDocumentService;
     private readonly SquadInstallationStateService _installationStateService;
+    private SquadWorkspaceOpening? _workspaceOpening;
     private readonly SquadInstallerService _installerService;
     private readonly ISquadCliResolutionService _cliResolutionService;
     private readonly ISquadCliSelectionStore _cliSelectionStore;
@@ -935,7 +936,8 @@ public partial class MainWindow : Window
         string? WorkspaceFolder,
         SquadInstallationState? InstallationState,
         SquadRoutingDocumentAssessment? RoutingAssessment,
-        WorkspaceIssuePresentation? StartupIssue);
+        WorkspaceIssuePresentation? StartupIssue,
+        SquadWorkspaceOpening? Opening = null);
 
     internal MainWindow(string? startupFolder = null, WorkspaceOwnershipLease? startupWorkspaceLease = null, IWorkspacePaths? workspacePaths = null, ScreenshotRefreshOptions? screenshotRefreshOptions = null, bool noWorkspaceOnStart = false, IServiceProvider? serviceProvider = null)
     {
@@ -11995,12 +11997,9 @@ public partial class MainWindow : Window
             if (alreadyStaged is not null &&
                 string.Equals(alreadyStaged.Revision, expectedRevision, StringComparison.Ordinal))
             {
-                DeletePendingPlanHumanProofCoverageReviewBestEffort(
-                    pending.CheckId,
-                    "startup found the matching plan already staged");
                 SquadDashTrace.Write("PlanPreflight",
                     $"Recovered completed preflight transaction plan={pending.Group.GroupId} " +
-                    $"revision={expectedRevision}; no duplicate review was queued.");
+                    $"revision={expectedRevision}; preserved correlation files and queued no duplicate review.");
                 return;
             }
         }
@@ -12913,12 +12912,14 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ReconcileRestoredPlanRevisionWorkflow()
+    private void ReconcileRestoredPlanRevisionWorkflow(bool readOnly = false)
     {
         var persisted = _conversationManager.ConversationState.PendingPlanRevisionWorkflows;
         var pendingProposalPlanIds = new PendingPlanRevisionProposalStore(
                 _currentWorkspace!.SquadFolderPath)
             .LoadAll()
+            .Where(proposal => PendingPlanRevisionEligibility.IsEligible(
+                _planStore?.Load(proposal.Payload.PlanId), proposal))
             .Select(proposal => proposal.Payload.PlanId)
             .ToHashSet(StringComparer.Ordinal);
         var resolutions = _planRevisionWorkflowCoordinator.ResolveRestored(
@@ -12961,7 +12962,12 @@ public partial class MainWindow : Window
                 "ReconcileRestoredPlanRevisionWorkflows");
         }
         foreach (var abandoned in abandonedToRestore)
-            _ = RestoreApprovalAfterAbandonedPlanRevisionWorkflowAsync(abandoned);
+        {
+            if (readOnly)
+                _ = RestoreAwaitingApprovalGateUIAsync(abandoned.PlanId, readOnly: true);
+            else
+                _ = RestoreApprovalAfterAbandonedPlanRevisionWorkflowAsync(abandoned);
+        }
 
         var nextReviewWorkflow = active
             .Where(workflow => !string.IsNullOrWhiteSpace(workflow.ReviewGateId) &&
@@ -12985,7 +12991,10 @@ public partial class MainWindow : Window
         foreach (var workflow in active)
         {
             SuppressCheckpointApprovalCardsForPendingRevision(workflow.PlanId);
-            SuppressApprovalRuntimeForPendingPlanRevision(workflow.PlanId);
+            if (readOnly)
+                _planApprovalRuntime?.Actions.Unregister(workflow.PlanId);
+            else
+                SuppressApprovalRuntimeForPendingPlanRevision(workflow.PlanId);
         }
     }
 
@@ -13616,7 +13625,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void RestorePendingPlanRevisionApprovalCards()
+    private void RestorePendingPlanRevisionApprovalCards(bool readOnly = false)
     {
         if (_currentWorkspace is null || _planStore is null) return;
         var proposalStore = new PendingPlanRevisionProposalStore(_currentWorkspace.SquadFolderPath);
@@ -13624,43 +13633,18 @@ public partial class MainWindow : Window
         {
             if (_renderedPlanRevisionProposalIds.Contains(pending.ProposalId)) continue;
             var current = _planStore.Load(pending.Payload.PlanId);
-            if (current is null)
+            if (current is null ||
+                !PendingPlanRevisionEligibility.TryGetPreview(current, pending, out var preview))
             {
-                proposalStore.Delete(pending.Payload.PlanId);
-                AppendLine($"A saved plan revision proposal for {pending.Payload.PlanId} became stale and was discarded. The plan was not changed.");
+                if (!readOnly && current is not null)
+                    _ = ReconcileApprovalRuntimeAfterPlanRevisionAsync(current);
+                AppendLine($"A saved plan revision proposal for {pending.Payload.PlanId} is stale or no longer valid. The proposal was preserved and does not block current-plan approval.");
                 continue;
             }
-            if (!string.Equals(current.Revision, pending.Payload.BaseRevision, StringComparison.Ordinal))
-            {
-                proposalStore.Delete(pending.Payload.PlanId);
-                _ = ReconcileApprovalRuntimeAfterPlanRevisionAsync(current);
-                AppendLine($"A saved plan revision proposal for {pending.Payload.PlanId} became stale and was discarded. The plan was not changed.");
-                continue;
-            }
-
-            if (!PlanRevisionDeltaApplier.TryPrepare(
-                    current, pending, out var prepared, out _) ||
-                prepared is null)
-            {
-                proposalStore.Delete(pending.Payload.PlanId);
-                _ = ReconcileApprovalRuntimeAfterPlanRevisionAsync(current);
-                AppendLine($"A saved plan revision proposal for {pending.Payload.PlanId} was no longer valid and was discarded. The plan was not changed.");
-                continue;
-            }
-
-            var preview = PlanRevisionApplier.Apply(
-                current,
-                prepared,
-                pending.CreatedAt,
-                pending.ApprovalOrigin);
-            if (preview.Outcome != PlanRevisionApplyOutcome.Applied)
-            {
-                proposalStore.Delete(pending.Payload.PlanId);
-                _ = ReconcileApprovalRuntimeAfterPlanRevisionAsync(current);
-                AppendLine($"A saved plan revision proposal for {pending.Payload.PlanId} was no longer valid and was discarded. The plan was not changed.");
-                continue;
-            }
-            SuppressApprovalRuntimeForPendingPlanRevision(current.PlanId);
+            if (readOnly)
+                _planApprovalRuntime?.Actions.Unregister(current.PlanId);
+            else
+                SuppressApprovalRuntimeForPendingPlanRevision(current.PlanId);
             if (ShouldSuppressApprovalCardForPausedPlan(current.PlanId))
                 continue;
             if (!_renderedPlanRevisionProposalIds.Add(pending.ProposalId))
@@ -14230,7 +14214,7 @@ public partial class MainWindow : Window
             });
     }
 
-    private void RestorePendingDecomposeApprovalSurfaces(bool promoteUnaddressedToInbox = false)
+    private void RestorePendingDecomposeApprovalSurfaces(bool promoteUnaddressedToInbox = false, bool readOnly = false)
     {
         if (_currentWorkspace is null)
             return;
@@ -14242,7 +14226,8 @@ public partial class MainWindow : Window
         {
             if (IsDurablePlanArchived(plan.Group.GroupId))
             {
-                store.Archive(plan.Group.GroupId);
+                if (!readOnly)
+                    store.Archive(plan.Group.GroupId);
                 continue;
             }
 
@@ -14268,9 +14253,9 @@ public partial class MainWindow : Window
                     plan.Group.GroupId,
                     includeLegacy: mayReconcileLegacyFailure);
 
-            if (decision.CreateInboxReminder)
+            if (decision.CreateInboxReminder && !readOnly)
                 SaveDecomposePlanInboxReminder(plan, explicitlyRequested: false);
-            if (decision.RefreshInboxReminder && reminder is not null && _inboxStore is not null)
+            if (decision.RefreshInboxReminder && !readOnly && reminder is not null && _inboxStore is not null)
             {
                 var activeBranch = ReadGitBranch(_currentWorkspace.FolderPath);
                 var refreshedReminder = DecomposePlanInbox.RefreshAutomaticReminder(
@@ -20283,11 +20268,7 @@ public partial class MainWindow : Window
 
     private async Task InitializeApprovalRuntimeAsync()
     {
-        // Developer simulations are deliberately session-scoped. Remove their disposable
-        // Inbox artifact before restoring real workspace approval state after startup or a
-        // workspace switch.
-        ClearDeveloperApprovalSimulation(restoreInboxVisibility: false, refreshInbox: false);
-        _inboxStore?.Delete(DeveloperApprovalSimulator.MessageId);
+        ClearDeveloperApprovalSimulation(restoreInboxVisibility: false, refreshInbox: false, deleteArtifacts: false);
         foreach (var reviewWindow in _openPlanApprovalReviewWindows.Values.ToArray())
             reviewWindow.Close();
         _openPlanApprovalReviewWindows.Clear();
@@ -20333,65 +20314,19 @@ public partial class MainWindow : Window
             SoundNotifications,
             _pushNotificationService);
 
-        var approvalPlans = _planStore.LoadAll().ToList();
-        var pendingRevisionProposals = new PendingPlanRevisionProposalStore(
-                _currentWorkspace.SquadFolderPath)
-            .LoadAll();
         var workstreamIndex = _conversationManager.ConversationStore.LoadWorkstreams(workspace);
         var startupWorkstreamId = workstreamIndex.ActiveWorkstreamId ??
                                   workstreamIndex.DefaultWorkstreamId;
         var startupWorkstream = _conversationManager.ConversationStore
             .LoadWorkstream(workspace, startupWorkstreamId, markViewed: false);
         var persistedRevisionWorkflows = startupWorkstream.PendingPlanRevisionWorkflows;
-        var pendingRevisionPlanIds = PlanRevisionWorkflowCoordinator
-            .ResolveSuppressedApprovalPlanIds(
-                pendingRevisionProposals,
-                persistedRevisionWorkflows,
-                RejectedPlanRevisionRecoveryCatalog.NormalizeAll(
-                    startupWorkstream.RejectedPlanRevisionRecoveries,
-                    startupWorkstream.RejectedPlanRevisionRecovery));
-        for (var index = 0; index < approvalPlans.Count; index++)
-        {
-            var plan = approvalPlans[index];
-            if (pendingRevisionPlanIds.Contains(plan.PlanId))
-                continue;
-            if (!PlanExecutionBoundaryPolicy.ShouldRecoverInterruptedApprovalBoundary(plan))
-                continue;
-
-            try
-            {
-                var recovered = _planRuntimeCoordinator!.ApplyApprovalBoundaryRecovery(plan);
-                var advance = await _planApprovalRuntime.AdvanceAsync(recovered);
-                if (TryPublishPlanProgress(advance.UpdatedPlan, out var recoveryError))
-                {
-                    approvalPlans[index] = advance.UpdatedPlan;
-                    SquadDashTrace.Write(
-                        "Approval",
-                        $"Recovered interrupted approval boundary plan={plan.PlanId} gates={advance.NewlyReadyGates.Count}.");
-                }
-                else
-                {
-                    SquadDashTrace.Write(
-                        "Approval",
-                        $"Could not persist recovered approval boundary plan={plan.PlanId}: {recoveryError}");
-                }
-            }
-            catch (Exception ex)
-            {
-                SquadDashTrace.Write(
-                    "Approval",
-                    $"Could not recover interrupted approval boundary plan={plan.PlanId}: {ex.Message}");
-            }
-        }
-
-        BindExistingManualTestKitMessages(_planStore.LoadAll());
-        await _planRevisionApprovalRuntimeCoordinator.RestoreWorkspaceAsync(
-            approvalPlans,
-            pendingRevisionPlanIds);
-        PruneArchivedPlanFamilyArtifacts(approvalPlans);
-        PlanRecoveryDecisionHandler.ArchiveObsoleteAppliedNotifications(_inboxStore);
-        ReconcileDecomposeRecoveryInboxMessages();
-        var messages = _inboxStore.LoadAll();
+        var openingHostState = await SquadWorkspaceOpeningService.RestoreHostStateAsync(
+            _currentWorkspace.SquadFolderPath, _planApprovalRuntime,
+            persistedRevisionWorkflows,
+            RejectedPlanRevisionRecoveryCatalog.NormalizeAll(
+                startupWorkstream.RejectedPlanRevisionRecoveries,
+                startupWorkstream.RejectedPlanRevisionRecovery));
+        var messages = openingHostState.Messages;
         _inboxPanel?.Refresh(messages);
         ReconcileOpenInboxWindows(messages);
     }
@@ -20536,7 +20471,7 @@ public partial class MainWindow : Window
     private void RestoreAwaitingApprovalGateUI(string? onlyPlanId = null) =>
         _ = RestoreAwaitingApprovalGateUIAsync(onlyPlanId);
 
-    private async Task RestoreAwaitingApprovalGateUIAsync(string? onlyPlanId = null)
+    private async Task RestoreAwaitingApprovalGateUIAsync(string? onlyPlanId = null, bool readOnly = false)
     {
         if (_planStore is null || _planApprovalRuntime is null) return;
         var eligiblePlans = _planStore.LoadAll()
@@ -20571,7 +20506,10 @@ public partial class MainWindow : Window
             foreach (var plan in eligiblePlans)
             {
                 GetPlanExecutionWpfHost().ReconcileApprovalQueue(plan);
-                await ReconcileApprovalRuntimeAfterPlanRevisionAsync(plan);
+                if (readOnly)
+                    await _planApprovalRuntime.RestoreReadOnlyAsync([plan]);
+                else
+                    await ReconcileApprovalRuntimeAfterPlanRevisionAsync(plan);
             }
             if (_inboxStore is not null)
             {
@@ -23558,7 +23496,7 @@ public partial class MainWindow : Window
         await StartOrResumeDurablePlanAsync(_planStore?.Load(plan.PlanId) ?? plan);
     }
 
-    private void RestoreInterruptedPlanRecoverySurfaces(string? onlyPlanId = null)
+    private void RestoreInterruptedPlanRecoverySurfaces(string? onlyPlanId = null, bool readOnly = false)
     {
         if (_currentWorkspace is null || _planStore is null) return;
         var branch = ReadGitBranch(_currentWorkspace.FolderPath);
@@ -23587,7 +23525,8 @@ public partial class MainWindow : Window
             ?? plan.Tasks.FirstOrDefault(task => task.Status != PlanTaskStatus.Complete)?.TaskId;
         if (taskId is null) return;
         var reason = plan.InterruptionData?.Reason ?? "Plan execution was interrupted and needs your attention.";
-        SaveDecomposeRecoveryInboxReminder(plan.PlanId, plan.Revision, taskId, reason);
+        if (!readOnly)
+            SaveDecomposeRecoveryInboxReminder(plan.PlanId, plan.Revision, taskId, reason);
 
         var statusMessage = PlanRecoveryPresentationBuilder.BuildStatusMessage(
             plan.InterruptionData?.TaskCommitEvidence is not null);
@@ -23704,7 +23643,9 @@ public partial class MainWindow : Window
 
     private bool HasPendingPlanRevision(string planId) =>
         _currentWorkspace is not null &&
-        new PendingPlanRevisionProposalStore(_currentWorkspace.SquadFolderPath).Load(planId) is not null;
+        PendingPlanRevisionEligibility.IsEligible(
+            _planStore?.Load(planId),
+            new PendingPlanRevisionProposalStore(_currentWorkspace.SquadFolderPath).Load(planId));
 
     private bool HasPendingPlanRevisionWorkflow(string planId) =>
         PendingPlanRevisionWorkflowState.ContainsPlan(
@@ -23725,8 +23666,8 @@ public partial class MainWindow : Window
         bool worktreeRecoveryRequested = false)
     {
         var pendingRevision = _currentWorkspace is not null &&
-            new PendingPlanRevisionProposalStore(_currentWorkspace.SquadFolderPath)
-                .Load(plan.PlanId) is not null;
+            PendingPlanRevisionEligibility.IsEligible(plan,
+                new PendingPlanRevisionProposalStore(_currentWorkspace.SquadFolderPath).Load(plan.PlanId));
         var state = _conversationManager.ConversationState;
         var rejected = RejectedPlanRevisionRecoveryCatalog.Find(
             state.RejectedPlanRevisionRecoveries,
@@ -40621,12 +40562,15 @@ public partial class MainWindow : Window
 
     private void ClearDeveloperApprovalSimulation(
         bool restoreInboxVisibility,
-        bool refreshInbox)
+        bool refreshInbox,
+        bool deleteArtifacts = true)
     {
         var hadActiveSimulation = _developerApprovalSimulator is not null;
-        _developerApprovalSimulator?.Clear();
+        if (deleteArtifacts)
+            _developerApprovalSimulator?.Clear();
         _developerApprovalSimulator = null;
-        _inboxStore?.Delete(DeveloperApprovalSimulator.MessageId);
+        if (deleteArtifacts)
+            _inboxStore?.Delete(DeveloperApprovalSimulator.MessageId);
 
         if (hadActiveSimulation || string.Equals(
                 _pendingApprovalCalloutMessageId,
@@ -44816,10 +44760,6 @@ public partial class MainWindow : Window
         ResetWorkstreamUi();
         _currentWorkspace = targetWorkspace;
         _squadCliAdapter.BeginRuntimeRefresh(targetWorkspace.FolderPath);
-        AgentArtifactStore.CleanupExpiredArchives(
-            _currentWorkspace.FolderPath,
-            DateTimeOffset.Now,
-            AgentArtifactStore.ArchiveRetention);
         DeveloperMenuItem.Visibility = WorkstreamReviewSession.IsActive || File.Exists(Path.Combine(targetWorkspace.FolderPath, "squad-dash.slnx"))
             ? Visibility.Visible : Visibility.Collapsed;
         BuildAgentSuggestions();
@@ -44848,7 +44788,6 @@ public partial class MainWindow : Window
         _planRuntimeCoordinator = new PlanExecutionEngine(_planStore, planExecutionHost);
         _inboxStore = new InboxStore(_currentWorkspace.SquadFolderPath);
         _renderedPlanRevisionProposalIds.Clear();
-        RepairActivePlanTaskProjections();
         await InitializeApprovalRuntimeAsync();
         if (_plansPanelVisible && _plansPanelController is not null)
             _plansPanelController.Refresh(_planStore.LoadAll());
@@ -44910,33 +44849,8 @@ public partial class MainWindow : Window
 
         ClearRuntimeIssue();
 
-        var repairSw = Stopwatch.StartNew();
-        try
-        {
-            HostInstructionStore.EnsureWorkspaceBundle(_currentWorkspace.SquadFolderPath);
-        }
-        catch (Exception ex)
-        {
-            SquadDashTrace.Write(
-                TraceCategory.General,
-                $"Host instruction refresh failed for '{_currentWorkspace.SquadFolderPath}': {ex.Message}");
-        }
-        SquadScribeWorkspaceRepairService.Repair(_currentWorkspace.FolderPath);
-        SquadPlanningWorkspaceRepairService.Repair(_currentWorkspace.FolderPath);
-        SquadFactCheckerWorkspaceRepairService.Repair(_currentWorkspace.FolderPath);
-        var teamRootAssessment = SquadTeamRootRepairService.Assess(_currentWorkspace.FolderPath);
-        if (teamRootAssessment.ConfigNeedsRepair)
-        {
-            var fixed_ = SquadTeamRootRepairService.RepairConfig(_currentWorkspace.FolderPath);
-            SquadDashTrace.Write(TraceCategory.Performance,
-                $"TEAM_ROOT_CONFIG_REPAIR: fixed={fixed_} folder={_currentWorkspace.FolderPath}");
-        }
-        repairSw.Stop();
-        SquadDashTrace.Write(TraceCategory.Performance, $"WORKSPACE_REPAIR: {repairSw.ElapsedMilliseconds}ms folder={_currentWorkspace.FolderPath}");
-
         await RefreshInstallationStateAsync();
         RefreshDeveloperRuntimeIssuePreview();
-        SquadInstallerService.EnsureSquadDashUniverseFiles(_currentWorkspace.FolderPath);
         ConfigureTeamFileWatcher();
         ConfigureGitHeadWatcher();
 
@@ -45019,16 +44933,8 @@ public partial class MainWindow : Window
                 if (_hasAuthoritativeBackgroundTaskSnapshot)
                     ReconcileRestoredIncompleteToolsFromBackgroundSnapshot();
             });
-        // Recovery evidence lives in the persisted transcript, which is workspace-hydrated only
-        // here. Reconcile it before rebuilding any recovery card or Inbox action.
-        await TraceWorkspaceLoadPhaseAsync(
-            "interrupted-plan-evidence",
-            () => ReconcileInterruptedPlanTaskEvidenceAsync());
-        TraceWorkspaceLoadPhase("recovery-inbox-reconcile", () => ReconcileDecomposeRecoveryInboxMessages());
-        // Repair durable state only after the workspace-scoped execution envelope is loaded,
-        // but before rebuilding approval/recovery controls from that state.
-        TraceWorkspaceLoadPhase("stale-plan-repair", () => RepairStalePlanExecutingState());
-        TraceWorkspaceLoadPhase("collected-plan-reconcile", () => ReconcileCollectedPendingPlans());
+        // Opening restores presentation only; durable recovery belongs to explicit resume.
+        SquadDashTrace.Write("Workspace", "Workspace opened read-only; automatic plan and artifact repairs were not applied.");
         TraceWorkspaceLoadPhase("plan-recovery-claim-reconcile", () => ReconcilePersistedPlanRecoveryClaims());
         // TASKS_JSON can be followed by an empty/system turn, so the plan-producing turn
         // is not necessarily the last persisted turn. Rebuild approval actions from the
@@ -45036,21 +44942,21 @@ public partial class MainWindow : Window
         // ownership from transcript position.
         TraceWorkspaceLoadPhase(
             "pending-decompose-approval-surfaces",
-            () => RestorePendingDecomposeApprovalSurfaces(promoteUnaddressedToInbox: true));
+            () => RestorePendingDecomposeApprovalSurfaces(readOnly: true));
         // Transcript hydration replaces the document. Restore durable approval cards only
         // after that replacement so a restart cannot silently erase the required action.
-        await TraceWorkspaceLoadPhaseAsync("awaiting-approval-gates", () => RestoreAwaitingApprovalGateUIAsync());
+        await TraceWorkspaceLoadPhaseAsync("awaiting-approval-gates", () => RestoreAwaitingApprovalGateUIAsync(readOnly: true));
         // Pending plan-revision cards are also live WPF controls. Restoring them before
         // LoadWorkspaceConversationAsync adds them to the document that hydration discards.
         // Restore after checkpoint cards so the unresolved revision action remains visible.
-        TraceWorkspaceLoadPhase("pending-plan-revision-cards", () => RestorePendingPlanRevisionApprovalCards());
+        TraceWorkspaceLoadPhase("pending-plan-revision-cards", () => RestorePendingPlanRevisionApprovalCards(readOnly: true));
         await TraceWorkspaceLoadPhaseAsync(
             "waiting-for-clean-worktree-recovery",
             () => RestoreWaitingForCleanWorktreeRecoverySurfaceAsync());
         // Interrupted-plan actions are live WPF controls and are not serialized with the
         // narrative. Reconstruct them only after hydration (and stale-state repair), or the
         // document replacement above will silently erase them during every restart.
-        TraceWorkspaceLoadPhase("interrupted-plan-recovery-surfaces", () => RestoreInterruptedPlanRecoverySurfaces());
+        TraceWorkspaceLoadPhase("interrupted-plan-recovery-surfaces", () => RestoreInterruptedPlanRecoverySurfaces(readOnly: true));
         TraceWorkspaceLoadPhase("failed-plan-validation-recovery", () => RestoreFailedPlanValidationRecoverySurface());
         TraceWorkspaceLoadPhase("rejected-plan-revision-recovery", () => RestoreRejectedPlanRevisionRecoverySurface());
         TraceWorkspaceLoadPhase("interrupted-prompt-recovery", () => RestoreInterruptedPromptRecoverySurface());
@@ -45385,7 +45291,7 @@ public partial class MainWindow : Window
 
         // The queue entry and its revision workflow are persisted independently. Rebind them
         // only after every saved queue ID has been restored, and before dispatch is released.
-        ReconcileRestoredPlanRevisionWorkflow();
+        ReconcileRestoredPlanRevisionWorkflow(readOnly: true);
 
         // All queue-owned startup state is now coherent. Publish one canonical
         // snapshot before queued dispatcher work or loop/plan resume callbacks run.
@@ -45508,7 +45414,8 @@ public partial class MainWindow : Window
         ScrollToEndIfAtBottom();
         MaybePromptForUniverseSelection();
         MaybePublishMissingUtilityAgentNotice();
-        MaybePublishTeamRootPollutionNotice(teamRootAssessment);
+        if (_workspaceOpening?.TeamRootAssessment is { } teamRootAssessment)
+            MaybePublishTeamRootPollutionNotice(teamRootAssessment);
         UpdateRunningInstanceRegistration();
 
         openWsSw.Stop();
@@ -45571,17 +45478,11 @@ public partial class MainWindow : Window
         if (!assessment.ConfigNeedsRepair && !assessment.HasPollution)
             return;
 
-        if (assessment.ConfigNeedsRepair && !assessment.HasPollution)
-        {
-            ShowSystemTranscriptEntry(SquadTeamRootRepairWorkflow.BuildConfigOnlyFixedMessage());
-            return;
-        }
-
         _teamRootPollutionQuickReplyEntry = ShowSystemTranscriptEntry(
             SquadTeamRootRepairWorkflow.BuildNoticeEntry(assessment));
         SquadDashTrace.Write(
             "TeamRoot",
-            $"Published teamRoot pollution notice items={assessment.PollutionItems.Count} configFixed={assessment.ConfigNeedsRepair}");
+            $"Published teamRoot pollution notice items={assessment.PollutionItems.Count} configNeedsRepair={assessment.ConfigNeedsRepair}");
     }
 
     private void HandleTeamRootCleanQuickReply(TranscriptResponseEntry entry)
@@ -45593,11 +45494,20 @@ public partial class MainWindow : Window
         if (_currentWorkspace is null)
             return;
 
-        var result = SquadTeamRootRepairService.CleanRootPollution(_currentWorkspace.FolderPath);
+        var binding = _squadCliAdapter.RuntimeBinding;
+        if (binding is null || !binding.IsCurrent() ||
+            !string.Equals(binding.WorkspaceDirectory, _currentWorkspace.FolderPath, StringComparison.OrdinalIgnoreCase))
+        {
+            ShowSystemTranscriptEntry("[info] Refresh the selected Squad runtime before explicitly repairing workspace state. Nothing was changed.");
+            return;
+        }
+        binding.EnsureCurrent();
+        var result = SquadTeamRootRepairService.CleanRootPollution(_currentWorkspace.FolderPath, binding.Assessment);
         SquadDashTrace.Write(
             "TeamRoot",
             $"Cleaned root pollution: cleaned={result.CleanedItems.Count} failed={result.FailedItems.Count}");
         ShowSystemTranscriptEntry(SquadTeamRootRepairWorkflow.BuildCleanupDoneMessage(result));
+        RefreshInstallationState();
     }
 
     private void HandleTeamRootIgnoreQuickReply(TranscriptResponseEntry entry)
@@ -49386,27 +49296,17 @@ public partial class MainWindow : Window
             isSystemInjected: turn.IsSystemInjected,
             completionId: turn.MaterializationId);
         view.PersistedRecord = turn;
+        view.HistoricalResponse = SquadWorkspaceOpeningService.RestoreHistoricalResponse(
+            GetActiveArtifactWorkspaceRoot(), turn);
         var renderedStructuredNarrative = RenderStructuredPersistedNarrative(view, turn, isLastTurn);
         if (!renderedStructuredNarrative)
             RenderLegacyPersistedNarrative(view, turn, isLastTurn);
 
         view.ResponseTextBuilder.Clear();
         view.ResponseTextBuilder.Append(turn.ResponseText);
-        var persistedResponseSegments = turn.GetResponseSegments();
-        var restoredPlanParserInput = string.Empty;
-        var restoredPlanResponseResolved = _currentWorkspace is not null &&
-            TaskPlanResponseResolver.TryResolve(
-                turn.ResponseText,
-                persistedResponseSegments.Select(segment => (string?)segment.Text),
-                persistedResponseSegments.SelectMany(segment => segment.ProtocolJsonBlocks ?? []),
-                _currentWorkspace.FolderPath,
-                out restoredPlanParserInput,
-                out _,
-                out _,
-                out _);
         if (ReferenceEquals(thread, CoordinatorThread) &&
             _currentWorkspace is not null &&
-            restoredPlanResponseResolved &&
+            view.HistoricalResponse.PlanParserInput is { } restoredPlanParserInput &&
             TasksJsonParser.TryParse(restoredPlanParserInput, out var restoredGroup) &&
             restoredGroup is not null)
         {
@@ -49833,9 +49733,10 @@ public partial class MainWindow : Window
         if (EnableFusionPatternTrace)
             TraceFusionPatternsInRawText(rawText, entry.Sequence);
 
-        var sanitizedText = AgentArtifactBlockExpander.ExpandDisplayArtifacts(
-            SanitizeResponseText(rawText),
-            GetActiveArtifactWorkspaceRoot());
+        var sanitizedText = entry.Turn.HistoricalResponse?.ExpandResponse(rawText) ??
+            AgentArtifactBlockExpander.ExpandDisplayArtifacts(
+                SanitizeResponseText(rawText),
+                GetActiveArtifactWorkspaceRoot());
         var protocolJsonBlocks = entry.ProtocolJsonBlocks is { Count: > 0 } existingProtocolJsonBlocks
             ? existingProtocolJsonBlocks
             : TranscriptTextUtilities.ExtractInspectableProtocolJsonBlocks(rawText);
@@ -54837,19 +54738,24 @@ public partial class MainWindow : Window
         {
             SquadInstallationState? installationState = null;
             SquadRoutingDocumentAssessment? routingAssessment = null;
+            SquadWorkspaceOpening? opening = null;
 
             if (!string.IsNullOrWhiteSpace(workspaceFolder) && resolvedCandidate is not null)
             {
-                installationState = _installationStateService.GetState(workspaceFolder, resolvedCandidate);
-                if (startupSimulation == DeveloperStartupIssueSimulation.None)
-                    routingAssessment = _routingDocumentService.Assess(workspaceFolder);
+                opening = new SquadWorkspaceOpeningService(
+                    _installationStateService, _routingDocumentService, _teamRosterLoader)
+                    .Open(workspaceFolder, resolvedCandidate,
+                        assessRouting: startupSimulation == DeveloperStartupIssueSimulation.None);
+                installationState = opening.InstallationState;
+                routingAssessment = opening.RoutingAssessment;
             }
 
             return new InstallationStateRefreshResult(
                 workspaceFolder,
                 installationState,
                 routingAssessment,
-                WorkspaceIssueFactory.CreateStartupIssue(installationState, startupSimulation));
+                WorkspaceIssueFactory.CreateStartupIssue(installationState, startupSimulation),
+                opening);
         }).ConfigureAwait(true);
 
         await Dispatcher.InvokeAsync(() =>
@@ -54871,6 +54777,9 @@ public partial class MainWindow : Window
 
     private void ApplyInstallationStateRefresh(InstallationStateRefreshResult result)
     {
+        _workspaceOpening = _currentWorkspace is null ? null : result.Opening;
+        foreach (var diagnostic in _workspaceOpening?.Diagnostics ?? [])
+            SquadDashTrace.Write("Workspace", diagnostic);
         _currentInstallationState = _currentWorkspace is null
             ? null
             : result.InstallationState;
@@ -58238,12 +58147,8 @@ public partial class MainWindow : Window
             !string.Equals(current.Revision, cardBasePlan.Revision, StringComparison.Ordinal))
             return null;
 
-        if (!PlanRevisionDeltaApplier.TryPrepare(
-                current, latest, out var prepared, out _) || prepared is null)
-            return null;
-        var preview = PlanRevisionApplier.Apply(
-            current, prepared, latest.CreatedAt, latest.ApprovalOrigin);
-        return preview.Outcome == PlanRevisionApplyOutcome.Applied ? preview.UpdatedPlan : null;
+        return PendingPlanRevisionEligibility.TryGetPreview(current, latest, out var preview)
+            ? preview.UpdatedPlan : null;
     }
 
     private PlanDefinitionEditResult SavePendingPlanRevisionEdit(
@@ -68249,8 +68154,6 @@ public partial class MainWindow : Window
                 AppendMaintenanceStub(stub.TaskTitle, stub.ThreadId, stub.AnchorIndex, stub.StartedAt,
                     TimeSpan.FromSeconds(stub.DurationSeconds));
 
-            stubState.LastRenderedSidecarPath = sidecarPath;
-            stubState.Save();
             _renderedSidecarPaths.Add(sidecarPath);
         }
         catch (Exception ex)

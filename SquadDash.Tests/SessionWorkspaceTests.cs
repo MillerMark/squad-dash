@@ -92,4 +92,57 @@ internal sealed class SessionWorkspaceTests {
 
         Assert.That(result.SolutionPath, Is.Null);
     }
+
+    [TestCase(".squad", false)]
+    [TestCase(".ai-team", false)]
+    [TestCase(".squad", true)]
+    [TestCase(".ai-team", true)]
+    public void SquadFolderPath_GitWorktree_PreservesMainAndLinkedDiscovery(string directoryName, bool linked) {
+        using var workspace = new TestWorkspace();
+        Directory.CreateDirectory(workspace.GetPath("main", ".git", "worktrees", "feature"));
+        workspace.CreateFile("feature\\.git", "gitdir: ..\\main\\.git\\worktrees\\feature\n");
+        workspace.CreateFile(Path.Combine("main", directoryName, "team.md"), "# Main team");
+        if (linked) {
+            workspace.CreateFile(Path.Combine("main", directoryName, "config.json"),
+                """{"version":1,"teamRoot":"..\\linked"}""");
+            workspace.CreateFile(Path.Combine("linked", directoryName, "team.md"), "# Linked team");
+        }
+
+        var session = SessionWorkspace.Create(workspace.GetPath("feature"));
+        var expected = linked ? workspace.GetPath("linked", directoryName) : workspace.GetPath("main", directoryName);
+
+        Assert.Multiple(() => {
+            Assert.That(session.SquadFolderPath, Is.EqualTo(expected));
+            Assert.That(session.ProjectSquadFolderPath, Is.EqualTo(workspace.GetPath("main", directoryName)));
+            Assert.That(Directory.Exists(workspace.GetPath("feature", ".squad")), Is.False);
+            Assert.That(SquadWorkspaceLayoutResolver.ResolveTeamFilePath(session.FolderPath, "team.md"),
+                Is.EqualTo(Path.Combine(expected, "team.md")));
+        });
+    }
+
+    [Test]
+    public void SquadFolderPath_WorktreeLocalState_TakesPrecedenceOverMainCheckout() {
+        using var workspace = new TestWorkspace();
+        Directory.CreateDirectory(workspace.GetPath("main", ".git", "worktrees", "feature"));
+        workspace.CreateFile("main\\.squad\\team.md", "# Main team");
+        workspace.CreateFile("feature\\.git", "gitdir: ..\\main\\.git\\worktrees\\feature\n");
+        workspace.CreateFile("feature\\.squad\\config.json", """{"version":1}""");
+        workspace.CreateFile("feature\\.squad\\team.md", "# Feature team");
+
+        var session = SessionWorkspace.Create(workspace.GetPath("feature"));
+
+        Assert.That(session.SquadFolderPath, Is.EqualTo(workspace.GetPath("feature", ".squad")));
+    }
+
+    [Test]
+    public void SquadFolderPath_StopsDiscoveryAtGitRepositoryBoundary() {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(".squad\\team.md", "# Unrelated parent team");
+        Directory.CreateDirectory(workspace.GetPath("nested", ".git"));
+
+        var session = SessionWorkspace.Create(workspace.GetPath("nested"));
+
+        Assert.That(session.SquadFolderPath, Is.EqualTo(workspace.GetPath("nested", ".squad")));
+        Assert.That(SquadWorkspaceLayoutResolver.Resolve(session.FolderPath), Is.Null);
+    }
 }

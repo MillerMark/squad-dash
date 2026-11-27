@@ -161,9 +161,16 @@ internal sealed class SquadInstallerService {
     public async Task<SquadCommandResult> RunDoctorAsync(
         string activeDirectory,
         IProgress<string>? progress = null) {
-        progress?.Report("Running Squad doctor...");
-
         var resolvedCandidate = await _cliResolutionService.ResolveAsync(activeDirectory).ConfigureAwait(false);
+        return await RunDoctorAsync(activeDirectory, resolvedCandidate, progress).ConfigureAwait(false);
+    }
+
+    public async Task<SquadCommandResult> RunDoctorAsync(
+        string activeDirectory,
+        ResolvedCliCandidate resolvedCandidate,
+        IProgress<string>? progress = null,
+        bool repairHostFiles = true) {
+        progress?.Report("Running Squad doctor...");
         if (!resolvedCandidate.IsAvailable) {
             return new SquadCommandResult(
                 false,
@@ -173,6 +180,10 @@ internal sealed class SquadInstallerService {
                 resolvedCandidate.UpdateInstruction.DisplayMessage ??
                 "Squad CLI is not available for this workspace.");
         }
+
+        var blocked = GetHostMutationBlockReason(activeDirectory, SquadRuntimeCompatibility.Assess(resolvedCandidate));
+        if (blocked is not null)
+            return HostRepairFailure(blocked);
 
         var prerequisites = await ValidatePrerequisitesAsync(activeDirectory, resolvedCandidate).ConfigureAwait(false);
         if (!prerequisites.Success) {
@@ -191,10 +202,8 @@ internal sealed class SquadInstallerService {
                 "Run Squad Doctor",
                 ["doctor"])
             .ConfigureAwait(false);
-        if (doctorResult.Success) {
-            SquadScribeWorkspaceRepairService.Repair(activeDirectory);
-            SquadPlanningWorkspaceRepairService.Repair(activeDirectory);
-        }
+        if (doctorResult.Success && repairHostFiles)
+            return CombineInstallResults(doctorResult, EnsureSquadDashUniverseFiles(activeDirectory, resolvedCandidate));
 
         return doctorResult;
     }
@@ -205,6 +214,10 @@ internal sealed class SquadInstallerService {
         IProgress<string>? progress,
         params SquadCommandResult[] priorSteps) {
         var sourceLabel = GetInstallSourceLabel(resolvedCandidate);
+        var blocked = GetHostMutationBlockReason(activeDirectory, SquadRuntimeCompatibility.Assess(resolvedCandidate));
+        if (blocked is not null)
+            return CombineInstallResults(priorSteps.Append(TagSource(HostRepairFailure(blocked), sourceLabel)).ToArray());
+
         var prerequisites = await ValidatePrerequisitesAsync(activeDirectory, resolvedCandidate).ConfigureAwait(false);
         if (!prerequisites.Success) {
             return CombineInstallResults(
@@ -221,14 +234,8 @@ internal sealed class SquadInstallerService {
 
         if (IsWorkspaceInitialized(activeDirectory)) {
             return CombineInstallResults(
-                priorSteps.Append(new SquadCommandResult(
-                        true,
-                        0,
-                        "Squad workspace already initialized.",
-                        string.Empty,
-                        "Squad is installed and ready to run locally.",
-                        null,
-                        sourceLabel))
+                priorSteps.Append(TagSource(
+                        EnsureSquadDashUniverseFiles(activeDirectory, resolvedCandidate), sourceLabel))
                     .ToArray());
         }
 
@@ -241,7 +248,10 @@ internal sealed class SquadInstallerService {
             .ConfigureAwait(false);
 
         if (initResult.Success)
-            WriteSquadDashUniverseFiles(activeDirectory);
+            return CombineInstallResults(priorSteps.Concat(new[] {
+                TagSource(initResult, sourceLabel),
+                TagSource(EnsureSquadDashUniverseFiles(activeDirectory, resolvedCandidate), sourceLabel)
+            }).ToArray());
 
         return CombineInstallResults(priorSteps.Append(TagSource(initResult, sourceLabel)).ToArray());
     }
@@ -345,46 +355,66 @@ internal sealed class SquadInstallerService {
         }
     }
 
-    public static void EnsureSquadDashUniverseFiles(string activeDirectory) {
-        var layout = SquadWorkspaceLayoutResolver.Resolve(activeDirectory);
-        if (layout is null)
-            return;
-
-        if (!Directory.Exists(layout.TeamSquadFolderPath))
-            return;
-
-        WriteSquadDashUniverseFiles(activeDirectory, layout.TeamSquadFolderPath);
-        SquadScribeWorkspaceRepairService.Repair(activeDirectory);
-        SquadPlanningWorkspaceRepairService.Repair(activeDirectory);
+    internal static string? GetHostMutationBlockReason(string activeDirectory, SquadRuntimeAssessment assessment) {
+        if (!assessment.PersonalSquadEligible)
+            return assessment.Diagnostic + " Host workspace repairs require a qualified legacy runtime.";
+        var safety = SquadWorkspaceMutationSafety.Observe(activeDirectory);
+        return safety.ProtectCasting ? safety.Diagnostic : null;
     }
 
-    private static void WriteSquadDashUniverseFiles(string activeDirectory, string? squadFolderPath = null) {
+    public static SquadCommandResult EnsureSquadDashUniverseFiles(
+        string activeDirectory, ResolvedCliCandidate candidate) =>
+        EnsureSquadDashUniverseFiles(activeDirectory, SquadRuntimeCompatibility.Assess(candidate));
+
+    public static SquadCommandResult EnsureSquadDashUniverseFiles(
+        string activeDirectory, SquadRuntimeAssessment assessment) {
         try {
-            var squadDir = squadFolderPath ?? Path.Combine(activeDirectory, ".squad");
-            var universesDir = Path.Combine(squadDir, "universes");
-            Directory.CreateDirectory(universesDir);
+            var blocked = GetHostMutationBlockReason(activeDirectory, assessment);
+            if (blocked is not null)
+                return HostRepairFailure(blocked);
 
-            var squadDashMd = LoadEmbeddedSquadDashMd();
-            // Always overwrite SquadDash-owned roster files so new agents are visible
-            // after an app update without requiring a fresh workspace install.
-            UpdateUniverseMarkdown(universesDir, "squaddash.md", squadDashMd);
-            UpdateUniverseMarkdown(universesDir, "squaddash-profiles.md", LoadEmbeddedSquadDashProfilesMd());
+            var layout = SquadWorkspaceLayoutResolver.Resolve(activeDirectory);
+            if (layout is null || !Directory.Exists(layout.TeamSquadFolderPath))
+                return new(true, 0, string.Empty, string.Empty, "No existing Squad workspace to repair.");
 
-            // Also write to .squad/templates/universes/ so the agent init flow can
-            // find the file at the standard templates path without a ⚠ warning.
-            var templateUniversesDir = Path.Combine(squadDir, "templates", "universes");
-            Directory.CreateDirectory(templateUniversesDir);
-            UpdateUniverseMarkdown(templateUniversesDir, "squaddash.md", squadDashMd);
-
-            EnsureLoopFiles(squadDir);
-            EnsureCodeHealthFile(squadDir);
-            EnsureCastingStateFiles(squadDir);
-            PatchCastingPolicy(squadDir);
-            EnsureCodeHealthStateInGitIgnore(activeDirectory);
+            SquadTeamRootRepairService.RepairConfig(activeDirectory, assessment);
+            layout = SquadWorkspaceLayoutResolver.Resolve(activeDirectory)!;
+            HostInstructionStore.EnsureWorkspaceBundle(layout.TeamSquadFolderPath);
+            WriteSquadDashUniverseFiles(activeDirectory, layout.TeamSquadFolderPath);
+            SquadScribeWorkspaceRepairService.Repair(activeDirectory);
+            SquadPlanningWorkspaceRepairService.Repair(activeDirectory);
+            SquadFactCheckerWorkspaceRepairService.Repair(activeDirectory);
+            return new(true, 0, string.Empty, string.Empty, "Explicit SquadDash workspace repairs completed.");
         }
-        catch {
-            // Non-fatal — Squad installed successfully; user can add universe files manually.
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or
+                                   InvalidOperationException or ArgumentException or NotSupportedException or System.Security.SecurityException) {
+            return HostRepairFailure($"SquadDash workspace repair failed: {ex.Message}");
         }
+    }
+
+    private static SquadCommandResult HostRepairFailure(string diagnostic) {
+        SquadDashTrace.Write(TraceCategory.General, diagnostic);
+        return new(false, null, string.Empty, diagnostic, diagnostic);
+    }
+
+    private static void WriteSquadDashUniverseFiles(string activeDirectory, string squadDir) {
+        var universesDir = Path.Combine(squadDir, "universes");
+        Directory.CreateDirectory(universesDir);
+
+        var squadDashMd = LoadEmbeddedSquadDashMd();
+        // Refresh host-owned roster files only as part of an explicit repair.
+        UpdateUniverseMarkdown(universesDir, "squaddash.md", squadDashMd);
+        UpdateUniverseMarkdown(universesDir, "squaddash-profiles.md", LoadEmbeddedSquadDashProfilesMd());
+
+        var templateUniversesDir = Path.Combine(squadDir, "templates", "universes");
+        Directory.CreateDirectory(templateUniversesDir);
+        UpdateUniverseMarkdown(templateUniversesDir, "squaddash.md", squadDashMd);
+
+        EnsureLoopFiles(squadDir);
+        EnsureCodeHealthFile(squadDir);
+        EnsureCastingStateFiles(squadDir);
+        PatchCastingPolicy(squadDir);
+        EnsureCodeHealthStateInGitIgnore(activeDirectory, throwOnFailure: true);
     }
 
     private static void EnsureLoopFiles(string squadDir) {
@@ -490,7 +520,7 @@ internal sealed class SquadInstallerService {
     /// control by adding any missing entries to the workspace <c>.gitignore</c>. Creates
     /// the file if absent. Returns <c>true</c> if the file was modified.
     /// </summary>
-    internal static bool EnsureCodeHealthStateInGitIgnore(string workspaceFolder) {
+    internal static bool EnsureCodeHealthStateInGitIgnore(string workspaceFolder, bool throwOnFailure = false) {
         // Each tuple: (gitignore entry, comment line written above it on first add)
         (string Entry, string Comment)[] required = [
             // Squad ephemeral directories — never track runtime state or user-local data
@@ -545,6 +575,8 @@ internal sealed class SquadInstallerService {
         catch (Exception ex) {
             SquadDashTrace.Write(TraceCategory.General,
                 $"SquadInstallerService: failed to update .gitignore at {gitIgnorePath}: {ex.Message}");
+            if (throwOnFailure)
+                throw;
             return false;
         }
     }

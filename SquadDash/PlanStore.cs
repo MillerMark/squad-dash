@@ -271,10 +271,9 @@ internal sealed class PlanStore
                 DateTimeOffset.UtcNow);
             if (!ReferenceEquals(reconciled, plan) && reconciled != plan)
             {
-                JsonFileStorage.AtomicWrite(path, reconciled, WriteOptions);
                 SquadDashTrace.Write(
                     "PlanRuntime",
-                    $"Reconciled contradictory durable runtime state for plan '{planId}' while loading.");
+                    $"Observed contradictory runtime state for plan '{planId}'; reconciliation is in memory until an explicit save.");
             }
             return reconciled;
         }

@@ -115,7 +115,7 @@ internal sealed class WorkspaceUpgradeLifecycleCharacterizationTests
             Assert.That(recovered.ErrorMessage, Is.Null);
             Assert.That(fixture.Runner.Invocations, Has.Count.EqualTo(3));
             Assert.That(fixture.Runner.RemainingResults, Is.Zero);
-            Assert.That(fixture.Resolver.Calls, Is.EqualTo(new[] { fixture.Project, fixture.Project }));
+            Assert.That(fixture.Resolver.Calls, Is.EqualTo(new[] { fixture.Project }));
             Assert.That(File.ReadAllBytes(fixture.SettingsPath), Is.EqualTo(pendingBytes),
                 "The service itself never resolves pending state; MainWindow owns that callback.");
             Assert.That(fixture.SettingsSnapshot(), Is.EqualTo(settingsBefore));
@@ -175,7 +175,7 @@ internal sealed class WorkspaceUpgradeLifecycleCharacterizationTests
             TeamSnapshotKey = external ? @"profile\squad\projects\fixture" : @"linked\.squad";
             _workspace.CreateFile(@"project\.squad\config.json", external
                 ? """{"version":1,"teamRoot":".","stateLocation":"external","projectKey":"fixture"}"""
-                : """{"version":1,"teamRoot":"..\\linked\\.squad","stateBackend":"orphan"}""");
+                : """{"version":1,"teamRoot":"..\\linked\\.squad","stateBackend":"local"}""");
             Directory.CreateDirectory(Team);
             File.WriteAllText(Path.Combine(Team, "team.md"), "# Existing team\n");
             _workspace.CreateFile(@"project\upgrade-marker.txt", "original project\n");
@@ -188,13 +188,13 @@ internal sealed class WorkspaceUpgradeLifecycleCharacterizationTests
                 ["absent"] = _workspace.GetPath("absent")
             };
 
-            // Seed legitimate host-owned files before measuring apply deltas. Their opening
-            // mutation defect is independently covered by SquadCompatibilityFixtureTests.
-            SquadInstallerService.EnsureSquadDashUniverseFiles(Project);
             Candidate = new ResolvedCliCandidate(
                 CliSelectionMode.Auto, CliInstallSource.NativeOther, CliRuntimeType.NativeExecutable,
                 _workspace.GetPath("never-execute-squad.exe"), null, "0.13.1", true,
                 CliCapabilityStatus.Supported, null, new CliUpdateInstruction(null, false, null, null));
+            // Explicitly seed host-owned files using the selected legacy runtime before measuring deltas.
+            var repair = SquadInstallerService.EnsureSquadDashUniverseFiles(Project, Candidate);
+            Assert.That(repair.Success, Is.True, repair.Message);
             Resolver = new RecordingResolver(Candidate);
             Service = new WorkspaceUpgradeService(Runner, new SquadInstallerService(Runner, Resolver), Resolver);
         }

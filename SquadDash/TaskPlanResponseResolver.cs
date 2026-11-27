@@ -37,7 +37,8 @@ internal static class TaskPlanResponseResolver
         out string? source,
         out string? diagnostic,
         out bool payloadDetected,
-        bool allowUnmarkedSingleObject = false)
+        bool allowUnmarkedSingleObject = false,
+        bool archiveArtifacts = true)
     {
         parserInput = string.Empty;
         source = null;
@@ -70,6 +71,7 @@ internal static class TaskPlanResponseResolver
                         candidate.Text,
                         FileMarker,
                         workspaceRoot,
+                        archiveArtifacts,
                         requirePlanShape: false,
                         out parserInput,
                         out source,
@@ -105,6 +107,7 @@ internal static class TaskPlanResponseResolver
                     candidate.Text,
                     AgentArtifactStore.DisplayArtifactMarker,
                     workspaceRoot,
+                    archiveArtifacts,
                     requirePlanShape: true,
                     out parserInput,
                     out source,
@@ -179,6 +182,7 @@ internal static class TaskPlanResponseResolver
         string candidateText,
         string marker,
         string workspaceRoot,
+        bool archiveArtifacts,
         bool requirePlanShape,
         out string parserInput,
         out string? source,
@@ -202,7 +206,7 @@ internal static class TaskPlanResponseResolver
                 workspaceRoot,
                 extraction.Payload,
                 AgentArtifactStore.DefaultMaxInboxBytes,
-                archive: true,
+                archive: archiveArtifacts,
                 out var artifact,
                 out var artifactError,
                 allowJsonLineEndingEquivalentHash:

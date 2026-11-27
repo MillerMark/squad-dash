@@ -13,14 +13,19 @@ internal static class SquadTeamRootRepairWorkflow {
 
         if (assessment.ConfigNeedsRepair) {
             sb.AppendLine();
-            sb.AppendLine("The `teamRoot` setting in `.squad/config.json` has been corrected automatically. Future Squad CLI runs will write to `.squad/` instead.");
+            sb.AppendLine("The `teamRoot` setting in `.squad/config.json` may need correction. Opening this workspace did not change it. Explicit cleanup will repair it only when the selected runtime and workspace state are safe.");
         }
 
         if (assessment.HasPollution) {
             sb.AppendLine();
-            sb.AppendLine("The following Squad-generated items are duplicated at the workspace root and can be safely removed:");
+            sb.AppendLine("The following items may be duplicated Squad files. Explicit cleanup will check runtime and workspace safety before removing them:");
             foreach (var item in assessment.PollutionItems)
                 sb.AppendLine($"- `{item}`");
+        }
+
+        if (!string.IsNullOrWhiteSpace(assessment.Diagnostic)) {
+            sb.AppendLine();
+            sb.AppendLine(assessment.Diagnostic);
         }
 
         sb.AppendLine();

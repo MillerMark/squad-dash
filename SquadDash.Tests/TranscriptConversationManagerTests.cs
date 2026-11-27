@@ -1778,9 +1778,10 @@ internal sealed class TranscriptConversationManagerTests {
         Assert.That(File.ReadAllText(historyPath), Is.EqualTo("[\"must not resurrect\"]"));
     }
 
-    [Test, Apartment(ApartmentState.STA)]
-    public void BuildTranscriptTurnRecord_ExpandsDisplayArtifactSegmentsBeforePersisting() {
+    [TestCase(false), TestCase(true), Apartment(ApartmentState.STA)]
+    public void BuildTranscriptTurnRecord_ExpandsDisplayArtifactSegmentsBeforePersisting(bool historical) {
         using var workspace = new TestWorkspace();
+        using var otherWorkspace = new TestWorkspace();
         workspace.CreateFile(
             Path.Combine(".squad", "tmp", "agent-artifacts", "guided-tour-data-loss-prompt.md"),
             "# Guided tour data loss\n\nPersisted artifact content.");
@@ -1806,7 +1807,19 @@ internal sealed class TranscriptConversationManagerTests {
             """);
         turn.ResponseEntries.Add(response);
 
+        if (historical) {
+            turn.HistoricalResponse = SquadWorkspaceOpeningService.RestoreHistoricalResponse(workspace.RootPath,
+                new TranscriptTurnRecord(turn.StartedAt, DateTimeOffset.UtcNow, turn.Prompt, "",
+                    response.RawTextBuilder.ToString(), true, []));
+            otherWorkspace.CreateFile(".squad\\tmp\\agent-artifacts\\guided-tour-data-loss-prompt.md",
+                "Wrong workspace content");
+            sessionWorkspace = SessionWorkspace.Create(otherWorkspace.RootPath);
+        }
         var manager = MakeManager(workspace: sessionWorkspace, coordinatorThread: thread);
+        var roots = new Dictionary<string, string> {
+            ["original"] = workspace.RootPath, ["current"] = otherWorkspace.RootPath
+        };
+        var before = CompatibilityTreeSnapshot.Capture(roots);
 
         var record = manager.BuildTranscriptTurnRecord(turn, DateTimeOffset.UtcNow);
         var segment = record.GetResponseSegments().Single();
@@ -1817,7 +1830,12 @@ internal sealed class TranscriptConversationManagerTests {
             Assert.That(segment.Text, Does.Contain("```markdown"));
             Assert.That(segment.Text, Does.Contain("Persisted artifact content."));
             Assert.That(segment.Text, Does.Not.Contain("SQUADDASH_ARTIFACT_JSON:"));
+            Assert.That(segment.Text, Does.Not.Contain("Wrong workspace content"));
+            Assert.That(Directory.Exists(workspace.GetPath(".squad", "archive", "agent-artifacts")),
+                Is.EqualTo(!historical));
         });
+        if (historical)
+            Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
     }
 
     [Test, Apartment(ApartmentState.STA)]

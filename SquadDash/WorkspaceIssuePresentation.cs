@@ -60,6 +60,16 @@ internal static class WorkspaceIssueFactory {
         if (installationState is null)
             return null;
 
+        if (installationState.RequiresReadOnly) {
+            return new WorkspaceIssuePresentation(
+                Title: "Squad workspace is read-only",
+                Message: installationState.SquadResolutionReason ?? "Workspace state could not be safely resolved.",
+                DetailText: "Inspect the configuration and resolved state before choosing an explicit, compatible repair. Opening has not initialized or migrated any files.",
+                HelpButtonLabel: "View Diagnostics",
+                HelpWindowTitle: "Squad Workspace Diagnostics",
+                HelpWindowContent: SquadInstallDiagnosticsFormatter.Build(installationState));
+        }
+
         if (ShouldCheckNodeTooling(installationState)) {
             var missingTools = GetMissingTools();
             if (missingTools.Length > 0) {

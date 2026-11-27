@@ -7,6 +7,202 @@ namespace SquadDash.Tests;
 
 [TestFixture]
 internal sealed class SquadInstallerServiceTests {
+    [TestCase("2.0.0", """{"version":1,"stateBackend":"local"}""", """{"agents":{}}""")]
+    [TestCase(null, """{"version":1,"stateBackend":"local"}""", """{"agents":{}}""")]
+    [TestCase("unknown", """{"version":1,"stateBackend":"local"}""", """{"agents":{}}""")]
+    [TestCase("0.10.0", """{"version":1,"stateBackend":"local"}""", """{"agents":{}}""")]
+    [TestCase("0.13.0", """{"version":1,"stateBackend":"local"}""", """{"version":2,"agents":{}}""")]
+    [TestCase("0.13.0", """{"version":1,"stateBackend":"local"}""", """{"agents":{},"owner":"runtime"}""")]
+    [TestCase("0.13.0", """{"version":1,"stateBackend":"orphan"}""", """{"agents":{}}""")]
+    [TestCase("0.13.0", """{"version":2,"stateBackend":"local"}""", """{"agents":{}}""")]
+    [TestCase("0.13.0", """{"version":1,"stateBackend":"local","future":true}""", """{"agents":{}}""")]
+    [TestCase("0.13.0", """{"version":1,"teamRoot":"missing"}""", """{"agents":{}}""")]
+    [TestCase("0.13.0", """{"version":1,"stateLocation":"external","projectKey":"missing"}""", """{"agents":{}}""")]
+    [TestCase("2.0.0", """{"version":1,"teamRoot":".squad"}""", """{"agents":{}}""")]
+    [TestCase(null, """{"version":1,"teamRoot":".squad"}""", """{"agents":{}}""")]
+    [TestCase("unknown", """{"version":1,"teamRoot":".squad"}""", """{"agents":{}}""")]
+    [TestCase("0.10.0", """{"version":1,"teamRoot":".squad"}""", """{"agents":{}}""")]
+    [TestCase("0.13.0", """{"version":1,"teamRoot":".squad","stateBackend":"orphan"}""", """{"agents":{}}""")]
+    [TestCase("0.13.0", """{"version":1,"teamRoot":".squad","stateBackend":"two-layer"}""", """{"agents":{}}""")]
+    [TestCase("0.13.0", """{"version":1,"teamRoot":".squad","stateBackend":"future-store"}""", """{"agents":{}}""")]
+    [TestCase("0.13.0", """{"version":1,"teamRoot":".squad","future":true}""", """{"agents":{}}""")]
+    [TestCase("0.13.0", """{"version":2,"teamRoot":".squad"}""", """{"agents":{}}""")]
+    [TestCase("0.13.0", """{"version":"1","teamRoot":".squad"}""", """{"agents":{}}""")]
+    [TestCase("0.13.0", """{"version":1,"teamRoot":".squad","stateLocation":"external"}""", """{"agents":{}}""")]
+    [TestCase("0.13.0", """{"version":1,"teamRoot":".squad","stateLocation":"future"}""", """{"agents":{}}""")]
+    [TestCase("0.13.0", """{"version":1,"teamRoot":".squad"}""", """{"agents":{},"owner":"runtime"}""")]
+    [TestCase("0.13.0", """{"version":1,"teamRoot":".squad"}""", """{"version":2,"agents":{}}""")]
+    [TestCase("0.13.0", "{broken", """{"agents":{}}""")]
+    public async Task ExplicitRepair_UnsafeRuntimeOrState_PreservesEntireWorkspace(
+        string? version, string config, string registry) {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(@".squad\config.json", config);
+        workspace.CreateFile(@".squad\casting\registry.json", registry);
+        workspace.CreateFile(@".squad\agents\scribe\charter.md", "# Existing customized Scribe");
+        workspace.CreateFile(@".squad\universes\squaddash.md", "# Existing universe");
+        workspace.CreateFile("loop-daily.md", "# Root file");
+        var candidate = CreateNodeScriptCandidate(workspace.RootPath) with { Version = version };
+        var runner = new FakeCommandRunner((command, _) => Task.FromResult(Success(command.DisplayName)));
+        var service = new SquadInstallerService(runner, new SequenceResolutionService([candidate], candidate));
+        var roots = new Dictionary<string, string> { ["workspace"] = workspace.RootPath };
+        var before = CompatibilityTreeSnapshot.Capture(roots);
+
+        var repair = SquadInstallerService.EnsureSquadDashUniverseFiles(workspace.RootPath, candidate);
+        var install = await service.InstallAsync(workspace.RootPath);
+        var doctor = await service.RunDoctorAsync(workspace.RootPath, candidate);
+
+        Assert.Multiple(() => {
+            Assert.That(repair.Success, Is.False);
+            Assert.That(repair.Message, Is.Not.Empty);
+            Assert.That(install.Success, Is.False);
+            Assert.That(doctor.Success, Is.False);
+            Assert.That(runner.Calls, Is.Empty);
+            Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+        });
+    }
+
+    [Test]
+    public async Task ExplicitLegacyOperation_UninitializedLocalConfig_RunsCliWithoutRewritingConfig(
+        [Values("install", "doctor")] string operation,
+        [Values("0.12.0", "0.13.0", "1.0.0")] string version,
+        [Values("""{"version":1}""", """{"version":1,"teamRoot":".squad"}""",
+            """{"version":1,"teamRoot":".squad","stateBackend":"local","projectKey":"example"}""")] string config) {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(".squad\\config.json", config);
+        var candidate = CreateNodeScriptCandidate(workspace.RootPath) with { Version = version };
+        var expectedCommand = operation == "install" ? SquadCliCommands.Init : SquadCliCommands.Doctor;
+        var runner = new FakeCommandRunner((command, directory) => {
+            Assert.That(directory, Is.EqualTo(workspace.RootPath));
+            if (command == expectedCommand) {
+                Assert.That(File.Exists(workspace.GetPath(".squad", "team.md")), Is.False);
+                workspace.CreateFile(".squad\\team.md", "# Initialized by fake CLI");
+            }
+            return Task.FromResult(Success(command.DisplayName));
+        });
+        var service = new SquadInstallerService(runner, new SequenceResolutionService([candidate], candidate));
+
+        var result = operation == "install"
+            ? await service.InstallAsync(workspace.RootPath)
+            : await service.RunDoctorAsync(workspace.RootPath, candidate);
+        var state = new SquadInstallationStateService().GetState(workspace.RootPath, candidate);
+
+        Assert.Multiple(() => {
+            Assert.That(result.Success, Is.True, result.Message);
+            Assert.That(runner.Calls.Count(command => command == expectedCommand), Is.EqualTo(1));
+            Assert.That(runner.Calls, Does.Not.Contain(SquadCliCommands.InstallLocalCli));
+            Assert.That(File.ReadAllText(workspace.GetPath(".squad", "config.json")), Is.EqualTo(config));
+            Assert.That(state.IsWorkspaceInitialized, Is.True);
+            Assert.That(state.IsSquadInstalledForActiveDirectory, Is.True);
+            Assert.That(File.Exists(workspace.GetPath(".squad", "agents", "scribe", "charter.md")), Is.True);
+        });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task ExplicitLegacyOperation_UnavailableLinkedState_DoesNotRunCliOrWrite(bool linkedDirectoryExists) {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(".squad\\config.json", """{"version":1,"teamRoot":"linked"}""");
+        if (linkedDirectoryExists)
+            Directory.CreateDirectory(workspace.GetPath("linked", ".squad"));
+        var candidate = CreateNodeScriptCandidate(workspace.RootPath);
+        var runner = new FakeCommandRunner((command, _) => Task.FromResult(Success(command.DisplayName)));
+        var service = new SquadInstallerService(runner, new SequenceResolutionService([candidate], candidate));
+        var roots = new Dictionary<string, string> { ["workspace"] = workspace.RootPath };
+        var before = CompatibilityTreeSnapshot.Capture(roots);
+
+        var install = await service.InstallAsync(workspace.RootPath);
+        var doctor = await service.RunDoctorAsync(workspace.RootPath, candidate);
+
+        Assert.Multiple(() => {
+            Assert.That(install.Success, Is.False);
+            Assert.That(doctor.Success, Is.False);
+            Assert.That(runner.Calls, Is.Empty);
+            Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+        });
+    }
+
+    [Test, NonParallelizable]
+    public async Task ExplicitLegacyOperation_UnavailableExternalState_DoesNotFallBackOrWrite(
+        [Values(false, true)] bool externalDirectoryExists,
+        [Values(false, true)] bool localTeamExists) {
+        using var workspace = new TestWorkspace();
+        var originalAppData = Environment.GetEnvironmentVariable("APPDATA");
+        Environment.SetEnvironmentVariable("APPDATA", workspace.GetPath("profile"));
+        try {
+            workspace.CreateFile(".squad\\config.json",
+                """{"version":1,"teamRoot":".squad","stateLocation":"external","projectKey":"example"}""");
+            if (externalDirectoryExists)
+                Directory.CreateDirectory(workspace.GetPath("profile", "squad", "projects", "example"));
+            if (localTeamExists)
+                workspace.CreateFile(".squad\\team.md", "# Not authoritative");
+            var candidate = CreateNodeScriptCandidate(workspace.RootPath);
+            var runner = new FakeCommandRunner((command, _) => Task.FromResult(Success(command.DisplayName)));
+            var service = new SquadInstallerService(runner, new SequenceResolutionService([candidate], candidate));
+            var roots = new Dictionary<string, string> { ["workspace"] = workspace.RootPath };
+            var before = CompatibilityTreeSnapshot.Capture(roots);
+
+            var install = await service.InstallAsync(workspace.RootPath);
+            var doctor = await service.RunDoctorAsync(workspace.RootPath, candidate);
+
+            Assert.Multiple(() => {
+                Assert.That(install.Success, Is.False);
+                Assert.That(doctor.Success, Is.False);
+                Assert.That(runner.Calls, Is.Empty);
+                Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+            });
+        }
+        finally {
+            Environment.SetEnvironmentVariable("APPDATA", originalAppData);
+        }
+    }
+
+    [TestCase("install", "0.12.0")]
+    [TestCase("install", "0.13.0")]
+    [TestCase("install", "1.0.0")]
+    [TestCase("doctor", "0.12.0")]
+    [TestCase("doctor", "0.13.0")]
+    [TestCase("doctor", "1.0.0")]
+    public async Task ExplicitLegacyOperation_RepairsHostBundleAndAgents_WithoutRewritingMinimalConfig(
+        string operation, string version) {
+        using var workspace = new TestWorkspace();
+        const string config = """{ "version": 1, "stateBackend": "local", "projectKey": "test-project" }""";
+        workspace.CreateFile(@".squad\config.json", config);
+        workspace.CreateFile(@".squad\team.md", "# Existing team");
+        var candidate = CreateNodeScriptCandidate(workspace.RootPath) with { Version = version };
+        var runner = new FakeCommandRunner((command, _) => Task.FromResult(Success(command.DisplayName)));
+        var service = new SquadInstallerService(runner, new SequenceResolutionService([candidate], candidate));
+
+        var result = operation == "install"
+            ? await service.InstallAsync(workspace.RootPath)
+            : await service.RunDoctorAsync(workspace.RootPath, candidate);
+
+        Assert.Multiple(() => {
+            Assert.That(result.Success, Is.True, result.Message);
+            Assert.That(File.ReadAllText(workspace.GetPath(".squad", "config.json")), Is.EqualTo(config));
+            Assert.That(Directory.Exists(workspace.GetPath(".squad", "tmp", "host-instructions")), Is.True);
+            Assert.That(File.Exists(workspace.GetPath(".squad", "agents", "scribe", "charter.md")), Is.True);
+            Assert.That(File.Exists(workspace.GetPath(".squad", "agents", "rory", "charter.md")), Is.True);
+            Assert.That(File.Exists(workspace.GetPath(".squad", "agents", "fact-checker", "charter.md")), Is.True);
+            Assert.That(File.Exists(workspace.GetPath(".squad", "casting", "policy.json")), Is.True);
+        });
+    }
+
+    [Test]
+    public void ExplicitHostRepair_IoFailureIsReturnedAsDiagnostic() {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(@".squad\team.md", "# Team");
+        Directory.CreateDirectory(workspace.GetPath(".gitignore"));
+
+        var result = SquadInstallerService.EnsureSquadDashUniverseFiles(
+            workspace.RootPath, CreateNodeScriptCandidate(workspace.RootPath));
+
+        Assert.Multiple(() => {
+            Assert.That(result.Success, Is.False);
+            Assert.That(result.Message, Does.Contain("repair failed"));
+            Assert.That(result.StandardError, Does.Contain(".gitignore"));
+        });
+    }
+
     [Test]
     public async Task InstallAsync_CreatesPackageManifest_InstallsCli_AndRunsInitForNewWorkspace() {
         using var workspace = new TestWorkspace();
@@ -314,7 +510,8 @@ internal sealed class SquadInstallerServiceTests {
         using var workspace = new TestWorkspace();
         Directory.CreateDirectory(workspace.GetPath(".squad"));
 
-        SquadInstallerService.EnsureSquadDashUniverseFiles(workspace.RootPath);
+        var result = SquadInstallerService.EnsureSquadDashUniverseFiles(workspace.RootPath, CreateNodeScriptCandidate(workspace.RootPath));
+        Assert.That(result.Success, Is.True, result.Message);
 
         // The templates/universes/ directory must always be created so the agent init
         // flow has a stable path to explore, even when no file is written yet.
@@ -365,7 +562,8 @@ internal sealed class SquadInstallerServiceTests {
             }
             """);
 
-        SquadInstallerService.EnsureSquadDashUniverseFiles(workspace.RootPath);
+        var result = SquadInstallerService.EnsureSquadDashUniverseFiles(workspace.RootPath, CreateNodeScriptCandidate(workspace.RootPath));
+        Assert.That(result.Success, Is.True, result.Message);
 
         Assert.Multiple(() => {
             Assert.That(File.Exists(workspace.GetPath(".squad", "casting", "policy.json")), Is.True);
@@ -382,6 +580,7 @@ internal sealed class SquadInstallerServiceTests {
         using var workspace = new TestWorkspace();
         var remoteTeamRoot = workspace.GetPath("external-state", ".squad");
         Directory.CreateDirectory(remoteTeamRoot);
+        File.WriteAllText(Path.Combine(remoteTeamRoot, "team.md"), "# Team");
         workspace.CreateFile(Path.Combine(".squad", "config.json"),
             $$"""
               {
@@ -390,7 +589,8 @@ internal sealed class SquadInstallerServiceTests {
               }
               """);
 
-        SquadInstallerService.EnsureSquadDashUniverseFiles(workspace.RootPath);
+        var result = SquadInstallerService.EnsureSquadDashUniverseFiles(workspace.RootPath, CreateNodeScriptCandidate(workspace.RootPath));
+        Assert.That(result.Success, Is.True, result.Message);
 
         Assert.Multiple(() => {
             Assert.That(Directory.Exists(Path.Combine(remoteTeamRoot, "templates", "universes")), Is.True);
@@ -409,6 +609,7 @@ internal sealed class SquadInstallerServiceTests {
         try {
             var externalStateDir = Path.Combine(appData, "squad", "projects", "external-repo");
             Directory.CreateDirectory(externalStateDir);
+            File.WriteAllText(Path.Combine(externalStateDir, "team.md"), "# Team");
             workspace.CreateFile(Path.Combine(".squad", "config.json"),
                 """
                 {
@@ -419,7 +620,8 @@ internal sealed class SquadInstallerServiceTests {
                 }
                 """);
 
-            SquadInstallerService.EnsureSquadDashUniverseFiles(workspace.RootPath);
+            var result = SquadInstallerService.EnsureSquadDashUniverseFiles(workspace.RootPath, CreateNodeScriptCandidate(workspace.RootPath));
+            Assert.That(result.Success, Is.True, result.Message);
 
             Assert.Multiple(() => {
                 Assert.That(Directory.Exists(Path.Combine(externalStateDir, "templates", "universes")), Is.True);
@@ -586,7 +788,7 @@ internal sealed class SquadInstallerServiceTests {
             RuntimeType: CliRuntimeType.NodeScript,
             ExecutablePath: "node",
             EntryScriptPath: Path.Combine(workspaceRoot, SquadCliCommands.LocalCliEntryPath),
-            Version: "0.10.0",
+            Version: "0.13.0",
             IsAvailable: true,
             AgentCmdSupport: CliCapabilityStatus.Supported,
             ProbeError: null,
