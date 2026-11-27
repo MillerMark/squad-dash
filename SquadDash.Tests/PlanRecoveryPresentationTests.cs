@@ -289,8 +289,8 @@ internal sealed class PlanRecoveryPresentationTests
         {
             Assert.That(presentation, Is.Not.Null);
             Assert.That(presentation!.Situation,
-                Is.EqualTo("Arjun Sen reported Step 2 complete. Independent review 4 found 2 remaining issues " +
-                           "(previous review 3 found 4). SquadDash used all available automatic corrections " +
+                Is.EqualTo("Arjun Sen reported Step 2 complete. Independent review found 2 remaining issues " +
+                           "(previous review found 4). SquadDash used all available automatic corrections " +
                            "for this step attempt (2), so the plan paused before trying another correction."));
             Assert.That(presentation.Impact,
                 Is.EqualTo("3 of 5 reviewed claims passed; 2 still need work."));

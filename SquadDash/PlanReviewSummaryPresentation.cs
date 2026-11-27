@@ -41,12 +41,11 @@ internal static class PlanReviewSummaryPresentationBuilder
         var reviewIndex = Array.FindLastIndex(history, candidate =>
             ReferenceEquals(candidate, report) || candidate == report);
         if (reviewIndex < 0) reviewIndex = Math.Max(0, history.Length - 1);
-        var reviewNumber = reviewIndex + 1;
         var previous = reviewIndex > 0 ? history[reviewIndex - 1] : null;
         var previousRemainingCount = previous is null ? 0 : CountRemainingIssues(previous);
         var previousClause = previous is null
             ? string.Empty
-            : $" (previous review {reviewNumber - 1} found {previousRemainingCount})";
+            : $" (previous review found {previousRemainingCount})";
         var implementer = ResolveImplementationAgent(task);
         var hasRecordedCorrectionCounts =
             report.AutomaticCorrectionsUsed.HasValue &&
@@ -74,7 +73,7 @@ internal static class PlanReviewSummaryPresentationBuilder
             : $"Automated review recorded {issueText}.";
 
         return new PlanReviewSummaryPresentation(
-            $"{implementer} reported {stepLabel} complete. Independent review {reviewNumber} found " +
+            $"{implementer} reported {stepLabel} complete. Independent review found " +
             $"{issueText}{previousClause}. " +
             (!hasRecordedCorrectionCounts
                 ? "SquadDash reached its automatic correction limit, so the plan paused before trying another correction."
