@@ -42,6 +42,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
     private readonly string? _interruptedPrimaryActionLabel;
     private readonly string? _interruptedPrimaryActionHint;
     private readonly Func<Plan, PlanRecoveryActionSetPresentation?>? _resolveInterruptedActionSet;
+    private readonly Func<Plan, string, string, Task<bool>>? _resolvePlanDecision;
     private readonly Action<Plan, string>? _onApproveGate;
     private readonly Action<Plan, string>? _onUnapproveGate;
     private readonly Func<PlanPreflightBlockedException, Task>? _viewPreflightChanges;
@@ -282,7 +283,8 @@ internal sealed class PlanViewerWindow : ChromedWindow
         Action<string>? onDescriptionLinkClicked = null,
         Action<string, string>? onOpenWorkMetrics = null,
         bool isReadOnlyFixture = false,
-        Func<bool>? canEditReviewGuidance = null)
+        Func<bool>? canEditReviewGuidance = null,
+        Func<Plan, string, string, Task<bool>>? resolvePlanDecision = null)
         : base(
             captionHeight: CloseButtonHeight,
             resizeMode: ResizeMode.CanResize,
@@ -308,6 +310,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
         _interruptedPrimaryActionLabel = interruptedPrimaryActionLabel;
         _interruptedPrimaryActionHint = interruptedPrimaryActionHint;
         _resolveInterruptedActionSet = resolveInterruptedActionSet;
+        _resolvePlanDecision = resolvePlanDecision;
         _onApproveGate      = onApproveGate;
         _onUnapproveGate    = onUnapproveGate;
         _viewPreflightChanges = viewPreflightChanges;
@@ -918,6 +921,28 @@ internal sealed class PlanViewerWindow : ChromedWindow
         var pauseRequested = PlanLoopTranscriptPresentation.IsActivePauseRequest(
             durablePlan,
             planRunnerActive);
+
+        if (durablePlan is not null && _resolvePlanDecision is not null)
+        {
+            foreach (var decisionAction in currentInterruptedActionSet?.Actions.Where(action =>
+                         action.Kind == PlanRecoverySurfaceActionKind.ResolveDecision) ?? [])
+            {
+                if (decisionAction.DecisionId is null || decisionAction.DecisionChoiceId is null)
+                    continue;
+                var capturedAction = decisionAction;
+                AddPrimaryButton(
+                    capturedAction.Label,
+                    capturedAction.Hint,
+                    async () =>
+                    {
+                        if (await _resolvePlanDecision(
+                                durablePlan,
+                                capturedAction.DecisionId!,
+                                capturedAction.DecisionChoiceId!))
+                            Close();
+                    });
+            }
+        }
 
         if (durablePlan is not null &&
             !PlanLifecycleStatus.IsTerminal(durablePlan.LifecycleStatus) &&
@@ -1703,6 +1728,31 @@ internal sealed class PlanViewerWindow : ChromedWindow
             reasonRow.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
             reasonRow.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeSmall");
             interruptionStack.Children.Add(reasonRow);
+
+            if (interruptionData.DecisionRequest is { } decisionRequest)
+            {
+                var detailLines = new List<string>();
+                if (!string.IsNullOrWhiteSpace(decisionRequest.Details))
+                    detailLines.Add(decisionRequest.Details.Trim());
+                detailLines.AddRange(decisionRequest.Choices.Select(choice =>
+                    $"{choice.Label}: {choice.Consequence}"));
+                var decisionDetailText = new TextBlock
+                {
+                    Text = string.Join(Environment.NewLine + Environment.NewLine, detailLines),
+                    TextWrapping = TextWrapping.Wrap,
+                };
+                decisionDetailText.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
+                decisionDetailText.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeSmall");
+                var decisionDetails = new Expander
+                {
+                    Header = "Why this decision matters",
+                    Content = decisionDetailText,
+                    IsExpanded = false,
+                    Margin = new Thickness(0, 3, 0, 5),
+                };
+                decisionDetails.SetResourceReference(Expander.ForegroundProperty, "SubtleText");
+                interruptionStack.Children.Add(decisionDetails);
+            }
 
             if (completedWorkReview is not null)
             {

@@ -261,6 +261,17 @@ internal static class PlanAttentionCardPresentationBuilder
         }
 
         var interruption = plan.InterruptionData;
+        var decisionRequest = interruption?.DecisionRequest;
+        if (decisionRequest is not null &&
+            string.Equals(decisionRequest.TaskId, taskId, StringComparison.Ordinal))
+        {
+            return new PlanAttentionCardPresentation(
+                PlanAttentionCategory.RecoveryDecisionRequired,
+                "Decision Required",
+                decisionRequest.Question,
+                decisionRequest.WhyHuman,
+                ShowDiagnosticsActions: false);
+        }
         var category = PlanAutomatedReviewInterruptionPolicy.IsMatch(plan)
             ? PlanAttentionCategory.AutomatedReviewIncomplete
             : PlanAttentionCategory.IsValid(interruption?.AttentionCategory)
@@ -428,6 +439,7 @@ internal enum PlanRecoverySurfaceActionKind
     ResumeVerification,
     ContinueWorking,
     RepairReviewInstructions,
+    ResolveDecision,
 }
 
 internal sealed record PlanRecoverySurfaceActionPresentation(
@@ -436,14 +448,17 @@ internal sealed record PlanRecoverySurfaceActionPresentation(
     string Hint,
     string ProtocolAction,
     QuickReplyTone Tone = QuickReplyTone.Default,
-    PlanRecoveryPrimaryActionKind? PrimaryKind = null);
+    PlanRecoveryPrimaryActionKind? PrimaryKind = null,
+    string? DecisionId = null,
+    string? DecisionChoiceId = null);
 
 internal sealed record PlanRecoveryActionSetPresentation(
     string DecisionPrompt,
     IReadOnlyList<PlanRecoverySurfaceActionPresentation> Actions)
 {
     internal PlanRecoverySurfaceActionPresentation? Primary => Actions.FirstOrDefault(action =>
-        action.Kind is PlanRecoverySurfaceActionKind.AcceptStep or
+        action.Kind is PlanRecoverySurfaceActionKind.ResolveDecision or
+            PlanRecoverySurfaceActionKind.AcceptStep or
             PlanRecoverySurfaceActionKind.ResumePlan or
             PlanRecoverySurfaceActionKind.ResumeVerification or
             PlanRecoverySurfaceActionKind.ContinueWorking);
@@ -510,6 +525,20 @@ internal static class PlanRecoveryActionSetBuilder
             task?.DisplayStepLabel ?? (index >= 0 ? (index + 1).ToString() : null),
             task?.Title ?? task?.Description ?? taskId);
         var actions = new List<PlanRecoverySurfaceActionPresentation>();
+        var decision = plan.InterruptionData?.DecisionRequest;
+        if (decision is not null &&
+            string.Equals(decision.TaskId, taskId, StringComparison.Ordinal))
+        {
+            actions.AddRange(decision.Choices.Select(choice =>
+                new PlanRecoverySurfaceActionPresentation(
+                    PlanRecoverySurfaceActionKind.ResolveDecision,
+                    choice.Label,
+                    choice.Consequence,
+                    "resolve-plan-decision",
+                    DecisionId: decision.DecisionId,
+                    DecisionChoiceId: choice.ChoiceId)));
+            return new PlanRecoveryActionSetPresentation(decision.Question, actions);
+        }
         var category = PlanAutomatedReviewInterruptionPolicy.IsMatch(plan)
             ? PlanAttentionCategory.AutomatedReviewIncomplete
             : plan.InterruptionData?.AttentionCategory;

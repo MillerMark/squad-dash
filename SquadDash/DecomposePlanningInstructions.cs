@@ -46,7 +46,9 @@ internal static class DecomposePlanningInstructions
         "DECOMPOSE_DECISION_JSON or PLAN_REVISION_JSON for a staged correction. PLAN_REVISION_JSON is only " +
         "for an accepted durable plan when SquadDash separately injects its live revision protocol. " +
         "Do not invent any format from memory. If the user asks to retry or replan a blocked approved plan, follow the " +
-        "file's DECOMPOSE_RECOVERY_JSON protocol. If SquadDash has paused an executing plan at a " +
+        "file's DECOMPOSE_RECOVERY_JSON protocol. If the user asks to raise a new human decision for an active " +
+        "plan step, follow the file's PLAN_DECISION_REQUEST_JSON protocol; do not create an ordinary Inbox message. " +
+        "If SquadDash has paused an executing plan at a " +
         "human approval gate and the user approves in free text, follow the file's " +
         "PLAN_GATE_APPROVAL_JSON protocol. If the user explicitly requests plan-managed rework of reviewed " +
         "work, follow PLAN_GATE_RESPONSE_JSON; do not modify plan work until SquadDash accepts that " +
@@ -219,8 +221,8 @@ internal static class DecomposePlanningInstructions
 
         try
         {
-            var interruptedLines = new PlanStore(squadFolderPath)
-                .LoadAll()
+            var durablePlans = new PlanStore(squadFolderPath).LoadAll();
+            var interruptedLines = durablePlans
                 .Where(p => p.LifecycleStatus == PlanLifecycleStatus.Interrupted)
                 .Select(p =>
                     $"- planId={p.PlanId}; branch={p.Branch}; " +
@@ -246,6 +248,27 @@ internal static class DecomposePlanningInstructions
                     "DECOMPOSE_RECOVERY_JSON with action accept-step-complete. SquadDash will perform host-controlled commit-range " +
                     "review; do not emit DECOMPOSE_STEP_RESULT_JSON from an ordinary recovery conversation.");
             }
+
+            var decisionCandidates = durablePlans
+                .Where(plan => !PlanLifecycleStatus.IsTerminal(plan.LifecycleStatus) &&
+                               plan.ApprovalGates.All(gate => gate.Status != PlanGateStatus.AwaitingApproval))
+                .Select(plan => new
+                {
+                    Plan = plan,
+                    TaskId = plan.InterruptionData?.InterruptedTaskId ??
+                             plan.Progress.ExecutingTaskId ??
+                             plan.Tasks.FirstOrDefault(task =>
+                                 task.Status == PlanTaskStatus.HumanReviewRequired)?.TaskId,
+                })
+                .Where(candidate => !string.IsNullOrWhiteSpace(candidate.TaskId))
+                .OrderByDescending(candidate => candidate.Plan.Timestamps.LastRunAt ??
+                                                candidate.Plan.Timestamps.CreatedAt)
+                .Take(3)
+                .ToArray();
+            foreach (var candidate in decisionCandidates)
+                sections.Add(PlanDecisionRequestParser.BuildProtocolContext(
+                    candidate.Plan,
+                    candidate.TaskId!));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

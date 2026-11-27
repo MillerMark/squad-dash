@@ -16,6 +16,7 @@ internal static class DecomposePlanInbox
     internal const string ActionRouteMode = "decompose";
     internal const string RecoveryRouteMode = "decompose-recovery";
     internal const string RecoveryEvidenceRouteMode = "decompose-recovery-evidence";
+    internal const string DecisionRouteMode = "plan-decision";
 
     private static readonly JsonSerializerOptions SnapshotOptions = new()
     {
@@ -177,15 +178,35 @@ internal static class DecomposePlanInbox
         Func<string, string, bool>? isAncestor = null,
         InboxAttachment? humanActionGuideReference = null)
     {
-        InboxAction BuildAction(string label, string action, string hint) => new()
+        InboxAction BuildAction(PlanRecoverySurfaceActionPresentation action)
         {
-            Label = label,
-            RouteMode = RecoveryRouteMode,
-            Prompt = DecomposeRecoveryDecisionParser.Marker + "\n" + JsonSerializer.Serialize(
-                new DecomposeRecoveryDecision(plan.Group.GroupId, plan.Revision, action),
-                DecisionOptions),
-            Hint = hint,
-        };
+            if (action.Kind == PlanRecoverySurfaceActionKind.ResolveDecision)
+            {
+                return new InboxAction
+                {
+                    Label = action.Label,
+                    RouteMode = DecisionRouteMode,
+                    Prompt = PlanDecisionResponseParser.Marker + "\n" + JsonSerializer.Serialize(
+                        new PlanDecisionResponse(
+                            plan.Group.GroupId,
+                            plan.Revision,
+                            action.DecisionId ?? string.Empty,
+                            action.DecisionChoiceId ?? string.Empty),
+                        DecisionOptions),
+                    Hint = action.Hint,
+                };
+            }
+
+            return new InboxAction
+            {
+                Label = action.Label,
+                RouteMode = RecoveryRouteMode,
+                Prompt = DecomposeRecoveryDecisionParser.Marker + "\n" + JsonSerializer.Serialize(
+                    new DecomposeRecoveryDecision(plan.Group.GroupId, plan.Revision, action.ProtocolAction),
+                    DecisionOptions),
+                Hint = action.Hint,
+            };
+        }
 
         var hasCommitEvidence = taskCommitEvidence is not null &&
             string.Equals(taskCommitEvidence.TaskId, taskId, StringComparison.Ordinal);
@@ -285,7 +306,7 @@ internal static class DecomposePlanInbox
              primary.Kind == PlanRecoveryPrimaryActionKind.AcceptUnattributedStep))
             actions.Add(BuildEvidenceLink());
         foreach (var action in canonicalActions.Actions)
-            actions.Add(BuildAction(action.Label, action.ProtocolAction, action.Hint));
+            actions.Add(BuildAction(action));
 
         var reviewAnalysis = !isReadyToResume && reviewCard is { AnalysisBullets.Count: > 0 }
             ? "\n\n**Automated review**\n" +
@@ -314,8 +335,19 @@ internal static class DecomposePlanInbox
                    CommitReferenceText.Shorten(attentionCard.RecordedReason) +
                    operatorRecommendation + reviewAnalysis + previousReviewNotice + "\n";
 
+        var decisionRequest = durablePlan?.InterruptionData?.DecisionRequest;
+        if (decisionRequest is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(decisionRequest.Details))
+                body += "\n**Details**\n" + decisionRequest.Details.Trim() + "\n";
+            body += "\n**Choices**\n" + string.Join("\n", decisionRequest.Choices.Select(choice =>
+                $"- **{choice.Label}** — {choice.Consequence}")) + "\n";
+        }
+
         if (isReadyToResume)
             body += "\nThe completed step remains accepted. Resuming starts only the next pending step.\n";
+        else if (decisionRequest is not null)
+            body += "\nChoose one of the recorded alternatives. SquadDash will continue this same step with the selected requirement.\n";
         else if (attentionCard.Category == PlanAttentionCategory.HumanInputRequired)
         {
             body += humanActionGuideReference is null

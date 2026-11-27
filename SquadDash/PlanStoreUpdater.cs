@@ -727,6 +727,117 @@ internal static class PlanStoreUpdater
         };
     }
 
+    /// <summary>
+    /// Atomically installs a validated, correlated human-decision boundary. The runtime state,
+    /// generic recovery presentation, and every UI surface read this same durable request.
+    /// </summary>
+    internal static Plan ApplyDecisionRequested(Plan existing, PlanDecisionRequest request)
+    {
+        if (PlanLifecycleStatus.IsTerminal(existing.LifecycleStatus) ||
+            existing.IsPaused ||
+            existing.ApprovalGates.Any(gate => gate.Status == PlanGateStatus.AwaitingApproval) ||
+            existing.InterruptionData?.DecisionRequest is not null ||
+            !string.Equals(existing.PlanId, request.PlanId, StringComparison.Ordinal) ||
+            !string.Equals(existing.Revision, request.Revision, StringComparison.Ordinal) ||
+            !string.Equals(
+                PlanDecisionRequestPolicy.ResolveCurrentTaskId(existing),
+                request.TaskId,
+                StringComparison.Ordinal) ||
+            !existing.Tasks.Any(task => string.Equals(task.TaskId, request.TaskId, StringComparison.Ordinal)))
+            return existing;
+
+        var task = existing.Tasks.First(candidate =>
+            string.Equals(candidate.TaskId, request.TaskId, StringComparison.Ordinal));
+        var prior = existing.InterruptionData;
+        var interruption = new PlanInterruptionData(
+            Reason: request.WhyHuman,
+            RecoveryState: PlanRecoveryState.PendingRecovery,
+            LoopIteration: prior?.LoopIteration ?? 0,
+            InterruptedTaskId: request.TaskId,
+            LastCompletedTaskId: prior?.LastCompletedTaskId,
+            LastCommit: prior?.LastCommit ?? task.Commit ?? task.Handoff?.Commit,
+            AffectedPaths: prior?.AffectedPaths ?? task.Handoff?.ChangedFiles,
+            PartialWorkEvidence: prior?.PartialWorkEvidence ?? task.Handoff?.Summary,
+            TaskCommitEvidence: prior?.TaskCommitEvidence,
+            RecoveryAssessment: prior?.RecoveryAssessment,
+            RecoveryCorrection: prior?.RecoveryCorrection,
+            LastCorrectionError: prior?.LastCorrectionError,
+            WorkCompletePendingAcceptance: prior?.WorkCompletePendingAcceptance,
+            AttentionCategory: PlanAttentionCategory.RecoveryDecisionRequired,
+            AttentionSummary: request.Question,
+            DecisionRequest: request);
+        var tasks = existing.Tasks.Select(candidate =>
+            string.Equals(candidate.TaskId, request.TaskId, StringComparison.Ordinal) &&
+            PlanTaskStatus.IsWorkInProgress(candidate.Status)
+                ? candidate with { Status = PlanTaskStatus.HumanReviewRequired }
+                : candidate).ToArray();
+        return existing with
+        {
+            LifecycleStatus = PlanLifecycleStatus.Interrupted,
+            Tasks = tasks,
+            Progress = BuildProgress(tasks, executingTaskId: null),
+            InterruptionData = interruption,
+            Timestamps = existing.Timestamps with
+            {
+                InterruptedAt = request.RequestedAt,
+                LastRunAt = request.RequestedAt,
+            },
+        };
+    }
+
+    /// <summary>
+    /// Resolves the exact durable decision and prepares only that task for continuation. The
+    /// chosen instructions become host-owned remaining-work context; a restored runtime command
+    /// can therefore continue safely after a restart without asking the question again.
+    /// </summary>
+    internal static Plan ApplyDecisionResolved(
+        Plan existing,
+        string decisionId,
+        string choiceId,
+        DateTimeOffset resolvedAt)
+    {
+        if (!PlanDecisionRequestPolicy.TryResolve(
+                existing, decisionId, choiceId, out var choice, out _) || choice is null ||
+            !PlanDecisionContinuation.IsSupported(choice.Continuation))
+            return existing;
+
+        var request = existing.InterruptionData!.DecisionRequest!;
+        var priorTask = existing.Tasks.First(task =>
+            string.Equals(task.TaskId, request.TaskId, StringComparison.Ordinal));
+        var recovered = ApplyRecoveryWithProvenance(
+            existing,
+            request.TaskId,
+            existing.InterruptionData.TaskCommitEvidence?.Commit ?? existing.InterruptionData.LastCommit,
+            "human-decision");
+        var tasks = recovered.Tasks.Select(task =>
+            string.Equals(task.TaskId, request.TaskId, StringComparison.Ordinal)
+                ? task with
+                {
+                    ResumeInstructions = choice.Instructions,
+                    AttemptHistory = (task.AttemptHistory ?? []).Append(new PlanTaskAttempt(
+                        priorTask.Status,
+                        existing.InterruptionData.TaskCommitEvidence?.Commit ?? priorTask.Commit,
+                        priorTask.CompletedAt,
+                        priorTask.CompletionSummary,
+                        "human-decision",
+                        $"{choice.Label}: {choice.Consequence}\nContinuation: {choice.Instructions}",
+                        priorTask.CompletionSummaryItems)).ToArray(),
+                }
+                : task).ToArray();
+        return recovered with
+        {
+            LifecycleStatus = PlanLifecycleStatus.Executing,
+            Tasks = tasks,
+            Progress = BuildProgress(tasks, executingTaskId: null),
+            InterruptionData = null,
+            Timestamps = recovered.Timestamps with
+            {
+                InterruptedAt = null,
+                LastRunAt = resolvedAt,
+            },
+        };
+    }
+
     internal static string? InferUniqueRecoverableTaskId(Plan plan)
     {
         var candidates = plan.Tasks.Where(task =>

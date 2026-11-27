@@ -132,6 +132,16 @@ internal sealed record QueuedPlanRuntimeCommand(
                 continue;
             }
 
+            if (!ShouldRestoreAutomaticResume(plan))
+            {
+                foreach (var ineligible in group.Where(item => !item.IsClaimed).ToArray())
+                {
+                    queue.Remove(ineligible.Id);
+                    removedCount++;
+                }
+                continue;
+            }
+
             var reusable = group.FirstOrDefault(item =>
                 CanReuse(item, plan.PlanId, plan.Revision));
             if (reusable is not null)
@@ -144,9 +154,6 @@ internal sealed record QueuedPlanRuntimeCommand(
                 }
                 continue;
             }
-
-            if (!PlanExecutionBoundaryPolicy.HasRunnableApprovalBoundaryWork(plan))
-                continue;
 
             foreach (var obsolete in group.Where(item => !item.IsClaimed).ToArray())
             {
@@ -162,7 +169,7 @@ internal sealed record QueuedPlanRuntimeCommand(
             replacedPlanIds.Add(plan.PlanId);
         }
 
-        foreach (var plan in plans.Values.Where(PlanExecutionBoundaryPolicy.HasRunnableApprovalBoundaryWork))
+        foreach (var plan in plans.Values.Where(ShouldRestoreAutomaticResume))
         {
             var hasCommand = queue.Items.Any(item =>
                 string.Equals(item.SourceTag, SourceTag, StringComparison.Ordinal) &&
@@ -184,6 +191,19 @@ internal sealed record QueuedPlanRuntimeCommand(
             recoveredPlanIds,
             removedCount);
     }
+
+    /// <summary>
+    /// Restores only execution that was already authorized and active. Human pauses, approval
+    /// gates, and unresolved decisions are durable barriers; branch and repository identity are
+    /// rechecked by the normal resume preflight before any task is dispatched.
+    /// </summary>
+    internal static bool ShouldRestoreAutomaticResume(Plan plan) =>
+        !plan.IsPaused &&
+        plan.InterruptionData?.DecisionRequest is null &&
+        ((plan.LifecycleStatus == PlanLifecycleStatus.Executing &&
+          (plan.RuntimeState?.Phase ?? PlanRuntimeState.FromLegacy(plan).Phase) == PlanRuntimePhase.Executing &&
+          plan.ApprovalGates.All(gate => gate.Status != PlanGateStatus.AwaitingApproval)) ||
+         PlanExecutionBoundaryPolicy.HasRunnableApprovalBoundaryWork(plan));
 }
 
 internal sealed record QueuedPlanRuntimeReconciliation(

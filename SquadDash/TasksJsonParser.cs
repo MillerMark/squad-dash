@@ -183,11 +183,6 @@ internal static class TasksJsonParser
             return Fail("missing-tasks", "tasks array is null or empty");
         }
 
-        if (parsed.Tasks.Count > 25)
-        {
-            return Fail("too-many-tasks", $"{parsed.Tasks.Count} tasks exceeds maximum of 25");
-        }
-
         // Build a set of valid task IDs and validate each ID format.
         var validIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var task in parsed.Tasks)
@@ -792,9 +787,6 @@ internal static class TasksJsonParser
             Add("missing-tasks", "tasks array is null or empty");
             return diagnostics;
         }
-
-        if (parsed.Tasks.Count > 25)
-            Add("too-many-tasks", $"{parsed.Tasks.Count} tasks exceeds maximum of 25");
 
         var taskIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var task in parsed.Tasks)

@@ -397,6 +397,7 @@ public partial class MainWindow : Window
         _publishedPlanTaskCorrectionActivity;
     private bool _planReviewActivityRepairPending;
     private bool _humanReviewClarificationRepairPending;
+    private readonly PlanDecisionRequestResponseCoordinator _planDecisionRequestResponseCoordinator = new();
 
     // ── Static simulation runtime ──────────────────────────────────────────────
     private SimulationSessionManager? _simulationSessionManager;
@@ -7265,13 +7266,18 @@ public partial class MainWindow : Window
                         }
                         else
                         {
-                            TryApplyDecomposeDecisionFromResponse(rawResponse);
-                            TryApplyPlanRecoveryAssessmentFromResponse(rawResponse);
-                            TryApplyRecoveryOptionsFromResponse(rawResponse);
-                            if (!TryRouteInterruptedStepResultToRecovery(rawResponse))
-                                _ = ApplyDecomposeRecoveryFromResponseSafelyAsync(
-                                    rawResponse,
-                                    doneCurrentTurn?.Prompt);
+                            var handledPlanDecisionRequest =
+                                TryHandlePlanDecisionRequestFromResponse(rawResponse);
+                            if (!handledPlanDecisionRequest)
+                            {
+                                TryApplyDecomposeDecisionFromResponse(rawResponse);
+                                TryApplyPlanRecoveryAssessmentFromResponse(rawResponse);
+                                TryApplyRecoveryOptionsFromResponse(rawResponse);
+                                if (!TryRouteInterruptedStepResultToRecovery(rawResponse))
+                                    _ = ApplyDecomposeRecoveryFromResponseSafelyAsync(
+                                        rawResponse,
+                                        doneCurrentTurn?.Prompt);
+                            }
                             var expectsReviewClarification =
                                 HumanReviewResponseContractPolicy.RequiresClarificationProtocol(
                                     _pec.CurrentDispatchedItem?.SourceTag);
@@ -14472,6 +14478,108 @@ public partial class MainWindow : Window
         catch (Exception ex) { HandleUiCallbackException("Decompose recovery", ex); }
     }
 
+    private bool TryHandlePlanDecisionRequestFromResponse(string? rawResponse)
+    {
+        if (_planStore is null || _planRuntimeCoordinator is null)
+            return false;
+        var isRepairResponse = string.Equals(
+            _pec.CurrentDispatchedItem?.SourceTag,
+            "plan-decision-request-repair",
+            StringComparison.Ordinal);
+        var result = PlanDecisionRequestResponseCoordinator.Handle(
+            _planDecisionRequestResponseCoordinator,
+            rawResponse,
+            isRepairResponse,
+            _planStore.Load,
+            _planRuntimeCoordinator,
+            DateTimeOffset.UtcNow);
+        if (result.Kind == PlanDecisionRequestHandlingKind.NotApplicable)
+            return false;
+        if (result.Kind == PlanDecisionRequestHandlingKind.RepairRequired)
+        {
+            _promptQueue.EnqueueAtFront(
+                result.RepairInstruction!,
+                _promptQueueCoordinator.NextSequenceNumber(),
+                sourceTag: "plan-decision-request-repair",
+                isSystemInjected: true);
+            SyncQueuePanel();
+            SyncSendButton();
+            ScheduleDecomposeSystemEntry(result.Message!);
+            return true;
+        }
+
+        if (result.Kind == PlanDecisionRequestHandlingKind.Rejected || result.UpdatedPlan is null)
+        {
+            ScheduleDecomposeSystemEntry(result.Message!);
+            return true;
+        }
+
+        var updated = result.UpdatedPlan;
+        if (!TryPublishPlanProgress(updated, out var error))
+        {
+            ScheduleDecomposeSystemEntry(
+                "SquadDash could not save the decision boundary. The plan remains unchanged. " +
+                (error ?? "The durable plan write failed."));
+            return true;
+        }
+
+        if (IsLoopRunning && string.Equals(_activeDecomposeGroupId, updated.PlanId, StringComparison.Ordinal))
+            _loopController.RequestStop();
+        RefreshHumanReviewSurfaces(updated, RecoveryInboxRefreshMode.ExplicitRecoveryAction);
+        if (updated.InterruptionData?.InterruptedTaskId is { } decisionTaskId)
+        {
+            SaveDecomposeRecoveryInboxReminder(
+                updated.PlanId,
+                updated.Revision,
+                decisionTaskId,
+                updated.InterruptionData.Reason);
+        }
+        ScheduleDecomposeSystemEntry(result.Message!);
+        return true;
+    }
+
+    private async Task<bool> ResolvePlanDecisionAsync(
+        string planId,
+        string revision,
+        string decisionId,
+        string choiceId)
+    {
+        var current = _planStore?.Load(planId);
+        if (current is null || _planRuntimeCoordinator is null)
+            return false;
+        var resolution = PlanDecisionResolutionCoordinator.Resolve(
+            current, revision, decisionId, choiceId, _planRuntimeCoordinator);
+        if (!resolution.Applied)
+        {
+            ReportPlanActionIssue(
+                planId,
+                "Decision changed",
+                resolution.Error ?? "The decision is no longer active.");
+            return false;
+        }
+
+        var updated = resolution.UpdatedPlan!;
+        if (!TryPublishPlanProgress(updated, out var publishError))
+        {
+            ReportPlanActionIssue(
+                planId,
+                "Decision not saved",
+                publishError ?? "SquadDash rejected the durable decision transition.");
+            return false;
+        }
+
+        ClearPlanActionIssue(planId);
+        TranscriptQuickReplyFactory.RemoveDecomposeRecoveryContainers(
+            CoordinatorThread.Document.Blocks, planId);
+        ScheduleDecomposeSystemEntry(
+            $"Decision recorded: {resolution.Choice!.Label}. SquadDash will continue the same step with that requirement.");
+        if (_isPromptRunning || IsLoopRunning || _queueDrainActive)
+            ScheduleApprovalResumeWhenIdle(planId);
+        else
+            await StartOrResumeDurablePlanAsync(updated);
+        return true;
+    }
+
     private void TryDispatchPendingDecomposeRecoveryResponse()
     {
         if (_pendingDecomposeRecoveryResponse is not { } rawResponse ||
@@ -17222,7 +17330,14 @@ public partial class MainWindow : Window
             canEditReviewGuidance: () =>
                 !HasPendingPlanRevision(groupId) &&
                 !HasPendingPlanRevisionWorkflow(groupId) &&
-                !HasRejectedPlanRevisionRecovery(groupId))
+                !HasRejectedPlanRevisionRecovery(groupId),
+            resolvePlanDecision: allowDurableMutations
+                ? (current, decisionId, choiceId) => ResolvePlanDecisionAsync(
+                    current.PlanId,
+                    current.Revision,
+                    decisionId,
+                    choiceId)
+                : null)
         {
             Owner = CanShowOwnedWindow() ? this : null,
         };
@@ -24289,6 +24404,39 @@ public partial class MainWindow : Window
             ? "Human check: "
             : "What happened: ") + CommitReferenceText.Shorten(attentionCard.RecordedReason));
 
+        var decisionRequest = durablePlan?.InterruptionData?.DecisionRequest;
+        if (decisionRequest is not null)
+        {
+            var detailLines = new List<string>();
+            if (!string.IsNullOrWhiteSpace(decisionRequest.Details))
+                detailLines.Add(decisionRequest.Details.Trim());
+            detailLines.AddRange(decisionRequest.Choices.Select(choice =>
+                $"{choice.Label}: {choice.Consequence}"));
+            var decisionDetailsText = new TextBlock
+            {
+                Text = string.Join(Environment.NewLine + Environment.NewLine, detailLines),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(8, 4, 0, 4),
+            };
+            decisionDetailsText.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
+            var decisionDetails = new Expander
+            {
+                Header = "Why this decision matters",
+                Content = decisionDetailsText,
+                IsExpanded = false,
+                Margin = new Thickness(0, 0, 0, 7),
+            };
+            decisionDetails.SetResourceReference(Expander.ForegroundProperty, "SubtleText");
+            if (TryFindResource("TranscriptExpanderStyle") is Style decisionExpanderStyle)
+                decisionDetails.Style = decisionExpanderStyle;
+            blocks.Add(TranscriptCardLayout.CreateContainer(
+                decisionDetails,
+                margin: new Thickness(0)));
+            copyParts.Add(string.Empty);
+            copyParts.Add("Why this decision matters:");
+            copyParts.AddRange(detailLines);
+        }
+
         var humanActionGuideReference = ResolveHumanActionGuideReference(durablePlan, taskId);
         if (humanActionGuideReference?.InboxMessageId is { } humanActionGuideMessageId)
         {
@@ -24694,6 +24842,19 @@ public partial class MainWindow : Window
                         () => QueueDecomposeReplan(plan, taskId),
                         removeAfterAction: false,
                         tone: action.Tone);
+                    break;
+                case PlanRecoverySurfaceActionKind.ResolveDecision
+                    when durablePlan is not null &&
+                         action.DecisionId is not null &&
+                         action.DecisionChoiceId is not null:
+                    AddAsyncResultAction(
+                        action.Label,
+                        action.Hint,
+                        async () => await ResolvePlanDecisionAsync(
+                            durablePlan.PlanId,
+                            durablePlan.Revision,
+                            action.DecisionId,
+                            action.DecisionChoiceId));
                     break;
             }
         }
@@ -66616,6 +66777,26 @@ public partial class MainWindow : Window
                     foreach (var window in recoveryWindows)
                         window.SetDecisionActionsEnabled(true);
                 }
+            }
+
+            if (string.Equals(action.RouteMode, DecomposePlanInbox.DecisionRouteMode, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!PlanDecisionResponseParser.TryParse(action.Prompt, out var response) || response is null)
+                    throw new InvalidOperationException("This plan decision action is malformed and cannot be applied.");
+                if (!TryPrepareRecoveryInboxMessageForUse(message.Id, out var preparedMessage) || preparedMessage is null)
+                {
+                    ShowSystemTranscriptEntry(
+                        "This plan decision has already been resolved. Open the plan to see its current state.");
+                    return false;
+                }
+                var applied = await ResolvePlanDecisionAsync(
+                    response.PlanId,
+                    response.Revision,
+                    response.DecisionId,
+                    response.ChoiceId);
+                if (applied)
+                    _inboxStore?.MarkActionUsed(message.Id, action.Label);
+                return applied;
             }
 
             if (string.Equals(

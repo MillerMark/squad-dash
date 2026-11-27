@@ -31,6 +31,8 @@ internal static class TranscriptTextUtilities
         PlanTaskVerificationResultParser.LegacyMarker,
         PlanHumanReviewClarificationResponseParser.Marker,
         PlanHumanProofCoverageReview.Marker,
+        PlanDecisionRequestParser.Marker,
+        PlanDecisionResponseParser.Marker,
     ];
 
     private static readonly Regex HorizontalWhitespaceNormRegex = new(

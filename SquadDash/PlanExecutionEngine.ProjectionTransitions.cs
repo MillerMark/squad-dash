@@ -188,6 +188,12 @@ internal sealed partial class PlanExecutionEngine
         ApplyProjection(existing, new StartPlanExecutionProjection(
             executingTaskId, executionBaselineCommit));
 
+    internal Plan ApplyDecisionRequested(Plan plan, PlanDecisionRequest request) =>
+        ApplyProjection(plan, new RequestPlanDecisionProjection(request));
+
+    internal Plan ApplyDecisionResolved(Plan plan, string decisionId, string choiceId) =>
+        ApplyProjection(plan, new ResolvePlanDecisionProjection(decisionId, choiceId));
+
     internal Plan RepairValidationHumanProofGateSchema(Plan plan) =>
         PlanStoreUpdater.RepairValidationHumanProofGateSchema(plan);
 

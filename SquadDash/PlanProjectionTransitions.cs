@@ -84,6 +84,11 @@ internal sealed record InterruptPlanProjection(
 internal sealed record StartPlanExecutionProjection(
     string? ExecutingTaskId,
     string? ExecutionBaselineCommit) : PlanProjectionTransition;
+internal sealed record RequestPlanDecisionProjection(
+    PlanDecisionRequest Request) : PlanProjectionTransition;
+internal sealed record ResolvePlanDecisionProjection(
+    string DecisionId,
+    string ChoiceId) : PlanProjectionTransition;
 
 internal sealed record ApplyPlanProjectionEvent(
     string CommandId,

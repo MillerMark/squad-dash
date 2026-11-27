@@ -292,11 +292,11 @@ internal sealed class TasksJsonParserTests
     }
 
     [Test]
-    public void TryParse_TwentySixTasks_ReturnsFalse()
+    public void TryParse_SeventyFiveTasks_ReturnsTrue()
     {
         const string groupId = "PROJ-20240101";
         var tasksList = new System.Text.StringBuilder("[");
-        for (int i = 1; i <= 26; i++)
+        for (int i = 1; i <= 75; i++)
             tasksList.Append($"{{ \"id\": \"{groupId}-{i:D3}\", \"title\": \"Task {i}\", \"description\": \"Task {i}\", \"dependsOn\": [], \"priority\": \"low\" }},");
         tasksList.Length--;
         tasksList.Append(']');
@@ -304,8 +304,9 @@ internal sealed class TasksJsonParserTests
         var text = WrapJson(MinimalGroupJson(groupId: groupId, tasksJson: tasksList.ToString()));
         var result = TasksJsonParser.TryParse(text, out var group);
 
-        Assert.That(result, Is.False);
-        Assert.That(group, Is.Null);
+        Assert.That(result, Is.True);
+        Assert.That(group, Is.Not.Null);
+        Assert.That(group!.Tasks, Has.Count.EqualTo(75));
     }
 
     [Test]

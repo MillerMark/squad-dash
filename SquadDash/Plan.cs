@@ -601,7 +601,10 @@ internal sealed record PlanInterruptionData(
                                                         string? AttentionCategory = null,
     [property: JsonPropertyName("attentionSummary")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-                                                        string? AttentionSummary = null);
+                                                        string? AttentionSummary = null,
+    [property: JsonPropertyName("decisionRequest")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+                                                        PlanDecisionRequest? DecisionRequest = null);
 
 internal static class PlanAttentionCategory
 {

@@ -6,7 +6,7 @@ namespace SquadDash.Tests;
 internal sealed class PlanningSpecialistInstructionsTests
 {
     [Test]
-    public void LivePlanningProtocol_TreatsTaskLimitAsCapacityAndEncouragesSmallVerifiableSteps()
+    public void LivePlanningProtocol_EncouragesSmallVerifiableStepsWithoutHardTaskLimit()
     {
         var protocol = DecomposePlanningInstructions.LoadSpecification().ReplaceLineEndings("\n");
 
@@ -17,8 +17,13 @@ internal sealed class PlanningSpecialistInstructionsTests
             Assert.That(protocol, Does.Contain("Four or more independently testable outcomes should normally be split"));
             Assert.That(protocol, Does.Match("Five or more\\s+reviewable outcomes per task require explicit justification"));
             Assert.That(protocol, Does.Contain("implemented, reviewed, corrected, or accepted independently"));
-            Assert.That(protocol, Does.Contain("25-task schema limit is capacity"));
-            Assert.That(protocol, Does.Match("not a\\s+deterministic validation threshold"));
+            Assert.That(protocol, Does.Match("Smaller steps substantially improve reliability and readability"));
+            Assert.That(protocol, Does.Contain("roughly 20 to 25 bounded tasks"));
+            Assert.That(protocol, Does.Match("multiple\\s+ordered plans with explicit handoff and acceptance boundaries"));
+            Assert.That(protocol, Does.Contain("does not reject a plan solely for exceeding this guidance"));
+            Assert.That(protocol, Does.Contain("narrowest affected checks"));
+            Assert.That(protocol, Does.Contain("roughly 50 or fewer tests"));
+            Assert.That(protocol, Does.Contain("Do not use enhanced verification to compensate"));
         });
     }
 
@@ -69,8 +74,13 @@ internal sealed class PlanningSpecialistInstructionsTests
             Assert.That(charter, Does.Contain("Prefer one independently reviewable outcome per task"));
             Assert.That(charter, Does.Match("Five\\s+or more reviewable outcomes per task require explicit justification"));
             Assert.That(charter, Does.Match("implemented, reviewed, corrected, or accepted\\s+independently"));
-            Assert.That(charter, Does.Contain("task limit is capacity"));
-            Assert.That(charter, Does.Contain("not a deterministic validation threshold"));
+            Assert.That(charter, Does.Contain("Smaller steps substantially improve reliability and readability"));
+            Assert.That(charter, Does.Contain("roughly 20 to 25 bounded tasks"));
+            Assert.That(charter, Does.Match("multiple\\s+ordered plans with explicit handoff and acceptance boundaries"));
+            Assert.That(charter, Does.Match("does not reject a plan\\s+solely for exceeding this guidance"));
+            Assert.That(charter, Does.Contain("narrowest affected checks"));
+            Assert.That(charter, Does.Contain("roughly 50 or fewer tests"));
+            Assert.That(charter, Does.Contain("Do not use enhanced verification to compensate"));
             Assert.That(charter, Does.Contain("general presentation Markdown only in `tasks[].description`"));
             Assert.That(charter, Does.Contain("Keep every other plan property plain text"));
             Assert.That(charter, Does.Contain("existing plan `summary` value"));
@@ -157,7 +167,13 @@ internal sealed class PlanningSpecialistInstructionsTests
             Assert.That(guidance, Does.Contain("Prefer one independently reviewable outcome per task"));
             Assert.That(guidance, Does.Match("Five or more\\s+reviewable outcomes per task require explicit justification"));
             Assert.That(guidance, Does.Contain("implemented, reviewed, corrected, or accepted independently"));
-            Assert.That(guidance, Does.Contain("task limit is capacity"));
+            Assert.That(guidance, Does.Contain("smaller steps substantially improve reliability and readability"));
+            Assert.That(guidance, Does.Contain("roughly 20 to 25 bounded tasks"));
+            Assert.That(guidance, Does.Match("multiple\\s+ordered plans with explicit handoff and acceptance boundaries"));
+            Assert.That(guidance, Does.Contain("does not reject a plan solely for exceeding this guidance"));
+            Assert.That(guidance, Does.Contain("narrowest affected checks"));
+            Assert.That(guidance, Does.Contain("roughly 50 or fewer tests"));
+            Assert.That(guidance, Does.Contain("Do not use enhanced verification to compensate"));
             Assert.That(guidance, Does.Contain("optional `contractExamples` field"));
             Assert.That(guidance, Does.Contain("Examples\n   are welcome even when the user did not supply them"));
             Assert.That(guidance, Does.Contain("absence\n   alone must not reject or halt an otherwise clear plan"));

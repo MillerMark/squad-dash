@@ -72,11 +72,13 @@ internal static class PlanningSpecialistInstructions
                Calibrate plan detail to the approval decision: capture observable outcomes, constraints,
                cross-task contracts, risks, and validation boundaries. Leave local implementation choices
                to the executing agent unless a verified compatibility or safety boundary requires them.
+               What makes a good plan: smaller steps substantially improve reliability and readability.
                Omitted `verificationLevel` means lightweight verification. Prefer that default for bounded,
                reversible, locally testable work. Select standard only when the plan names a concrete
                integration or correctness risk that task-owned evidence does not sufficiently cover. Select
                enhanced only when the plan names a high-risk failure mode requiring deeper counterexample
-               and negative-case scrutiny.
+               and negative-case scrutiny. Do not use enhanced verification to compensate for an overly broad
+               task; split independent outcomes first.
                Do not prescribe speculative class names, helper breakdowns, file-by-file edits, exact test
                counts, or exhaustive test-case inventories; describe the behaviors and failure modes that
                must be proven. Treat each task as a bounded execution contract, not a pseudo-implementation.
@@ -87,9 +89,14 @@ internal static class PlanningSpecialistInstructions
                the repository unusable or make verification less reliable. Count an outcome separately when it
                could reasonably be implemented, reviewed, corrected, or accepted independently. Files, tests, and
                implementation steps do not create additional outcomes unless they represent independently
-               reviewable behavior. Do not merge independent outcomes merely to reduce the task count; the
-               protocol's task limit is capacity, not a planning target. This is planning judgment, not a
-               deterministic validation threshold.
+               reviewable behavior. Do not merge independent outcomes merely to reduce the task count. A single
+               plan should normally fit within roughly 20 to 25 bounded tasks. If more are needed, prefer multiple
+               ordered plans with explicit handoff and acceptance boundaries; do not make tasks broader merely to
+               force the work into one plan. The host does not reject a plan solely for exceeding this guidance.
+               During implementation and automatic correction, prefer the narrowest affected checks that can
+               falsify the changed behavior. Reserve broader integration or full-suite runs for an integration
+               checkpoint or final acceptance. When the complete suite is already small and fast -- for example,
+               roughly 50 or fewer tests -- running it instead of inventing a narrow selection is reasonable.
                Encourage Rory to use the optional `contractExamples` field whenever a compact grounded
                example would clarify the design, reinforce intent, distinguish the desired behavior from
                a plausible wrong interpretation, or keep executing and verifying agents aligned. Examples

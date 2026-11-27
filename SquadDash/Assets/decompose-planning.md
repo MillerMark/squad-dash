@@ -66,6 +66,10 @@ updates may stay with implementation or become specialist-owned tasks; choose wh
 clearer, safer result without duplicated setup, review, or proof. The existence of a specialist is
 neither by itself a reason to split nor a reason to keep work together.
 
+## What makes a good plan
+
+Smaller steps substantially improve reliability and readability.
+
 Prefer one independently reviewable outcome per task. Two or three outcomes are acceptable only
 when they are tightly coupled, share the same implementation and verification boundary, and should
 land together. Four or more independently testable outcomes should normally be split. Five or more
@@ -73,9 +77,21 @@ reviewable outcomes per task require explicit justification explaining why separ
 the repository unusable or make verification less reliable. Count an outcome separately when it
 could reasonably be implemented, reviewed, corrected, or accepted independently. Files, tests, and
 implementation steps do not create additional outcomes unless they represent independently
-reviewable behavior. Do not merge independent outcomes merely to reduce the task count; the
-25-task schema limit is capacity, not a planning target. This is planning judgment, not a
-deterministic validation threshold.
+reviewable behavior. Do not merge independent outcomes merely to reduce the task count. A single
+plan should normally fit within roughly 20 to 25 bounded tasks. If more are needed, prefer multiple
+ordered plans with explicit handoff and acceptance boundaries; do not make tasks broader merely to
+force the work into one plan. The host does not reject a plan solely for exceeding this guidance.
+
+During implementation and automatic correction, prefer the narrowest affected checks that can
+falsify the changed behavior. Reserve broader integration or full-suite runs for an integration
+checkpoint or final acceptance. When the complete suite is already small and fast -- for example,
+roughly 50 or fewer tests -- running it instead of inventing a narrow selection is reasonable.
+
+Use lightweight verification by default for bounded, reversible, locally testable work. Select
+standard only for a concrete integration or correctness risk that task-owned evidence does not
+sufficiently cover. Select enhanced only for a named high-risk failure mode requiring deeper
+counterexample and negative-case scrutiny. Do not use enhanced verification to compensate for an
+overly broad task; split independent outcomes first.
 
 Before submission, apply this proportionality check:
 - Does the selected design deliver the complete request rather than a reduced interpretation?
@@ -807,6 +823,50 @@ plan is blocked; emit this payload only for explicit user intent. Replanning ask
 a complete revised `TASKS_JSON`, including the existing tasks and one or more replacement tasks whose
 `parentTaskId` identifies the non-completed parent. A pending task may also be edited in place. The
 revised graph requires another user approval.
+
+## PLAN_DECISION_REQUEST_JSON schema
+
+When an active plan step reaches a genuine product, policy, or intent decision that the approved
+plan and repository cannot answer, return one durable decision request instead of guessing, creating
+an ordinary Inbox message, or using generic recovery choices:
+
+`PLAN_DECISION_REQUEST_JSON:`
+
+```json
+{
+  "planId": "exact active plan ID",
+  "revision": "exact active durable revision",
+  "taskId": "exact active task ID",
+  "headline": "Short decision topic",
+  "question": "One concise question?",
+  "whyHuman": "Why the approved plan and repository cannot decide this safely.",
+  "details": "Optional supporting context.",
+  "choices": [
+    {
+      "choiceId": "stable-choice-id",
+      "label": "Short button label",
+      "consequence": "What choosing this changes.",
+      "continuation": "continue-step",
+      "instructions": "Exact requirement the task agent must follow after this choice."
+    },
+    {
+      "choiceId": "other-stable-choice",
+      "label": "Other short label",
+      "consequence": "What this alternative changes.",
+      "continuation": "continue-step",
+      "instructions": "Exact alternative requirement for the task agent."
+    }
+  ]
+}
+```
+
+Use two to four choices with unique `choiceId` values. The choice labels and consequences are shown
+unchanged in the transcript, Plan Viewer, and Inbox. Use this protocol only when human judgment is
+actually necessary. Provider failures, malformed JSON, missing evidence, verification failures, Git
+state, and other recoverable execution problems are not human decisions. Helpers may recommend a
+decision to their primary agent, but only the correlated primary/coordinator result may emit this
+host protocol. Do not add generic accept-step, retry, or cancel choices. Do not claim that SquadDash
+created the card; only the host may report that after identity validation and durable persistence.
 
 ## DECOMPOSE_STEP_RESULT_JSON schema
 

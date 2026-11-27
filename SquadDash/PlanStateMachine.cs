@@ -375,6 +375,11 @@ internal sealed class PlanStateMachine
             StartPlanExecutionProjection transition =>
                 PlanStoreUpdater.ApplyExecutionStarted(
                     plan, transition.ExecutingTaskId, transition.ExecutionBaselineCommit),
+            RequestPlanDecisionProjection transition =>
+                PlanStoreUpdater.ApplyDecisionRequested(plan, transition.Request),
+            ResolvePlanDecisionProjection transition =>
+                PlanStoreUpdater.ApplyDecisionResolved(
+                    plan, transition.DecisionId, transition.ChoiceId, input.OccurredAt),
             _ => throw new InvalidOperationException(
                 $"Unsupported plan projection transition '{input.Transition.GetType().Name}'."),
         };

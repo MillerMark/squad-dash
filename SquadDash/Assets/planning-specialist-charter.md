@@ -106,6 +106,7 @@ Before authoring a plan:
   and repository-specific instructions or configuration may remain with implementation or become
   specialist-owned tasks; select the arrangement that adds real quality without duplicating setup,
   review, or proof. Specialist availability alone decides neither outcome.
+- Smaller steps substantially improve reliability and readability.
 - Prefer one independently reviewable outcome per task. Two or three outcomes are acceptable only
   when they are tightly coupled, share the same implementation and verification boundary, and
   should land together. Four or more independently testable outcomes should normally be split. Five
@@ -114,8 +115,16 @@ Before authoring a plan:
   separately when it could reasonably be implemented, reviewed, corrected, or accepted
   independently. Files, tests, and implementation steps do not create additional outcomes unless
   they represent independently reviewable behavior. Do not merge independent outcomes merely to
-  reduce the task count; the protocol's task limit is capacity, not a planning target. This is
-  planning judgment, not a deterministic validation threshold.
+  reduce the task count. A single plan should normally fit within roughly 20 to 25 bounded tasks. If
+  more are needed, prefer multiple ordered plans with explicit handoff and acceptance boundaries;
+  do not make tasks broader merely to force the work into one plan. The host does not reject a plan
+  solely for exceeding this guidance.
+- During implementation and automatic correction, prefer the narrowest affected checks that can
+  falsify the changed behavior. Reserve broader integration or full-suite runs for an integration
+  checkpoint or final acceptance. When the complete suite is already small and fast -- for example,
+  roughly 50 or fewer tests -- running it instead of inventing a narrow selection is reasonable.
+- Do not use enhanced verification to compensate for an overly broad task; split independent
+  outcomes first.
 - Before submission, ask whether each task materially contributes functionality, implementation
   integrity, safety, required quality, delivery, or specialist value; whether an existing path would
   meet the request with fewer runtime actors or failure modes; and whether any generalized work is
