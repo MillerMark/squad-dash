@@ -82,7 +82,8 @@ internal sealed record PlanPreflightRecoveryContent(
         PlanPreflightBlockedException exception,
         string planTitle,
         string? verificationTaskTitle,
-        string? recordedTaskCommit = null)
+        string? recordedTaskCommit = null,
+        bool autoRetryWhenReady = true)
     {
         var count = exception.ChangedPaths.Count;
         var verificationPending = !string.IsNullOrWhiteSpace(verificationTaskTitle);
@@ -97,7 +98,9 @@ internal sealed record PlanPreflightRecoveryContent(
                 $"SquadDash restored the saved handoff for {nextAction} after restart. " +
                 "The workspace is now clean, and completed implementation work will not be repeated.",
                 string.Empty,
-                $"SquadDash will resume {nextAction} automatically.",
+                autoRetryWhenReady
+                    ? $"SquadDash will resume {nextAction} automatically."
+                    : $"Select Resume to continue {nextAction}. No work will start automatically.",
                 $"Condition: {exception.Condition}\nPlan: {planTitle}\nChanged files: 0");
         }
 
@@ -124,7 +127,9 @@ internal sealed record PlanPreflightRecoveryContent(
             verificationPending ? "Verification paused — workspace changes detected" : "Plan paused — workspace changes detected",
             summary,
             files,
-            "Commit or stash these files and plan execution will resume automatically.",
+            autoRetryWhenReady
+                ? "Commit or stash these files and plan execution will resume automatically."
+                : "Commit or stash these files, then select Resume. No work will start automatically.",
             details,
             clipboardDetails);
     }

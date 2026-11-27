@@ -33,6 +33,7 @@ internal sealed class WorkspaceFileWatcherCoordinator : IDisposable
 
     // ── Watcher instances ──────────────────────────────────────────────────
     private FileSystemWatcher? _inboxWatcher;
+    private string? _inboxPath;
     private FileSystemWatcher? _teamFileWatcher;
     private FileSystemWatcher? _restartRequestWatcher;
     private FileSystemWatcher? _gitHeadWatcher;
@@ -72,8 +73,22 @@ internal sealed class WorkspaceFileWatcherCoordinator : IDisposable
     public void ConfigureInboxWatcher(string inboxPath)
     {
         DisposeInboxWatcher();
-        Directory.CreateDirectory(inboxPath);
-        _inboxWatcher = new FileSystemWatcher(inboxPath)
+        var targetPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(inboxPath));
+        var watchPath = targetPath;
+        while (!Directory.Exists(watchPath))
+        {
+            watchPath = Path.GetDirectoryName(watchPath);
+            if (watchPath is null)
+            {
+                SquadDashTrace.Write("Workspace", $"Inbox watcher deferred: no existing ancestor for '{targetPath}'.");
+                return;
+            }
+        }
+
+        // Keep observing the ancestor recursively so later arrivals need no
+        // watcher handoff (which could lose messages created with the inbox).
+        _inboxPath = targetPath;
+        _inboxWatcher = new FileSystemWatcher(watchPath)
         {
             IncludeSubdirectories = true,
             NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite
@@ -87,6 +102,7 @@ internal sealed class WorkspaceFileWatcherCoordinator : IDisposable
 
     public void DisposeInboxWatcher()
     {
+        _inboxPath = null;
         if (_inboxWatcher is null) return;
         _inboxWatcher.EnableRaisingEvents = false;
         _inboxWatcher.Created -= InboxWatcher_Changed;
@@ -99,15 +115,36 @@ internal sealed class WorkspaceFileWatcherCoordinator : IDisposable
 
     private void InboxWatcher_Changed(object sender, FileSystemEventArgs e)
     {
+        if (!ReferenceEquals(sender, _inboxWatcher) ||
+            !IsInboxEventPath(e.FullPath, includeAncestors: e.ChangeType != WatcherChangeTypes.Changed))
+            return;
         try { _postToUi(_onInboxChanged, "InboxWatcher.Changed"); }
         catch (Exception ex) { _handleException(nameof(InboxWatcher_Changed), ex, false); }
     }
 
     private void InboxWatcher_Renamed(object sender, RenamedEventArgs e)
     {
+        if (!ReferenceEquals(sender, _inboxWatcher) ||
+            (!IsInboxEventPath(e.FullPath, includeAncestors: true) &&
+             !IsInboxEventPath(e.OldFullPath, includeAncestors: true)))
+            return;
         try { _postToUi(_onInboxChanged, "InboxWatcher.Renamed"); }
         catch (Exception ex) { _handleException(nameof(InboxWatcher_Renamed), ex, false); }
     }
+
+    private bool IsInboxEventPath(string path, bool includeAncestors)
+    {
+        var inboxPath = _inboxPath;
+        if (inboxPath is null) return false;
+        path = Path.TrimEndingDirectorySeparator(path);
+        return string.Equals(path, inboxPath, StringComparison.OrdinalIgnoreCase) ||
+            IsDescendantPath(path, inboxPath) ||
+            (includeAncestors && IsDescendantPath(inboxPath, path));
+    }
+
+    private static bool IsDescendantPath(string path, string parent) =>
+        path.StartsWith(Path.EndsInDirectorySeparator(parent) ? parent : parent + Path.DirectorySeparatorChar,
+            StringComparison.OrdinalIgnoreCase);
 
     // ── Team file watcher ─────────────────────────────────────────────────
 

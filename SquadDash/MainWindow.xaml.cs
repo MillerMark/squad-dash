@@ -9593,7 +9593,7 @@ public partial class MainWindow : Window
                 verificationTask?.Title,
                 verificationTask?.Handoff?.Commit),
             retryLabel: "Resume when clean",
-            autoRetryWhenReady: true);
+            readinessPolicy: PlanRecoveryReadinessPolicy.Automatic);
         SyncLoopPanel();
         SoundNotifications.Play(SoundEvent.LoopStopped);
     }
@@ -15454,7 +15454,7 @@ public partial class MainWindow : Window
                     var currentHead = (await RunGitAsync(workspace, "rev-parse HEAD")).Trim();
                     return PlanRecoveryCommitReadiness.IsReady(workspaceClean, headBeforeWait, currentHead);
                 },
-                autoRetryWhenReady: true);
+                readinessPolicy: PlanRecoveryReadinessPolicy.Automatic);
             return false;
         }
 
@@ -15915,8 +15915,9 @@ public partial class MainWindow : Window
         string? retryToolTip = null,
         QuickReplyTone retryTone = QuickReplyTone.Default,
         Func<Task<bool>>? readinessOverride = null,
-        bool autoRetryWhenReady = true)
+        PlanRecoveryReadinessPolicy? readinessPolicy = null)
     {
+        readinessPolicy ??= PlanRecoveryReadinessPolicy.Automatic;
         if (_planStore?.Load(plan.Group.GroupId) is { } durablePlan)
         {
             var owner = ResolvePlanRecoverySurfaceOwner(
@@ -16165,7 +16166,7 @@ public partial class MainWindow : Window
                 ShowTranscriptPlanPreflightRecovery(
                     plan, action, branchOverride, blocked, sourceActionsPanel, blocks,
                     retryOverride, contentFactory, retryLabel, retryToolTip, retryTone,
-                    readinessOverride, autoRetryWhenReady);
+                    readinessOverride, readinessPolicy);
             }
             catch (Exception ex)
             {
@@ -16236,22 +16237,22 @@ public partial class MainWindow : Window
                 var ready = readinessOverride is null
                     ? currentDirtyPaths is { Count: 0 }
                     : await readinessOverride();
-                if (!ready) return;
-                timer.Stop();
-                summary.Visibility = Visibility.Collapsed;
-                files.Visibility = Visibility.Collapsed;
-                details.Visibility = Visibility.Collapsed;
-                utilities.Visibility = Visibility.Collapsed;
-                copyButton.Visibility = Visibility.Collapsed;
-                readiness.Text = autoRetryWhenReady
-                    ? "Committed changes detected. Resuming automatically…"
-                    : "Workspace is clean. Retry is ready.";
-                readiness.FontWeight = FontWeights.Bold;
-                readiness.Margin = new Thickness(0, 6, 0, 6);
-                card.SetResourceReference(Border.BackgroundProperty, "TranscriptSurface");
-                retryButton.FontWeight = FontWeights.SemiBold;
-                if (autoRetryWhenReady)
-                    await RetryPlanAsync("Committed changes detected. Resuming automatically…");
+                await readinessPolicy.HandleReadyAsync(ready, autoRetryWhenReady =>
+                {
+                    timer.Stop();
+                    summary.Visibility = Visibility.Collapsed;
+                    files.Visibility = Visibility.Collapsed;
+                    details.Visibility = Visibility.Collapsed;
+                    utilities.Visibility = Visibility.Collapsed;
+                    copyButton.Visibility = Visibility.Collapsed;
+                    readiness.Text = autoRetryWhenReady
+                        ? "Committed changes detected. Resuming automatically…"
+                        : "Workspace is clean. Resume when ready.";
+                    readiness.FontWeight = FontWeights.Bold;
+                    readiness.Margin = new Thickness(0, 6, 0, 6);
+                    card.SetResourceReference(Border.BackgroundProperty, "TranscriptSurface");
+                    retryButton.FontWeight = FontWeights.SemiBold;
+                }, () => RetryPlanAsync("Committed changes detected. Resuming automatically…"));
             }
             finally { pollInFlight = false; }
         };
@@ -22469,7 +22470,7 @@ public partial class MainWindow : Window
         // transcript entry intentionally retires earlier action surfaces; if it is appended
         // after the replacement, it immediately makes the newly refreshed card historical.
         ShowSystemTranscriptEntry(BuildHumanReviewClarificationAppliedMessage(response));
-        RefreshHumanReviewSurfaces(updated);
+        RefreshHumanReviewSurfaces(updated, RecoveryInboxRefreshMode.ExplicitRecoveryAction);
     }
 
     private static string BuildHumanReviewClarificationAppliedMessage(
@@ -22486,7 +22487,8 @@ public partial class MainWindow : Window
         _ => "The human-review clarification was recorded.",
     };
 
-    private void RefreshHumanReviewSurfaces(Plan plan)
+    private void RefreshHumanReviewSurfaces(
+        Plan plan, RecoveryInboxRefreshMode mode = RecoveryInboxRefreshMode.PresentationOnly)
     {
         if (plan.LifecycleStatus == PlanLifecycleStatus.AwaitingApproval &&
             _planApprovalRuntime is not null)
@@ -22517,11 +22519,11 @@ public partial class MainWindow : Window
             TranscriptQuickReplyFactory.RemoveDecomposeRecoveryContainers(
                 CoordinatorThread.Document.Blocks, plan.PlanId);
             AppendDecomposeRecoveryActions(PendingDecomposePlanAdapter.FromPlan(plan), taskId);
-            RefreshRecoveryInboxMessage(plan, taskId);
+            RefreshRecoveryInboxMessage(plan, taskId, mode);
         }
     }
 
-    private void RefreshRecoveryInboxMessage(Plan plan, string taskId)
+    private void RefreshRecoveryInboxMessage(Plan plan, string taskId, RecoveryInboxRefreshMode mode)
     {
         if (_inboxStore is null ||
             (_pendingPlanTaskCorrectionContext is { } pending &&
@@ -22531,11 +22533,10 @@ public partial class MainWindow : Window
 
         var pendingPlan = PendingDecomposePlanAdapter.FromPlan(plan);
         var messageId = DecomposePlanInbox.BuildRecoveryMessageId(pendingPlan, taskId);
-        var existing = _inboxStore.GetById(messageId);
-        if (existing is null) return;
         var currentHead = ReadCachedRecoveryHeadCommit();
 
-        var refreshed = DecomposePlanInbox.BuildRecoveryMessage(
+        WorkspaceOpeningPresentation.RefreshRecoveryMessage(_inboxStore, messageId,
+            existing => DecomposePlanInbox.BuildRecoveryMessage(
             pendingPlan,
             taskId,
             plan.InterruptionData?.Reason ?? "Plan recovery is waiting for a decision.",
@@ -22544,13 +22545,15 @@ public partial class MainWindow : Window
             plan,
             currentHead,
             (ancestor, descendant) => IsCachedRecoveryAncestor(ancestor, descendant),
-            ResolveHumanActionGuideReference(plan, taskId)) with
+            ResolveHumanActionGuideReference(plan, taskId)),
+            refreshed =>
         {
-            Read = existing.Read,
-        };
-        _inboxStore.Save(refreshed);
-        _inboxPanel?.Refresh(_inboxStore.LoadAll());
-        RefreshOpenApprovalInboxWindows(messageId, refreshed);
+            // The Inbox list reflects durable messages. Git-only refreshes update live
+            // recovery windows without replacing other messages' persisted presentation.
+            if (mode == RecoveryInboxRefreshMode.ExplicitRecoveryAction)
+                _inboxPanel?.Refresh(_inboxStore.LoadAll());
+            RefreshOpenApprovalInboxWindows(messageId, refreshed);
+        }, mode);
     }
 
     private bool TryHandlePlanReviewActivityFromResponse(string? rawResponse)
@@ -22794,7 +22797,7 @@ public partial class MainWindow : Window
             "The plan remains paused; use the refreshed recovery card to accept the step, continue working, or revise the remaining plan.");
         ClearPendingPlanReviewCorrection(restoreCard: false);
         ClearPendingPlanTaskCorrection(restoreRecoverySurface: false);
-        RefreshHumanReviewSurfaces(updated);
+        RefreshHumanReviewSurfaces(updated, RecoveryInboxRefreshMode.ExplicitRecoveryAction);
     }
 
     private void QueueGateResponseRepairOrExplainFailure()
@@ -22880,7 +22883,7 @@ public partial class MainWindow : Window
         SyncPlanTaskCorrectionActivity(isPromptRunning: false);
         if (!restoreRecoverySurface || _planStore?.Load(context.PlanId) is not { } plan)
             return;
-        RefreshHumanReviewSurfaces(plan);
+        RefreshHumanReviewSurfaces(plan, RecoveryInboxRefreshMode.ExplicitRecoveryAction);
     }
 
     private async Task<bool> ApplyGateReworkResponseAsync(
@@ -23608,9 +23611,10 @@ public partial class MainWindow : Window
                 exception,
                 plan.Title,
                 verificationTask?.Title,
-                verificationTask?.Handoff?.Commit),
+                verificationTask?.Handoff?.Commit,
+                autoRetryWhenReady: PlanRecoveryReadinessPolicy.Restored.AutoRetryWhenReady),
             retryLabel: verificationTask is null ? "Resume Plan" : "Resume Verification",
-            autoRetryWhenReady: true);
+            readinessPolicy: PlanRecoveryReadinessPolicy.Restored);
     }
 
     private void RestoreFailedPlanValidationRecoverySurface()
@@ -57768,16 +57772,9 @@ public partial class MainWindow : Window
         if (!ReferenceEquals(store, _planStore) ||
             !string.Equals(workspace, _currentWorkspace?.FolderPath, StringComparison.OrdinalIgnoreCase))
             return;
-        if (!_recoveryGitPresentationCache.TryApply(version, snapshot, out var shouldRefreshSurfaces))
-            return;
-        if (shouldRefreshSurfaces)
-        {
-            foreach (var plan in store.LoadAll().Where(plan =>
-                         plan.LifecycleStatus is PlanLifecycleStatus.Interrupted or PlanLifecycleStatus.Blocked))
-                RefreshHumanReviewSurfaces(plan);
-            SyncPlansPanel();
-            _recoveryGitPresentationCache.MarkRendered();
-        }
+        WorkspaceOpeningPresentation.ApplyRecoverySnapshot(
+            _recoveryGitPresentationCache, version, snapshot, store,
+            (plan, mode) => RefreshHumanReviewSurfaces(plan, mode), () => SyncPlansPanel());
     }
 
     private async Task RefreshBranchIfChangedAsync()
@@ -61568,51 +61565,42 @@ public partial class MainWindow : Window
             var capturedIds = openIds.ToList();
             Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
             {
-                _inboxStore ??= _currentWorkspace?.FolderPath is string wPath2
-                    ? new InboxStore(System.IO.Path.Combine(wPath2, ".squad"))
+                _inboxStore ??= _currentWorkspace?.SquadFolderPath is string squadPath
+                    ? new InboxStore(squadPath)
                     : null;
                 if (_inboxStore is not null)
                 {
-                    foreach (var id in capturedIds)
+                    WorkspaceOpeningPresentation.RestoreInboxWindows(_inboxStore, capturedIds, msg =>
                     {
-                        var msg = _inboxStore.GetById(id);
-                        if (msg is not null)
-                        {
-                            // Opening the window is equivalent to reading the message — mark it
-                            // read now so it doesn't re-surface as unread after this session.
-                            if (!msg.Read)
-                                _inboxStore.MarkRead(id);
+                        var id = msg.Id;
+                        var win = new InboxMessageWindow(msg, DispatchInboxAction, LookupTaskById,
+                            attachSelectedTextToChat: AttachInboxMessageSelectedTextFollowUp,
+                            attachSelectedTextToNewChat: (text, msg2) => { AddEmptyQueueSlot(); AttachInboxMessageSelectedTextFollowUp(text, msg2); },
+                            onMarkedUnread: () => { _inboxStore?.MarkUnread(id); _inboxPanel?.Refresh(_inboxStore?.LoadAll() ?? []); },
+                            onRepliedInChat: () => ReplyInChatFromInboxMessage(msg),
+                            initialFontSize:   _inboxFontSize,
+                            onFontSizeChanged: size => { _inboxFontSize = size; _settingsManager.Replace(_settingsStore.SaveInboxFontSize(size)); },
+                            openDecomposePlan: OpenDecomposePlanAttachment,
+                            openCommit: sha => _ = OpenCommitWithRemoteCheckAsync(sha),
+                            openPlanByGroupId: OpenInboxPlanViewerByGroupId,
+                            resolvePlanGroupForThumbnail: ResolveInboxPlanGroupForThumbnail,
+                            resolveLayoutNudgesForThumbnail: ResolveLayoutNudgesForThumbnail,
+                            isPlanExecuted: IsPlanExecuted,
+                            resolveAgentAvatar: ResolveAgentAvatarForPlanViewer,
+                            workspaceFolder: _currentWorkspace?.FolderPath,
+                            loadPlan: planId => _planStore?.Load(planId),
+                            onHumanReviewSelectionChanged: RecordHumanReviewChecklistSelection,
+                            onHumanReviewResponseChanged: RecordHumanReviewChecklistResponse,
+                            resolveMessageFilePath: id => _inboxStore?.GetMessageFilePath(id),
+                            openInboxMessage: id => OpenOrFocusInboxMessage(id));
+                        win.Owner = this;
+                        _openInboxWindows.Add(win);
+                        win.Closed += (_, _) => _openInboxWindows.Remove(win);
+                        win.Closed += (_, _) => FloatingWindowPositionStore.Shared.Save($"InboxMessage:{win.MessageId}", win);
+                        FloatingWindowPositionStore.Shared.TryRestore($"InboxMessage:{msg.Id}", win);
+                        return win;
+                    });
 
-                            var win = new InboxMessageWindow(msg, DispatchInboxAction, LookupTaskById,
-                                attachSelectedTextToChat: AttachInboxMessageSelectedTextFollowUp,
-                                attachSelectedTextToNewChat: (text, msg2) => { AddEmptyQueueSlot(); AttachInboxMessageSelectedTextFollowUp(text, msg2); },
-                                onMarkedUnread: () => { _inboxStore?.MarkUnread(id); _inboxPanel?.Refresh(_inboxStore?.LoadAll() ?? []); },
-                                onRepliedInChat: () => ReplyInChatFromInboxMessage(msg),
-                                initialFontSize:   _inboxFontSize,
-                                onFontSizeChanged: size => { _inboxFontSize = size; _settingsManager.Replace(_settingsStore.SaveInboxFontSize(size)); },
-                                openDecomposePlan: OpenDecomposePlanAttachment,
-                                openCommit: sha => _ = OpenCommitWithRemoteCheckAsync(sha),
-                                openPlanByGroupId: OpenInboxPlanViewerByGroupId,
-                                resolvePlanGroupForThumbnail: ResolveInboxPlanGroupForThumbnail,
-                                resolveLayoutNudgesForThumbnail: ResolveLayoutNudgesForThumbnail,
-                                isPlanExecuted: IsPlanExecuted,
-                                resolveAgentAvatar: ResolveAgentAvatarForPlanViewer,
-                                workspaceFolder: _currentWorkspace?.FolderPath,
-                                loadPlan: planId => _planStore?.Load(planId),
-                                onHumanReviewSelectionChanged: RecordHumanReviewChecklistSelection,
-                                onHumanReviewResponseChanged: RecordHumanReviewChecklistResponse,
-                                resolveMessageFilePath: id => _inboxStore?.GetMessageFilePath(id),
-                                openInboxMessage: id => OpenOrFocusInboxMessage(id));
-                            win.Owner = this;
-                            _openInboxWindows.Add(win);
-                            win.Closed += (_, _) => _openInboxWindows.Remove(win);
-                            win.Closed += (_, _) => FloatingWindowPositionStore.Shared.Save($"InboxMessage:{win.MessageId}", win);
-                            FloatingWindowPositionStore.Shared.TryRestore($"InboxMessage:{msg.Id}", win);
-                            win.Show();
-                        }
-                    }
-
-                    // Refresh the panel so any newly-read messages are rendered at lower opacity.
                     _inboxPanel?.Refresh(_inboxStore.LoadAll());
                 }
             });
@@ -66002,7 +65990,7 @@ public partial class MainWindow : Window
                 var messageId = DurableApprovalRequestManager.BuildMessageId(plan.PlanId);
                 if (_inboxStore.GetById(messageId) is { } inboxMessage)
                     RefreshOpenApprovalInboxWindows(messageId, inboxMessage);
-                RefreshHumanReviewSurfaces(result.Plan);
+                RefreshHumanReviewSurfaces(result.Plan, RecoveryInboxRefreshMode.ExplicitRecoveryAction);
                 if (_planActionIssues.TryGetValue(plan.PlanId, out var priorIssue) &&
                     priorIssue.StartsWith(
                         "Approval card refresh needs attention:",
@@ -66923,20 +66911,11 @@ public partial class MainWindow : Window
         if (_currentWorkspace is null) return null;
         try
         {
-            var status = await RunGitAsync(
-                _currentWorkspace.FolderPath,
-                "status --porcelain --untracked-files=all");
             var allowedPlanPaths = await GetAllowedPlanPathsAsync(
                 _currentWorkspace.FolderPath,
                 planId);
-            if (DecomposeWorktreePolicy.HasOnlyAllowedChanges(
-                    status,
-                    allowedPlanPaths,
-                    out var candidates))
-                return [];
-            return await DecomposeWorktreePolicy.FilterMetadataOnlyAsync(
-                candidates,
-                cmd => RunGitAsync(_currentWorkspace.FolderPath, cmd));
+            return await WorkspaceOpeningPresentation.ReadPreflightDirtyPathsAsync(
+                PlanRecoveryGit, _currentWorkspace.FolderPath, allowedPlanPaths);
         }
         catch { return null; }
     }
