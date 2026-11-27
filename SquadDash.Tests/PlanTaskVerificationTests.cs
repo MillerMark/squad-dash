@@ -83,7 +83,8 @@ internal sealed class PlanTaskVerificationTests
             ["Add the guard"], "abcdef1", now.AddMinutes(-2),
             AutomaticCorrectionScheduled: true);
         var recoveryBoundary = new ProofProvenanceEntry(
-            "P-2", "Host recorded", "HostRecorded", RecoveryKind: "retry",
+            "P-2", "Host recorded", "HostRecorded",
+            RecoveryKind: PlanTaskHumanReviewRecommendedAction.ContinueWorking,
             RecordedAt: now.AddMinutes(-1));
         var resumedTask = new PlanTask(
             "P-2", "Task", "Task", [], "high", PlanTaskStatus.Verifying,
@@ -104,6 +105,34 @@ internal sealed class PlanTaskVerificationTests
             PlanTaskVerificationRecoveryPolicy.CountCompletedAutomaticReworks(
                 resumedTask with { VerificationHistory = [priorAttempt, currentAttempt] }),
             Is.EqualTo(1));
+    }
+
+    [Test]
+    public void RecoveryPolicy_InternalRepairDoesNotResetCorrectionBudget()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var firstCorrection = new PlanTaskVerificationReport(
+            PlanTaskVerificationVerdict.ReworkRequired,
+            "The current attempt needed a correction.", [], ["Missing guard"],
+            "Tests missed the guard.", ["Add the guard"], "abcdef1", now.AddMinutes(-2),
+            AutomaticCorrectionScheduled: true);
+        var internalRepair = new ProofProvenanceEntry(
+            "P-2", "Host recorded", "HostRecorded", RecoveryKind: "envelope-repair",
+            RecordedAt: now.AddMinutes(-1));
+        var secondCorrection = firstCorrection with
+        {
+            Summary = "The repaired worker result needed another correction.",
+            CompletedAt = now,
+        };
+        var task = new PlanTask(
+            "P-2", "Task", "Task", [], "high", PlanTaskStatus.Verifying,
+            VerificationHistory: [firstCorrection, secondCorrection],
+            ProvenanceChain: new ProofProvenanceChain([internalRepair]));
+
+        Assert.That(
+            PlanTaskVerificationRecoveryPolicy.CountCompletedAutomaticReworks(task),
+            Is.EqualTo(2),
+            "Only an operator continuation starts a new correction budget; internal repair does not.");
     }
 
     [Test]

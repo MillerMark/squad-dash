@@ -64,7 +64,12 @@ internal static class PlanTaskVerificationRecoveryPolicy
     internal static int CountCompletedAutomaticReworks(PlanTask task)
     {
         var latestRecoveryBoundary = task.ProvenanceChain?.Entries
-            .Where(entry => entry.RecordedAt.HasValue)
+            .Where(entry =>
+                entry.RecordedAt.HasValue &&
+                string.Equals(
+                    entry.RecoveryKind,
+                    PlanTaskHumanReviewRecommendedAction.ContinueWorking,
+                    StringComparison.Ordinal))
             .Max(entry => entry.RecordedAt);
         return task.VerificationHistory?.Count(report =>
             (!latestRecoveryBoundary.HasValue || report.CompletedAt > latestRecoveryBoundary.Value) &&
