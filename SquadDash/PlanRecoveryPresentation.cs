@@ -837,6 +837,20 @@ internal static class PlanRecoveryActionPresentationBuilder
                 "resume-verification");
         }
 
+        var currentReview = PlanRecoveryPresentationBuilder.ResolveCurrentReviewReport(plan, taskId);
+        if (task?.Status == PlanTaskStatus.HumanReviewRequired &&
+            string.Equals(
+                currentReview?.Verdict,
+                PlanTaskVerificationVerdict.ReworkRequired,
+                StringComparison.Ordinal))
+        {
+            return new PlanRecoveryPrimaryActionPresentation(
+                PlanRecoveryPrimaryActionKind.ContinueWorking,
+                $"Continue Working on {stepLabel}",
+                $"Continue {stepLabel} from the preserved work and address the remaining independently verified issues.",
+                "continue-working");
+        }
+
         if (hasExactTaskEvidence)
         {
             if (task is not null &&
@@ -853,7 +867,7 @@ internal static class PlanRecoveryActionPresentationBuilder
 
             return new PlanRecoveryPrimaryActionPresentation(
                 PlanRecoveryPrimaryActionKind.AcceptStep,
-                plan.IsPaused ? $"{stepLabel} Is Complete" : $"{stepLabel} Is Complete & Continue",
+                PlanReviewActionPresentation.CompleteStepLabel(stepLabel),
                 plan.IsPaused
                     ? $"Accept the host-recorded commit, mark only {stepLabel} complete, and keep the plan paused."
                     : $"Accept the host-recorded commit shown on this card, mark only {stepLabel} complete, and continue. No additional AI assessment runs.",
@@ -864,7 +878,7 @@ internal static class PlanRecoveryActionPresentationBuilder
         {
             return new PlanRecoveryPrimaryActionPresentation(
                 PlanRecoveryPrimaryActionKind.AcceptUnattributedStep,
-                plan.IsPaused ? $"{stepLabel} Is Complete" : $"{stepLabel} Is Complete & Continue",
+                PlanReviewActionPresentation.CompleteStepLabel(stepLabel),
                 plan.IsPaused
                     ? $"After reviewing the repository changes, explicitly mark {stepLabel} complete while keeping the plan paused. Commit attribution remains marked as uncertain. Newer commits are on this branch since the recorded task result."
                     : $"After reviewing the repository changes, explicitly mark {stepLabel} complete and continue. Commit attribution remains marked as uncertain. Newer commits are on this branch since the recorded task result.",
@@ -900,7 +914,7 @@ internal static class PlanRecoveryActionPresentationBuilder
 
         return new PlanRecoveryPrimaryActionPresentation(
             PlanRecoveryPrimaryActionKind.AcceptUnattributedStep,
-            plan.IsPaused ? $"{stepLabel} Is Complete" : $"{stepLabel} Is Complete & Continue",
+            PlanReviewActionPresentation.CompleteStepLabel(stepLabel),
             plan.IsPaused
                 ? $"After reviewing the repository changes, explicitly mark {stepLabel} complete while keeping the plan paused. Commit attribution remains marked as uncertain."
                 : $"After reviewing the repository changes, explicitly mark {stepLabel} complete and continue. Commit attribution remains marked as uncertain.",
@@ -1206,7 +1220,11 @@ internal static class PlanRecoveryPresentationBuilder
             ? PlanProofCapabilityPolicy.ResolveHumanQuestion(matchingGates[0])
             : null);
         var bullets = new List<PlanHumanReviewAnalysisItem>();
-        if (report is not null)
+        var isReworkRequired = string.Equals(
+            report?.Verdict,
+            PlanTaskVerificationVerdict.ReworkRequired,
+            StringComparison.Ordinal);
+        if (report is not null && !isReworkRequired)
         {
             var inconclusiveReview = string.Equals(
                 report.Verdict,
@@ -1255,23 +1273,20 @@ internal static class PlanRecoveryPresentationBuilder
         }
 
         var brief = report?.HumanReview;
-        var fallbackRecommendation = report?.ReworkInstructions is { Count: > 0 }
-            ? string.Join(" ", report.ReworkInstructions)
+        var stepLabel = FormatStepLabel(task?.DisplayStepLabel, task?.Title ?? taskId);
+        var reworkSummary = isReworkRequired && report is not null && task is not null
+            ? PlanReviewSummaryPresentationBuilder.Build(task, report, stepLabel)
             : null;
         return new PlanHumanReviewCardPresentation(
             brief?.Headline ?? (workflow is { TotalPhases: > 1 }
                 ? workflow.Title
                 : "Review Required"),
             question,
-            distinct,
+            reworkSummary?.RemainingIssues ?? distinct,
             previousReview,
-            brief?.Situation ?? (report?.Verdict == PlanTaskVerificationVerdict.ReworkRequired
-                ? report.Summary
-                : null),
-            brief?.Impact ?? (report?.Verdict == PlanTaskVerificationVerdict.ReworkRequired
-                ? report.TestAssessment
-                : null),
-            brief?.Recommendation ?? fallbackRecommendation,
+            reworkSummary?.Situation ?? brief?.Situation,
+            reworkSummary?.Impact ?? brief?.Impact,
+            reworkSummary?.Recommendation ?? brief?.Recommendation,
             brief?.AlternativeGuidance,
             brief?.RecommendedAction,
             workflow is { HasActionableInstructions: false }

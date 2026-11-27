@@ -259,14 +259,16 @@ internal static class DecomposePlanInbox
                     isAmendment
                         ? PlanRecoveryPrimaryActionKind.ApproveAmendment
                         : PlanRecoveryPrimaryActionKind.AcceptStep,
-                    isAmendment ? "Approve Amendment & Continue" : $"{stepLabel} Is Complete",
+                    isAmendment
+                        ? "Approve Amendment & Continue"
+                        : PlanReviewActionPresentation.CompleteStepLabel(stepLabel),
                     isAmendment
                         ? "Accept the host-recorded amendment commit shown in this message, approve its checkpoint, and continue. No additional AI assessment runs."
                         : $"Accept the host-recorded commit shown in this message, mark only {stepLabel} complete, and continue. No additional AI assessment runs.",
                     "accept-step-complete")
                 : new PlanRecoveryPrimaryActionPresentation(
                     PlanRecoveryPrimaryActionKind.AcceptUnattributedStep,
-                    $"{stepLabel} Is Complete & Continue",
+                    PlanReviewActionPresentation.CompleteStepLabel(stepLabel),
                     $"After reviewing repository changes, explicitly mark {stepLabel} complete and continue. Commit attribution remains marked as uncertain.",
                     "accept-step-complete");
         var canonicalActions = durablePlan is null

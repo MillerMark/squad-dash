@@ -259,6 +259,20 @@ internal sealed class ApplicationSettingsStoreTests {
     }
 
     [Test]
+    public void PlanAutomaticCorrectionRetries_DefaultsToTwoAndClampsSavedValue() {
+        using var workspace = new TestWorkspace();
+        var store = new ApplicationSettingsStore(workspace.GetPath("settings", "settings.json"));
+
+        Assert.That(store.Load().PlanAutomaticCorrectionRetries, Is.EqualTo(2));
+
+        store.SavePlanAutomaticCorrectionRetries(4);
+        Assert.That(store.Load().PlanAutomaticCorrectionRetries, Is.EqualTo(4));
+
+        store.SavePlanAutomaticCorrectionRetries(99);
+        Assert.That(store.Load().PlanAutomaticCorrectionRetries, Is.EqualTo(5));
+    }
+
+    [Test]
     public void SaveAgentAccentColor_PersistsPerWorkspaceAndAgent() {
         using var workspace = new TestWorkspace();
         var settingsPath = workspace.GetPath("settings", "settings.json");

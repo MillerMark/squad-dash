@@ -39,15 +39,15 @@ internal sealed class TranscriptCopyServiceTests {
     }
 
     [Test]
-    public void QuickReplyCopyData_GetCopyText_MultipleLabels_ReturnsPipeSeparated() {
+    public void QuickReplyCopyData_GetCopyText_MultipleLabels_ReturnsSeparatelyBracketed() {
         var data = new QuickReplyCopyData(["Yes", "No", "Maybe"], CaptionText: null);
-        Assert.That(data.GetCopyText(), Is.EqualTo("[Yes | No | Maybe]"));
+        Assert.That(data.GetCopyText(), Is.EqualTo("[Yes]  [No]  [Maybe]"));
     }
 
     [Test]
     public void QuickReplyCopyData_GetCopyText_FiltersWhitespaceFromMixedLabels() {
         var data = new QuickReplyCopyData(["Yes", "  ", "No"], CaptionText: null);
-        Assert.That(data.GetCopyText(), Is.EqualTo("[Yes | No]"));
+        Assert.That(data.GetCopyText(), Is.EqualTo("[Yes]  [No]"));
     }
 
     [Test]
@@ -404,6 +404,24 @@ internal sealed class TranscriptCopyServiceTests {
         });
 
         Assert.That(text, Is.EqualTo("See your inbox message" + trailingText));
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void BuildVisualCardText_AppendsOnlyVisibleQuickReplyButtons() {
+        var panel = new StackPanel();
+        panel.Children.Add(new TextBlock { Text = "Choose how to continue." });
+        panel.Children.Add(TranscriptQuickReplyFactory.CreateButton("Step 2 Is Complete", 14));
+        panel.Children.Add(TranscriptQuickReplyFactory.CreateButton("Continue Working on Step 2", 14));
+        panel.Children.Add(new Button { Content = "Ordinary button" });
+        var hidden = TranscriptQuickReplyFactory.CreateButton("Hidden action", 14);
+        hidden.Visibility = Visibility.Collapsed;
+        panel.Children.Add(hidden);
+
+        var text = TranscriptCopyService.BuildVisualCardText(new Border { Child = panel });
+
+        Assert.That(text, Is.EqualTo(
+            "Choose how to continue." + Environment.NewLine + Environment.NewLine +
+            "[Step 2 Is Complete]  [Continue Working on Step 2]"));
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────

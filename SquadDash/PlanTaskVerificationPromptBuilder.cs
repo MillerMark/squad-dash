@@ -70,7 +70,7 @@ internal static class PlanTaskVerificationPromptBuilder
                                "snapshot, every location named in `noOpEvidence`, relevant production call sites, and tests. Independently prove " +
                                "that every current-task requirement was already satisfied at the evaluated snapshot. Treat the worker's summary and " +
                                "no-op evidence as claims, not proof. Reject the no-op claim when any task-owned implementation or verification " +
-                               "is still missing; provide the bounded work needed so the normal one-rework policy can correct it.");
+                               "is still missing; provide the bounded work needed so the automatic-correction policy can correct it.");
         }
         else
         {
@@ -80,7 +80,7 @@ internal static class PlanTaskVerificationPromptBuilder
                                "the candidate commit. This is an efficiency review, not a new acceptance gate: record a clearly redundant but " +
                                "safe, compatible addition in the verification summary or test assessment, and accept it when the resulting code " +
                                "still satisfies every task requirement and every material candidate claim is supported. Do not request rework, " +
-                               "return human-review-required, or consume the task's one automatic rework solely because verified-no-op would have " +
+                               "return human-review-required, or consume one of the task's bounded automatic corrections solely because verified-no-op would have " +
                                "been a cleaner result. Require intervention only for a concrete defect, unsupported material claim, or missing " +
                                "task-owned requirement under the existing verdict rules.");
         }
@@ -96,6 +96,7 @@ internal static class PlanTaskVerificationPromptBuilder
                            "interface now; verify the named consumer when its owning task runs. Mark the current handoff overstated only if it claims " +
                            "that future consumer is already wired when repository evidence shows it is not.");
         AppendDownstreamContracts(builder, plan, task);
+        AppendPreviousFindingIdentities(builder, task);
         builder.AppendLine();
         builder.AppendLine("Return exactly one result using the complete wire example below. The literal " +
                            $"`{PlanTaskVerificationResultParser.Marker}` line is required; do not omit it, rename it, or use it only as explanatory prose. " +
@@ -147,6 +148,23 @@ internal static class PlanTaskVerificationPromptBuilder
         return plan.Tasks.Where(candidate => descendants.Contains(candidate.TaskId)).ToArray();
     }
 
+    private static void AppendPreviousFindingIdentities(StringBuilder builder, PlanTask task)
+    {
+        var previous = task.VerificationHistory?.LastOrDefault();
+        if (previous?.ClaimFindings is not { Count: > 0 }) return;
+
+        builder.AppendLine();
+        builder.AppendLine("## Previous independent-review finding identities");
+        builder.AppendLine("Reuse the same `findingId` when a finding evaluates the same claim or issue. " +
+                           "Mark a corrected finding `supported`; do not silently drop it. Use a new stable ID only for a genuinely new finding.");
+        foreach (var finding in previous.ClaimFindings)
+        {
+            if (string.IsNullOrWhiteSpace(finding.Claim)) continue;
+            builder.AppendLine($"- `{PlanTaskVerificationFindingIdentity.Resolve(finding)}` " +
+                               $"({finding.Disposition}): {finding.Claim.Trim()}");
+        }
+    }
+
     internal static string BuildEnvelopeRepair(
         Plan plan,
         PlanTask task,
@@ -172,6 +190,7 @@ internal static class PlanTaskVerificationPromptBuilder
         builder.AppendLine();
         builder.AppendLine($"Return only the complete marked payload shown below, beginning with the literal `{PlanTaskVerificationResultParser.Marker}` line. Do not omit or rename that marker. Do not add prose before or after it.");
         AppendVerdictRules(builder);
+        AppendPreviousFindingIdentities(builder, task);
         AppendSchema(builder, plan, task, candidate);
         return builder.ToString();
     }
@@ -199,6 +218,7 @@ internal static class PlanTaskVerificationPromptBuilder
         builder.AppendLine();
         builder.AppendLine($"Return only the complete recovered payload shown below, beginning with the literal `{PlanTaskVerificationResultParser.Marker}` line. Do not omit or rename that marker. Do not add prose before or after it.");
         AppendVerdictRules(builder);
+        AppendPreviousFindingIdentities(builder, task);
         AppendSchema(builder, plan, task, candidate);
         return builder.ToString();
     }
@@ -241,6 +261,7 @@ internal static class PlanTaskVerificationPromptBuilder
         DecomposeStepResult candidate)
     {
         builder.AppendLine("`missingOrOverstatedWork` and `reworkInstructions` must be JSON arrays of strings. Put all priority, evidence, location, and correction details inside each string; do not return objects in either array.");
+        builder.AppendLine("Every `claimFindings` item must have a stable lowercase `findingId`. Reuse the prior ID for the same finding across reviews so SquadDash can track whether it was corrected.");
         builder.AppendLine(PlanTaskVerificationResultParser.Marker);
         builder.AppendLine("```json");
         builder.AppendLine("{");
@@ -250,7 +271,7 @@ internal static class PlanTaskVerificationPromptBuilder
         builder.AppendLine($"  \"evaluatedCommit\": \"{candidate.VerificationTargetCommit}\",");
         builder.AppendLine("  \"verdict\": \"accepted|rework-required|human-review-required\",");
         builder.AppendLine("  \"summary\": \"...\",");
-        builder.AppendLine("  \"claimFindings\": [{\"claim\":\"...\",\"disposition\":\"supported|missing|overstated|unclear\",\"evidence\":\"...\"}],");
+        builder.AppendLine("  \"claimFindings\": [{\"findingId\":\"stable-finding-id\",\"claim\":\"...\",\"disposition\":\"supported|missing|overstated|unclear\",\"evidence\":\"...\"}],");
         builder.AppendLine("  \"missingOrOverstatedWork\": [\"<discrepancy string; use [] when none>\"],");
         builder.AppendLine("  \"testAssessment\": \"...\",");
         builder.AppendLine("  \"reworkInstructions\": [\"<correction string; use [] unless verdict is rework-required>\"],");

@@ -19,7 +19,10 @@ internal sealed record PlanDelegatedVerificationReportCandidate(
     string? PlanId,
     string? WorkItemKind,
     string? WorkItemId,
-    string? ReportText);
+    string? ReportText,
+    string? ReviewerAgentHandle = null,
+    string? ReviewerDisplayName = null,
+    bool? ReviewerIdentityVerified = null);
 
 internal sealed record PlanTurnResultResolution(
     string? Text,
@@ -29,7 +32,10 @@ internal sealed record PlanTurnResultResolution(
 internal sealed record RecoveredPlanVerificationResult(
     PlanTaskVerificationResult Result,
     string RawText,
-    string ToolCallId);
+    string ToolCallId,
+    string? ReviewerAgentHandle = null,
+    string? ReviewerDisplayName = null,
+    bool? ReviewerIdentityVerified = null);
 
 /// <summary>
 /// Selects the protocol artifact produced by the current coordinator turn. A named-agent
@@ -138,7 +144,10 @@ internal static class PlanTurnResultResolver
             recovered = new RecoveredPlanVerificationResult(
                 result!,
                 candidate.ReportText!,
-                candidate.ThreadId);
+                candidate.ThreadId,
+                candidate.ReviewerAgentHandle,
+                candidate.ReviewerDisplayName,
+                candidate.ReviewerIdentityVerified);
             return true;
         }
 

@@ -1,4 +1,5 @@
 using System.Text;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -45,21 +46,47 @@ internal enum PlanTaskVerificationNextAction
 
 internal static class PlanTaskVerificationRecoveryPolicy
 {
-    internal static PlanTaskVerificationNextAction Resolve(string verdict, int completedAutomaticReworks) =>
+    internal const int DefaultAutomaticCorrectionLimit = 2;
+
+    internal static PlanTaskVerificationNextAction Resolve(
+        string verdict,
+        int completedAutomaticReworks,
+        int automaticCorrectionLimit = DefaultAutomaticCorrectionLimit) =>
         verdict switch
         {
             PlanTaskVerificationVerdict.Accepted => PlanTaskVerificationNextAction.Accept,
-            PlanTaskVerificationVerdict.ReworkRequired when completedAutomaticReworks < 1 =>
+            PlanTaskVerificationVerdict.ReworkRequired when
+                completedAutomaticReworks < Math.Max(0, automaticCorrectionLimit) =>
                 PlanTaskVerificationNextAction.AutomaticRework,
             _ => PlanTaskVerificationNextAction.HumanReview,
         };
 
-    internal static int CountCompletedAutomaticReworks(PlanTask task) =>
-        task.VerificationHistory?.Count(report =>
+    internal static int CountCompletedAutomaticReworks(PlanTask task)
+    {
+        var latestRecoveryBoundary = task.ProvenanceChain?.Entries
+            .Where(entry => entry.RecordedAt.HasValue)
+            .Max(entry => entry.RecordedAt);
+        return task.VerificationHistory?.Count(report =>
+            (!latestRecoveryBoundary.HasValue || report.CompletedAt > latestRecoveryBoundary.Value) &&
             string.Equals(
                 report.Verdict,
                 PlanTaskVerificationVerdict.ReworkRequired,
-                StringComparison.Ordinal)) ?? 0;
+                StringComparison.Ordinal) &&
+            // New reports explicitly distinguish a correction that was scheduled from the
+            // terminal review that exhausted the budget. Legacy reports predate this field;
+            // inside the current recovery boundary each prior rework report necessarily led
+            // to the next automatic correction.
+            report.AutomaticCorrectionScheduled is not false) ?? 0;
+    }
+
+    internal static string BuildAutomaticCorrectionStartedMessage(
+        string taskTitle,
+        int correctionNumber,
+        int correctionLimit,
+        string instructions) =>
+        $"Verification found missing or overstated work in \"{taskTitle}\". " +
+        $"SquadDash is starting automatic correction {correctionNumber} of " +
+        $"{Math.Max(0, correctionLimit)}.\n\n{instructions}";
 
     /// <summary>
     /// Resolves host continuation from the authoritative task state written by the plan state
@@ -85,6 +112,75 @@ internal static class PlanTaskVerificationRecoveryPolicy
                 $"Task '{task.TaskId}' has incompatible persisted verification state " +
                 $"status='{task.Status}', verdict='{report.Verdict}'."),
         };
+    }
+}
+
+internal static class PlanTaskVerificationFindingIdentity
+{
+    internal static IReadOnlyList<PlanTaskVerificationFinding> Normalize(
+        IReadOnlyList<PlanTaskVerificationFinding>? findings)
+    {
+        var normalized = new List<PlanTaskVerificationFinding>();
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var finding in findings ?? [])
+        {
+            if (finding is null) continue;
+            var claim = finding.Claim?.Trim() ?? string.Empty;
+            var preferred = NormalizeProvidedId(finding.FindingId);
+            var id = preferred ?? BuildFallbackId(claim);
+            if (!used.Add(id))
+            {
+                var suffix = BuildHash(claim)[..8];
+                id = $"{id}-{suffix}";
+                var duplicate = 2;
+                while (!used.Add(id)) id = $"{preferred ?? BuildFallbackId(claim)}-{suffix}-{duplicate++}";
+            }
+
+            normalized.Add(finding with
+            {
+                FindingId = id,
+                Claim = claim,
+                Evidence = finding.Evidence?.Trim() ?? string.Empty,
+            });
+        }
+
+        return normalized;
+    }
+
+    internal static string Resolve(PlanTaskVerificationFinding finding) =>
+        NormalizeProvidedId(finding.FindingId) ?? BuildFallbackId(finding.Claim);
+
+    private static string? NormalizeProvidedId(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var builder = new StringBuilder();
+        var pendingSeparator = false;
+        foreach (var character in value.Trim().ToLowerInvariant())
+        {
+            if (char.IsLetterOrDigit(character))
+            {
+                if (pendingSeparator && builder.Length > 0) builder.Append('-');
+                builder.Append(character);
+                pendingSeparator = false;
+            }
+            else
+            {
+                pendingSeparator = true;
+            }
+        }
+
+        return builder.Length == 0 ? null : builder.ToString();
+    }
+
+    private static string BuildFallbackId(string? claim) => $"finding-{BuildHash(claim)[..12]}";
+
+    private static string BuildHash(string? claim)
+    {
+        var canonical = string.Join(' ', (claim ?? string.Empty)
+            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            .ToLowerInvariant();
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)))
+            .ToLowerInvariant();
     }
 }
 
@@ -293,8 +389,7 @@ internal static class PlanTaskVerificationResultParser
             Verdict = parsed.Verdict?.Trim().ToLowerInvariant() ?? string.Empty,
             Summary = parsed.Summary?.Trim() ?? string.Empty,
             TestAssessment = parsed.TestAssessment?.Trim() ?? string.Empty,
-            ClaimFindings = (parsed.ClaimFindings ?? [])
-                .Where(finding => finding is not null)
+            ClaimFindings = PlanTaskVerificationFindingIdentity.Normalize(parsed.ClaimFindings)
                 .Select(finding => finding with
                 {
                     Disposition = NormalizeDisposition(finding.Disposition),

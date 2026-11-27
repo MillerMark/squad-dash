@@ -21,6 +21,15 @@ internal sealed class PlanTaskVerificationTests
                     "Tests missed the guard.",
                     ["Add the guard"],
                     "abcdef1",
+                    DateTimeOffset.UtcNow.AddMinutes(-1)),
+                new PlanTaskVerificationReport(
+                    PlanTaskVerificationVerdict.ReworkRequired,
+                    "A second bounded defect was found.",
+                    [],
+                    ["Missing fallback"],
+                    "Tests missed the fallback.",
+                    ["Add the fallback"],
+                    "abcdef2",
                     DateTimeOffset.UtcNow),
             ]);
 
@@ -28,13 +37,73 @@ internal sealed class PlanTaskVerificationTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(restoredCount, Is.EqualTo(1));
+            Assert.That(restoredCount, Is.EqualTo(2));
             Assert.That(
                 PlanTaskVerificationRecoveryPolicy.Resolve(
                     PlanTaskVerificationVerdict.ReworkRequired,
                     restoredCount),
                 Is.EqualTo(PlanTaskVerificationNextAction.HumanReview));
         });
+    }
+
+    [Test]
+    public void RecoveryPolicy_CountsOnlyCorrectionsActuallyScheduled()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var scheduled = new PlanTaskVerificationReport(
+            PlanTaskVerificationVerdict.ReworkRequired,
+            "A bounded defect was found.", [], ["Missing guard"], "Tests missed the guard.",
+            ["Add the guard"], "abcdef1", now.AddMinutes(-1),
+            AutomaticCorrectionScheduled: true);
+        var terminal = scheduled with
+        {
+            Summary = "The corrected candidate still needs work.",
+            CompletedAt = now,
+            AutomaticCorrectionsUsed = 1,
+            AutomaticCorrectionLimit = 1,
+            AutomaticCorrectionScheduled = false,
+        };
+        var task = new PlanTask(
+            "P-2", "Task", "Task", [], "high", PlanTaskStatus.HumanReviewRequired,
+            VerificationHistory: [scheduled, terminal]);
+
+        Assert.That(
+            PlanTaskVerificationRecoveryPolicy.CountCompletedAutomaticReworks(task),
+            Is.EqualTo(1),
+            "The terminal review reports exhaustion; it did not launch another correction.");
+    }
+
+    [Test]
+    public void RecoveryPolicy_ManualContinuationStartsFreshCorrectionBudget()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var priorAttempt = new PlanTaskVerificationReport(
+            PlanTaskVerificationVerdict.ReworkRequired,
+            "The prior attempt needed correction.", [], ["Missing guard"], "Tests missed the guard.",
+            ["Add the guard"], "abcdef1", now.AddMinutes(-2),
+            AutomaticCorrectionScheduled: true);
+        var recoveryBoundary = new ProofProvenanceEntry(
+            "P-2", "Host recorded", "HostRecorded", RecoveryKind: "retry",
+            RecordedAt: now.AddMinutes(-1));
+        var resumedTask = new PlanTask(
+            "P-2", "Task", "Task", [], "high", PlanTaskStatus.Verifying,
+            VerificationHistory: [priorAttempt],
+            ProvenanceChain: new ProofProvenanceChain([recoveryBoundary]));
+
+        Assert.That(
+            PlanTaskVerificationRecoveryPolicy.CountCompletedAutomaticReworks(resumedTask),
+            Is.Zero,
+            "A user-directed continuation is a new step attempt, so prior corrections cannot exhaust it.");
+
+        var currentAttempt = priorAttempt with
+        {
+            Summary = "The resumed attempt needed one correction.",
+            CompletedAt = now,
+        };
+        Assert.That(
+            PlanTaskVerificationRecoveryPolicy.CountCompletedAutomaticReworks(
+                resumedTask with { VerificationHistory = [priorAttempt, currentAttempt] }),
+            Is.EqualTo(1));
     }
 
     [Test]
@@ -167,7 +236,9 @@ internal sealed class PlanTaskVerificationTests
                 Is.EqualTo(PlanAttentionCategory.RecoveryDecisionRequired));
             Assert.That(repaired.InterruptionData?.TaskCommitEvidence?.Commit, Is.EqualTo("abcdef1"));
             Assert.That(repaired.InterruptionData?.Reason,
-                Does.Contain("after the permitted automatic rework"));
+                Does.Contain("after the automatic correction limit was reached"));
+            Assert.That(repaired.InterruptionData?.Reason,
+                Does.Not.Contain("all 2"));
             Assert.That(repaired.InterruptionData?.Reason, Is.EqualTo(liveBoundary?.Reason));
             Assert.That(repaired.InterruptionData?.AttentionCategory,
                 Is.EqualTo(liveBoundary?.AttentionCategory));
@@ -518,6 +589,66 @@ internal sealed class PlanTaskVerificationTests
             Assert.That(parsed, Is.True, error);
             Assert.That(result?.Verdict, Is.EqualTo(PlanTaskVerificationVerdict.HumanReviewRequired));
             Assert.That(result?.MissingOrOverstatedWork, Does.Contain("missing wiring"));
+        });
+    }
+
+    [Test]
+    public void Parser_AssignsStableFindingIdsWithoutSpendingARepairAttempt()
+    {
+        var json = """
+            PLAN_TASK_VERIFICATION_JSON:
+            {"planId":"P","taskId":"P-2","revision":"rev","evaluatedCommit":"abcdef1",
+             "verdict":"rework-required","summary":"missing wiring",
+             "claimFindings":[{"claim":"Production consumer is wired","disposition":"missing","evidence":"No call site."}],
+             "missingOrOverstatedWork":["Production consumer is not wired"],"testAssessment":"inadequate",
+             "reworkInstructions":["Wire the production consumer"]}
+            """;
+
+        Assert.That(PlanTaskVerificationResultParser.TryParse(json, out var first, out var firstError),
+            Is.True, firstError);
+        Assert.That(PlanTaskVerificationResultParser.TryParse(json, out var second, out var secondError),
+            Is.True, secondError);
+        Assert.Multiple(() =>
+        {
+            Assert.That(first!.ClaimFindings.Single().FindingId, Is.Not.Null.And.Not.Empty);
+            Assert.That(second!.ClaimFindings.Single().FindingId,
+                Is.EqualTo(first.ClaimFindings.Single().FindingId));
+        });
+    }
+
+    [Test]
+    public void VerificationPromptCarriesPreviousFindingIdsForward()
+    {
+        var plan = MakePlan();
+        var previous = new PlanTaskVerificationReport(
+            PlanTaskVerificationVerdict.ReworkRequired,
+            "Missing wiring.",
+            [new PlanTaskVerificationFinding(
+                "Production consumer is wired", "missing", "No call site.", "production-wiring")],
+            ["Production consumer is not wired"],
+            "Tests miss the call site.",
+            ["Wire the production consumer"],
+            "1111111",
+            DateTimeOffset.UtcNow);
+        var task = plan.Tasks[1] with { VerificationHistory = [previous] };
+        var candidate = new DecomposeStepResult(
+            "P", "P-2", "rev", "complete", "abcdef1", "Wired consumer", null,
+            new DecomposeStepVerification("passed", "dotnet test", "green"));
+
+        var prompt = PlanTaskVerificationPromptBuilder.Build(
+            plan with { Tasks = [plan.Tasks[0], task] },
+            task,
+            candidate,
+            "1111111",
+            ["src/Consumer.cs"],
+            "1 file changed");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(prompt, Does.Contain("Previous independent-review finding identities"));
+            Assert.That(prompt, Does.Contain("`production-wiring` (missing)"));
+            Assert.That(prompt, Does.Contain("\"findingId\":\"stable-finding-id\""));
+            Assert.That(prompt, Does.Contain("Mark a corrected finding `supported`"));
         });
     }
 
@@ -998,16 +1129,25 @@ internal sealed class PlanTaskVerificationTests
     }
 
     [Test]
-    public void RecoveryPolicy_AllowsExactlyOneAutomaticRework()
+    public void RecoveryPolicy_AllowsTwoAutomaticCorrections()
     {
         Assert.That(
             PlanTaskVerificationRecoveryPolicy.Resolve(PlanTaskVerificationVerdict.ReworkRequired, 0),
             Is.EqualTo(PlanTaskVerificationNextAction.AutomaticRework));
         Assert.That(
             PlanTaskVerificationRecoveryPolicy.Resolve(PlanTaskVerificationVerdict.ReworkRequired, 1),
+            Is.EqualTo(PlanTaskVerificationNextAction.AutomaticRework));
+        Assert.That(
+            PlanTaskVerificationRecoveryPolicy.Resolve(PlanTaskVerificationVerdict.ReworkRequired, 2),
             Is.EqualTo(PlanTaskVerificationNextAction.HumanReview));
         Assert.That(
             PlanTaskVerificationRecoveryPolicy.Resolve(PlanTaskVerificationVerdict.HumanReviewRequired, 0),
+            Is.EqualTo(PlanTaskVerificationNextAction.HumanReview));
+        Assert.That(
+            PlanTaskVerificationRecoveryPolicy.Resolve(
+                PlanTaskVerificationVerdict.ReworkRequired,
+                completedAutomaticReworks: 0,
+                automaticCorrectionLimit: 0),
             Is.EqualTo(PlanTaskVerificationNextAction.HumanReview));
     }
 

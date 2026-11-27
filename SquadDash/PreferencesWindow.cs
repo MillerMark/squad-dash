@@ -111,6 +111,7 @@ internal sealed class PreferencesWindow : Window {
     private DispatcherTimer? _calloutTimer;
     private readonly TextBox _cleanupPromptBox;
     private readonly ComboBox _planAgentRoutingPolicyComboBox;
+    private readonly ComboBox _planAutomaticCorrectionRetriesComboBox;
     // ── Sound notification controls ──────────────────────────────────────
     private readonly CheckBox _soundPromptCompleteCheckBox;
     private readonly TextBox  _soundPromptCompletePathBox;
@@ -473,6 +474,24 @@ internal sealed class PreferencesWindow : Window {
         _planAgentRoutingPolicyComboBox.SelectedItem = _planAgentRoutingPolicyComboBox.Items
             .Cast<ComboBoxItem>()
             .First(item => string.Equals(item.Tag as string, routingPolicy, StringComparison.Ordinal));
+
+        _planAutomaticCorrectionRetriesComboBox = new ComboBox {
+            Margin = new Thickness(0, 0, 0, 20)
+        };
+        _planAutomaticCorrectionRetriesComboBox.SetResourceReference(StyleProperty, "ThemedComboBoxStyle");
+        _planAutomaticCorrectionRetriesComboBox.SetResourceReference(Control.FontSizeProperty, "FontSizeBody");
+        for (var retries = 0; retries <= 5; retries++)
+        {
+            _planAutomaticCorrectionRetriesComboBox.Items.Add(new ComboBoxItem {
+                Content = retries == 2 ? "2 (recommended)" : retries.ToString(),
+                Tag = retries
+            });
+        }
+        var correctionRetries = ApplicationSettingsSnapshot.NormalizePlanAutomaticCorrectionRetries(
+            currentSettings.PlanAutomaticCorrectionRetries);
+        _planAutomaticCorrectionRetriesComboBox.SelectedItem =
+            _planAutomaticCorrectionRetriesComboBox.Items.Cast<ComboBoxItem>()
+                .First(item => item.Tag is int value && value == correctionRetries);
 
         var currentApiKey = Environment.GetEnvironmentVariable("SQUAD_SPEECH_KEY", EnvironmentVariableTarget.User) ?? string.Empty;
         _apiKeyPasswordBox = new PasswordBox {
@@ -939,6 +958,8 @@ internal sealed class PreferencesWindow : Window {
         _cliBrowsePathButton.Click += CliBrowsePathButton_Click;
         _cliReprobeButton.Click += CliReprobeButton_Click;
         _planAgentRoutingPolicyComboBox.SelectionChanged += (_, _) => SavePlanAgentRoutingPolicyNow();
+        _planAutomaticCorrectionRetriesComboBox.SelectionChanged +=
+            (_, _) => SavePlanAutomaticCorrectionRetriesNow();
         _speechRegionBox.LostFocus += (_, _) => SaveSpeechRegionNow();
         _speechLanguageComboBox.SelectionChanged += (_, _) => SaveSpeechLanguageNow();
 
@@ -1355,6 +1376,17 @@ internal sealed class PreferencesWindow : Window {
         routingHelp.SetResourceReference(TextBlock.ForegroundProperty, "BodyText");
         routingHelp.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeBody");
         form.Children.Add(routingHelp);
+
+        AddLabel(form, "Automatic correction retries per plan step attempt");
+        form.Children.Add(_planAutomaticCorrectionRetriesComboBox);
+        var correctionRetryHelp = new TextBlock {
+            Text = "When independent review finds bounded remaining work, SquadDash may retry that correction automatically before pausing the plan.",
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, -12, 0, 12)
+        };
+        correctionRetryHelp.SetResourceReference(TextBlock.ForegroundProperty, "BodyText");
+        correctionRetryHelp.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeBody");
+        form.Children.Add(correctionRetryHelp);
 
         AddSectionHeader(form, "Squad CLI Selection", topMargin: 12);
 
@@ -3169,6 +3201,13 @@ internal sealed class PreferencesWindow : Window {
         var policy = (_planAgentRoutingPolicyComboBox.SelectedItem as ComboBoxItem)?.Tag as string;
         var updated = _settingsStore.SavePlanAgentRoutingPolicy(
             PlanAgentRoutingPolicy.Normalize(policy));
+        _onSaved(updated);
+    }
+
+    private void SavePlanAutomaticCorrectionRetriesNow() {
+        var retries = (_planAutomaticCorrectionRetriesComboBox.SelectedItem as ComboBoxItem)?.Tag as int?
+            ?? PlanTaskVerificationRecoveryPolicy.DefaultAutomaticCorrectionLimit;
+        var updated = _settingsStore.SavePlanAutomaticCorrectionRetries(retries);
         _onSaved(updated);
     }
 

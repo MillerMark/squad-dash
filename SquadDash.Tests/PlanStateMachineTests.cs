@@ -1427,13 +1427,22 @@ internal sealed class PlanStateMachineTests
             Now.AddSeconds(2),
             "send-1",
             "PLAN-001-001",
-            JsonSerializer.Serialize(result)));
+            JsonSerializer.Serialize(result),
+            ReviewerAgentHandle: "fact-checker",
+            ReviewerDisplayName: "Verity Cross",
+            ReviewerIdentityVerified: true));
 
         Assert.Multiple(() =>
         {
             Assert.That(received.Applied, Is.True, received.RejectionReason);
             Assert.That(received.Plan.Tasks.Single().VerificationHistory!.Last().Verdict,
                 Is.EqualTo(PlanTaskVerificationVerdict.Accepted));
+            Assert.That(received.Plan.Tasks.Single().VerificationHistory!.Last().ReviewerAgentHandle,
+                Is.EqualTo("fact-checker"));
+            Assert.That(received.Plan.Tasks.Single().VerificationHistory!.Last().ReviewerDisplayName,
+                Is.EqualTo("Verity Cross"));
+            Assert.That(received.Plan.Tasks.Single().VerificationHistory!.Last().ReviewerIdentityVerified,
+                Is.True);
             Assert.That(received.Plan.RuntimeState!.CurrentOperation!.Status,
                 Is.EqualTo(PlanRuntimeOperationStatus.Completed));
             Assert.That(received.Plan.RuntimeState.Recovery!.VerificationResultRecoveryRequests,
@@ -1490,21 +1499,32 @@ internal sealed class PlanStateMachineTests
             Assert.That(received.Plan.RuntimeState.CurrentFailure, Is.Null);
             Assert.That(received.Plan.RuntimeState.Recovery!.VerificationEnvelopeRepairRequests, Is.Zero);
             Assert.That(received.Plan.InterruptionData, Is.Null);
+            Assert.That(received.Plan.Tasks.Single().VerificationHistory!.Last().AutomaticCorrectionScheduled,
+                Is.True);
         });
     }
 
     [Test]
-    public void VerificationResultReceived_SecondReworkUsesDurableHistoryAndRequiresHumanReview()
+    public void VerificationResultReceived_AfterTwoCorrectionsUsesDurableHistoryAndRequiresHumanReview()
     {
         var priorReport = new PlanTaskVerificationReport(
             PlanTaskVerificationVerdict.ReworkRequired,
             "The first review found a bounded defect.",
             [], ["Missing guard"], "Focused tests missed the guard.", ["Add the guard"],
-            "abcdef1234567890", Now.AddMinutes(-2));
+            "abcdef1234567890", Now.AddMinutes(-2),
+            AutomaticCorrectionScheduled: true);
         var task = MakeAutomatedReviewFailurePlan().Tasks.Single() with
         {
             Status = PlanTaskStatus.Verifying,
-            VerificationHistory = [priorReport],
+            VerificationHistory =
+            [
+                priorReport,
+                priorReport with
+                {
+                    Summary = "The second review found another bounded defect.",
+                    CompletedAt = Now.AddMinutes(-1),
+                },
+            ],
         };
         var activeReview = MakeAutomatedReviewFailurePlan() with
         {
@@ -1545,7 +1565,9 @@ internal sealed class PlanStateMachineTests
                 Is.EqualTo(PlanTaskStatus.HumanReviewRequired));
             Assert.That(received.Plan.RuntimeState!.Phase,
                 Is.EqualTo(PlanRuntimePhase.AwaitingApproval));
-            Assert.That(received.Plan.Tasks.Single().VerificationHistory, Has.Count.EqualTo(2));
+            Assert.That(received.Plan.Tasks.Single().VerificationHistory, Has.Count.EqualTo(3));
+            Assert.That(received.Plan.Tasks.Single().VerificationHistory!.Last().AutomaticCorrectionScheduled,
+                Is.False);
         });
     }
 

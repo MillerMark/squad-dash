@@ -224,11 +224,11 @@ internal static class PlanCheckpointPrimaryActionPresentationResolver
                     singleReview.Task.DisplayStepLabel,
                     singleReview.Task.Title ?? singleReview.Task.TaskId);
             var label = representedGates.Length == 1
-                ? $"{stepLabel} Is Complete"
+                ? PlanReviewActionPresentation.CompleteStepLabel(stepLabel)
                 : singleReview is null
                     ? "Complete Reviewed Steps & Approve Checkpoints"
                     : $"Complete {stepLabel} & Approve Checkpoints";
-            if (!plan.IsPaused) label += " & Continue";
+            if (!plan.IsPaused && representedGates.Length != 1) label += " & Continue";
             return new PlanCheckpointPrimaryActionPresentation(
                 PlanCheckpointPrimaryActionKind.CompleteHumanReviewTasks,
                 label,

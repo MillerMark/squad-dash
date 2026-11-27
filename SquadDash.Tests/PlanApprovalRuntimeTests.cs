@@ -393,7 +393,7 @@ public sealed class PlanApprovalRuntimeTests
         {
             Assert.That(presentation.Kind,
                 Is.EqualTo(PlanCheckpointPrimaryActionKind.CompleteHumanReviewTasks));
-            Assert.That(presentation.Label, Is.EqualTo("Step 4 Is Complete & Continue"));
+            Assert.That(presentation.Label, Is.EqualTo("Step 4 Is Complete"));
             Assert.That(resolution.Result, Is.EqualTo(ApprovalClickResult.Approved));
             Assert.That(resolution.ShouldResume, Is.True);
             Assert.That(persisted, Is.Not.Null);

@@ -81,13 +81,27 @@ internal static class TranscriptCopyService {
         if (FindDocumentViewer(card) is { Document: { } document }) {
             var documentText = new TextRange(document.ContentStart, document.ContentEnd).Text.TrimEnd();
             if (documentText.Length > 0)
-                return documentText;
+                return AppendQuickReplyLabels(documentText, card);
         }
 
         var lines = new List<string>();
         AppendVisibleCardText(lines, card);
         var result = string.Join(Environment.NewLine, lines.Where(line => !string.IsNullOrWhiteSpace(line))).TrimEnd();
-        return result.Length == 0 ? null : result;
+        return result.Length == 0 ? null : AppendQuickReplyLabels(result, card);
+    }
+
+    internal static string AppendQuickReplyLabels(string text, params UIElement[] actionSurfaces) {
+        var labels = actionSurfaces
+            .Where(surface => surface is not null)
+            .SelectMany(TranscriptQuickReplyFactory.FindVisibleQuickReplyLabels)
+            .ToArray();
+        var actions = QuickReplyCopyData.FormatLabels(labels);
+        if (actions.Length == 0)
+            return text.TrimEnd();
+        var body = text.TrimEnd();
+        return body.Length == 0
+            ? actions
+            : body + Environment.NewLine + Environment.NewLine + actions;
     }
 
     /// <summary>
@@ -324,12 +338,11 @@ internal sealed record QuickReplyCopyData(
     string? CaptionText) : ICopyable {
 
     public string GetCopyText() {
-        var labels = OptionLabels
-            .Where(l => !string.IsNullOrWhiteSpace(l))
-            .ToList();
-
-        return labels.Count == 0
-            ? string.Empty
-            : "[" + string.Join(" | ", labels) + "]";
+        return FormatLabels(OptionLabels);
     }
+
+    internal static string FormatLabels(IEnumerable<string> labels) =>
+        string.Join("  ", labels
+            .Where(label => !string.IsNullOrWhiteSpace(label))
+            .Select(label => $"[{label.Trim()}]"));
 }

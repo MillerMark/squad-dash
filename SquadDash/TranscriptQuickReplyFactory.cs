@@ -53,7 +53,9 @@ internal sealed class DecomposeRecoveryCardTag : ICopyable
 
     internal string CopyText { get; set; } = string.Empty;
     internal Func<string>? CopyTextProvider { get; set; }
-    public string GetCopyText() => CopyTextProvider?.Invoke() ?? CopyText;
+    public string GetCopyText() => TranscriptCopyService.AppendQuickReplyLabels(
+        CopyTextProvider?.Invoke() ?? CopyText,
+        _actionSurfaces.ToArray());
 }
 internal sealed record PlanGateApprovalTag(string PlanId, string GateId);
 internal sealed record PlanRevisionApprovalTag(string PlanId, string ProposalId);
@@ -156,6 +158,12 @@ internal sealed class VisualTranscriptCardCopyData(UIElement card) : ICopyable
 /// <summary>Creates consistently styled, transcript-scaled quick-reply controls.</summary>
 internal static class TranscriptQuickReplyFactory
 {
+    private static readonly DependencyProperty IsQuickReplyButtonProperty = DependencyProperty.RegisterAttached(
+        "IsQuickReplyButton",
+        typeof(bool),
+        typeof(TranscriptQuickReplyFactory),
+        new PropertyMetadata(false));
+
     internal static int RemovePlanStagingFailureNotices(
         BlockCollection blocks,
         string groupId,
@@ -212,6 +220,7 @@ internal static class TranscriptQuickReplyFactory
             MinHeight = 28,
             ToolTip = toolTip,
         };
+        button.SetValue(IsQuickReplyButtonProperty, true);
         var styleKey = tone switch
         {
             QuickReplyTone.Warning => "QuickReplyWarningButtonStyle",
@@ -235,6 +244,45 @@ internal static class TranscriptQuickReplyFactory
         button.SetResourceReference(Control.BorderBrushProperty, resourcePrefix + "Border");
         return button;
     }
+
+    internal static IReadOnlyList<string> FindVisibleQuickReplyLabels(UIElement root)
+    {
+        var labels = new List<string>();
+        AppendVisibleQuickReplyLabels(root, labels, ancestorsVisible: true);
+        return labels;
+    }
+
+    private static void AppendVisibleQuickReplyLabels(
+        DependencyObject element,
+        ICollection<string> labels,
+        bool ancestorsVisible)
+    {
+        var visible = ancestorsVisible &&
+                      (element is not UIElement uiElement || uiElement.Visibility == Visibility.Visible);
+        if (!visible)
+            return;
+
+        if (element is Button button &&
+            Equals(button.GetValue(IsQuickReplyButtonProperty), true) &&
+            ResolveButtonLabel(button.Content) is { Length: > 0 } label)
+        {
+            labels.Add(label);
+            return;
+        }
+
+        var childCount = VisualTreeHelper.GetChildrenCount(element);
+        for (var index = 0; index < childCount; index++)
+            AppendVisibleQuickReplyLabels(VisualTreeHelper.GetChild(element, index), labels, visible);
+    }
+
+    private static string? ResolveButtonLabel(object? content) => content switch
+    {
+        string text => text.Trim(),
+        TextBlock textBlock => string.IsNullOrWhiteSpace(textBlock.Text)
+            ? TranscriptCopyService.ExtractInlineText(textBlock.Inlines).Trim()
+            : textBlock.Text.Trim(),
+        _ => content?.ToString()?.Trim(),
+    };
 
     internal static QuickReplyTone ParseTone(string? value) => value?.Trim().ToLowerInvariant() switch
     {

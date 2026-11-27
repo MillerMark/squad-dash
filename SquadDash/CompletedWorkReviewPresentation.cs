@@ -108,6 +108,31 @@ internal static class CompletedWorkReviewPresentationBuilder
             $"Recorded task commit: {evidence.Commit}",
             $"Reported verification command: {evidence.Verification?.Command ?? "not provided"}",
         ]);
+        if (matchingReview is not null)
+        {
+            technicalDetailLines.Add(string.Empty);
+            technicalDetailLines.Add("Automated review details:");
+            technicalDetailLines.Add($"Verdict: {matchingReview.Verdict}");
+            technicalDetailLines.Add($"Summary: {matchingReview.Summary}");
+            if (matchingReview.ClaimFindings is { Count: > 0 })
+            {
+                technicalDetailLines.Add("Reviewed claims:");
+                technicalDetailLines.AddRange(matchingReview.ClaimFindings.Select(finding =>
+                    $"- [{finding.Disposition}] {finding.Claim} Evidence: {finding.Evidence}"));
+            }
+            if (matchingReview.MissingOrOverstatedWork is { Count: > 0 })
+            {
+                technicalDetailLines.Add("Remaining issues:");
+                technicalDetailLines.AddRange(matchingReview.MissingOrOverstatedWork.Select(item => $"- {item}"));
+            }
+            if (!string.IsNullOrWhiteSpace(matchingReview.TestAssessment))
+                technicalDetailLines.Add($"Test assessment: {matchingReview.TestAssessment}");
+            if (matchingReview.ReworkInstructions is { Count: > 0 })
+            {
+                technicalDetailLines.Add("Repair instructions:");
+                technicalDetailLines.AddRange(matchingReview.ReworkInstructions.Select(item => $"- {item}"));
+            }
+        }
         var technicalDetails = string.Join(Environment.NewLine, technicalDetailLines);
 
         return new CompletedWorkReviewPresentation(

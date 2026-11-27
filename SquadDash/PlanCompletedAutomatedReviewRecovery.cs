@@ -44,7 +44,10 @@ internal static class PlanCompletedAutomatedReviewRecoverySourceCapture
                         thread.PlanId,
                         thread.PlanWorkItemKind,
                         thread.PlanWorkItemId,
-                        report)))
+                        report,
+                        thread.RequestedAgentHandle,
+                        thread.AgentDisplayName ?? thread.AgentName,
+                        thread.RosterIdentityVerified)))
             .ToArray();
         var relayItems = promptQueueItems.Select(item => new PlanVerificationRelayQueueItem(
                 item.Id,
@@ -80,15 +83,15 @@ internal static class PlanCompletedAutomatedReviewRecovery
             string.IsNullOrWhiteSpace(candidateCommit))
             return false;
 
-        return PlanTurnResultResolver.TryRecoverVerification(
-                   sources.TurnResults,
+        return PlanTurnResultResolver.TryRecoverVerificationFromAgentReports(
+                   sources.DelegatedReports,
                    plan.PlanId,
                    taskId,
                    plan.Revision,
                    candidateCommit,
                    out recovered) ||
-               PlanTurnResultResolver.TryRecoverVerificationFromAgentReports(
-                   sources.DelegatedReports,
+               PlanTurnResultResolver.TryRecoverVerification(
+                   sources.TurnResults,
                    plan.PlanId,
                    taskId,
                    plan.Revision,
@@ -111,7 +114,8 @@ internal static class PlanCompletedAutomatedReviewRecovery
 /// </summary>
 internal sealed class PlanCompletedAutomatedReviewRecoveryHost(
     Func<PlanCompletedAutomatedReviewRecoverySources> captureSources,
-    Func<PlanRuntimeInput, Task<PlanRuntimeDecision>> applyRuntimeInput)
+    Func<PlanRuntimeInput, Task<PlanRuntimeDecision>> applyRuntimeInput,
+    Func<int>? getAutomaticCorrectionLimit = null)
 {
     internal bool TryRecover(
         Plan plan,
@@ -148,7 +152,12 @@ internal sealed class PlanCompletedAutomatedReviewRecoveryHost(
                     ExpectedRevision: plan.Revision,
                     OccurredAt: DateTimeOffset.UtcNow,
                     TaskId: taskId,
-                    ResultText: recovered.RawText));
+                    ResultText: recovered.RawText,
+                    ReviewerAgentHandle: recovered.ReviewerAgentHandle,
+                    ReviewerDisplayName: recovered.ReviewerDisplayName,
+                    ReviewerIdentityVerified: recovered.ReviewerIdentityVerified,
+                    AutomaticCorrectionLimit: getAutomaticCorrectionLimit?.Invoke() ??
+                        PlanTaskVerificationRecoveryPolicy.DefaultAutomaticCorrectionLimit));
                 if (decision.Applied || decision.IsDuplicate)
                 {
                     SquadDashTrace.Write(

@@ -230,6 +230,114 @@ internal sealed class PlanRecoveryPresentationTests
     }
 
     [Test]
+    public void BuildHumanReviewCard_ReworkRequiredShowsDeterministicProgressAndOnlyRemainingIssues()
+    {
+        var findings = new[]
+        {
+            new PlanTaskVerificationFinding("Runtime assessment is centralized.", "supported", "Verified."),
+            new PlanTaskVerificationFinding("Stale loop cleanup is preserved.", "supported", "Verified."),
+            new PlanTaskVerificationFinding("Upgrade revocation is safe.", "supported", "Verified."),
+            new PlanTaskVerificationFinding("Document revision captures identity at submission.", "overstated", "Capture is delayed."),
+            new PlanTaskVerificationFinding("Reviewer identity is retained.", "missing", "Identity was not persisted."),
+        };
+        var previousReport = new PlanTaskVerificationReport(
+            PlanTaskVerificationVerdict.ReworkRequired,
+            "Four issues remained.",
+            [
+                new PlanTaskVerificationFinding("Issue A", "missing", "Missing."),
+                new PlanTaskVerificationFinding("Issue B", "missing", "Missing."),
+                new PlanTaskVerificationFinding("Issue C", "overstated", "Overstated."),
+                new PlanTaskVerificationFinding("Issue D", "missing", "Missing."),
+            ],
+            ["Issue A", "Issue B", "Issue C", "Issue D"],
+            "Four issues remained.",
+            ["Correct the four issues."],
+            "commit-1",
+            DateTimeOffset.UtcNow.AddMinutes(-1));
+        var report = new PlanTaskVerificationReport(
+            PlanTaskVerificationVerdict.ReworkRequired,
+            "A long summary that belongs in technical details.",
+            findings,
+            ["Document revision can bind to a replacement runtime.", "Reviewer identity is not retained."],
+            "A long test assessment that belongs in technical details.",
+            ["Capture the runtime binding before Task.Run and add regression coverage."],
+            "commit-2",
+            DateTimeOffset.UtcNow,
+            AutomaticCorrectionsUsed: 2,
+            AutomaticCorrectionLimit: 2);
+        var task = new PlanTask(
+            "PLAN-002",
+            "Centralize runtime decisions",
+            "Bind every runtime consumer.",
+            [],
+            "high",
+            PlanTaskStatus.HumanReviewRequired,
+            AgentAssignments: [new PlanAgentAssignment("arjun-sen", "primary")],
+            VerificationHistory:
+            [
+                previousReport with { CompletedAt = DateTimeOffset.UtcNow.AddMinutes(-3) },
+                previousReport with { CompletedAt = DateTimeOffset.UtcNow.AddMinutes(-2) },
+                previousReport,
+                report,
+            ],
+            DisplayStepLabel: "2");
+        var plan = TestPlan(null) with { Tasks = [task] };
+
+        var presentation = PlanRecoveryPresentationBuilder.BuildHumanReviewCard(plan, task.TaskId);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(presentation, Is.Not.Null);
+            Assert.That(presentation!.Situation,
+                Is.EqualTo("Arjun Sen reported Step 2 complete. Independent review 4 found 2 remaining issues " +
+                           "(previous review 3 found 4). SquadDash used all available automatic corrections " +
+                           "for this step attempt (2), so the plan paused before trying another correction."));
+            Assert.That(presentation.Impact,
+                Is.EqualTo("3 of 5 reviewed claims passed; 2 still need work."));
+            Assert.That(presentation.AnalysisBullets.Select(item => item.Text),
+                Is.EqualTo(new[]
+                {
+                    "Document revision can bind to a replacement runtime.",
+                    "Reviewer identity is not retained.",
+                }));
+            Assert.That(presentation.Recommendation,
+                Is.EqualTo("Continue working on Step 2 to address the remaining issues. " +
+                           "Full findings and repair instructions are under Technical details."));
+            Assert.That(presentation.AnalysisBullets.Select(item => item.Text),
+                Does.Not.Contain(report.Summary).And.Not.Contain(report.TestAssessment));
+        });
+    }
+
+    [Test]
+    public void BuildHumanReviewCard_LegacyReviewDoesNotInventExactCorrectionCount()
+    {
+        var report = new PlanTaskVerificationReport(
+            PlanTaskVerificationVerdict.ReworkRequired,
+            "One issue remains.",
+            [new PlanTaskVerificationFinding("Production wiring exists.", "missing", "No call site.")],
+            ["Production wiring is missing."],
+            "Tests cover only the helper.",
+            ["Wire the production consumer."],
+            "commit-1",
+            DateTimeOffset.UtcNow);
+        var task = new PlanTask(
+            "PLAN-002", "Centralize runtime decisions", "Bind every runtime consumer.", [], "high",
+            PlanTaskStatus.HumanReviewRequired,
+            VerificationHistory: [report],
+            DisplayStepLabel: "2");
+
+        var summary = PlanReviewSummaryPresentationBuilder.Build(task, report, "Step 2");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(summary.Situation,
+                Does.Contain("reached its automatic correction limit"));
+            Assert.That(summary.Situation, Does.Not.Contain("(2)"));
+            Assert.That(summary.Situation, Does.Not.Contain("all 2"));
+        });
+    }
+
+    [Test]
     public void HumanReviewGatePolicy_CombinesSingleDirectHumanProofGate()
     {
         var reviewed = new PlanTask(
@@ -470,9 +578,56 @@ internal sealed class PlanRecoveryPresentationTests
         Assert.Multiple(() =>
         {
             Assert.That(action.Kind, Is.EqualTo(PlanRecoveryPrimaryActionKind.AcceptStep));
-            Assert.That(action.Label, Is.EqualTo("Step 15 Repair 1 Is Complete & Continue"));
+            Assert.That(action.Label, Is.EqualTo("Step 15 Repair 1 Is Complete"));
             Assert.That(action.ProtocolAction, Is.EqualTo("accept-step-complete"));
             Assert.That(action.Hint, Does.Contain("No additional AI assessment"));
+        });
+    }
+
+    [Test]
+    public void RecoveryAction_DefinitiveReworkDoesNotOfferCompletionOverride()
+    {
+        const string baseline = "300baebabd377af8f47d10fa02c35512323b53ca";
+        const string commit = "ba178610112bf6d7cbc8237eabbaad21465bdfd3";
+        var verification = new DecomposeStepVerification("passed", "dotnet test", "Tests passed.");
+        var report = new PlanTaskVerificationReport(
+            PlanTaskVerificationVerdict.ReworkRequired,
+            "Production wiring is missing.",
+            [new PlanTaskVerificationFinding(
+                "Production wiring exists", "missing", "No production call site.", "production-wiring")],
+            ["Production wiring is missing."],
+            "Tests cover only the helper.",
+            ["Wire the production consumer."],
+            commit,
+            DateTimeOffset.UtcNow,
+            AutomaticCorrectionsUsed: 2,
+            AutomaticCorrectionLimit: 2);
+        var task = new PlanTask(
+            "PLAN-002", "Centralize runtime decisions", "Bind every runtime consumer.", [], "high",
+            PlanTaskStatus.HumanReviewRequired,
+            Handoff: new PlanTaskHandoff(
+                commit, "Implemented the task.", ["Feature.cs"], verification,
+                DateTimeOffset.UtcNow, BaselineCommit: baseline),
+            VerificationHistory: [report],
+            DisplayStepLabel: "2");
+        var evidence = new PlanTaskCommitEvidence(
+            task.TaskId, "attempt-1", baseline, commit, "Implemented the task.", verification,
+            ChangedFiles: ["Feature.cs"]);
+        var plan = TestPlan(evidence) with { Tasks = [task] };
+
+        var primary = PlanRecoveryActionPresentationBuilder.Build(
+            plan, task.TaskId, currentHead: commit, isAncestor: (_, _) => true);
+        var actions = PlanRecoveryActionSetBuilder.Build(
+            plan, task.TaskId, currentHead: commit, isAncestor: (_, _) => true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(primary.Kind, Is.EqualTo(PlanRecoveryPrimaryActionKind.ContinueWorking));
+            Assert.That(primary.Label, Is.EqualTo("Continue Working on Step 2"));
+            Assert.That(actions.Actions.Select(action => action.Kind),
+                Is.EqualTo(new[] { PlanRecoverySurfaceActionKind.ContinueWorking }));
+            Assert.That(actions.Actions.Select(action => action.ProtocolAction),
+                Does.Not.Contain("accept-step-complete"));
         });
     }
 
@@ -586,7 +741,7 @@ internal sealed class PlanRecoveryPresentationTests
                 PlanAmendmentGateAcceptancePolicy.CanCombineWithTaskAcceptance(plan, task),
                 Is.False);
             Assert.That(action.Kind, Is.EqualTo(PlanRecoveryPrimaryActionKind.AcceptStep));
-            Assert.That(action.Label, Is.EqualTo("Step 5A Is Complete & Continue"));
+            Assert.That(action.Label, Is.EqualTo("Step 5A Is Complete"));
             Assert.That(action.Hint, Does.Not.Contain("approve its checkpoint"));
         });
     }
@@ -683,7 +838,7 @@ internal sealed class PlanRecoveryPresentationTests
         Assert.Multiple(() =>
         {
             Assert.That(action.Kind, Is.EqualTo(PlanRecoveryPrimaryActionKind.AcceptUnattributedStep));
-            Assert.That(action.Label, Is.EqualTo("Step 7 Is Complete & Continue"));
+            Assert.That(action.Label, Is.EqualTo("Step 7 Is Complete"));
             Assert.That(action.ProtocolAction, Is.EqualTo("accept-step-complete"));
             Assert.That(action.Hint, Does.Contain("reviewing the repository changes"));
             Assert.That(action.Hint, Does.Contain("attribution remains marked as uncertain"));
@@ -1624,7 +1779,7 @@ internal sealed class PlanRecoveryPresentationTests
             Assert.That(presentation.Primary?.Kind,
                 Is.EqualTo(PlanRecoverySurfaceActionKind.AcceptStep));
             Assert.That(presentation.Primary?.Label,
-                Is.EqualTo("Step 14a Is Complete & Continue"));
+                Is.EqualTo("Step 14a Is Complete"));
             Assert.That(presentation.Actions.Select(action => action.Label),
                 Does.Not.Contain("Resume Verification for Step 14a"));
             Assert.That(presentation.Actions.Select(action => action.Kind), Is.EqualTo(new[]
@@ -1744,7 +1899,7 @@ internal sealed class PlanRecoveryPresentationTests
             Assert.That(presentation.Primary?.PrimaryKind,
                 Is.EqualTo(PlanRecoveryPrimaryActionKind.AcceptUnattributedStep));
             Assert.That(presentation.Primary?.Label,
-                Is.EqualTo("Step 14a Is Complete & Continue"));
+                Is.EqualTo("Step 14a Is Complete"));
         });
     }
 

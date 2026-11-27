@@ -544,6 +544,24 @@ internal sealed class TranscriptQuickReplyFactoryTests
         });
     }
 
+    [Test, Apartment(ApartmentState.STA)]
+    public void RecoveryCardCopy_AppendsVisibleActionLabelsAtBottom()
+    {
+        var actions = new WrapPanel();
+        actions.Children.Add(TranscriptQuickReplyFactory.CreateButton("Step 2 Is Complete", 14));
+        actions.Children.Add(TranscriptQuickReplyFactory.CreateButton("Continue Working on Step 2", 14));
+        var tag = new DecomposeRecoveryCardTag(
+            new DecomposeRecoveryTag("PLAN-A", "revision-a", "TASK-A"),
+            actions)
+        {
+            CopyText = "Review Required",
+        };
+
+        Assert.That(tag.GetCopyText(), Is.EqualTo(
+            "Review Required" + Environment.NewLine + Environment.NewLine +
+            "[Step 2 Is Complete]  [Continue Working on Step 2]"));
+    }
+
     [Test]
     public void RecoveryCardActionState_LocksPrimaryAndReassessmentButtonsTogether()
     {

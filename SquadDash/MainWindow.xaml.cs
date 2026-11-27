@@ -436,6 +436,9 @@ public partial class MainWindow : Window
     private PlanTaskVerificationResult? _capturedTaskVerificationResult;
     private string?                    _capturedTaskVerificationResultError;
     private string?                    _capturedTaskVerificationRawResponse;
+    private string?                    _capturedTaskVerificationReviewerHandle;
+    private string?                    _capturedTaskVerificationReviewerDisplayName;
+    private bool?                      _capturedTaskVerificationReviewerIdentityVerified;
     private string?                 _decomposeIterationBaselineCommit;
     private bool                    _loopResumeSuppressed;
     private bool                    _pausePlanAfterCurrentStepRequested;
@@ -8234,6 +8237,9 @@ public partial class MainWindow : Window
             _capturedTaskVerificationRawResponse = capturedVerification.RawResponse;
             _capturedTaskVerificationResult = capturedVerification.Result;
             _capturedTaskVerificationResultError = capturedVerification.Error;
+            _capturedTaskVerificationReviewerHandle = thread.RequestedAgentHandle;
+            _capturedTaskVerificationReviewerDisplayName = thread.AgentDisplayName ?? thread.AgentName;
+            _capturedTaskVerificationReviewerIdentityVerified = thread.RosterIdentityVerified;
             _internalPlanProtocolHandledForCurrentTurn = true;
             SquadDashTrace.Write(
                 "PlanVerification",
@@ -17301,6 +17307,9 @@ public partial class MainWindow : Window
         _capturedValidationResultError = null;
         _capturedTaskVerificationResult = null;
         _capturedTaskVerificationResultError = null;
+        _capturedTaskVerificationReviewerHandle = null;
+        _capturedTaskVerificationReviewerDisplayName = null;
+        _capturedTaskVerificationReviewerIdentityVerified = null;
 
         var activeExec = _conversationManager.ConversationState.ActiveLoopExecution;
         if (PlanInboxLinkRepairPolicy.ShouldDiscardAtFreshIteration(activeExec))
@@ -18832,7 +18841,11 @@ public partial class MainWindow : Window
             OccurredAt: DateTimeOffset.UtcNow,
             SendId: send.SendId,
             TaskId: taskId,
-            ResultText: JsonSerializer.Serialize(result)));
+            ResultText: JsonSerializer.Serialize(result),
+            ReviewerAgentHandle: _capturedTaskVerificationReviewerHandle,
+            ReviewerDisplayName: _capturedTaskVerificationReviewerDisplayName,
+            ReviewerIdentityVerified: _capturedTaskVerificationReviewerIdentityVerified,
+            AutomaticCorrectionLimit: _settingsSnapshot.PlanAutomaticCorrectionRetries));
     }
 
     private async Task<PlanRuntimeDecision?> RecordAuthoritativeVerificationRejectionAsync(
@@ -19096,19 +19109,23 @@ public partial class MainWindow : Window
             var instructions = verification.ReworkInstructions.Count > 0
                 ? string.Join("\n", verification.ReworkInstructions.Select(item => "- " + item))
                 : string.Join("\n", verification.MissingOrOverstatedWork.Select(item => "- " + item));
+            var correctionNumber =
+                PlanTaskVerificationRecoveryPolicy.CountCompletedAutomaticReworks(reviewedTask);
             _conversationManager.UpdateActiveLoopExecutionState(
                 activeExecution with
                 {
                     PendingTaskVerification = null,
                     ActiveVerificationTaskId = null,
-                    VerificationReworkCount =
-                        PlanTaskVerificationRecoveryPolicy.CountCompletedAutomaticReworks(reviewedTask),
+                    VerificationReworkCount = correctionNumber,
                     VerificationReworkInstructions = instructions,
                     VerificationEnvelopeRepairCount = 0,
                 });
-            ScheduleDecomposeSystemEntry(
-                $"Verification found missing or overstated work in \"{_CodeHealthGroupRunner.GetCurrentStepTitle() ?? taskId}\". " +
-                "SquadDash is starting the one permitted automatic rework.\n\n" + instructions);
+            ScheduleDecomposeSystemEntry(PlanTaskVerificationRecoveryPolicy.BuildAutomaticCorrectionStartedMessage(
+                _CodeHealthGroupRunner.GetCurrentStepTitle() ?? taskId,
+                correctionNumber,
+                reviewedTask.VerificationHistory?.LastOrDefault()?.AutomaticCorrectionLimit ??
+                    PlanTaskVerificationRecoveryPolicy.DefaultAutomaticCorrectionLimit,
+                instructions));
             return;
         }
 
@@ -24960,10 +24977,8 @@ public partial class MainWindow : Window
         if (combinedHumanReviewGates.Count > 0 && humanChecklistItems.Length > 0)
         {
             var completionButton = AddAsyncResultAction(
+                PlanReviewActionPresentation.CompleteStepLabel(stepLabel),
                 durablePlan!.IsPaused
-                    ? $"{stepLabel} Is Complete"
-                    : $"{stepLabel} Is Complete & Continue",
-                durablePlan.IsPaused
                     ? $"Enabled once every verification item is checked. Mark {stepLabel} complete and record the human checkpoint. The plan remains paused."
                     : $"Enabled once every verification item is checked. Mark {stepLabel} complete, record the human checkpoint, and continue without another AI review.",
                 async () =>

@@ -133,7 +133,10 @@ internal sealed class PlanTurnResultResolverTests
                 "PLAN-001",
                 PlanWorkItemKinds.Verification,
                 "PLAN-001-003",
-                VerificationJson())],
+                VerificationJson(),
+                ReviewerAgentHandle: "fact-checker",
+                ReviewerDisplayName: "Verity Cross",
+                ReviewerIdentityVerified: true)],
             "PLAN-001",
             "PLAN-001-003",
             "revision-1",
@@ -145,6 +148,9 @@ internal sealed class PlanTurnResultResolverTests
             Assert.That(found, Is.True);
             Assert.That(recovered!.Result.Verdict, Is.EqualTo(PlanTaskVerificationVerdict.Accepted));
             Assert.That(recovered.ToolCallId, Is.EqualTo("thread-verifier"));
+            Assert.That(recovered.ReviewerAgentHandle, Is.EqualTo("fact-checker"));
+            Assert.That(recovered.ReviewerDisplayName, Is.EqualTo("Verity Cross"));
+            Assert.That(recovered.ReviewerIdentityVerified, Is.True);
         });
     }
 

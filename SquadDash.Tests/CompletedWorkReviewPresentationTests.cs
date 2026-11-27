@@ -469,7 +469,7 @@ internal sealed class CompletedWorkReviewPresentationTests
                 Is.EqualTo(new[]
                 {
                     "View committed changes (baselin → abc1234)",
-                    "Step 1 Is Complete & Continue",
+                    "Step 1 Is Complete",
                     "Continue Working on Step 1",
                 }));
         });
@@ -517,6 +517,45 @@ internal sealed class CompletedWorkReviewPresentationTests
             Assert.That(copied, Does.Contain("Task ID: " + TaskId));
             Assert.That(copied, Does.Contain("Comparison baseline: baseline000"));
             Assert.That(copied, Does.Contain("Recorded task commit: abc1234567890"));
+        });
+    }
+
+    [Test]
+    public void Build_TechnicalDetailsPreserveFullAutomatedReviewAfterCompactCardSummary()
+    {
+        var evidence = MakeEvidence();
+        var report = new PlanTaskVerificationReport(
+            PlanTaskVerificationVerdict.ReworkRequired,
+            "One issue remains.",
+            [new PlanTaskVerificationFinding("The runtime stays bound.", "overstated", "Late capture remains.")],
+            ["Runtime identity can change before worker entry."],
+            "The focused tests pass but do not cover pre-dispatch switching.",
+            ["Capture the binding synchronously before scheduling work."],
+            evidence.Commit,
+            DateTimeOffset.UtcNow);
+        var plan = MakePlan(evidence) with
+        {
+            Tasks =
+            [
+                new PlanTask(
+                    TaskId,
+                    "Blocked task",
+                    "Blocked task",
+                    [],
+                    "high",
+                    PlanTaskStatus.HumanReviewRequired,
+                    VerificationHistory: [report]),
+            ],
+        };
+
+        var review = CompletedWorkReviewPresentationBuilder.Build(plan, TaskId)!;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(review.TechnicalDetails, Does.Contain("Automated review details:"));
+            Assert.That(review.TechnicalDetails, Does.Contain("[overstated] The runtime stays bound."));
+            Assert.That(review.TechnicalDetails, Does.Contain("Runtime identity can change before worker entry."));
+            Assert.That(review.TechnicalDetails, Does.Contain("Capture the binding synchronously before scheduling work."));
         });
     }
 

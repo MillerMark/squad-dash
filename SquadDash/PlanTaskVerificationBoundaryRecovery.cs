@@ -45,15 +45,19 @@ internal static class PlanTaskVerificationBoundaryRecoveryPolicy
             PlanTaskVerificationVerdict.ReworkRequired,
             StringComparison.Ordinal);
         var reason = exhaustedAutomaticRework
-            ? "Independent verification found remaining work after the permitted automatic rework. " +
-              "The step needs a human decision before plan execution can continue."
+            ? report.AutomaticCorrectionLimit is int recordedLimit
+                ? $"Independent verification found remaining work after all " +
+                  $"{Math.Max(0, recordedLimit)} automatic corrections were used. " +
+                  "The plan paused before trying another correction."
+                : "Independent verification found remaining work after the automatic correction limit was reached. " +
+                  "The plan paused before trying another correction."
             : "Independent verification could not safely make the final step decision after the " +
               "permitted automatic attempts. The step needs a human decision before plan execution can continue.";
         var category = workflow is { HasActionableInstructions: false }
             ? PlanAttentionCategory.HumanVerificationRequired
             : PlanAttentionCategory.RecoveryDecisionRequired;
         var summary = exhaustedAutomaticRework
-            ? "Automated review still found incomplete or overstated work after automatic rework."
+            ? "Automated review still found incomplete or overstated work after automatic corrections."
             : "Automated review could not safely accept the latest step candidate.";
 
         return new PlanTaskVerificationBoundaryRecovery(

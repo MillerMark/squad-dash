@@ -36,6 +36,42 @@ internal sealed class PlanCompletedAutomatedReviewRecoveryTests
     }
 
     [Test]
+    public void TryRecover_PrefersCorrelatedAgentReportAndPreservesReviewerIdentity()
+    {
+        var plan = MakePlan();
+        var result = MakeResult(plan);
+        var reportText = PlanTaskVerificationResultParser.Marker + "\n" +
+                         JsonSerializer.Serialize(result);
+        var sources = new PlanCompletedAutomatedReviewRecoverySources(
+            [Candidate("generic-tool-output", result)],
+            [new PlanDelegatedVerificationReportCandidate(
+                "reviewer-thread",
+                plan.PlanId,
+                PlanWorkItemKinds.Verification,
+                "PLAN-001-001",
+                reportText,
+                "fact-checker",
+                "Verity Cross",
+                true)],
+            []);
+
+        var found = PlanCompletedAutomatedReviewRecovery.TryRecover(
+            plan,
+            "PLAN-001-001",
+            sources,
+            out var recovered);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(found, Is.True);
+            Assert.That(recovered?.ToolCallId, Is.EqualTo("reviewer-thread"));
+            Assert.That(recovered?.ReviewerAgentHandle, Is.EqualTo("fact-checker"));
+            Assert.That(recovered?.ReviewerDisplayName, Is.EqualTo("Verity Cross"));
+            Assert.That(recovered?.ReviewerIdentityVerified, Is.True);
+        });
+    }
+
+    [Test]
     public async Task Host_ExactCompletedVerdictReentersStrictRecoveryCommand()
     {
         var plan = MakePlan();

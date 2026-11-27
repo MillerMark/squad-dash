@@ -49,7 +49,11 @@ internal sealed record RetryAutomatedReviewCommand(
 
 internal sealed record RecoverAutomatedReviewResultCommand(
     string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
-    string TaskId, string ResultText)
+    string TaskId, string ResultText,
+    string? ReviewerAgentHandle = null,
+    string? ReviewerDisplayName = null,
+    bool? ReviewerIdentityVerified = null,
+    int AutomaticCorrectionLimit = PlanTaskVerificationRecoveryPolicy.DefaultAutomaticCorrectionLimit)
     : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
 
 internal sealed record CompleteAcceptedReviewCommand(
@@ -131,7 +135,11 @@ internal sealed record StepResultReceivedEvent(
 
 internal sealed record VerificationResultReceivedEvent(
     string CommandId, string OperationId, string PlanId, string ExpectedRevision, DateTimeOffset OccurredAt,
-    string SendId, string TaskId, string ResultText)
+    string SendId, string TaskId, string ResultText,
+    string? ReviewerAgentHandle = null,
+    string? ReviewerDisplayName = null,
+    bool? ReviewerIdentityVerified = null,
+    int AutomaticCorrectionLimit = PlanTaskVerificationRecoveryPolicy.DefaultAutomaticCorrectionLimit)
     : PlanRuntimeInput(CommandId, OperationId, PlanId, ExpectedRevision, OccurredAt);
 
 internal sealed record RepairFailedEvent(
@@ -562,14 +570,25 @@ internal sealed class PlanStateMachine
                 plan,
                 "The saved verification result does not exactly match the active plan, task, revision, and candidate commit.");
 
+        var completedAutomaticCorrections =
+            PlanTaskVerificationRecoveryPolicy.CountCompletedAutomaticReworks(task!);
+        var automaticCorrectionLimit =
+            ApplicationSettingsSnapshot.NormalizePlanAutomaticCorrectionRetries(
+                input.AutomaticCorrectionLimit);
         var nextAction = PlanTaskVerificationRecoveryPolicy.Resolve(
             result.Verdict,
-            PlanTaskVerificationRecoveryPolicy.CountCompletedAutomaticReworks(task!));
+            completedAutomaticCorrections,
+            automaticCorrectionLimit);
         var reviewed = PlanStoreUpdater.ApplyTaskVerificationResult(
             plan,
             input.TaskId,
             result,
-            automaticReworkAvailable: nextAction == PlanTaskVerificationNextAction.AutomaticRework) with
+            automaticReworkAvailable: nextAction == PlanTaskVerificationNextAction.AutomaticRework,
+            input.ReviewerAgentHandle,
+            input.ReviewerDisplayName,
+            input.ReviewerIdentityVerified,
+            completedAutomaticCorrections,
+            automaticCorrectionLimit) with
         {
             InterruptionData = null,
         };
@@ -1505,16 +1524,27 @@ internal sealed class PlanStateMachine
                 plan,
                 "The verification result does not match the active plan, task, revision, and candidate commit.");
 
+        var completedAutomaticCorrections =
+            PlanTaskVerificationRecoveryPolicy.CountCompletedAutomaticReworks(task);
+        var automaticCorrectionLimit =
+            ApplicationSettingsSnapshot.NormalizePlanAutomaticCorrectionRetries(
+                input.AutomaticCorrectionLimit);
         var nextAction = PlanTaskVerificationRecoveryPolicy.Resolve(
             result.Verdict,
-            PlanTaskVerificationRecoveryPolicy.CountCompletedAutomaticReworks(task));
+            completedAutomaticCorrections,
+            automaticCorrectionLimit);
         var automaticReworkAvailable =
             nextAction == PlanTaskVerificationNextAction.AutomaticRework;
         var reviewed = PlanStoreUpdater.ApplyTaskVerificationResult(
             plan,
             input.TaskId,
             result,
-            automaticReworkAvailable);
+            automaticReworkAvailable,
+            input.ReviewerAgentHandle,
+            input.ReviewerDisplayName,
+            input.ReviewerIdentityVerified,
+            completedAutomaticCorrections,
+            automaticCorrectionLimit);
         var updatedState = state with
         {
             Phase = reviewed.LifecycleStatus == PlanLifecycleStatus.AwaitingApproval

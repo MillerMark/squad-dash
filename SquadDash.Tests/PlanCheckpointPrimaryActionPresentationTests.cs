@@ -54,7 +54,7 @@ internal sealed class PlanCheckpointPrimaryActionPresentationTests
         {
             Assert.That(action.Kind,
                 Is.EqualTo(PlanCheckpointPrimaryActionKind.CompleteHumanReviewTasks));
-            Assert.That(action.Label, Is.EqualTo("Step 4 Is Complete & Continue"));
+            Assert.That(action.Label, Is.EqualTo("Step 4 Is Complete"));
             Assert.That(action.Hint, Does.Contain("one durable transition"));
             Assert.That(action.ReviewAttention?.Task, Is.SameAs(task));
             Assert.That(action.ReviewAttention?.Gate, Is.SameAs(gate));

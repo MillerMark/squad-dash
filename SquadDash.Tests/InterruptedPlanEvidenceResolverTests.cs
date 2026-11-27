@@ -148,7 +148,7 @@ internal sealed class InterruptedPlanEvidenceResolverTests
             Assert.That(repaired.Tasks.Single(task => task.TaskId == taskId)
                 .AgentAssignments?.Single().AgentHandle, Is.EqualTo("talia-rune"));
             Assert.That(actions.Primary?.Kind, Is.EqualTo(PlanRecoverySurfaceActionKind.AcceptStep));
-            Assert.That(actions.Primary?.Label, Is.EqualTo("Step 14a Is Complete & Continue"));
+            Assert.That(actions.Primary?.Label, Is.EqualTo("Step 14a Is Complete"));
             Assert.That(PlanRecoveryLifecycleControlPolicy.ShouldShowOrdinaryControls(repaired, actions),
                 Is.False);
         });

@@ -27,7 +27,7 @@ internal sealed class DecomposeRecoveryInboxReconcilerTests
                 Is.EqualTo(new[]
                 {
                     "View workspace changes for Step 1",
-                    "Step 1 Is Complete & Continue",
+                    "Step 1 Is Complete",
                     "Continue Working on Step 1",
                 }));
             Assert.That(result.Message.Actions[0].RouteMode,

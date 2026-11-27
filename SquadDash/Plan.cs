@@ -262,12 +262,18 @@ internal sealed record PlanTaskHandoff(
                                                 IReadOnlyList<PlanTaskNoOpEvidence>? NoOpEvidence = null,
     [property: JsonPropertyName("proofEvidence")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-                                                IReadOnlyList<PlanTaskProofEvidence>? ProofEvidence = null);
+                                                IReadOnlyList<PlanTaskProofEvidence>? ProofEvidence = null,
+    [property: JsonPropertyName("executionAttemptId")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+                                                string? ExecutionAttemptId = null);
 
 internal sealed record PlanTaskVerificationFinding(
     [property: JsonPropertyName("claim")] string Claim,
     [property: JsonPropertyName("disposition")] string Disposition,
-    [property: JsonPropertyName("evidence")] string Evidence);
+    [property: JsonPropertyName("evidence")] string Evidence,
+    [property: JsonPropertyName("findingId")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+                                                string? FindingId = null);
 
 /// <summary>An immutable independent review of one candidate task handoff.</summary>
 internal sealed record PlanTaskVerificationReport(
@@ -281,7 +287,28 @@ internal sealed record PlanTaskVerificationReport(
     [property: JsonPropertyName("completedAt")] DateTimeOffset CompletedAt,
     [property: JsonPropertyName("humanReview")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    PlanTaskHumanReviewBrief? HumanReview = null);
+                                                PlanTaskHumanReviewBrief? HumanReview = null,
+    [property: JsonPropertyName("reviewerAgentHandle")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+                                                string? ReviewerAgentHandle = null,
+    [property: JsonPropertyName("reviewerDisplayName")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+                                                string? ReviewerDisplayName = null,
+    [property: JsonPropertyName("reviewerIdentityVerified")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+                                                bool? ReviewerIdentityVerified = null,
+    [property: JsonPropertyName("executionAttemptId")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+                                                string? ExecutionAttemptId = null,
+    [property: JsonPropertyName("automaticCorrectionsUsed")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+                                                int? AutomaticCorrectionsUsed = null,
+    [property: JsonPropertyName("automaticCorrectionLimit")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+                                                int? AutomaticCorrectionLimit = null,
+    [property: JsonPropertyName("automaticCorrectionScheduled")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+                                                bool? AutomaticCorrectionScheduled = null);
 
 internal sealed record PlanTaskExecutionOrigin(
     [property: JsonPropertyName("originTaskId")] string OriginTaskId,

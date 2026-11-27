@@ -299,7 +299,8 @@ internal static class PlanStoreUpdater
                                 evidence.RequirementId,
                                 evidence.ProofType,
                                 evidence.Summary,
-                                evidence.Artifacts)).ToArray()),
+                                evidence.Artifacts)).ToArray(),
+                            candidate.ExecutionAttemptId),
                     }
                     : task).ToArray(),
             Progress = existing.Progress with { ExecutingTaskId = taskId },
@@ -326,7 +327,12 @@ internal static class PlanStoreUpdater
         Plan existing,
         string taskId,
         PlanTaskVerificationResult result,
-        bool automaticReworkAvailable)
+        bool automaticReworkAvailable,
+        string? reviewerAgentHandle = null,
+        string? reviewerDisplayName = null,
+        bool? reviewerIdentityVerified = null,
+        int? automaticCorrectionsUsed = null,
+        int? automaticCorrectionLimit = null)
     {
         var now = DateTimeOffset.UtcNow;
         var report = new PlanTaskVerificationReport(
@@ -338,7 +344,15 @@ internal static class PlanStoreUpdater
             result.ReworkInstructions,
             result.EvaluatedCommit,
             now,
-            result.HumanReview);
+            result.HumanReview,
+            string.IsNullOrWhiteSpace(reviewerAgentHandle) ? null : reviewerAgentHandle.Trim(),
+            string.IsNullOrWhiteSpace(reviewerDisplayName) ? null : reviewerDisplayName.Trim(),
+            reviewerIdentityVerified,
+            existing.Tasks.FirstOrDefault(task =>
+                string.Equals(task.TaskId, taskId, StringComparison.Ordinal))?.Handoff?.ExecutionAttemptId,
+            automaticCorrectionsUsed,
+            automaticCorrectionLimit,
+            AutomaticCorrectionScheduled: automaticReworkAvailable);
         var targetStatus = result.Verdict switch
         {
             PlanTaskVerificationVerdict.Accepted => PlanTaskStatus.Executing,

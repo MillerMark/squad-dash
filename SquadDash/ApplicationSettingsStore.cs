@@ -431,6 +431,17 @@ internal sealed class ApplicationSettingsStore {
         return updated;
     }
 
+    public ApplicationSettingsSnapshot SavePlanAutomaticCorrectionRetries(int retries) {
+        using var mutex = AcquireMutex();
+        var current = LoadCore();
+        var updated = current with {
+            PlanAutomaticCorrectionRetries =
+                ApplicationSettingsSnapshot.NormalizePlanAutomaticCorrectionRetries(retries)
+        };
+        SaveCore(updated);
+        return updated;
+    }
+
     public ApplicationSettingsSnapshot SaveTheme(string theme) {
         using var mutex = AcquireMutex();
         var current = LoadCore();
@@ -1524,6 +1535,11 @@ internal sealed record ApplicationSettingsSnapshot(
     public bool PttAutoSend { get; init; } = true;
     public bool ShowAgentAvatars { get; init; } = true;
     public string PlanAgentRoutingPolicy { get; init; } = SquadDash.PlanAgentRoutingPolicy.PlanExecutionOnly;
+    public int PlanAutomaticCorrectionRetries { get; init; } =
+        PlanTaskVerificationRecoveryPolicy.DefaultAutomaticCorrectionLimit;
+
+    internal static int NormalizePlanAutomaticCorrectionRetries(int retries) =>
+        Math.Clamp(retries, 0, 5);
 
     /// <summary>
     /// Prompt sent to AI when the user triggers the Quick Cleanup (Ctrl+Shift+C) command.
@@ -2247,6 +2263,8 @@ internal sealed record ApplicationSettingsSnapshot(
             PttAutoSend = PttAutoSend,
             ShowAgentAvatars = ShowAgentAvatars,
             PlanAgentRoutingPolicy = SquadDash.PlanAgentRoutingPolicy.Normalize(PlanAgentRoutingPolicy),
+            PlanAutomaticCorrectionRetries = NormalizePlanAutomaticCorrectionRetries(
+                PlanAutomaticCorrectionRetries),
             OpenAiSpeechApiKey = string.IsNullOrWhiteSpace(OpenAiSpeechApiKey) ? null : OpenAiSpeechApiKey.Trim(),
             SpeechLanguage = string.IsNullOrWhiteSpace(SpeechLanguage) ? null : SpeechLanguage.Trim(),
             VoiceReplacementRules = VoiceReplacementRules

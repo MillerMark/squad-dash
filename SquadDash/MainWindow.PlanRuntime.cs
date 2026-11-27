@@ -78,7 +78,8 @@ public partial class MainWindow
                 _agentThreadRegistry.ThreadOrder,
                 _promptQueue.Items),
             input => _planRuntimeCoordinator?.HandleAsync(input)
-                ?? throw new InvalidOperationException("The authoritative plan runtime is unavailable."));
+                ?? throw new InvalidOperationException("The authoritative plan runtime is unavailable."),
+            () => _settingsSnapshot.PlanAutomaticCorrectionRetries);
 
     private PlanRecoveryBaselineResolver GetPlanRecoveryBaselineResolver() =>
         _planRecoveryBaselineResolver ??= new PlanRecoveryBaselineResolver(RunGitAsync);
