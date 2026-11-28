@@ -9,6 +9,7 @@ public partial class MainWindow {
         if (!string.Equals(workspaceDirectory, _currentWorkspace?.FolderPath, StringComparison.OrdinalIgnoreCase))
             return;
         _squadCliAdapter.BeginRuntimeRefresh(workspaceDirectory);
+        RefreshPersonalSquadMenu();
         RefreshInstallationState();
     }
 

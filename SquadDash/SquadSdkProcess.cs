@@ -839,8 +839,9 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         }
     }
 
-    private void EnsureProcessStarted() {
+    private void EnsureProcessStarted(SquadRuntimeBinding? runtimeBinding = null) {
         RequireProviderOrControlledContextReview();
+        runtimeBinding?.EnsureCurrent();
         Process? staleProcess = null;
 
         lock (_stateLock) {
@@ -865,6 +866,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
             TryKill(staleProcess);
 
         var startInfo = _processStartInfoFactory?.Invoke() ?? BuildValidatedDefaultStartInfo();
+        runtimeBinding?.EnsureCurrent();
         var process = new Process {
             StartInfo = startInfo,
             EnableRaisingEvents = true
@@ -895,8 +897,16 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         process.Exited += (_, _) => HandleProcessExited(process);
 
         var startSw = Stopwatch.StartNew();
-        if (!process.Start())
-            throw new InvalidOperationException("Failed to start Squad SDK process.");
+        var processStarted = false;
+        try {
+            processStarted = process.Start();
+            if (!processStarted)
+                throw new InvalidOperationException("Failed to start Squad SDK process.");
+        }
+        finally {
+            if (!processStarted)
+                process.Dispose();
+        }
         startSw.Stop();
 
         process.BeginErrorReadLine();
@@ -2330,18 +2340,28 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
             return;
         }
         var requestId = Guid.NewGuid().ToString("N");
-        lock (_stateLock)
-            _personalRequests[requestId] = binding;
+        await _promptLock.WaitAsync().ConfigureAwait(false);
         try {
+            ThrowIfDisposed();
+            EnsureProcessStarted(binding);
+            lock (_stateLock)
+                _personalRequests[requestId] = binding;
+            // Do not restart/replay here: reset clears Personal response bindings,
+            // and an init write failure does not prove the mutation was not applied.
             if (initialize)
                 await SendBridgeRequestAsync(new SquadSdkPersonalInitRequest(requestId), binding).ConfigureAwait(false);
             else
                 await SendBridgeRequestAsync(new SquadSdkPersonalListRequest(requestId), binding).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or ObjectDisposedException) {
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or ObjectDisposedException or System.ComponentModel.Win32Exception) {
             lock (_stateLock)
                 _personalRequests.Remove(requestId);
-            EventReceived?.Invoke(this, new SquadSdkEvent { Type = "personal_error", RequestId = requestId, Message = ex.Message });
+            EventReceived?.Invoke(this, new SquadSdkEvent {
+                Type = "personal_error", RequestId = requestId, Message = ex.Message, RuntimeBinding = binding
+            });
+        }
+        finally {
+            _promptLock.Release();
         }
     }
 

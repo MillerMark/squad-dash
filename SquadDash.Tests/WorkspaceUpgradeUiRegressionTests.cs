@@ -9,6 +9,64 @@ namespace SquadDash.Tests;
 internal sealed class WorkspaceUpgradeUiRegressionTests
 {
     [Test]
+    public void PersonalSquad_MenuWiresOnlyLegacyActionsThroughGuardedBridge() {
+        var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        var menu = ExtractMethod(source, "private void RefreshSidebar()");
+        var action = ExtractMethod(source, "private async Task RunPersonalSquadActionAsync(");
+        var availability = ExtractMethod(source, "private void RefreshPersonalSquadMenu()");
+        Assert.Multiple(() => {
+            Assert.That(menu, Does.Contain("WorkspaceMenuItem.Items.Add(_personalSquadMenuItem)"));
+            Assert.That(menu, Does.Contain("Header = \"_List Agents\"").And.Contain("Header = \"_Initialize\""));
+            Assert.That(menu, Does.Contain("RunPersonalSquadActionAsync(initialize: false)"));
+            Assert.That(menu, Does.Contain("RunPersonalSquadActionAsync(initialize: true)"));
+            Assert.That(action, Does.Contain("WorkstreamReviewSession.ThrowIfProviderExecutionForbidden()"));
+            Assert.That(action, Does.Contain("PersonalSquadPresentation.UnavailableReason(_squadCliAdapter.RuntimeBinding)"));
+            Assert.That(action, Does.Contain("await _bridge.ListPersonalAgentsAsync()"));
+            Assert.That(action, Does.Contain("await _bridge.InitPersonalSquadAsync()"));
+            Assert.That(action, Does.Contain("HandlePersonalError("));
+            Assert.That(availability, Does.Contain("PersonalSquadPresentation.IsAvailable(_squadCliAdapter.RuntimeBinding)"));
+            Assert.That(availability, Does.Contain("available ? Visibility.Visible : Visibility.Collapsed"));
+            Assert.That(availability, Does.Contain("available && !WorkstreamReviewSession.IsActive"));
+        });
+    }
+
+    [Test]
+    public void PersonalSquad_RefreshesOnSelectionInvalidationAndInstallationPublication() {
+        var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        var selection = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.RuntimeCompatibility.cs"));
+        Assert.Multiple(() => {
+            Assert.That(selection.IndexOf("RefreshPersonalSquadMenu()", StringComparison.Ordinal),
+                Is.GreaterThan(selection.IndexOf("BeginRuntimeRefresh(workspaceDirectory)", StringComparison.Ordinal)));
+            Assert.That(selection.IndexOf("RefreshPersonalSquadMenu()", StringComparison.Ordinal),
+                Is.LessThan(selection.IndexOf("RefreshInstallationState()", StringComparison.Ordinal)));
+            Assert.That(ExtractMethod(source, "private void UpdateInteractiveControlState("),
+                Does.Contain("RefreshPersonalSquadMenu()"));
+            Assert.That(ExtractMethod(source, "private void ApplyInstallationStateRefresh("),
+                Does.Contain("UpdateInteractiveControlState()"));
+            Assert.That(ExtractMethod(source, "private void ClearWorkspaceMenuFileItems()"),
+                Does.Contain("_personalSquadMenuItem = null"));
+        });
+    }
+
+    [Test]
+    public void PersonalSquad_ResponseRoutingGatesGuidanceAndRetainsFailureReason() {
+        var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        var start = source.IndexOf("case \"personal_agents_listed\":", StringComparison.Ordinal);
+        var end = source.IndexOf("break;", start, StringComparison.Ordinal);
+        var routing = source[start..end];
+        Assert.Multiple(() => {
+            Assert.That(routing, Does.Contain("PersonalSquadPresentation.ForCurrentRuntime(evt, _squadCliAdapter.RuntimeBinding)"));
+            Assert.That(routing, Does.Contain("HandlePersonalAgentsListed(personalEvent)"));
+            Assert.That(routing, Does.Contain("HandlePersonalInitDone(personalEvent)"));
+            Assert.That(routing, Does.Contain("HandlePersonalError(personalEvent)"));
+            Assert.That(ExtractMethod(source, "private void HandlePersonalError("),
+                Does.Contain("evt.Message").And.Not.Contain("Initialize"));
+            Assert.That(ExtractMethod(source, "private void HandlePersonalAgentsListed("),
+                Does.Not.Contain("Initialize to add agents"));
+        });
+    }
+
+    [Test]
     public void UpgradeFailure_RefreshesInvalidatedRuntimeBeforeReturning() {
         var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
         var failure = source.IndexOf("Workspace upgrade apply failed:", StringComparison.Ordinal);

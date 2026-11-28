@@ -14,7 +14,7 @@ internal sealed class ReviewExecutionBarrierContractTests {
     [TestCase("public async Task<SquadSdkSteerResult> SteerAsync(")]
     [TestCase("private async Task<PendingBridgeRequest> RunBridgeRequestOnceAsync<TRequest>(")]
     [TestCase("private async Task SendBridgeRequestWithRestartAsync<TRequest>(")]
-    [TestCase("private void EnsureProcessStarted()")]
+    [TestCase("private void EnsureProcessStarted(")]
     [TestCase("private ProcessStartInfo BuildDefaultStartInfo()")]
     [TestCase("private async Task SendBridgeRequestAsync<TRequest>(")]
     [TestCase("public async Task RunLoopAsync(")]
@@ -29,7 +29,7 @@ internal sealed class ReviewExecutionBarrierContractTests {
             "public async Task<string> PrepareSessionAsync(" or
             "private async Task<PendingBridgeRequest> RunBridgeRequestOnceAsync<TRequest>(" or
             "private async Task SendBridgeRequestWithRestartAsync<TRequest>(" or
-            "private void EnsureProcessStarted()" or "private async Task SendBridgeRequestAsync<TRequest>(";
+            "private void EnsureProcessStarted(" or "private async Task SendBridgeRequestAsync<TRequest>(";
         Assert.That(MethodBodyStart("SquadSdkProcess.cs", declaration),
             Does.StartWith(controlled ? "RequireProviderOrControlledContextReview(" : ProviderBarrier));
     }

@@ -7020,15 +7020,15 @@ public partial class MainWindow : Window
                 break;
 
             case "personal_agents_listed":
-                HandlePersonalAgentsListed(evt);
-                break;
-
             case "personal_init_done":
-                HandlePersonalInitDone(evt);
-                break;
-
             case "personal_error":
-                HandlePersonalError(evt);
+                var personalEvent = PersonalSquadPresentation.ForCurrentRuntime(evt, _squadCliAdapter.RuntimeBinding);
+                if (personalEvent.Type == "personal_agents_listed")
+                    HandlePersonalAgentsListed(personalEvent);
+                else if (personalEvent.Type == "personal_init_done")
+                    HandlePersonalInitDone(personalEvent);
+                else
+                    HandlePersonalError(personalEvent);
                 break;
 
             case "rc_error":
@@ -10102,7 +10102,7 @@ public partial class MainWindow : Window
         }
 
         if (count == 0)
-            AppendLine("  No personal agents configured. Run Workspace → Personal Squad → Initialize to add agents.");
+            AppendLine("  No personal agents configured. Initialize creates the personal squad folder; it does not add agents.");
 
         if (!string.IsNullOrWhiteSpace(evt.PersonalDir))
             AppendLine($"  Directory: {evt.PersonalDir}");
@@ -10130,6 +10130,39 @@ public partial class MainWindow : Window
         var msg = string.IsNullOrWhiteSpace(evt.Message) ? "Personal squad operation failed" : evt.Message;
         AppendLine($"👤 Personal squad error: {msg}", ThemeBrush("SystemErrorText"));
         SquadDashTrace.Write("UI", $"Personal squad error message={msg}");
+    }
+
+    private async Task RunPersonalSquadActionAsync(bool initialize)
+    {
+        try
+        {
+            WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
+            var reason = PersonalSquadPresentation.UnavailableReason(_squadCliAdapter.RuntimeBinding);
+            if (reason is not null)
+            {
+                RefreshPersonalSquadMenu();
+                HandlePersonalError(new SquadSdkEvent { Type = "personal_error", Message = reason });
+                return;
+            }
+            if (initialize)
+                await _bridge.InitPersonalSquadAsync();
+            else
+                await _bridge.ListPersonalAgentsAsync();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or ObjectDisposedException)
+        {
+            HandlePersonalError(new SquadSdkEvent { Type = "personal_error", Message = ex.Message });
+        }
+    }
+
+    private void RefreshPersonalSquadMenu()
+    {
+        if (_personalSquadMenuItem is null)
+            return;
+        var available = _currentWorkspace is not null &&
+            PersonalSquadPresentation.IsAvailable(_squadCliAdapter.RuntimeBinding);
+        _personalSquadMenuItem.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+        _personalSquadMenuItem.IsEnabled = available && !WorkstreamReviewSession.IsActive;
     }
 
     private void HandleRcStopped(SquadSdkEvent evt)
@@ -55356,6 +55389,7 @@ public partial class MainWindow : Window
 
     private void UpdateInteractiveControlState(bool promptTextOnly = false)
     {
+        RefreshPersonalSquadMenu();
         var canAbortBackgroundTask = promptTextOnly && _lastInteractiveControlState is not null
             ? _lastCanAbortBackgroundTask
             : _backgroundTaskPresenter.GetAbortTargets().Count > 0;
@@ -57587,6 +57621,7 @@ public partial class MainWindow : Window
     }
 
     private MenuItem? OpenSquadFolderMenuItem;
+    private MenuItem? _personalSquadMenuItem;
     // Temporary accumulator used while building the sorted top group in RefreshSidebar.
     private readonly List<(string Header, string SortKey, Action ClickAction)> _squadFileMenuEntries = [];
 
@@ -57721,6 +57756,29 @@ public partial class MainWindow : Window
         squadCliMenuItem.Click += SquadCliMenuItem_Click;
         WorkspaceMenuItem.Items.Add(squadCliMenuItem);
 
+        _personalSquadMenuItem = new MenuItem
+        {
+            Header = "_Personal Squad",
+            Style = (Style)FindResource("ThemedMenuItemStyle"),
+            Visibility = Visibility.Collapsed
+        };
+        var listPersonalAgentsMenuItem = new MenuItem
+        {
+            Header = "_List Agents",
+            Style = (Style)FindResource("ThemedMenuItemStyle")
+        };
+        listPersonalAgentsMenuItem.Click += async (_, _) => await RunPersonalSquadActionAsync(initialize: false);
+        var initPersonalSquadMenuItem = new MenuItem
+        {
+            Header = "_Initialize",
+            ToolTip = "Create the personal squad folder and default configuration without replacing existing data.",
+            Style = (Style)FindResource("ThemedMenuItemStyle")
+        };
+        initPersonalSquadMenuItem.Click += async (_, _) => await RunPersonalSquadActionAsync(initialize: true);
+        _personalSquadMenuItem.Items.Add(listPersonalAgentsMenuItem);
+        _personalSquadMenuItem.Items.Add(initPersonalSquadMenuItem);
+        WorkspaceMenuItem.Items.Add(_personalSquadMenuItem);
+
         var discoverSquadsMenuItem = new MenuItem
         {
             Header = "Discover S_quads",
@@ -57769,6 +57827,7 @@ public partial class MainWindow : Window
         // WorkspaceMenuItem has no static XAML children — every item is dynamic,
         // so a full clear is both correct and simpler than tag-filtering.
         WorkspaceMenuItem.Items.Clear();
+        _personalSquadMenuItem = null;
         RemoteMenuItem.Items.Clear();
     }
 

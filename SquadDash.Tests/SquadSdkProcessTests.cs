@@ -177,19 +177,25 @@ internal sealed class SquadSdkProcessTests {
         Assert.That(events.All(e => e.Message!.Contains("unsupported", StringComparison.OrdinalIgnoreCase)), Is.True);
     }
 
-    [TestCase(false, false)]
-    [TestCase(true, false)]
-    [TestCase(false, true)]
-    [TestCase(true, true)]
-    public async Task PersonalRequests_LegacyResultsAreBoundToSelection(bool initialize, bool switchRuntime) {
+    [TestCase(false, false, "0.12.0")]
+    [TestCase(true, false, "0.12.0")]
+    [TestCase(false, true, "0.12.0")]
+    [TestCase(true, true, "0.12.0")]
+    [TestCase(false, false, "0.13.0")]
+    [TestCase(true, false, "0.13.0")]
+    [TestCase(false, true, "0.13.0")]
+    [TestCase(true, true, "0.13.0")]
+    [TestCase(false, false, "1.0.0")]
+    [TestCase(true, false, "1.0.0")]
+    [TestCase(false, true, "1.0.0")]
+    [TestCase(true, true, "1.0.0")]
+    public async Task PersonalRequests_LegacyResultsAreBoundToSelection(bool initialize, bool switchRuntime, string version) {
         var release = _workspace.GetPath("personal-release");
-        var candidate = SquadRuntimeCapabilityConsistencyTests.Candidate("0.13.0");
+        var candidate = SquadRuntimeCapabilityConsistencyTests.Candidate(version);
         var current = true;
         var binding = new SquadRuntimeBinding(_workspace.RootPath, 1, candidate,
             SquadRuntimeCompatibility.Assess(candidate), new SquadWorkspaceMutationSafety(false, "legacy"), () => current);
         await using var sut = new SquadSdkProcess(() => BuildPowerShellScriptStartInfo($$"""
-            $warm = [Console]::In.ReadLine() | ConvertFrom-Json
-            Write-Output ('{"type":"done","requestId":"' + $warm.requestId + '"}')
             $request = [Console]::In.ReadLine() | ConvertFrom-Json
             while (!(Test-Path -LiteralPath {{PowerShellSingleQuoted(release)}})) { Start-Sleep -Milliseconds 10 }
             $type = if ($request.type -eq 'personal_init') { 'personal_init_done' } else { 'personal_agents_listed' }
@@ -198,7 +204,6 @@ internal sealed class SquadSdkProcessTests {
             """)) { RuntimeBindingProvider = () => binding };
         var result = new TaskCompletionSource<SquadSdkEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
         sut.EventReceived += (_, evt) => { if (evt.Type?.StartsWith("personal_", StringComparison.Ordinal) == true) result.TrySetResult(evt); };
-        await sut.RunPromptAsync("warm fake process", _workspace.RootPath);
         if (initialize)
             await sut.InitPersonalSquadAsync();
         else
@@ -210,6 +215,221 @@ internal sealed class SquadSdkProcessTests {
             initialize ? "personal_init_done" : "personal_agents_listed"));
         if (switchRuntime)
             Assert.That(received.Message, Is.EqualTo(SquadRuntimeBinding.StaleMessage));
+        else
+            Assert.That(received.RuntimeBinding, Is.SameAs(binding));
+    }
+
+    [Test]
+    public async Task PersonalInit_SupportedFailureRetainsReasonThroughUiPresentation() {
+        var candidate = SquadRuntimeCapabilityConsistencyTests.Candidate("0.13.0");
+        var binding = new SquadRuntimeBinding(_workspace.RootPath, 1, candidate,
+            SquadRuntimeCompatibility.Assess(candidate), new SquadWorkspaceMutationSafety(false, "legacy"), () => true);
+        await using var sut = new SquadSdkProcess(() => BuildPowerShellScriptStartInfo("""
+            $request = [Console]::In.ReadLine() | ConvertFrom-Json
+            @{type='personal_error'; requestId=$request.requestId; message='Access denied creating personal config.'} | ConvertTo-Json -Compress
+            [Console]::In.ReadLine() | Out-Null
+            """)) { RuntimeBindingProvider = () => binding };
+        var completion = new TaskCompletionSource<SquadSdkEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        sut.EventReceived += (_, evt) => completion.TrySetResult(evt);
+        await sut.InitPersonalSquadAsync();
+        var result = await completion.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var presented = PersonalSquadPresentation.ForCurrentRuntime(result, binding);
+        Assert.Multiple(() => {
+            Assert.That(presented.Type, Is.EqualTo("personal_error"));
+            Assert.That(presented.Message, Is.EqualTo("Access denied creating personal config."));
+            Assert.That(presented.PersonalDir, Is.Null);
+            Assert.That(presented.RuntimeBinding, Is.SameAs(binding));
+        });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task PersonalRequests_MissingOrStaleBindingDoesNotStartBridge(bool missingBinding) {
+        var candidate = SquadRuntimeCapabilityConsistencyTests.Candidate("0.13.0");
+        var binding = new SquadRuntimeBinding(_workspace.RootPath, 1, candidate,
+            SquadRuntimeCompatibility.Assess(candidate), new SquadWorkspaceMutationSafety(false, "legacy"), () => false);
+        var starts = 0;
+        await using var sut = new SquadSdkProcess(() => {
+            starts++;
+            throw new AssertionException("A missing or stale binding must not start a bridge.");
+        }) { RuntimeBindingProvider = () => missingBinding ? null : binding };
+        var events = new List<SquadSdkEvent>();
+        sut.EventReceived += (_, evt) => events.Add(evt);
+
+        await sut.ListPersonalAgentsAsync();
+        await sut.InitPersonalSquadAsync();
+
+        Assert.Multiple(() => {
+            Assert.That(starts, Is.Zero);
+            Assert.That(events.Select(evt => evt.Type), Is.EqualTo(new[] { "personal_error", "personal_error" }));
+            Assert.That(events.All(evt => !string.IsNullOrWhiteSpace(evt.Message)), Is.True);
+        });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task PersonalRequests_StartAgainAfterBridgeReset(bool initialize) {
+        var candidate = SquadRuntimeCapabilityConsistencyTests.Candidate("0.13.0");
+        var binding = new SquadRuntimeBinding(_workspace.RootPath, 1, candidate,
+            SquadRuntimeCompatibility.Assess(candidate), new SquadWorkspaceMutationSafety(false, "legacy"), () => true);
+        var starts = 0;
+        await using var sut = new SquadSdkProcess(() => {
+            starts++;
+            return BuildPowerShellScriptStartInfo("""
+                $request = [Console]::In.ReadLine() | ConvertFrom-Json
+                $type = if ($request.type -eq 'personal_init') { 'personal_init_done' } else { 'personal_agents_listed' }
+                @{type=$type; requestId=$request.requestId} | ConvertTo-Json -Compress
+                [Console]::In.ReadLine() | Out-Null
+                """);
+        }) { RuntimeBindingProvider = () => binding };
+        var completion = new TaskCompletionSource<SquadSdkEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        sut.EventReceived += (_, evt) => completion.TrySetResult(evt);
+        string? firstRequestId = null;
+
+        for (var turn = 0; turn < 2; turn++) {
+            await (initialize ? sut.InitPersonalSquadAsync() : sut.ListPersonalAgentsAsync());
+            var result = await completion.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Multiple(() => {
+                Assert.That(result.Type, Is.EqualTo(initialize ? "personal_init_done" : "personal_agents_listed"));
+                Assert.That(result.RuntimeBinding, Is.SameAs(binding));
+                Assert.That(result.RequestId, Is.Not.Null.And.Not.EqualTo(firstRequestId));
+            });
+            if (turn == 0) {
+                firstRequestId = result.RequestId;
+                sut.RestartBridgeForNewSettings();
+                completion = new TaskCompletionSource<SquadSdkEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+        }
+        Assert.That(starts, Is.EqualTo(2));
+    }
+
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    [TestCase(true, true)]
+    public async Task PersonalRequests_StartupFailureIsBoundAndNextRequestCanStart(bool initialize, bool missingExecutable) {
+        var candidate = SquadRuntimeCapabilityConsistencyTests.Candidate("0.13.0");
+        var binding = new SquadRuntimeBinding(_workspace.RootPath, 1, candidate,
+            SquadRuntimeCompatibility.Assess(candidate), new SquadWorkspaceMutationSafety(false, "legacy"), () => true);
+        var starts = 0;
+        await using var sut = new SquadSdkProcess(() => {
+            starts++;
+            if (starts == 1) {
+                if (!missingExecutable)
+                    throw new InvalidOperationException("Personal bridge startup failed.");
+                return new ProcessStartInfo(_workspace.GetPath("missing-personal-bridge.exe")) { UseShellExecute = false };
+            }
+            return BuildPowerShellScriptStartInfo("""
+                $request = [Console]::In.ReadLine() | ConvertFrom-Json
+                $type = if ($request.type -eq 'personal_init') { 'personal_init_done' } else { 'personal_agents_listed' }
+                @{type=$type; requestId=$request.requestId} | ConvertTo-Json -Compress
+                [Console]::In.ReadLine() | Out-Null
+                """);
+        }) { RuntimeBindingProvider = () => binding };
+        var completion = new TaskCompletionSource<SquadSdkEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        sut.EventReceived += (_, evt) => completion.TrySetResult(evt);
+
+        await (initialize ? sut.InitPersonalSquadAsync() : sut.ListPersonalAgentsAsync());
+        var failure = await completion.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Multiple(() => {
+            Assert.That(failure.Type, Is.EqualTo("personal_error"));
+            Assert.That(failure.RuntimeBinding, Is.SameAs(binding));
+            Assert.That(failure.Message, Does.Contain(missingExecutable ? "missing-personal-bridge.exe" : "Personal bridge startup failed."));
+            Assert.That(starts, Is.EqualTo(1), "A startup failure must not silently replay initialization.");
+            Assert.That(typeof(SquadSdkProcess)
+                .GetField("_personalRequests", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .GetValue(sut), Is.Empty);
+            Assert.That(typeof(SquadSdkProcess)
+                .GetField("_activeProcess", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .GetValue(sut), Is.Null);
+        });
+
+        completion = new TaskCompletionSource<SquadSdkEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await (initialize ? sut.InitPersonalSquadAsync() : sut.ListPersonalAgentsAsync()).WaitAsync(TimeSpan.FromSeconds(10));
+        var success = await completion.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Multiple(() => {
+            Assert.That(success.Type, Is.EqualTo(initialize ? "personal_init_done" : "personal_agents_listed"));
+            Assert.That(success.RuntimeBinding, Is.SameAs(binding));
+            Assert.That(starts, Is.EqualTo(2));
+        });
+    }
+
+    [TestCase(false, "startup")]
+    [TestCase(true, "startup")]
+    [TestCase(false, "prompt-lock")]
+    [TestCase(true, "prompt-lock")]
+    [TestCase(false, "write-lock")]
+    [TestCase(true, "write-lock")]
+    public async Task PersonalRequests_SwitchBeforeDispatchDoesNotResetOrAdoptReplacement(bool initialize, string phase) {
+        var candidate = SquadRuntimeCapabilityConsistencyTests.Candidate("0.13.0");
+        var current = true;
+        var original = new SquadRuntimeBinding(_workspace.RootPath, 1, candidate,
+            SquadRuntimeCompatibility.Assess(candidate), new SquadWorkspaceMutationSafety(false, "legacy"), () => current);
+        var selected = original;
+        void SwitchRuntime() {
+            current = false;
+            var replacement = SquadRuntimeCapabilityConsistencyTests.Candidate("2.0.0");
+            selected = new SquadRuntimeBinding(_workspace.RootPath, 2, replacement,
+                SquadRuntimeCompatibility.Assess(replacement), new SquadWorkspaceMutationSafety(false, "legacy"), () => true);
+        }
+        var starts = 0;
+        var bindingReads = 0;
+        var requestLog = _workspace.GetPath("personal-requests.jsonl");
+        await using var sut = new SquadSdkProcess(() => {
+            starts++;
+            if (phase == "startup")
+                SwitchRuntime();
+            return BuildPowerShellScriptStartInfo($$"""
+                while ($line = [Console]::In.ReadLine()) {
+                    Add-Content -LiteralPath {{PowerShellSingleQuoted(requestLog)}} -Value $line
+                    $request = $line | ConvertFrom-Json
+                    @{type='personal_error'; requestId=$request.requestId; message='Unexpected dispatch'} | ConvertTo-Json -Compress
+                }
+                """);
+        }) { RuntimeBindingProvider = () => { bindingReads++; return selected; } };
+        var resets = 0;
+        sut.ProcessReset += (_, _) => resets++;
+        var events = new List<SquadSdkEvent>();
+        sut.EventReceived += (_, evt) => events.Add(evt);
+        var heldLock = phase == "startup" ? null : (SemaphoreSlim)typeof(SquadSdkProcess)
+            .GetField(phase == "prompt-lock" ? "_promptLock" : "_stdinWriteLock",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .GetValue(sut)!;
+        if (heldLock is not null)
+            await heldLock.WaitAsync();
+        Task pending;
+        object? activeProcess;
+        try {
+            pending = initialize ? sut.InitPersonalSquadAsync() : sut.ListPersonalAgentsAsync();
+            activeProcess = typeof(SquadSdkProcess)
+                .GetField("_activeProcess", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .GetValue(sut);
+            if (heldLock is not null) {
+                Assert.That(pending.IsCompleted, Is.False, "The request must be waiting at the selected lock.");
+                SwitchRuntime();
+            }
+        }
+        finally {
+            heldLock?.Release();
+        }
+        await pending.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Multiple(() => {
+            Assert.That(events.Select(evt => evt.Type), Is.EqualTo(new[] { "personal_error" }));
+            Assert.That(events.Single().Message, Is.EqualTo(SquadRuntimeBinding.StaleMessage));
+            Assert.That(events.Single().RuntimeBinding, Is.SameAs(original));
+            Assert.That(bindingReads, Is.EqualTo(1));
+            Assert.That(starts, Is.EqualTo(phase == "prompt-lock" ? 0 : 1));
+            Assert.That(resets, Is.Zero);
+            Assert.That(File.Exists(requestLog), Is.False);
+            Assert.That(typeof(SquadSdkProcess)
+                .GetField("_personalRequests", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .GetValue(sut), Is.Empty);
+            Assert.That(typeof(SquadSdkProcess)
+                .GetField("_activeProcess", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .GetValue(sut), Is.SameAs(activeProcess));
+            if (phase != "write-lock")
+                Assert.That(activeProcess, Is.Null, "A switch during startup must prevent process creation.");
+        });
     }
 
     [TestCase("prompt")]
