@@ -12,6 +12,79 @@ internal sealed class SquadCastingWriteBoundaryTests {
     private static readonly string[] CastingFiles = ["policy.json", "history.json", "registry.json"];
     private static readonly string[] UnsafeEvidence = ["runtime-owner", "unknown-owner", "version-2", "invalid-json"];
 
+    private static IEnumerable<TestCaseData> DuplicateCastingCases() {
+        yield return new("registry.json", """{"version":2,"version":1,"agents":{}}""");
+        yield return new("registry.json", """{"version":1,"version":1,"agents":{}}""");
+        yield return new("registry.json", """{"agents":{"scribe":{"status":"retired"}},"agents":{}}""");
+        yield return new("registry.json", """{"agents":{},"agents":{"scribe":{"status":"retired"}}}""");
+        yield return new("registry.json", """{"agents":{"scribe":{"status":"retired"},"scribe":{"status":"active"}}}""");
+        yield return new("registry.json", """{"agents":{"scribe":{"status":"active"},"scribe":{"status":"retired"}}}""");
+        yield return new("registry.json", """{"agents":{"scribe":{"status":"retired","status":"active"}}}""");
+        yield return new("registry.json", """{"agents":{"scribe":{"status":"active","status":"retired"}}}""");
+        yield return new("registry.json", """{"agents":{"scribe":{"status":"retired"},"Scribe":{"status":"active"}}}""");
+        yield return new("policy.json", """{"casting_policy_version":"2.0","casting_policy_version":"1.1"}""");
+        yield return new("policy.json", """{"casting_policy_version":"1.1","casting_policy_version":"1.1"}""");
+        yield return new("history.json", """{"version":2,"version":1,"entries":[]}""");
+        yield return new("history.json", """{"version":1,"entries":[{"status":"retired","status":"active"}]}""");
+    }
+
+    [TestCaseSource(nameof(DuplicateCastingCases))]
+    public void DuplicateCastingProperties_BlockRepairAndKeepOpeningReadOnly(string castingFile, string json) {
+        foreach (var linked in new[] { false, true }) {
+            foreach (var listed in new[] { false, true }) {
+                using var ws = new TestWorkspace();
+                var squad = SeedWorkspace(ws, linked);
+                if (listed)
+                    SeedMember(ws, squad, "scribe", "Scribe", "active", "roster");
+                foreach (var agent in new[] { "scribe", "rory", "fact-checker" })
+                    SeedIncompleteAgent(ws, squad, agent);
+                ws.CreateFile(Path.Combine(squad, "casting", castingFile), json);
+                var before = Snapshot(ws);
+                var assessment = Assess(ws, "0.12.0");
+
+                Assert.That(SquadWorkspaceMutationSafety.Observe(ws.RootPath).ProtectCasting, Is.True);
+                Assert.That(SquadInstallerService.GetHostMutationBlockReason(ws.RootPath, assessment),
+                    Does.Contain("duplicate"));
+                Assert.That(SquadInstallerService.EnsureSquadDashUniverseFiles(ws.RootPath, assessment).Success, Is.False);
+                foreach (var agent in new[] { "scribe", "rory", "fact-checker" })
+                    AssertDirectRepairBlocked(ws, agent, assessment);
+
+                for (var reopen = 0; reopen < 2; reopen++) {
+                    var opened = new SquadWorkspaceOpeningService().Open(ws.RootPath, Candidate(ws, "0.12.0"));
+                    if (castingFile == "registry.json") {
+                        Assert.That(opened.Members, Has.Count.EqualTo(3));
+                        Assert.That(opened.Members.All(member => member.Status is "Inactive" or "Retired"), Is.True);
+                        Assert.That(opened.Members.Single(member => member.AccentKey == "scribe").Status,
+                            Is.EqualTo(json.Contains("retired", StringComparison.Ordinal) ? "Retired" : "Inactive"));
+                        Assert.That(SquadTeamRosterLoader.GetMissingUtilityAgentNames(ws.RootPath), Is.Empty);
+                        Assert.Throws<InvalidOperationException>(() =>
+                            SquadTeamRosterLoader.ValidateLifecycleForRepair(ws.RootPath));
+                    }
+                    Assert.That(Snapshot(ws), Is.EqualTo(before),
+                        $"{castingFile}; linked={linked}; listed={listed}; reopen={reopen}");
+                }
+            }
+        }
+    }
+
+    [TestCaseSource(nameof(DuplicateCastingCases))]
+    public void DuplicateCastingTemplateProperties_BlockAdoptionBeforeAnyWrite(string castingFile, string json) {
+        using var ws = new TestWorkspace();
+        SeedWorkspace(ws);
+        File.Delete(ws.GetPath(".squad", "casting", castingFile));
+        ws.CreateFile(Path.Combine(".squad", "templates", "casting-" + castingFile), json);
+        var before = Snapshot(ws);
+        var assessment = Assess(ws, "0.13.0");
+
+        Assert.That(SquadInstallerService.EnsureSquadDashUniverseFiles(ws.RootPath, assessment).Success, Is.False);
+        foreach (var agent in new[] { "scribe", "rory", "fact-checker" })
+            AssertDirectRepairBlocked(ws, agent, assessment);
+        if (castingFile == "registry.json")
+            Assert.Throws<InvalidOperationException>(() => SquadTeamRosterLoader.ValidateRegistryLifecycleForRepair(
+                ws.GetPath(".squad", "templates", "casting-" + castingFile)));
+        Assert.That(Snapshot(ws), Is.EqualTo(before));
+    }
+
     [Test]
     public void OpenAndReopen_ObserveInactiveBuiltInsWithoutRepair(
         [Values("0.12.0", "2.0.0", "unknown")] string version,

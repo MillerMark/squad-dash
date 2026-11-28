@@ -1294,27 +1294,30 @@ internal sealed class PromptExecutionController {
         _enqueuePrompt(submission.PromptText, false);
     }
 
-    internal async Task ExecuteCastingRequestAsync(SquadCastingRequest request) {
+    internal Task ExecuteCastingRequestAsync(SquadCastingRequest request) =>
+        ExecuteCastingRequestAsync(request, _transcriptSink.AppendLine);
+
+    private async Task ExecuteCastingRequestAsync(SquadCastingRequest request, Action<string, Brush?> appendLine) {
         if (_castingInProgress || _getIsPromptRunning() || !IsWorkspaceFullyIdle()) {
-            _transcriptSink.AppendLine("Finish the current operation before changing the roster.", null);
+            appendLine("Finish the current operation before changing the roster.", null);
             return;
         }
         var runtime = _squadCliAdapter.RuntimeBinding;
         var workspace = _workspaceContext.GetCurrentWorkspace()?.FolderPath;
         if (runtime is null || !runtime.IsCurrent() ||
             !string.Equals(runtime.WorkspaceDirectory, workspace, StringComparison.OrdinalIgnoreCase)) {
-            _transcriptSink.AppendLine(SquadRuntimeBinding.StaleMessage, null);
+            appendLine(SquadRuntimeBinding.StaleMessage, null);
             return;
         }
         // Preview admission must not require confirmation. The actual request is checked again after the dialog.
         var reason = SquadCastingService.GetBlockReason(runtime, request with { Confirmed = true });
         if (reason is not null) {
-            _transcriptSink.AppendLine(reason, null);
+            appendLine(reason, null);
             return;
         }
         if (request.Action == SquadCastingAction.Add &&
             CastAgentWindow.GetExistingIdentityBlockReason(workspace, request.Name) is { } identityReason) {
-            _transcriptSink.AppendLine(identityReason, null);
+            appendLine(identityReason, null);
             return;
         }
         var mutates = request.Action != SquadCastingAction.List && !request.DryRun;
@@ -1326,16 +1329,16 @@ internal sealed class PromptExecutionController {
         reason = SquadCastingService.GetBlockReason(runtime, request);
         if (reason is not null || !ReferenceEquals(runtime, _squadCliAdapter.RuntimeBinding) ||
             !string.Equals(workspace, _workspaceContext.GetCurrentWorkspace()?.FolderPath, StringComparison.OrdinalIgnoreCase)) {
-            _transcriptSink.AppendLine(reason ?? SquadRuntimeBinding.StaleMessage, null);
+            appendLine(reason ?? SquadRuntimeBinding.StaleMessage, null);
             return;
         }
         _castingInProgress = true;
         try {
             var result = await _executeCastingAsync(runtime, request);
-            _transcriptSink.AppendLine(result.ToDisplayText(), result.Success ? null : Brushes.Red);
+            appendLine(result.ToDisplayText(), result.Success ? null : Brushes.Red);
         }
         catch (Exception ex) {
-            _transcriptSink.AppendLine("Casting failed; no legacy fallback was attempted. " + ex.Message, Brushes.Red);
+            appendLine("Casting failed; no legacy fallback was attempted. " + ex.Message, Brushes.Red);
         }
         finally {
             try {
@@ -1346,7 +1349,7 @@ internal sealed class PromptExecutionController {
                 }
             }
             catch (Exception ex) {
-                _transcriptSink.AppendLine("Refresh the runtime and roster before retrying. " + ex.Message, Brushes.Red);
+                appendLine("Refresh the runtime and roster before retrying. " + ex.Message, Brushes.Red);
             }
             finally {
                 _castingInProgress = false;
@@ -1359,29 +1362,33 @@ internal sealed class PromptExecutionController {
         if (string.IsNullOrWhiteSpace(arguments))
             return hireAlias ? HandleLocalHireCommand(prompt, addToHistory, clearPromptBox)
                 : HandleLocalCastCommand(prompt, addToHistory, clearPromptBox);
+        if (!hireAlias && string.Equals(arguments, "list", StringComparison.OrdinalIgnoreCase))
+            return ExecuteLocalCastingCommand(prompt, addToHistory, clearPromptBox, new(SquadCastingAction.List));
         return ExecuteLocalCoordinatorCommand(prompt, addToHistory, clearPromptBox, () => {
-            if (!hireAlias && string.Equals(arguments, "list", StringComparison.OrdinalIgnoreCase))
-                StartLocalCommandOperation(() => ExecuteCastingRequestAsync(new(SquadCastingAction.List)));
-            else
-                _transcriptSink.AppendLine("Use /cast (or /hire) to open the explicit cast form, or /cast list. Casting arguments are not sent to AI.", null);
+            _transcriptSink.AppendLine("Use /cast (or /hire) to open the explicit cast form, or /cast list. Casting arguments are not sent to AI.", null);
         });
     }
 
-    private bool HandleLocalRosterCommand(string prompt, string arguments, bool addToHistory, bool clearPromptBox) =>
-        ExecuteLocalCoordinatorCommand(prompt, addToHistory, clearPromptBox, () => {
-            var parts = arguments.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length is < 2 or > 3 ||
-                (parts[0].ToLowerInvariant() is not ("add" or "remove")) ||
-                (parts[1].ToLowerInvariant() is not ("rai" or "fact-checker" or "all")) ||
-                (parts.Length == 3 && !string.Equals(parts[2], "--dry-run", StringComparison.OrdinalIgnoreCase))) {
-                _transcriptSink.AppendLine("Usage: /roster add|remove rai|fact-checker|all [--dry-run]. Other built-ins are not supported.", null);
-                return;
-            }
-            var request = new SquadCastingRequest(
-                string.Equals(parts[0], "add", StringComparison.OrdinalIgnoreCase) ? SquadCastingAction.AddBuiltIn : SquadCastingAction.RemoveBuiltIn,
-                parts[1].ToLowerInvariant(), DryRun: parts.Length == 3);
-            StartLocalCommandOperation(() => ExecuteCastingRequestAsync(request));
-        });
+    private bool HandleLocalRosterCommand(string prompt, string arguments, bool addToHistory, bool clearPromptBox) {
+        var parts = arguments.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length is < 2 or > 3 ||
+            (parts[0].ToLowerInvariant() is not ("add" or "remove")) ||
+            (parts[1].ToLowerInvariant() is not ("rai" or "fact-checker" or "all")) ||
+            (parts.Length == 3 && !string.Equals(parts[2], "--dry-run", StringComparison.OrdinalIgnoreCase))) {
+            return ExecuteLocalCoordinatorCommand(prompt, addToHistory, clearPromptBox, () =>
+                _transcriptSink.AppendLine("Usage: /roster add|remove rai|fact-checker|all [--dry-run]. Other built-ins are not supported.", null));
+        }
+        var request = new SquadCastingRequest(
+            string.Equals(parts[0], "add", StringComparison.OrdinalIgnoreCase) ? SquadCastingAction.AddBuiltIn : SquadCastingAction.RemoveBuiltIn,
+            parts[1].ToLowerInvariant(), DryRun: parts.Length == 3);
+        return ExecuteLocalCastingCommand(prompt, addToHistory, clearPromptBox, request);
+    }
+
+    private bool ExecuteLocalCastingCommand(string prompt, bool addToHistory, bool clearPromptBox, SquadCastingRequest request) {
+        StartLocalCommandOperation(() => ExecuteLocalCoordinatorCommandAsync(prompt, addToHistory, clearPromptBox,
+            appendLine => ExecuteCastingRequestAsync(request, appendLine)));
+        return true;
+    }
 
     private bool HandleLocalActivateCommand(string prompt, string targetName, bool addToHistory, bool clearPromptBox) =>
         HandleLifecycleCommand(
@@ -2062,6 +2069,51 @@ internal sealed class PromptExecutionController {
             _promptBoxState.FocusPromptTextBox();
 
         return true;
+    }
+
+    private async Task ExecuteLocalCoordinatorCommandAsync(
+        string prompt,
+        bool addToHistory,
+        bool clearPromptBox,
+        Func<Action<string, Brush?>, Task> renderResponseAsync) {
+        if (addToHistory)
+            _conversationManager.AddPromptToHistory(prompt);
+
+        var thread = _transcriptSink.CoordinatorThread;
+        var executionPlan = LocalCommandTurnExecutionPolicy.Create(_getIsPromptRunning(), thread.CurrentTurn);
+        _transcriptSink.SelectTranscriptThread(thread);
+        var localTurn = _transcriptSink.BeginTranscriptTurn(prompt);
+
+        // The sink's synchronous rendering API addresses CurrentTurn. Bind it only while
+        // rendering, never across an await where another command can install a later turn.
+        void InLocalTurn(Action action) {
+            var currentTurn = thread.CurrentTurn;
+            thread.CurrentTurn = localTurn;
+            try {
+                action();
+            }
+            finally {
+                thread.CurrentTurn = currentTurn;
+            }
+        }
+
+        try {
+            MaybeClearPromptAfterLocalCommand(prompt, clearPromptBox);
+            await renderResponseAsync((text, color) => InLocalTurn(() => _transcriptSink.AppendLine(text, color)));
+        }
+        finally {
+            try {
+                InLocalTurn(_transcriptSink.FinalizeCurrentTurnResponse);
+                _conversationManager.SaveTranscriptTurnToConversation(localTurn, DateTimeOffset.Now, "local-command-execute");
+            }
+            finally {
+                if (ReferenceEquals(thread.CurrentTurn, localTurn)) {
+                    thread.CurrentTurn = executionPlan.ShouldRestoreSuspendedTurn ? executionPlan.SuspendedTurn : null;
+                    if (thread.CurrentTurn is { } suspendedTurn)
+                        MoveTranscriptTurnToDocumentEnd(suspendedTurn);
+                }
+            }
+        }
     }
 
     private bool ExecuteLocalCoordinatorCommand(

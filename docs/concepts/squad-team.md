@@ -67,6 +67,7 @@ present; their mutation directives are not authorization to bypass bridge guards
 | `.github\agents\squad.agent.md` | Generated/customized coordinator, stamped **0.13.0**. “Adding”/“Removing” team members and “Casting”/migration sections demand roster/routing edits, charter/history creation, registry/history updates, alumni moves, recasting and `squad upgrade`. |
 | `.squad\templates\squad.agent.md.template` | Template input with parallel membership, naming, recasting and migration directives; references the init skill. |
 | `.squad\templates\squad.agent.md` | Separate retained coordinator, stamped **0.0.0-source**; init, membership and migration instructions directly create/update team and casting state. Its origin is unverified; it is absent from the currently installed CLI template directory. |
+| `Squad.SDK\node_modules\@bradygaster\squad-sdk\templates\squad.agent.md.template` | Shipped production dependency template, distinct from the repository coordinator copies. Line 71 directs casting policy/registry/history initialization; lines 916–933 direct name allocation, charter/history creation, registry/roster/routing edits, alumni moves and registry `status: "retired"` while reserving the name. Packaging does not establish prompt injection; protected-session guards block these direct edits regardless of instruction source. |
 | `.github\skills\coordinator-init-mode\SKILL.md`; `.squad\templates\skills\init-mode\SKILL.md`; `.github\skills\coordinator-source-of-truth\SKILL.md` | Scaffolding/casting initialization and coordinator write ownership, including agent charters and histories. |
 | `.squad\templates\casting-reference.md`; `.squad\templates\casting-policy.json`, `casting-history.json`, `casting-registry.json`; `.squad\templates\roster.md`, `routing.md`, `charter.md`, `history.md` | State/schema and membership/agent-file templates. The casting reference maps flat template names to nested `.squad\casting\{policy,history,registry}.json`. |
 | `SquadDash\Assets\casting-reference.md`; `SquadDash\Assets\squaddash.md`; `SquadDash\Assets\planning-specialist-charter.md` | Embedded host references. `CastAgentWindow.cs` reads workspace `templates\casting-reference.md` / `universes\squaddash.md` with embedded fallbacks for character selection, not wholesale prompt injection. `PlanningSpecialistInstructions.cs` injects the planning charter into the hiring prompt. |
@@ -92,13 +93,20 @@ missing nested casting state. These establish a generation mechanism, not that
 every current repository copy came from this installed version.
 `SquadDash\SquadCliCommands.cs` acquires/initializes a workspace-local CLI;
 `SquadInstallerService.cs` can seed missing nested casting files from templates.
-`SquadDash\SquadDash.csproj` embeds the Assets above; no copy of the repository
-coordinator/template trees was found in the desktop packaging declarations.
-`installer\build-installer.ps1` publishes the app and compiles `Squad.SDK\*.ts`
-into the SDK payload with patched production dependencies;
-`installer\SquadDash.iss` installs both payloads. Its SDK pins are separately
-**@bradygaster/squad-sdk 0.9.5-insider.1 / @github/copilot-sdk 0.1.32**.
-This is packaging-source evidence, not inspection of a built installer.
+`SquadDash\SquadDash.csproj` embeds the Assets above; no direct copy of the
+repository `.github\agents` / `.squad\templates` trees was found in the desktop
+packaging declarations. This does **not** exclude dependency-shipped coordinator
+templates: `Squad.SDK\package.json:28–29` declares **@bradygaster/squad-sdk
+0.9.5-insider.1** as a production dependency. That installed package's
+`package.json:218–222` includes `templates` in `files`, and its
+`templates\squad.agent.md.template` is present alongside casting and membership
+templates. `installer\build-installer.ps1` compiles `Squad.SDK\*.ts` and installs
+fresh patched production dependencies into the SDK payload with
+`npm ci --omit=dev` (lines 162–167); `installer\SquadDash.iss:43–45` recursively
+installs that payload into `{app}\Squad.SDK`, including dependency templates.
+The build validates separate pins **@bradygaster/squad-sdk 0.9.5-insider.1 /
+@github/copilot-sdk 0.1.32** (lines 105–117). This is packaging-source and installed
+dependency evidence, not inspection of a built installer or proof of live loading.
 
 **Explicit injection versus automatic loading:** host mutation strings remain in
 `SquadDash\CastAgentWindow.cs` (cast), `PromptExecutionController.cs`
@@ -110,6 +118,11 @@ protection. `Squad.SDK\runPrompt.ts` explicitly reads
 `Squad.SDK\squadService.ts` embeds that or host-supplied charter text through
 `buildNamedAgentPrompt`, and injects delegation/protection context through
 `onUserPromptSubmitted.additionalContext`.
+Neither `runPrompt.ts` nor `squadService.ts` explicitly reads or injects the
+production SDK's `templates\squad.agent.md.template`. Their explicit charter read
+and prompt/session construction (`runPrompt.ts:1400–1411`;
+`squadService.ts:2800–2820,4766–4825`) do not establish whether SDK internals
+automatically load that shipped template.
 
 `squadService.ts:getOrCreateSession` supplies working directory, config directory,
 tools and hooks, but does **not** supply `systemMessage`, `customAgents` or
@@ -118,9 +131,12 @@ tools and hooks, but does **not** supply `systemMessage`, `customAgents` or
 in `session.create` / `session.resume`. Its `dist\types.d.ts` documents append/
 CLI-foundation behavior as the system-message default. Installed Copilot
 **1.0.45**'s `sdk\index.d.ts` declares repository/nested instruction discovery.
-**Automatic loading of either coordinator file, repository instructions or skills
-in an actual bridge session remains unverified, not assumed absent.** Host source
-alone does not reveal the complete effective CLI prompt.
+**Automatic loading of coordinator files (including the production SDK template),
+repository instructions or skills in an actual bridge session remains unverified,
+not assumed absent.** SDK-internal loading remains downstream spike
+**SQUADCOMPAT-20261124-006**. Host source alone does not reveal the complete
+effective CLI prompt; protected-session guards must block direct casting edits
+regardless of whether these instructions are loaded.
 
 **Guard boundary:** `SquadDash\SquadSdkProcess.cs:BuildRuntimeBoundRequest` calls
 `SquadBridgePromptBuilder.RefreshCastingBinding` after acquiring the outgoing

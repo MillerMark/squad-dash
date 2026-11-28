@@ -20,7 +20,10 @@ internal sealed class SquadTeamRosterLoader {
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var squadFolder = ResolveSquadFolder(normalizedWorkspace);
         var agentsFolder = Path.Combine(squadFolder, "agents");
-        var inactiveIdentities = LoadInactiveIdentitiesFromRegistry(squadFolder);
+        var lifecycle = LoadInactiveIdentitiesFromRegistry(squadFolder);
+        if (lifecycle.IsAmbiguous)
+            return [];
+        var inactiveIdentities = lifecycle.InactiveIdentities;
         var listedMembers = LoadFromTeamFile(normalizedWorkspace, Path.Combine(squadFolder, "team.md"));
         var listedUtilityNames = new HashSet<string>(
             listedMembers
@@ -49,11 +52,12 @@ internal sealed class SquadTeamRosterLoader {
         var squadFolder = ResolveSquadFolder(normalizedWorkspace);
         var agentsFolder = Path.Combine(squadFolder, "agents");
 
-        var inactiveIdentities = LoadInactiveIdentitiesFromRegistry(squadFolder);
+        var lifecycle = LoadInactiveIdentitiesFromRegistry(squadFolder);
+        var inactiveIdentities = lifecycle.InactiveIdentities;
 
         var members = LoadFromTeamFile(normalizedWorkspace, Path.Combine(squadFolder, "team.md"), inactiveIdentities);
         if (members.Count == 0)
-            return ReconcileFactChecker(LoadFromAgentFolders(agentsFolder, inactiveIdentities), agentsFolder);
+            return ApplyRegistrySafety(ReconcileFactChecker(LoadFromAgentFolders(agentsFolder, inactiveIdentities), agentsFolder), lifecycle);
 
         var existingFolders = new HashSet<string>(
             members
@@ -87,11 +91,17 @@ internal sealed class SquadTeamRosterLoader {
             members.Add(folderMember);
         }
 
-        return ReconcileFactChecker(members, agentsFolder);
+        return ApplyRegistrySafety(ReconcileFactChecker(members, agentsFolder), lifecycle);
     }
 
+    private static IReadOnlyList<SquadTeamMember> ApplyRegistrySafety(
+        IReadOnlyList<SquadTeamMember> members, RegistryLifecycle lifecycle) =>
+        lifecycle.IsAmbiguous
+            ? members.Select(member => IsInactiveStatus(member.Status) ? member : member with { Status = "Inactive" }).ToArray()
+            : members;
+
     internal static bool IsUtilityAgentSuppressed(string workspaceFolder, string folderName) {
-        var inactiveIdentities = LoadInactiveIdentitiesFromRegistry(ResolveSquadFolder(workspaceFolder), requireReadable: true);
+        var inactiveIdentities = LoadInactiveIdentitiesFromRegistry(ResolveSquadFolder(workspaceFolder), requireReadable: true).InactiveIdentities;
         return inactiveIdentities.ContainsKey(NormalizeIdentityKey(folderName)) ||
             new SquadTeamRosterLoader().Load(workspaceFolder).Any(member =>
                 string.Equals(GetUtilityIdentity(member), folderName, StringComparison.OrdinalIgnoreCase) &&
@@ -176,60 +186,67 @@ internal sealed class SquadTeamRosterLoader {
     /// <summary>
     /// Reads explicit inactive/retired identities without requiring their agent folders to exist.
     /// </summary>
-    private static Dictionary<string, string> LoadInactiveIdentitiesFromRegistry(string squadFolder, bool requireReadable = false) {
+    private sealed record RegistryLifecycle(Dictionary<string, string> InactiveIdentities, bool IsAmbiguous);
+
+    private static RegistryLifecycle LoadInactiveIdentitiesFromRegistry(string squadFolder, bool requireReadable = false) {
         var registryPath = Path.Combine(squadFolder, "casting", "registry.json");
         return LoadInactiveIdentitiesFromRegistryFile(registryPath, requireReadable);
     }
 
-    private static Dictionary<string, string> LoadInactiveIdentitiesFromRegistryFile(string registryPath, bool requireReadable) {
+    private static RegistryLifecycle LoadInactiveIdentitiesFromRegistryFile(string registryPath, bool requireReadable) {
         var inactive = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (!File.Exists(registryPath))
-            return [];
+            return new(inactive, false);
 
         try {
             using var stream = File.OpenRead(registryPath);
             using var doc    = JsonDocument.Parse(stream);
-            if (!doc.RootElement.TryGetProperty("agents", out var agents))
-                return [];
-
-            var invalidEntry = false;
-            foreach (var entry in agents.EnumerateObject()) {
-                if (entry.Value.ValueKind != JsonValueKind.Object) {
+            var invalidEntry = SquadWorkspaceMutationSafety.HasDuplicateProperties(doc.RootElement);
+            // Enumerate every occurrence so ambiguity cannot erase explicit retirement evidence.
+            foreach (var membership in doc.RootElement.EnumerateObject().Where(p => p.Name == "agents")) {
+                if (membership.Value.ValueKind != JsonValueKind.Object) {
                     invalidEntry = true;
                     continue;
                 }
-                if (!entry.Value.TryGetProperty("status", out var statusProp))
-                    continue;
-                if (statusProp.ValueKind != JsonValueKind.String) {
-                    invalidEntry = true;
-                    continue;
-                }
-                if (!IsInactiveStatus(statusProp.GetString()))
-                    continue;
-                var status = NormalizeStatus(statusProp.GetString());
-                AddIdentity(entry.Name);
-                foreach (var field in new[] { "name", "display_name", "persistent_name" }) {
-                    if (entry.Value.TryGetProperty(field, out var name) && name.ValueKind == JsonValueKind.String)
-                        AddIdentity(name.GetString());
-                }
+                foreach (var entry in membership.Value.EnumerateObject()) {
+                    if (entry.Value.ValueKind != JsonValueKind.Object) {
+                        invalidEntry = true;
+                        continue;
+                    }
+                    foreach (var statusProperty in entry.Value.EnumerateObject().Where(p => p.Name == "status")) {
+                        if (statusProperty.Value.ValueKind != JsonValueKind.String) {
+                            invalidEntry = true;
+                            continue;
+                        }
+                        if (!IsInactiveStatus(statusProperty.Value.GetString()))
+                            continue;
+                        var status = NormalizeStatus(statusProperty.Value.GetString());
+                        AddIdentity(entry.Name);
+                        foreach (var name in entry.Value.EnumerateObject().Where(p =>
+                                     p.Name is "name" or "display_name" or "persistent_name")) {
+                            if (name.Value.ValueKind == JsonValueKind.String)
+                                AddIdentity(name.Value.GetString());
+                        }
 
-                void AddIdentity(string? identity) {
-                    var key = FactCheckerInstructions.IsAgent(identity, null)
-                        ? FactCheckerInstructions.Handle : NormalizeIdentityKey(identity);
-                    if (!inactive.TryGetValue(key, out var existing) || existing != "Retired")
-                        inactive[key] = status;
+                        void AddIdentity(string? identity) {
+                            var key = FactCheckerInstructions.IsAgent(identity, null)
+                                ? FactCheckerInstructions.Handle : NormalizeIdentityKey(identity);
+                            if (!inactive.TryGetValue(key, out var existing) || existing != "Retired")
+                                inactive[key] = status;
+                        }
+                    }
                 }
             }
             if (invalidEntry)
-                throw new InvalidOperationException("Casting registry contains unreadable lifecycle metadata.");
-            return inactive;
+                throw new InvalidOperationException("Casting registry contains duplicate or unreadable lifecycle metadata.");
+            return new(inactive, false);
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException
                                    or InvalidOperationException or System.Security.SecurityException) {
             SquadDashTrace.Write("Workspace", $"Cannot read casting registry '{registryPath}': {ex.Message}. Roster is diagnostic only; no repair was attempted.");
             if (requireReadable)
                 throw new InvalidOperationException("Casting membership cannot be safely interpreted; built-in repair is blocked.", ex);
-            return inactive;
+            return new(inactive, true);
         }
     }
 

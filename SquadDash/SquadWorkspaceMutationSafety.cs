@@ -57,6 +57,8 @@ internal sealed record SquadWorkspaceMutationSafety(bool ProtectCasting, string 
             using var document = JsonDocument.Parse(File.ReadAllText(path));
             if (document.RootElement.ValueKind != JsonValueKind.Object)
                 return Protected("Casting metadata is not a recognized legacy object.");
+            if (HasDuplicateProperties(document.RootElement))
+                return Protected("Casting metadata contains duplicate properties; ownership and membership are ambiguous.");
             // Do not invent a 2.x schema. Unrecognized ownership/schema markers protect state
             // until the managed-casting task qualifies the exact producer format.
             var allowed = name switch {
@@ -79,6 +81,23 @@ internal sealed record SquadWorkspaceMutationSafety(bool ProtectCasting, string 
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or NotSupportedException or System.Security.SecurityException) {
             return Protected($"Casting state cannot be safely interpreted: {ex.Message}");
         }
+    }
+
+    internal static bool HasDuplicateProperties(JsonElement element) {
+        if (element.ValueKind == JsonValueKind.Object) {
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var property in element.EnumerateObject()) {
+                if (!names.Add(property.Name) || HasDuplicateProperties(property.Value))
+                    return true;
+            }
+        }
+        else if (element.ValueKind == JsonValueKind.Array) {
+            foreach (var item in element.EnumerateArray()) {
+                if (HasDuplicateProperties(item))
+                    return true;
+            }
+        }
+        return false;
     }
 
     private static SquadWorkspaceMutationSafety Protected(string reason) =>
