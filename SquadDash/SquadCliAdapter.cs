@@ -23,7 +23,8 @@ internal sealed class SquadCliAdapter {
 
     public SquadRuntimeBinding? RuntimeBinding { get { lock (_runtimeLock) return _runtimeBinding; } }
     public string? SquadVersion => RuntimeBinding?.Assessment.FullVersion;
-    public string? LatestSquadVersion => LastResolvedCandidate?.UpdateInstruction.TargetVersion;
+    public SquadCliUpdateDiscoveryState UpdateDiscovery { get; } = new();
+    public string? LatestSquadVersion => UpdateDiscovery.Apply(LastResolvedCandidate)?.UpdateInstruction.TargetVersion;
     public ResolvedCliCandidate? LastResolvedCandidate => RuntimeBinding?.Candidate;
 
     internal long BeginRuntimeRefresh(string? workspaceDirectory, bool invalidateRuntime = true) {
@@ -52,6 +53,7 @@ internal sealed class SquadCliAdapter {
             _runtimeBinding = new SquadRuntimeBinding(workspaceDirectory, runtimeGeneration, candidate,
                 assessment, safety, () => IsRuntimeCurrent(runtimeGeneration, workspaceDirectory),
                 () => InvalidateRuntime(runtimeGeneration, workspaceDirectory));
+            UpdateDiscovery.Apply(candidate);
             return true;
         }
     }
@@ -122,9 +124,7 @@ internal sealed class SquadCliAdapter {
     }
 
     public Task CheckForSquadUpdateAsync() {
-        // Target version is now fetched inside ResolveSquadVersionAsync via the resolution
-        // service's ProbeTargetVersionAsync step. This method is retained for API compatibility
-        // but no longer performs a separate npm fetch.
+        // Retained for passive callers. Only the explicit menu action performs discovery.
         return Task.CompletedTask;
     }
 

@@ -206,6 +206,7 @@ public partial class MainWindow : Window
     private SquadWorkspaceOpening? _workspaceOpening;
     private readonly SquadInstallerService _installerService;
     private readonly ISquadCliResolutionService _cliResolutionService;
+    private readonly SquadCliUpdateDiscoveryState _globalCliUpdateDiscovery = new();
     private readonly ISquadCliSelectionStore _cliSelectionStore;
     private readonly ICliModelCatalogService _cliModelCatalogService;
     private readonly RunningInstanceRegistry _instanceRegistry;
@@ -55623,17 +55624,19 @@ public partial class MainWindow : Window
         menu.Items.Add(copyItem);
 
         var runtime = _squadCliAdapter.RuntimeBinding;
-        var candidate = runtime?.Candidate;
+        var candidate = _squadCliAdapter.UpdateDiscovery.Apply(runtime?.Candidate);
         var workspaceFolder = _currentWorkspace?.FolderPath;
-        var globalCandidate = await TryResolveGlobalSquadCliAsync(workspaceFolder).ConfigureAwait(true);
+        var globalCandidate = _globalCliUpdateDiscovery.Apply(
+            await TryResolveGlobalSquadCliAsync(workspaceFolder).ConfigureAwait(true));
         if (discoverUpdates)
         {
             try
             {
                 if (candidate is not null)
-                    candidate = await _cliResolutionService.DiscoverUpdateAsync(candidate).ConfigureAwait(true);
+                    candidate = await _squadCliAdapter.UpdateDiscovery.DiscoverAsync(candidate, _cliResolutionService).ConfigureAwait(true);
                 if (globalCandidate is not null)
-                    globalCandidate = await _cliResolutionService.DiscoverUpdateAsync(globalCandidate).ConfigureAwait(true);
+                    globalCandidate = await _globalCliUpdateDiscovery.DiscoverAsync(globalCandidate, _cliResolutionService).ConfigureAwait(true);
+                UpdateSquadUpdateBadge();
             }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
             {
@@ -55759,9 +55762,9 @@ public partial class MainWindow : Window
     {
         if (SquadUpdateBadge is null || WorkspaceUpgradePendingBadge is null)
             return;
-        var updateInstruction = _squadCliAdapter.LastResolvedCandidate?.UpdateInstruction;
-        var hasUpdate = updateInstruction?.CanAutoUpdate == true &&
-                        !string.IsNullOrWhiteSpace(updateInstruction.TargetVersion);
+        var selected = _squadCliAdapter.LastResolvedCandidate;
+        var updateInstruction = _squadCliAdapter.UpdateDiscovery.Apply(selected)?.UpdateInstruction;
+        var hasUpdate = _squadCliAdapter.UpdateDiscovery.HasUpdate(selected);
         SquadUpdateBadge.Visibility = hasUpdate ? Visibility.Visible : Visibility.Collapsed;
         if (hasUpdate)
             SquadUpdateBadge.ToolTip = MakeThemedToolTip($"Squad CLI v{updateInstruction!.TargetVersion} available — click to update");

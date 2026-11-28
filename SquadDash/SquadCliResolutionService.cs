@@ -63,9 +63,9 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
     {
         string? version = null;
         var capability = CliCapabilityStatus.Unknown;
-        string? probeError = null;
+        string? probeError = candidate.StructuralError;
 
-        if (candidate.IsPresent)
+        if (candidate.IsPresent && candidate.StructuralError is null)
         {
             var probeResult = await RunSafeProbeAsync(() => RunVersionProbeAsync(candidate)).ConfigureAwait(false);
             if (probeResult.TimedOut)
@@ -101,7 +101,7 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
             ProbeError = probeError,
             ReleaseChannel = GetReleaseChannel(version)
         };
-        if (candidate.IsPresent && candidate.RuntimeType != CliRuntimeType.NativeExecutable)
+        if (candidate.IsPresent && candidate.StructuralError is null && candidate.RuntimeType != CliRuntimeType.NativeExecutable)
             probedCandidate = await CheckNodeAsync(probedCandidate).ConfigureAwait(false);
         return probedCandidate with { UpdateInstruction = CreateUpdateInstruction(probedCandidate, version, null) };
     }
@@ -316,12 +316,15 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
         if (_environmentProvider.FileExists(Path.Combine(packageRoot, "package.json")) || Directory.Exists(packageRoot))
             return CreateUnavailableCandidate(CliSelectionMode.WorkspaceLocal, CliInstallSource.WorkspaceNpm,
                 $"The existing workspace package at '{packageRoot}' has no usable entry point.") with
-            { IsPresent = true, PackageJsonPath = Path.Combine(packageRoot, "package.json"), ProvenancePath = packageRoot };
+            {
+                IsPresent = true, PackageJsonPath = Path.Combine(packageRoot, "package.json"), ProvenancePath = packageRoot,
+                StructuralError = $"The existing workspace package at '{packageRoot}' has no usable entry point."
+            };
 
         return CreateUnavailableCandidate(
             CliSelectionMode.WorkspaceLocal,
             CliInstallSource.WorkspaceNpm,
-            $"Run 'npm install --save-dev {SquadPackageName}@{SquadRuntimeCompatibility.BaselineCliVersion}' to install Squad CLI in this workspace.");
+            $"Run 'npm install --save-dev --save-exact {SquadAcquisitionPolicy.NpmRegistryArguments} {SquadPackageName}@{SquadAcquisitionPolicy.NpmVersion}' to install Squad CLI in this workspace.");
     }
 
     private async Task<ResolvedCliCandidate> ResolveGlobalNpmAsync(
@@ -350,7 +353,10 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
         if (_environmentProvider.FileExists(packageJson) || Directory.Exists(packageRoot))
             return CreateUnavailableCandidate(selectionMode, CliInstallSource.GlobalNpm,
                 $"The existing global package at '{packageRoot}' has no usable entry point.") with
-            { IsPresent = true, PackageJsonPath = packageJson, ProvenancePath = packageRoot };
+            {
+                IsPresent = true, PackageJsonPath = packageJson, ProvenancePath = packageRoot,
+                StructuralError = $"The existing global package at '{packageRoot}' has no usable entry point."
+            };
         return CreateUnavailableCandidate(selectionMode, CliInstallSource.GlobalNpm,
             $"No global Squad CLI is installed in the verified npm prefix '{prefix}'.") with { ProvenancePath = prefix };
     }
@@ -369,7 +375,7 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
                 $"'{npm.Node}' reported '{node.Stdout?.Trim()}': {node.Stderr}");
         static string Quote(string value) => "'" + value.Replace("'", "''") + "'";
         return $"& {Quote(npm.Node)} {Quote(npm.Script)} install --global --prefix {Quote(candidate.ProvenancePath!)} " +
-            $"{SquadPackageName}@{SquadRuntimeCompatibility.BaselineCliVersion}";
+            $"{SquadAcquisitionPolicy.NpmRegistryArguments} {SquadPackageName}@{SquadAcquisitionPolicy.NpmVersion}";
     }
 
     private async Task<ResolvedCliCandidate> ResolveNativeSystemAsync(
@@ -638,7 +644,7 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
                     UpdateCommand: null,
                     CanAutoUpdate: false,
                     DisplayMessage: candidate.IsPresent ? candidate.ProbeError :
-                        $"Run 'npm install --save-dev {SquadPackageName}@{SquadRuntimeCompatibility.BaselineCliVersion}' to install Squad CLI in this workspace.",
+                        $"Run 'npm install --save-dev --save-exact {SquadAcquisitionPolicy.NpmRegistryArguments} {SquadPackageName}@{SquadAcquisitionPolicy.NpmVersion}' to install Squad CLI in this workspace.",
                     TargetVersion: targetVersion),
 
             CliInstallSource.WorkspaceNpm =>

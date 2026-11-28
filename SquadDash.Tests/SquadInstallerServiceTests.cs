@@ -246,10 +246,10 @@ internal sealed class SquadInstallerServiceTests {
             Assert.That(File.Exists(workspace.GetPath("package.json")), Is.True);
             Assert.That(File.Exists(workspace.GetPath(".squad", "team.md")), Is.True);
             var callNames = runner.Calls.Select(call => call.DisplayName).ToArray();
-            Assert.That(callNames, Does.Contain("Locate winget"));
+            Assert.That(callNames, Does.Not.Contain("Locate winget"));
             Assert.That(callNames, Does.Contain("Locate node"));
             Assert.That(callNames, Does.Contain("Locate npm"));
-            Assert.That(callNames, Does.Contain(SquadCliCommands.InstallNativeCliWithWinget.DisplayName));
+            Assert.That(runner.Calls.Any(c => c.FileName == "winget.exe"), Is.False);
             Assert.That(callNames, Does.Contain(SquadCliCommands.InstallLocalCli.DisplayName));
             Assert.That(callNames, Does.Contain(SquadCliCommands.Init.DisplayName));
         });
@@ -363,19 +363,8 @@ internal sealed class SquadInstallerServiceTests {
     }
 
     [Test]
-    public async Task InstallAsync_WhenWingetInstallsNativeCli_SkipsNodeNpmChecks() {
+    public async Task InstallAsync_ExistingWingetNativeCli_SkipsAcquisitionAndNodeNpmChecks() {
         using var workspace = new TestWorkspace();
-        var unavailable = new ResolvedCliCandidate(
-            SelectionMode: CliSelectionMode.Auto,
-            DetectedSource: CliInstallSource.Unknown,
-            RuntimeType: CliRuntimeType.NativeExecutable,
-            ExecutablePath: string.Empty,
-            EntryScriptPath: null,
-            Version: null,
-            IsAvailable: false,
-            AgentCmdSupport: CliCapabilityStatus.Unknown,
-            ProbeError: null,
-            UpdateInstruction: new CliUpdateInstruction(null, false, null, null));
         var nativeCandidate = new ResolvedCliCandidate(
             SelectionMode: CliSelectionMode.Auto,
             DetectedSource: CliInstallSource.NativeWinget,
@@ -388,10 +377,7 @@ internal sealed class SquadInstallerServiceTests {
             ProbeError: null,
             UpdateInstruction: new CliUpdateInstruction(null, false, null, null));
         var runner = new FakeCommandRunner((command, activeDirectory) => {
-            if (command.DisplayName == "Locate winget")
-                return Task.FromResult(Success(command.DisplayName));
-
-            if (command == SquadCliCommands.InstallNativeCliWithWinget) {
+            if (command.DisplayName == SquadCliCommands.Init.DisplayName) {
                 Directory.CreateDirectory(Path.Combine(activeDirectory, ".squad"));
                 File.WriteAllText(Path.Combine(activeDirectory, ".squad", "team.md"), "# Team");
                 return Task.FromResult(new SquadCommandResult(true, 0, string.Empty, string.Empty, command.DisplayName, null, "native (winget)"));
@@ -402,7 +388,7 @@ internal sealed class SquadInstallerServiceTests {
 
             return Task.FromResult(Success(command.DisplayName));
         });
-        var resolvingService = new SequenceResolutionService([unavailable, nativeCandidate], nativeCandidate);
+        var resolvingService = new SequenceResolutionService([nativeCandidate], nativeCandidate);
         var service = new SquadInstallerService(runner, resolvingService);
 
         var result = await service.InstallAsync(workspace.RootPath);
@@ -411,15 +397,15 @@ internal sealed class SquadInstallerServiceTests {
             Assert.That(result.Success, Is.True);
             Assert.That(result.InstallSource, Is.EqualTo("native (winget)"));
             var callNames = runner.Calls.Select(c => c.DisplayName).ToArray();
-            Assert.That(callNames, Does.Contain("Locate winget"));
-            Assert.That(callNames, Does.Contain(SquadCliCommands.InstallNativeCliWithWinget.DisplayName));
+            Assert.That(callNames, Does.Not.Contain("Locate winget"));
+            Assert.That(runner.Calls.Any(c => c.FileName == "winget.exe" || IsWorkspaceNpmInstall(c)), Is.False);
             Assert.That(callNames, Does.Not.Contain("Locate node"));
             Assert.That(callNames, Does.Not.Contain("Locate npm"));
         });
     }
 
     [Test]
-    public async Task InstallAsync_WhenWingetFails_FallsBackToWorkspaceNpm() {
+    public async Task InstallAsync_UnevidencedNativePin_ReportsBlockerAndUsesVerifiedNpmWithoutInvokingWinget() {
         using var workspace = new TestWorkspace();
         var unavailable = new ResolvedCliCandidate(
             SelectionMode: CliSelectionMode.Auto,
@@ -436,10 +422,6 @@ internal sealed class SquadInstallerServiceTests {
         var resolvingService = new SequenceResolutionService([unavailable, unavailable], workspaceCandidate);
 
         var runner = new FakeCommandRunner((command, activeDirectory) => {
-            if (command.DisplayName == "Locate winget")
-                return Task.FromResult(Success(command.DisplayName));
-            if (command == SquadCliCommands.InstallNativeCliWithWinget)
-                return Task.FromResult(new SquadCommandResult(false, 1, string.Empty, "winget failed", "native install failed", null, "native (winget)"));
             if (command.DisplayName is "Locate node" or "Locate npm")
                 return Task.FromResult(Success(command.DisplayName));
 
@@ -471,7 +453,9 @@ internal sealed class SquadInstallerServiceTests {
         Assert.Multiple(() => {
             Assert.That(result.Success, Is.True);
             var callNames = runner.Calls.Select(c => c.DisplayName).ToArray();
-            Assert.That(callNames, Does.Contain(SquadCliCommands.InstallNativeCliWithWinget.DisplayName));
+            Assert.That(callNames, Does.Not.Contain("Locate winget"));
+            Assert.That(runner.Calls.Any(c => c.FileName == "winget.exe"), Is.False);
+            Assert.That(result.Message, Does.Contain(SquadAcquisitionPolicy.NativeBlocker));
             Assert.That(callNames, Does.Contain("Locate node"));
             Assert.That(callNames, Does.Contain("Locate npm"));
             Assert.That(callNames, Does.Contain(SquadCliCommands.InstallLocalCli.DisplayName));
@@ -483,13 +467,13 @@ internal sealed class SquadInstallerServiceTests {
     [TestCase(130)]
     [TestCase(unchecked((int)0x800704C7))]
     [TestCase(unchecked((int)0x8A150002))]
-    public async Task InstallAsync_CancelledNativeAcquisition_DoesNotFallBack(int exitCode) {
+    public async Task InstallAsync_CancelledNpmAcquisition_StopsWithoutInitialization(int exitCode) {
         using var workspace = new TestWorkspace();
         var unavailable = CreateUnavailableCandidate();
         var runner = new FakeCommandRunner((command, _) => Task.FromResult(
-            command == SquadCliCommands.InstallNativeCliWithWinget
+            IsWorkspaceNpmInstall(command)
                 ? new SquadCommandResult(false, exitCode, "", "", "Cancelled")
-                : Success(command.DisplayName)));
+                : Success(command.DisplayName)), CreateNpmTooling(workspace));
         var service = new SquadInstallerService(runner, new SequenceResolutionService([unavailable], unavailable));
 
         var result = await service.InstallAsync(workspace.RootPath);
@@ -497,8 +481,8 @@ internal sealed class SquadInstallerServiceTests {
         Assert.Multiple(() => {
             Assert.That(result.Success, Is.False);
             Assert.That(result.ExitCode, Is.EqualTo(exitCode));
-            Assert.That(runner.Calls.Any(IsWorkspaceNpmInstall), Is.False);
-            Assert.That(File.Exists(workspace.GetPath("package.json")), Is.False);
+            Assert.That(runner.Calls.Count(IsWorkspaceNpmInstall), Is.EqualTo(1));
+            Assert.That(runner.Calls.Any(c => c.DisplayName == SquadCliCommands.Init.DisplayName), Is.False);
         });
     }
 
@@ -531,7 +515,7 @@ internal sealed class SquadInstallerServiceTests {
                 Assert.That(install.FileName, Is.EqualTo(@"C:\node\node.exe"));
                 Assert.That(install.Arguments, Is.EqualTo(
                     $"\"{workspace.GetPath("npm & tools", "node_modules", "npm", "bin", "npm-cli.js")}\" " +
-                    "install --save-dev --save-exact @bradygaster/squad-cli@0.12.0"));
+                    "install --save-dev --save-exact --registry=https://registry.npmjs.org --@bradygaster:registry=https://registry.npmjs.org @bradygaster/squad-cli@0.12.0"));
             }
             else {
                 Assert.That(result.Message, Does.Contain(">=22.12.0").And.Contain(@"C:\node\node.exe"));
@@ -605,7 +589,7 @@ internal sealed class SquadInstallerServiceTests {
                 Assert.That(install.FileName, Is.EqualTo(probe.FileName));
                 Assert.That(install.Arguments, Is.EqualTo(
                     $"\"{workspace.GetPath("npm & tools", "node_modules", "npm", "bin", "npm-cli.js")}\" " +
-                    "install --save-dev --save-exact @bradygaster/squad-cli@0.12.0"));
+                    "install --save-dev --save-exact --registry=https://registry.npmjs.org --@bradygaster:registry=https://registry.npmjs.org @bradygaster/squad-cli@0.12.0"));
             }
             else {
                 Assert.That(result.Message, Does.Contain(npmNode).And.Contain(">=22.12.0"));
@@ -682,22 +666,24 @@ internal sealed class SquadInstallerServiceTests {
     }
 
     [Test]
-    public async Task InstallAsync_NativeAcquisitionReturnsDifferentVersion_StopsWithoutDowngradeOrInitialization() {
+    public async Task InstallAsync_NpmAcquisitionReturnsDifferentVersion_StopsWithoutInitialization() {
         using var workspace = new TestWorkspace();
         var unavailable = CreateUnavailableCandidate();
-        var wrongVersion = unavailable with {
-            IsAvailable = true, DetectedSource = CliInstallSource.NativeWinget,
-            Version = "2.0.0", ExecutablePath = @"C:\native\squad.exe"
-        };
-        var runner = new FakeCommandRunner((command, _) => Task.FromResult(Success(command.DisplayName)));
-        var service = new SquadInstallerService(runner, new SequenceResolutionService([unavailable, wrongVersion], wrongVersion));
+        var wrongVersion = CreateNodeScriptCandidate(workspace.RootPath) with { Version = "2.0.0" };
+        var runner = new FakeCommandRunner((command, _) => {
+            if (IsWorkspaceNpmInstall(command))
+                CreateRepairableDependencies(workspace);
+            return Task.FromResult(Success(command.DisplayName));
+        }, CreateNpmTooling(workspace));
+        var service = new SquadInstallerService(runner, new SequenceResolutionService([unavailable], wrongVersion));
 
         var result = await service.InstallAsync(workspace.RootPath);
 
         Assert.Multiple(() => {
             Assert.That(result.Success, Is.False);
-            Assert.That(result.Message, Does.Contain("0.12.0").And.Contain("2.0.0").And.Contain("preserved"));
-            Assert.That(runner.Calls.Any(IsWorkspaceNpmInstall), Is.False);
+            Assert.That(result.Message, Does.Contain("0.12.0").And.Contain("2.0.0").And.Contain("Initialization was stopped"));
+            Assert.That(runner.Calls.Count(IsWorkspaceNpmInstall), Is.EqualTo(1));
+            Assert.That(runner.Calls.Any(c => c.FileName == "winget.exe"), Is.False);
             Assert.That(runner.Calls, Does.Not.Contain(SquadCliCommands.Init));
         });
     }

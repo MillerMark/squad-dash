@@ -4,6 +4,35 @@ namespace SquadDash.Tests;
 
 [TestFixture]
 internal sealed class SquadInstallationCompatibilityTests {
+    [Test]
+    public void AcquisitionEvidence_MatchesLockedAndInstalledArtifacts_WithoutNetwork() {
+        var root = FindRepositoryRoot();
+        using var evidence = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "SquadDash", "Assets",
+            "squad-acquisition-evidence.v1.json")));
+        using var locked = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "package-lock.json")));
+        using var contract = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "SquadDash.Tests", "Fixtures",
+            "SquadCompatibility", "compatibility-fixture-contract.v1.json")));
+        var npm = evidence.RootElement.GetProperty("npm");
+        Assert.That(SquadAcquisitionPolicy.NpmVersion, Is.EqualTo(npm.GetProperty("approvedVersion").GetString()));
+        Assert.That(SquadAcquisitionPolicy.NpmRegistry, Is.EqualTo(npm.GetProperty("registry").GetString()));
+        foreach (var package in npm.GetProperty("packages").EnumerateArray()) {
+            var name = package.GetProperty("name").GetString()!;
+            var entry = locked.RootElement.GetProperty("packages").GetProperty("node_modules/" + name);
+            var bytes = File.ReadAllBytes(Path.Combine(root, "node_modules", name.Replace('/', Path.DirectorySeparatorChar), "package.json"));
+            using var installed = JsonDocument.Parse(bytes);
+            Assert.That(entry.GetProperty("version").GetString(), Is.EqualTo(package.GetProperty("version").GetString()));
+            Assert.That(entry.GetProperty("integrity").GetString(), Is.EqualTo(package.GetProperty("integrity").GetString()));
+            Assert.That(installed.RootElement.GetProperty("version").GetString(), Is.EqualTo(package.GetProperty("version").GetString()));
+            Assert.That(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)),
+                Is.EqualTo(package.GetProperty("installedPackageJsonSha256").GetString()));
+        }
+        Assert.That(npm.GetProperty("packages")[0].GetProperty("installedPackageJsonSha256").GetString(),
+            Is.EqualTo(contract.RootElement.GetProperty("artifacts")[0].GetProperty("packageJsonSha256").GetString()));
+        Assert.That(evidence.RootElement.GetProperty("winget").GetProperty("approvedVersion").ValueKind,
+            Is.EqualTo(JsonValueKind.Null));
+        Assert.That(npm.GetProperty("doesNotProve").GetString(), Does.Contain("integration qualification"));
+    }
+
     [TestCase("v20.19.0", false)]
     [TestCase("v22.5.0", false)]
     [TestCase("v22.12.9", false)]

@@ -414,6 +414,11 @@ internal sealed class SquadCliResolutionServiceTests
         Assert.That(result.IsPresent, Is.True);
         Assert.That(result.IsAvailable, Is.False);
         Assert.That(SquadCliCommands.GetNewGlobalInstallVersion(result), Is.Null);
+        Assert.That(result.ProbeError, Does.Contain("has no usable entry point").And.Not.Contain("Node executable"));
+        Assert.That(result.UpdateInstruction.DisplayMessage, Is.EqualTo(result.ProbeError),
+            "Preferences displays this failure reason.");
+        Assert.That(fixture.Calls.Any(c => c.Args.Contains("--version")), Is.False,
+            "A structurally incomplete package must not be version/Node-probed even with Node present.");
     }
 
     [Test]
@@ -448,6 +453,8 @@ internal sealed class SquadCliResolutionServiceTests
         Assert.That(command, Does.StartWith($"& '{node}' '{script}'"));
         Assert.That(command, Does.Contain("--prefix '" + prefix.Replace("'", "''") + "'"));
         Assert.That(command, Does.EndWith("@bradygaster/squad-cli@0.12.0"));
+        Assert.That(command, Does.Contain("--registry=https://registry.npmjs.org"));
+        Assert.That(command, Does.Contain("--@bradygaster:registry=https://registry.npmjs.org"));
         Assert.That(fixture.Calls.Any(call => call.Args.Contains("install")), Is.False);
     }
 
@@ -497,6 +504,13 @@ internal sealed class SquadCliResolutionServiceTests
         Assert.That(updated.PackageJsonPath, Is.EqualTo(candidate.PackageJsonPath));
         Assert.That(fixture.Calls.Any(c => c.Args.Contains("view")), Is.False);
         Assert.That(fixture.Calls.Any(c => c.Args.Contains("--refresh")), Is.True);
+        var retained = new SquadCliUpdateDiscoveryState();
+        await retained.DiscoverAsync(candidate, fixture.Service);
+        fixture.AllowNetwork = false;
+        var refreshed = await fixture.Service.ResolveWithModeAsync(CliSelectionMode.GlobalNpm, fixture.Root);
+        Assert.That(refreshed.UpdateInstruction.TargetVersion, Is.Null);
+        Assert.That(retained.Apply(refreshed)!.UpdateInstruction.TargetVersion, Is.EqualTo("0.13.0+vendor.8"));
+        Assert.That(retained.HasUpdate(refreshed), Is.True);
     }
 
     [TestCase("2.0.0-preview.2+old.1", "2.0.0-preview.10+new.2", "preview", true)]

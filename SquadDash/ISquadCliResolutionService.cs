@@ -69,6 +69,7 @@ public record ResolvedCliCandidate(
     // Presence is retained after a failed probe so Refresh can retry the same installation.
     public bool IsPresent { get; init; } = IsAvailable;
     public bool PresenceVerified { get; init; } = true;
+    public string? StructuralError { get; init; }
     public string? PackageId { get; init; }
     public string? PackageJsonPath { get; init; }
     public string? ProvenancePath { get; init; }

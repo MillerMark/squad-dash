@@ -77,6 +77,7 @@
     <EmbeddedResource Include="Assets\fact-checker-charter.md" />
     <EmbeddedResource Include="Assets\code-health.md" />
     <EmbeddedResource Include="Assets\guided-tours.json" />
+    <EmbeddedResource Include="Assets\squad-acquisition-evidence.v1.json" LogicalName="SquadDash.Assets.squad-acquisition-evidence.v1.json" />
   </ItemGroup>
 
   <ItemGroup>

@@ -48,47 +48,10 @@ internal sealed class SquadInstallerService {
                 "Correct that installation or explicitly select another source; it has not been replaced.");
         }
 
-        progress?.Report("No Squad CLI detected. Checking for winget...");
-        var wingetProbe = await RunWhereAsync("winget", activeDirectory).ConfigureAwait(false);
-        if (wingetProbe.Success) {
-            progress?.Report($"Requesting Squad CLI {SquadRuntimeCompatibility.BaselineCliVersion} via {SquadCliCommands.WingetPackageId}. " +
-                "If that exact native version is unavailable, only the verified npm pin will be attempted.");
-            var wingetInstallResult = await _commandRunner
-                .RunAsync(SquadCliCommands.InstallNativeCliWithWinget, activeDirectory)
-                .ConfigureAwait(false);
-            if (IsInstallCancellation(wingetInstallResult))
-                return TagSource(wingetInstallResult, "native (winget)");
-            if (wingetInstallResult.Success) {
-                progress?.Report("Re-resolving Squad CLI after winget install...");
-                var nativeCandidate = await _cliResolutionService.ResolveAsync(activeDirectory).ConfigureAwait(false);
-                if (nativeCandidate.IsAvailable && nativeCandidate.RuntimeType == CliRuntimeType.NativeExecutable &&
-                    nativeCandidate.Version == SquadRuntimeCompatibility.BaselineCliVersion) {
-                    return await InitializeWorkspaceAsync(
-                            activeDirectory,
-                            nativeCandidate,
-                            progress,
-                            TagSource(wingetInstallResult, GetInstallSourceLabel(nativeCandidate)))
-                        .ConfigureAwait(false);
-                }
-                if (nativeCandidate.IsAvailable) {
-                    return new SquadCommandResult(false, null, wingetInstallResult.StandardOutput, string.Empty,
-                        $"Native acquisition requested {SquadRuntimeCompatibility.BaselineCliVersion}, but resolved " +
-                        $"'{nativeCandidate.ExecutablePath}' version {nativeCandidate.Version}. " +
-                        "The unexpected installation was preserved; initialization and fallback were stopped.",
-                        null, GetInstallSourceLabel(nativeCandidate));
-                }
-            }
-
-            progress?.Report("Native install did not yield a usable CLI. Falling back to workspace npm...");
-            return await InstallViaWorkspaceNpmAsync(
-                    activeDirectory,
-                    progress,
-                    TagSource(wingetInstallResult, "native (winget)"))
-                .ConfigureAwait(false);
-        }
-
-        progress?.Report("winget not found on PATH. Falling back to workspace npm...");
-        return await InstallViaWorkspaceNpmAsync(activeDirectory, progress).ConfigureAwait(false);
+        var blocker = SquadAcquisitionPolicy.NativeBlocker;
+        progress?.Report(blocker);
+        var result = await InstallViaWorkspaceNpmAsync(activeDirectory, progress).ConfigureAwait(false);
+        return result with { Message = blocker + Environment.NewLine + result.Message };
     }
 
     private async Task<SquadCommandResult> InstallViaWorkspaceNpmAsync(
@@ -340,9 +303,6 @@ internal sealed class SquadInstallerService {
             _ => "unknown"
         };
     }
-
-    private static bool IsInstallCancellation(SquadCommandResult result) =>
-        !result.Success && result.ExitCode is 130 or unchecked((int)0x800704C7) or unchecked((int)0x8A150002);
 
     private static SquadCommandResult TagSource(SquadCommandResult result, string source) =>
         result with { InstallSource = source };

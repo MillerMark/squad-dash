@@ -7,12 +7,16 @@ import dns from "node:dns";
 import dgram from "node:dgram";
 import workerThreads from "node:worker_threads";
 import { syncBuiltinESMExports } from "node:module";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 // Loaded before test imports: even a caught escape attempt must fail the run.
 const violations = [];
+const spawnSync = childProcess.spawnSync;
+const npmCli = process.env.npm_execpath ??
+    path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
 const forbid = name => function offlineForbidden() {
     violations.push(name);
     throw new Error(`Offline test forbids ${name}; inject a fake instead.`);
@@ -46,6 +50,37 @@ globalThis.EventSource = forbid("EventSource");
 syncBuiltinESMExports();
 
 const profile = mkdtempSync(path.join(tmpdir(), "squad-offline-tests-"));
+const npmUserConfig = path.join(profile, "npm-user.config");
+const npmGlobalConfig = path.join(profile, "npm-global.config");
+writeFileSync(npmUserConfig, "");
+writeFileSync(npmGlobalConfig, "");
+
+// The only subprocess capability: real npm lifecycle tests, inside the isolated profile,
+// with local artifacts, an isolated cache and a network-denying preload in every Node child.
+export function runOfflineNpm(directory, args) {
+    const relative = path.relative(realpathSync(profile), realpathSync(directory));
+    const commands = [
+        ["pack", "--json", "--ignore-scripts"],
+        ["install", "--package-lock-only", "--ignore-scripts"],
+        ["ci", "--omit=dev", "--ignore-scripts=false", "--engine-strict"]
+    ];
+    if (!relative || relative.startsWith("..") || path.isAbsolute(relative) ||
+        !commands.some(command => JSON.stringify(command) === JSON.stringify(args)))
+        return forbid("unapproved offline npm invocation")();
+    const env = { ...process.env };
+    for (const name of Object.keys(env))
+        if (/^(npm_config_|NODE_OPTIONS$|NODE_PATH$)/i.test(name)) delete env[name];
+    env.NODE_OPTIONS = `--require=${JSON.stringify(fileURLToPath(new URL("./offline-npm-network-guard.cjs", import.meta.url)))}`;
+    env.SQUAD_OFFLINE_NPM_CLI = npmCli;
+    env.npm_config_cache = path.join(profile, "npm-cache");
+    env.npm_config_userconfig = npmUserConfig;
+    env.npm_config_globalconfig = npmGlobalConfig;
+    env.npm_config_offline = "true";
+    env.npm_config_registry = "https://offline.invalid";
+    return spawnSync(process.execPath, [npmCli, ...args, "--offline", "--no-audit", "--no-fund"], {
+        cwd: directory, env, encoding: "utf8", windowsHide: true, timeout: 60_000
+    });
+}
 for (const name of Object.keys(process.env)) {
     if (/^(OLLAMA_COMPAT_|COPILOT_|SQUADDASH_BRIDGE_DIAGNOSTICS$|GH_TOKEN$|GITHUB_TOKEN$)/i.test(name))
         delete process.env[name];

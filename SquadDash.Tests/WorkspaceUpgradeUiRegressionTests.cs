@@ -142,6 +142,9 @@ internal sealed class WorkspaceUpgradeUiRegressionTests
             Assert.That(menu, Does.Contain("GetNewGlobalInstallVersion(globalCandidate)"));
             Assert.That(menu, Does.Contain("InstallOrUpdateGlobalSquadCliAndUse(acquisitionVersion, newInstallation: true)"));
             Assert.That(menu, Does.Contain("if (discoverUpdates)"));
+            Assert.That(menu, Does.Contain("UpdateDiscovery.Apply(runtime?.Candidate)"));
+            Assert.That(menu, Does.Contain("UpdateDiscovery.DiscoverAsync(candidate, _cliResolutionService)"));
+            Assert.That(menu, Does.Contain("UpdateSquadUpdateBadge();"));
             Assert.That(menu, Does.Not.Contain("Manage CLI selection"));
         });
     }

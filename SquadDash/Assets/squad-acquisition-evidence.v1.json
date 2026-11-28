@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "capturedOn": "2026-11-28",
+  "scope": "Step 4 acquisition approval only; integration qualification and default promotion remain with later qualification tasks, including task 012.",
+  "npm": {
+    "registry": "https://registry.npmjs.org",
+    "approvedVersion": "0.12.0",
+    "proves": "Read-only npm view confirms these exact versions are published on this registry. Both dist.integrity values match the root lock. Installed package versions and package.json hashes match the recorded local fixtures; the CLI package hash also matches the Step 1 fixture contract.",
+    "doesNotProve": "No archive was downloaded or rehashed. Installed-tree hashes are not archive integrity. This does not establish integration qualification, ordinary-session compatibility, or approval of 2.x.",
+    "packages": [
+      {
+        "name": "@bradygaster/squad-cli",
+        "command": "npm view @bradygaster/squad-cli@0.12.0 version dist.integrity --registry=https://registry.npmjs.org --@bradygaster:registry=https://registry.npmjs.org --json",
+        "version": "0.12.0",
+        "integrity": "sha512-EK4eaquow9jeByr/HGmXnsMDeRC+8iiJ0N9mYSDBMnZKD3hp4zP8BzE6F7TfC9El8jaAlXvofiCsUTUC+CNMyw==",
+        "installedPackageJsonSha256": "172cf86df2d8838120a5110051f07e75526a57a4dc7034c504820d6ace32eda3"
+      },
+      {
+        "name": "@bradygaster/squad-sdk",
+        "command": "npm view @bradygaster/squad-sdk@0.12.0 version dist.integrity --registry=https://registry.npmjs.org --@bradygaster:registry=https://registry.npmjs.org --json",
+        "version": "0.12.0",
+        "integrity": "sha512-U7BWSsu5YmLiuoA1/qRqw1qK0ST+DpJ5ebDtRutJY5txkgGh6lmdbyZt/JSZo3yBOV3HPq1aPE8cielIiLabiw==",
+        "installedPackageJsonSha256": "00bd3b42b867b36279f5b4f7d0a236ed480c9df92270762005ba436a654069f7"
+      }
+    ]
+  },
+  "winget": {
+    "packageId": "bradygaster.Squad",
+    "approvedVersion": null,
+    "blocker": "Native acquisition blocked: no exact non-2.x bradygaster.Squad version has source-specific publication evidence. WinGet will not be invoked. Using the verified npm source instead; existing native installations are preserved.",
+    "evidenceBoundary": "The known 2.0.0 WinGet manifest proves package identity only, not availability of a 0.12.0 native package."
+  }
+}

@@ -391,6 +391,8 @@
     <Compile Include="..\SquadDash\SteeringTargetResolver.cs" Link="Source\SteeringTargetResolver.cs" />
     <Compile Include="..\SquadDash\SteeringTargetDialog.cs" Link="Source\SteeringTargetDialog.cs" />
     <Compile Include="..\SquadDash\SquadCliAdapter.cs" Link="Source\SquadCliAdapter.cs" />
+    <Compile Include="..\SquadDash\SquadCliUpdateDiscoveryState.cs" Link="Source\SquadCliUpdateDiscoveryState.cs" />
+    <Compile Include="..\SquadDash\SquadAcquisitionPolicy.cs" Link="Source\SquadAcquisitionPolicy.cs" />
     <Compile Include="..\SquadDash\IntelliSenseController.cs" Link="Source\IntelliSenseController.cs" />
     <Compile Include="..\SquadDash\SquadWorkspaceLayout.cs" Link="Source\SquadWorkspaceLayout.cs" />
     <Compile Include="..\SquadDash\SquadWorkspaceOpeningService.cs" Link="Source\SquadWorkspaceOpeningService.cs" />
@@ -850,6 +852,7 @@
                       Link="Grammars\%(Filename)%(Extension)"
                       LogicalName="SquadDash.Grammars.%(Filename)%(Extension)" />
     <EmbeddedResource Include="..\SquadDash\Assets\squaddash.md" Link="Assets\squaddash.md" />
+    <EmbeddedResource Include="..\SquadDash\Assets\squad-acquisition-evidence.v1.json" LogicalName="SquadDash.Assets.squad-acquisition-evidence.v1.json" />
     <EmbeddedResource Include="..\SquadDash\Assets\squaddash-profiles.md" Link="Assets\squaddash-profiles.md" />
     <EmbeddedResource Include="..\SquadDash\Assets\decompose-planning.md" Link="Assets\decompose-planning.md" />
     <EmbeddedResource Include="..\SquadDash\Assets\planning-specialist-charter.md" Link="Assets\planning-specialist-charter.md" />

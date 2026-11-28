@@ -28,7 +28,7 @@ internal sealed class SquadCliCommandsTests {
         Assert.Multiple(() => {
             Assert.That(command.FileName, Is.EqualTo(@"C:\Node Tools\node.exe"));
             Assert.That(command.Arguments, Is.EqualTo(
-                "\"D:\\npm & tools\\node_modules\\npm\\bin\\npm-cli.js\" install --save-dev --save-exact @bradygaster/squad-cli@0.12.0"));
+                "\"D:\\npm & tools\\node_modules\\npm\\bin\\npm-cli.js\" install --save-dev --save-exact --registry=https://registry.npmjs.org --@bradygaster:registry=https://registry.npmjs.org @bradygaster/squad-cli@0.12.0"));
             Assert.That(command.DisplayName, Is.EqualTo(SquadCliCommands.InstallLocalCli.DisplayName));
         });
     }
@@ -64,12 +64,12 @@ internal sealed class SquadCliCommandsTests {
     }
 
     [Test]
-    public void Acquisition_UsesExactVerifiedPinAndCurrentWingetIdentity() {
+    public void Acquisition_UsesSourceEvidencedNpmPinAndBlocksUnevidencedWinget() {
         Assert.Multiple(() => {
             Assert.That(SquadCliCommands.InstallLocalCli.Arguments,
-                Is.EqualTo("/d /c npm install --save-dev --save-exact @bradygaster/squad-cli@0.12.0"));
-            Assert.That(SquadCliCommands.InstallNativeCliWithWinget.Arguments,
-                Does.Contain("--id bradygaster.Squad --exact --version 0.12.0"));
+                Is.EqualTo("/d /c npm install --save-dev --save-exact --registry=https://registry.npmjs.org --@bradygaster:registry=https://registry.npmjs.org @bradygaster/squad-cli@0.12.0"));
+            Assert.That(SquadAcquisitionPolicy.NativeBlocker,
+                Does.Contain("no exact non-2.x bradygaster.Squad version").And.Contain("WinGet will not be invoked"));
             Assert.That(SquadCliCommands.LegacyWingetPackageId, Is.EqualTo("BradyGaster.SquadCLI"));
         });
     }

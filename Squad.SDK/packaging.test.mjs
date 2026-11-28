@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import test from "node:test";
+import { runOfflineNpm } from "./offline-test-guard.mjs";
 
 const require = createRequire(import.meta.url);
 const semver = require("semver");
@@ -73,6 +74,80 @@ function fixture(t) {
     t.after(() => rmSync(directory, { recursive: true, force: true }));
     return directory;
 }
+
+test("real offline npm production lifecycle omits dev, retains patch runner, applies patches and fails broken patches", t => {
+    const directory = mkdtempSync(path.join(process.env.HOME, "npm-production-"));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    function npm(cwd, args, success = true) {
+        const result = runOfflineNpm(cwd, args);
+        assert.equal(result.error, undefined, result.error?.message);
+        if (success) assert.equal(result.status, 0, result.stdout + result.stderr);
+        else assert.notEqual(result.status, 0, "Broken postinstall patch must fail npm ci");
+        return result;
+    }
+    function pack(name, content) {
+        const target = path.join(directory, name);
+        mkdirSync(target);
+        writeFileSync(path.join(target, "package.json"), JSON.stringify({ name, version: "1.0.0" }));
+        writeFileSync(path.join(target, "index.js"), content);
+        const packed = JSON.parse(npm(target, ["pack", "--json", "--ignore-scripts"]).stdout);
+        return path.join(target, packed[0].filename);
+    }
+    const production = pack("offline-production", 'module.exports = "before";\n');
+    const development = pack("offline-development", 'module.exports = "dev";\n');
+
+    // Bundle the real installed runner and its locked transitive closure, not a mock executable.
+    const runner = path.join(directory, "runner");
+    cpSync(path.join(sdk, "node_modules", "patch-package"), runner, { recursive: true });
+    for (const key of patchRunnerClosure()) {
+        if (key === "node_modules/patch-package") continue;
+        const relative = key.replace(/^node_modules\/patch-package\//, "");
+        const destination = path.join(runner, ...relative.split("/"));
+        mkdirSync(path.dirname(destination), { recursive: true });
+        cpSync(path.join(sdk, ...key.split("/")), destination, { recursive: true });
+    }
+    const runnerManifest = json(path.join(runner, "package.json"));
+    runnerManifest.bundledDependencies = Object.keys(runnerManifest.dependencies);
+    delete runnerManifest.devDependencies;
+    writeFileSync(path.join(runner, "package.json"), JSON.stringify(runnerManifest));
+    const runnerPack = JSON.parse(npm(runner, ["pack", "--json", "--ignore-scripts"]).stdout);
+    const runnerTarball = path.join(runner, runnerPack[0].filename);
+
+    const app = path.join(directory, "app");
+    mkdirSync(path.join(app, "patches"), { recursive: true });
+    const local = file => `file:${path.relative(app, file).split(path.sep).join("/")}`;
+    writeFileSync(path.join(app, "package.json"), JSON.stringify({
+        name: "offline-production-lifecycle", version: "1.0.0", private: true,
+        scripts: { postinstall: manifest.scripts.postinstall },
+        dependencies: { "offline-production": local(production), "patch-package": local(runnerTarball) },
+        devDependencies: { "offline-development": local(development) }
+    }));
+    const patchPath = path.join(app, "patches", "offline-production+1.0.0.patch");
+    const patch = [
+        "diff --git a/node_modules/offline-production/index.js b/node_modules/offline-production/index.js",
+        "index 1111111..2222222 100644",
+        "--- a/node_modules/offline-production/index.js",
+        "+++ b/node_modules/offline-production/index.js",
+        "@@ -1 +1 @@",
+        '-module.exports = "before";',
+        '+module.exports = "patched";',
+        ""
+    ].join("\n");
+    writeFileSync(patchPath, patch);
+    npm(app, ["install", "--package-lock-only", "--ignore-scripts"]);
+    const install = npm(app, ["ci", "--omit=dev", "--ignore-scripts=false", "--engine-strict"]);
+    assert.match(install.stdout, /patch-package/);
+    assert.equal(existsSync(path.join(app, "node_modules", "offline-development")), false);
+    assert.equal(json(path.join(app, "node_modules", "patch-package", "package.json")).version, runnerManifest.version);
+    assert.equal(readFileSync(path.join(app, "node_modules", "offline-production", "index.js"), "utf8"),
+        'module.exports = "patched";\n');
+    // npm ci starts from the same tarballs, so a broken patch cannot pass via an already-patched tree.
+    writeFileSync(patchPath, patch.replace('-module.exports = "before";', '-module.exports = "never existed";'));
+    const failure = npm(app, ["ci", "--omit=dev", "--ignore-scripts=false", "--engine-strict"], false);
+    assert.match(failure.stdout + failure.stderr, /Failed to apply patch/);
+    assert.equal(readFileSync(path.join(app, "node_modules", "offline-production", "index.js"), "utf8"),
+        'module.exports = "before";\n');
+});
 
 test("root CLI is exactly locked and has no stale SDK patch lifecycle", () => {
     const pkg = json(path.join(root, "package.json"));

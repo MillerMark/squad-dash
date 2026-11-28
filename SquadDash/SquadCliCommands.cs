@@ -11,8 +11,8 @@ internal static class SquadCliCommands {
     public const string LegacyWingetPackageId = "BradyGaster.SquadCLI";
     public const string WingetUpgradeCommand = "winget upgrade --id bradygaster.Squad --exact";
 
-    private const string LocalCliInstallArguments =
-        $"install --save-dev --save-exact @bradygaster/squad-cli@{SquadRuntimeCompatibility.BaselineCliVersion}";
+    private static string LocalCliInstallArguments =>
+        $"install --save-dev --save-exact {SquadAcquisitionPolicy.NpmRegistryArguments} @bradygaster/squad-cli@{SquadAcquisitionPolicy.NpmVersion}";
 
     public static SquadCliCommandDefinition InstallLocalCli { get; } =
         new("cmd.exe", $"/d /c npm {LocalCliInstallArguments}", "Install local Squad CLI");
@@ -20,15 +20,9 @@ internal static class SquadCliCommands {
     internal static SquadCliCommandDefinition InstallLocalCliWithNode(string nodeExecutable, string npmScript) =>
         new(nodeExecutable, $"\"{npmScript}\" {LocalCliInstallArguments}", InstallLocalCli.DisplayName);
 
-    public static SquadCliCommandDefinition InstallNativeCliWithWinget { get; } =
-        new(
-            "winget.exe",
-            $"install --id {WingetPackageId} --exact --version {SquadRuntimeCompatibility.BaselineCliVersion} --accept-package-agreements --accept-source-agreements",
-            "Install native Squad CLI (winget)");
-
     internal static string? GetNewGlobalInstallVersion(ResolvedCliCandidate? globalCandidate) =>
         globalCandidate is { IsPresent: false, PresenceVerified: true }
-            ? SquadRuntimeCompatibility.BaselineCliVersion : null;
+            ? SquadAcquisitionPolicy.NpmVersion : null;
 
     // Use node + local path (same pattern as StartWatch) to avoid npx prompting
     // "Need to install? (y)" which blocks forever when stdin is not a real terminal.
