@@ -89,7 +89,7 @@ internal sealed class SquadInstallerServiceTests {
         Assert.Multiple(() => {
             Assert.That(result.Success, Is.True, result.Message);
             Assert.That(runner.Calls.Count(command => command == expectedCommand), Is.EqualTo(1));
-            Assert.That(runner.Calls, Does.Not.Contain(SquadCliCommands.InstallLocalCli));
+            Assert.That(runner.Calls.Any(IsWorkspaceNpmInstall), Is.False);
             Assert.That(File.ReadAllText(workspace.GetPath(".squad", "config.json")), Is.EqualTo(config));
             Assert.That(state.IsWorkspaceInitialized, Is.True);
             Assert.That(state.IsSquadInstalledForActiveDirectory, Is.True);
@@ -213,7 +213,7 @@ internal sealed class SquadInstallerServiceTests {
             if (command.DisplayName.StartsWith("Locate "))
                 return Task.FromResult(Success(command.DisplayName));
 
-            if (command == SquadCliCommands.InstallLocalCli) {
+            if (IsWorkspaceNpmInstall(command)) {
                 Directory.CreateDirectory(Path.Combine(activeDirectory, "node_modules", ".bin"));
                 Directory.CreateDirectory(Path.Combine(activeDirectory, "node_modules", "vscode-jsonrpc"));
                 Directory.CreateDirectory(Path.Combine(activeDirectory, "node_modules", "@github", "copilot-sdk", "dist"));
@@ -224,20 +224,7 @@ internal sealed class SquadInstallerServiceTests {
                 File.WriteAllText(
                     Path.Combine(activeDirectory, "node_modules", "@bradygaster", "squad-cli", "dist", "cli-entry.js"),
                     "console.log('squad');");
-                File.WriteAllText(
-                    Path.Combine(activeDirectory, "node_modules", "vscode-jsonrpc", "package.json"),
-                    """
-                    {
-                      "exports": {
-                        ".": {
-                          "default": "./lib/node/main.js"
-                        }
-                      }
-                    }
-                    """);
-                File.WriteAllText(
-                    Path.Combine(activeDirectory, "node_modules", "@github", "copilot-sdk", "dist", "session.js"),
-                    "import rpc from \"vscode-jsonrpc/node\";\n");
+                CreateRepairableDependencies(workspace);
 
                 return Task.FromResult(Success(command.DisplayName));
             }
@@ -249,7 +236,7 @@ internal sealed class SquadInstallerServiceTests {
             }
 
             return Task.FromResult(Success(command.DisplayName));
-        });
+        }, CreateNpmTooling(workspace));
         var service = new SquadInstallerService(runner, resolvingService);
 
         var result = await service.InstallAsync(workspace.RootPath);
@@ -278,16 +265,11 @@ internal sealed class SquadInstallerServiceTests {
             if (command.DisplayName.StartsWith("Locate "))
                 return Task.FromResult(Success(command.DisplayName));
 
-            if (command == SquadCliCommands.InstallLocalCli) {
+            if (IsWorkspaceNpmInstall(command)) {
                 Directory.CreateDirectory(Path.Combine(activeDirectory, "node_modules", "vscode-jsonrpc"));
                 Directory.CreateDirectory(Path.Combine(activeDirectory, "node_modules", "@github", "copilot-sdk", "dist"));
                 workspace.CreateFile(SquadCliCommands.LocalCliEntryPath, "console.log('squad');");
-                File.WriteAllText(
-                    Path.Combine(activeDirectory, "node_modules", "vscode-jsonrpc", "package.json"),
-                    """{ "exports": { ".": { "default": "./lib/node/main.js" } } }""");
-                File.WriteAllText(
-                    Path.Combine(activeDirectory, "node_modules", "@github", "copilot-sdk", "dist", "session.js"),
-                    "import rpc from \"vscode-jsonrpc/node\";\n");
+                CreateRepairableDependencies(workspace);
             }
 
             if (command == SquadCliCommands.Init) {
@@ -304,7 +286,7 @@ internal sealed class SquadInstallerServiceTests {
             }
 
             return Task.FromResult(Success(command.DisplayName));
-        });
+        }, CreateNpmTooling(workspace));
         var service = new SquadInstallerService(runner, resolvingService);
 
         var result = await service.InstallAsync(workspace.RootPath);
@@ -333,7 +315,7 @@ internal sealed class SquadInstallerServiceTests {
             if (command.DisplayName.StartsWith("Locate "))
                 return Task.FromResult(Success(command.DisplayName));
 
-            if (command == SquadCliCommands.InstallLocalCli) {
+            if (IsWorkspaceNpmInstall(command)) {
                 Directory.CreateDirectory(Path.Combine(activeDirectory, "node_modules", ".bin"));
                 Directory.CreateDirectory(Path.Combine(activeDirectory, "node_modules", "vscode-jsonrpc"));
                 Directory.CreateDirectory(Path.Combine(activeDirectory, "node_modules", "@github", "copilot-sdk", "dist"));
@@ -342,16 +324,11 @@ internal sealed class SquadInstallerServiceTests {
                 File.WriteAllText(
                     Path.Combine(activeDirectory, "node_modules", "@bradygaster", "squad-cli", "dist", "cli-entry.js"),
                     "console.log('squad');");
-                File.WriteAllText(
-                    Path.Combine(activeDirectory, "node_modules", "vscode-jsonrpc", "package.json"),
-                    """{ "exports": { ".": { "default": "./lib/node/main.js" } } }""");
-                File.WriteAllText(
-                    Path.Combine(activeDirectory, "node_modules", "@github", "copilot-sdk", "dist", "session.js"),
-                    "import rpc from \"vscode-jsonrpc/node\";\n");
+                CreateRepairableDependencies(workspace);
             }
 
             return Task.FromResult(Success(command.DisplayName));
-        });
+        }, CreateNpmTooling(workspace));
         var service = new SquadInstallerService(runner, resolvingService);
 
         var result = await service.InstallAsync(workspace.RootPath);
@@ -373,7 +350,8 @@ internal sealed class SquadInstallerServiceTests {
 
             return Task.FromResult(Success(command.DisplayName));
         });
-        var service = new SquadInstallerService(runner);
+        var unavailable = CreateUnavailableCandidate();
+        var service = new SquadInstallerService(runner, new SequenceResolutionService([unavailable], unavailable));
 
         var result = await service.InstallAsync(workspace.RootPath);
 
@@ -404,7 +382,7 @@ internal sealed class SquadInstallerServiceTests {
             RuntimeType: CliRuntimeType.NativeExecutable,
             ExecutablePath: workspace.GetPath("native", "squad.exe"),
             EntryScriptPath: null,
-            Version: "0.12.1",
+             Version: "0.12.0",
             IsAvailable: true,
             AgentCmdSupport: CliCapabilityStatus.Supported,
             ProbeError: null,
@@ -465,7 +443,7 @@ internal sealed class SquadInstallerServiceTests {
             if (command.DisplayName is "Locate node" or "Locate npm")
                 return Task.FromResult(Success(command.DisplayName));
 
-            if (command == SquadCliCommands.InstallLocalCli) {
+            if (IsWorkspaceNpmInstall(command)) {
                 Directory.CreateDirectory(Path.Combine(activeDirectory, "node_modules", ".bin"));
                 Directory.CreateDirectory(Path.Combine(activeDirectory, "node_modules", "vscode-jsonrpc"));
                 Directory.CreateDirectory(Path.Combine(activeDirectory, "node_modules", "@github", "copilot-sdk", "dist"));
@@ -474,10 +452,7 @@ internal sealed class SquadInstallerServiceTests {
                 File.WriteAllText(
                     Path.Combine(activeDirectory, "node_modules", "@bradygaster", "squad-cli", "dist", "cli-entry.js"),
                     "console.log('squad');");
-                File.WriteAllText(Path.Combine(activeDirectory, "node_modules", "vscode-jsonrpc", "package.json"),
-                    """{ "exports": { ".": { "default": "./lib/node/main.js" } } }""");
-                File.WriteAllText(Path.Combine(activeDirectory, "node_modules", "@github", "copilot-sdk", "dist", "session.js"),
-                    "import rpc from \"vscode-jsonrpc/node\";\n");
+                CreateRepairableDependencies(workspace);
                 return Task.FromResult(Success(command.DisplayName));
             }
 
@@ -488,7 +463,7 @@ internal sealed class SquadInstallerServiceTests {
             }
 
             return Task.FromResult(Success(command.DisplayName));
-        });
+        }, CreateNpmTooling(workspace));
         var service = new SquadInstallerService(runner, resolvingService);
 
         var result = await service.InstallAsync(workspace.RootPath);
@@ -502,6 +477,228 @@ internal sealed class SquadInstallerServiceTests {
             Assert.That(callNames, Does.Contain(SquadCliCommands.InstallLocalCli.DisplayName));
             Assert.That(callNames, Does.Contain(SquadCliCommands.Init.DisplayName));
             Assert.That(result.ToDisplayText(), Does.Contain("Install source: workspace npm"));
+        });
+    }
+
+    [TestCase(130)]
+    [TestCase(unchecked((int)0x800704C7))]
+    [TestCase(unchecked((int)0x8A150002))]
+    public async Task InstallAsync_CancelledNativeAcquisition_DoesNotFallBack(int exitCode) {
+        using var workspace = new TestWorkspace();
+        var unavailable = CreateUnavailableCandidate();
+        var runner = new FakeCommandRunner((command, _) => Task.FromResult(
+            command == SquadCliCommands.InstallNativeCliWithWinget
+                ? new SquadCommandResult(false, exitCode, "", "", "Cancelled")
+                : Success(command.DisplayName)));
+        var service = new SquadInstallerService(runner, new SequenceResolutionService([unavailable], unavailable));
+
+        var result = await service.InstallAsync(workspace.RootPath);
+
+        Assert.Multiple(() => {
+            Assert.That(result.Success, Is.False);
+            Assert.That(result.ExitCode, Is.EqualTo(exitCode));
+            Assert.That(runner.Calls.Any(IsWorkspaceNpmInstall), Is.False);
+            Assert.That(File.Exists(workspace.GetPath("package.json")), Is.False);
+        });
+    }
+
+    [TestCase("v22.4.9", false)]
+    [TestCase("v22.5.0", false)]
+    [TestCase("v22.11.9", false)]
+    [TestCase("v22.12.0", true)]
+    [TestCase("v22.5.0-rc.1", false)]
+    [TestCase("v24.0.0", true)]
+    [TestCase("unrecognized", false)]
+    public async Task InstallAsync_PinnedNpmAcquisition_EnforcesLockedNodeEngine(string nodeVersion, bool canInstall) {
+        using var workspace = new TestWorkspace();
+        var unavailable = CreateUnavailableCandidate();
+        var runner = new FakeCommandRunner((command, _) => Task.FromResult(command.DisplayName switch {
+            "Locate winget" => new SquadCommandResult(false, 1, "", "", "Unavailable"),
+            "Check acquisition Node.js version" => new SquadCommandResult(true, 0, nodeVersion, "", "Version"),
+            "Install local Squad CLI" => new SquadCommandResult(false, 1, "", "", "Simulated offline installation failure"),
+            _ => Success(command.DisplayName)
+        }), CreateNpmTooling(workspace));
+        var service = new SquadInstallerService(runner, new SequenceResolutionService([unavailable], unavailable));
+
+        var result = await service.InstallAsync(workspace.RootPath);
+
+        Assert.Multiple(() => {
+            Assert.That(result.Success, Is.False);
+            Assert.That(runner.Calls.Any(IsWorkspaceNpmInstall), Is.EqualTo(canInstall));
+            Assert.That(runner.Calls, Does.Not.Contain(SquadCliCommands.Init));
+            if (canInstall) {
+                var install = runner.Calls.Single(IsWorkspaceNpmInstall);
+                Assert.That(install.FileName, Is.EqualTo(@"C:\node\node.exe"));
+                Assert.That(install.Arguments, Is.EqualTo(
+                    $"\"{workspace.GetPath("npm & tools", "node_modules", "npm", "bin", "npm-cli.js")}\" " +
+                    "install --save-dev --save-exact @bradygaster/squad-cli@0.12.0"));
+            }
+            else {
+                Assert.That(result.Message, Does.Contain(">=22.12.0").And.Contain(@"C:\node\node.exe"));
+                Assert.That(File.Exists(workspace.GetPath("package.json")), Is.False);
+            }
+        });
+    }
+
+    [TestCase("v24.0.0", "v22.5.0", false, false)]
+    [TestCase("v24.0.0", "v22.5.0", false, true)]
+    [TestCase("v24.0.0", "v22.11.9", false, false)]
+    [TestCase("v24.0.0", "v22.11.9", false, true)]
+    [TestCase("v24.0.0", "v22.12.0", true, false)]
+    [TestCase("v24.0.0", "v22.12.0", true, true)]
+    [TestCase("v20.0.0", "v22.12.1", true, false)]
+    [TestCase("v20.0.0", "v22.12.1", true, true)]
+    [TestCase("v20.0.0", "v24.0.0", true, false)]
+    [TestCase("v20.0.0", "v24.0.0", true, true)]
+    [TestCase("v24.0.0", "unrecognized", false, false)]
+    [TestCase("v24.0.0", "unrecognized", false, true)]
+    public async Task InstallAsync_CompetingNodes_ValidatesAndExecutesNpmAdjacentNode(
+        string pathNodeVersion, string npmNodeVersion, bool canInstall, bool existingManifest) {
+        using var workspace = new TestWorkspace();
+        const string manifest = """{"name":"keep-existing","private":true}""";
+        if (existingManifest)
+            workspace.CreateFile("package.json", manifest);
+        var npmPath = CreateNpmTooling(workspace);
+        var npmNode = workspace.GetPath("npm & tools", "node.exe");
+        workspace.CreateFile(@"npm & tools\node.exe");
+        workspace.CreateFile(@"PATH Node\node.exe");
+        workspace.CreateFile(@"PATH Node\npm.cmd");
+        var pathNode = workspace.GetPath("PATH Node", "node.exe");
+        var roots = new Dictionary<string, string> { ["workspace"] = workspace.RootPath };
+        var before = CompatibilityTreeSnapshot.Capture(roots);
+        var unavailable = CreateUnavailableCandidate();
+        var installed = CreateNodeScriptCandidate(workspace.RootPath) with { ExecutablePath = npmNode };
+        var runner = new FakeCommandRunner((command, _) => {
+            if (command.DisplayName == "Locate winget")
+                return Task.FromResult(new SquadCommandResult(false, 1, "", "", "Unavailable"));
+            if (command.DisplayName == "Locate node")
+                return Task.FromResult(Success("Located") with { StandardOutput = $"{pathNode}\r\n{npmNode}" });
+            if (command.DisplayName == "Locate npm")
+                return Task.FromResult(Success("Located") with {
+                    StandardOutput = $"{npmPath}\r\n{workspace.GetPath("PATH Node", "npm.cmd")}"
+                });
+            if (command.DisplayName == "Check acquisition Node.js version")
+                return Task.FromResult(Success("Version") with {
+                    StandardOutput = command.FileName == npmNode ? npmNodeVersion : pathNodeVersion
+                });
+            if (IsWorkspaceNpmInstall(command)) {
+                workspace.CreateFile(SquadCliCommands.LocalCliEntryPath, "// offline CLI fixture");
+                CreateRepairableDependencies(workspace);
+            }
+            if (command == SquadCliCommands.Init)
+                workspace.CreateFile(@".squad\team.md", "# Team");
+            return Task.FromResult(Success(command.DisplayName));
+        });
+        var service = new SquadInstallerService(runner, new SequenceResolutionService([unavailable], installed));
+
+        var result = await service.InstallAsync(workspace.RootPath);
+
+        Assert.Multiple(() => {
+            Assert.That(result.Success, Is.EqualTo(canInstall), result.Message);
+            var probe = runner.Calls.Single(command => command.DisplayName == "Check acquisition Node.js version");
+            Assert.That(probe.FileName, Is.EqualTo(npmNode));
+            Assert.That(probe.Arguments, Is.EqualTo("--version"));
+            Assert.That(runner.Calls.Any(IsWorkspaceNpmInstall), Is.EqualTo(canInstall));
+            Assert.That(runner.Calls.Contains(SquadCliCommands.Init), Is.EqualTo(canInstall));
+            if (canInstall) {
+                var install = runner.Calls.Single(IsWorkspaceNpmInstall);
+                Assert.That(install.FileName, Is.EqualTo(probe.FileName));
+                Assert.That(install.Arguments, Is.EqualTo(
+                    $"\"{workspace.GetPath("npm & tools", "node_modules", "npm", "bin", "npm-cli.js")}\" " +
+                    "install --save-dev --save-exact @bradygaster/squad-cli@0.12.0"));
+            }
+            else {
+                Assert.That(result.Message, Does.Contain(npmNode).And.Contain(">=22.12.0"));
+                Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+            }
+            if (existingManifest)
+                Assert.That(File.ReadAllText(workspace.GetPath("package.json")), Is.EqualTo(manifest));
+        });
+    }
+
+    [Test]
+    public async Task InstallAsync_UnverifiableNpmInvocation_FailsBeforeManifestMutation(
+        [Values("empty npm path", "relative npm path", "missing npm executable", "missing npm script",
+            "empty node path", "relative node path", "node shim", "node lookup failed", "version probe failed")] string failure,
+        [Values(false, true)] bool existingManifest) {
+        using var workspace = new TestWorkspace();
+        if (existingManifest)
+            workspace.CreateFile("package.json", """{"name":"preserved"}""");
+        var npmPath = CreateNpmTooling(workspace);
+        if (failure == "missing npm executable")
+            File.Delete(npmPath);
+        if (failure == "missing npm script")
+            File.Delete(workspace.GetPath("npm & tools", "node_modules", "npm", "bin", "npm-cli.js"));
+        var roots = new Dictionary<string, string> { ["workspace"] = workspace.RootPath };
+        var before = CompatibilityTreeSnapshot.Capture(roots);
+        var unavailable = CreateUnavailableCandidate();
+        var runner = new FakeCommandRunner((command, _) => Task.FromResult(command.DisplayName switch {
+            "Locate winget" => new SquadCommandResult(false, 1, "", "", "Unavailable"),
+            "Locate npm" => Success("Located") with { StandardOutput = failure switch {
+                "empty npm path" => " \r\n",
+                "relative npm path" => "npm.cmd",
+                _ => npmPath
+            } },
+            "Locate node" => new SquadCommandResult(failure != "node lookup failed", 0, failure switch {
+                "empty node path" => " \r\n",
+                "relative node path" => "node.exe",
+                "node shim" => @"C:\node\node.cmd",
+                _ => @"C:\node\node.exe"
+            }, "", "Located"),
+            "Check acquisition Node.js version" => new SquadCommandResult(
+                false, 1, "v24.0.0", "Synthetic probe failure", "Version failed"),
+            _ => Success(command.DisplayName)
+        }));
+        var service = new SquadInstallerService(runner, new SequenceResolutionService([unavailable], unavailable));
+
+        var result = await service.InstallAsync(workspace.RootPath);
+
+        Assert.Multiple(() => {
+            Assert.That(result.Success, Is.False);
+            Assert.That(result.MissingTools, Is.EqualTo(new[] { failure.Contains("npm") ? "npm" : "node" }));
+            Assert.That(runner.Calls.Any(IsWorkspaceNpmInstall), Is.False);
+            Assert.That(runner.Calls, Does.Not.Contain(SquadCliCommands.Init));
+            Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+        });
+    }
+
+    [TestCase(CliSelectionMode.CustomPath)]
+    [TestCase(CliSelectionMode.WorkspaceLocal)]
+    [TestCase(CliSelectionMode.GlobalNpm)]
+    [TestCase(CliSelectionMode.NativeSystem)]
+    public async Task InstallAsync_UnusableExplicitSelection_IsNeverReplaced(CliSelectionMode mode) {
+        using var workspace = new TestWorkspace();
+        var selected = CreateUnavailableCandidate() with { SelectionMode = mode, ExecutablePath = @"C:\custom\squad.exe" };
+        var runner = new FakeCommandRunner((command, _) => Task.FromResult(Success(command.DisplayName)));
+        var service = new SquadInstallerService(runner, new SequenceResolutionService([selected], selected));
+
+        var result = await service.InstallAsync(workspace.RootPath);
+
+        Assert.Multiple(() => {
+            Assert.That(result.Success, Is.False);
+            Assert.That(result.Message, Does.Contain(selected.ExecutablePath).And.Contain("not been replaced"));
+            Assert.That(runner.Calls, Is.Empty);
+        });
+    }
+
+    [Test]
+    public async Task InstallAsync_NativeAcquisitionReturnsDifferentVersion_StopsWithoutDowngradeOrInitialization() {
+        using var workspace = new TestWorkspace();
+        var unavailable = CreateUnavailableCandidate();
+        var wrongVersion = unavailable with {
+            IsAvailable = true, DetectedSource = CliInstallSource.NativeWinget,
+            Version = "2.0.0", ExecutablePath = @"C:\native\squad.exe"
+        };
+        var runner = new FakeCommandRunner((command, _) => Task.FromResult(Success(command.DisplayName)));
+        var service = new SquadInstallerService(runner, new SequenceResolutionService([unavailable, wrongVersion], wrongVersion));
+
+        var result = await service.InstallAsync(workspace.RootPath);
+
+        Assert.Multiple(() => {
+            Assert.That(result.Success, Is.False);
+            Assert.That(result.Message, Does.Contain("0.12.0").And.Contain("2.0.0").And.Contain("preserved"));
+            Assert.That(runner.Calls.Any(IsWorkspaceNpmInstall), Is.False);
+            Assert.That(runner.Calls, Does.Not.Contain(SquadCliCommands.Init));
         });
     }
 
@@ -781,6 +978,37 @@ internal sealed class SquadInstallerServiceTests {
     private static SquadCommandResult Success(string message) =>
         new(true, 0, string.Empty, string.Empty, message);
 
+    private static bool IsWorkspaceNpmInstall(SquadCliCommandDefinition command) =>
+        command.DisplayName == SquadCliCommands.InstallLocalCli.DisplayName;
+
+    private static string CreateNpmTooling(TestWorkspace workspace) {
+        workspace.CreateFile(@"npm & tools\npm.cmd", "@echo off");
+        workspace.CreateFile(@"npm & tools\node_modules\npm\bin\npm-cli.js", "// offline fixture");
+        return workspace.GetPath("npm & tools", "npm.cmd");
+    }
+
+    private static void CreateRepairableDependencies(TestWorkspace workspace) {
+        workspace.CreateFile("package-lock.json", """
+            {"lockfileVersion":3,"packages":{
+              "node_modules/vscode-jsonrpc":{"version":"8.2.1"},
+              "node_modules/@github/copilot-sdk":{"version":"0.1.32"}
+            }}
+            """);
+        workspace.CreateFile(@"node_modules\vscode-jsonrpc\package.json", """
+            {"name":"vscode-jsonrpc","version":"8.2.1","main":"./lib/node/main.js",
+             "typings":"./lib/common/api.d.ts","browser":{"./lib/node/main.js":"./lib/browser/main.js"}}
+            """);
+        workspace.CreateFile(@"node_modules\@github\copilot-sdk\package.json",
+            """{"name":"@github/copilot-sdk","version":"0.1.32"}""");
+        workspace.CreateFile(@"node_modules\@github\copilot-sdk\dist\session.js",
+            "import { ConnectionError, ResponseError } from \"vscode-jsonrpc/node\";\n" +
+            "import { createSessionRpc } from \"./generated/rpc.js\";\n");
+        workspace.CreateFile(@"node_modules\@github\copilot-sdk\dist\session.d.ts",
+            "/**\n * Copilot Session - represents a single conversation session with the Copilot CLI.\n * @module session\n */\n" +
+            "import type { MessageConnection } from \"vscode-jsonrpc/node\";\n" +
+            "import { createSessionRpc } from \"./generated/rpc.js\";\n");
+    }
+
     private static ResolvedCliCandidate CreateNodeScriptCandidate(string workspaceRoot) =>
         new(
             SelectionMode: CliSelectionMode.Auto,
@@ -788,7 +1016,7 @@ internal sealed class SquadInstallerServiceTests {
             RuntimeType: CliRuntimeType.NodeScript,
             ExecutablePath: "node",
             EntryScriptPath: Path.Combine(workspaceRoot, SquadCliCommands.LocalCliEntryPath),
-            Version: "0.13.0",
+             Version: "0.12.0",
             IsAvailable: true,
             AgentCmdSupport: CliCapabilityStatus.Supported,
             ProbeError: null,
@@ -833,16 +1061,29 @@ internal sealed class SquadInstallerServiceTests {
 
     private sealed class FakeCommandRunner : ISquadCommandRunner {
         private readonly Func<SquadCliCommandDefinition, string, Task<SquadCommandResult>> _handler;
+        private readonly string? _npmExecutablePath;
 
-        public FakeCommandRunner(Func<SquadCliCommandDefinition, string, Task<SquadCommandResult>> handler) {
+        public FakeCommandRunner(
+            Func<SquadCliCommandDefinition, string, Task<SquadCommandResult>> handler,
+            string? npmExecutablePath = null) {
             _handler = handler;
+            _npmExecutablePath = npmExecutablePath;
         }
 
         public List<SquadCliCommandDefinition> Calls { get; } = new();
 
-        public Task<SquadCommandResult> RunAsync(SquadCliCommandDefinition command, string activeDirectory) {
+        public async Task<SquadCommandResult> RunAsync(SquadCliCommandDefinition command, string activeDirectory) {
             Calls.Add(command);
-            return _handler(command, activeDirectory);
+            var result = await _handler(command, activeDirectory);
+            if (result.Success && string.IsNullOrEmpty(result.StandardOutput)) {
+                if (command.DisplayName == "Check acquisition Node.js version")
+                    return result with { StandardOutput = "v22.12.0" };
+                if (command.DisplayName == "Locate node")
+                    return result with { StandardOutput = @"C:\node\node.exe" };
+                if (command.DisplayName == "Locate npm" && _npmExecutablePath is not null)
+                    return result with { StandardOutput = _npmExecutablePath };
+            }
+            return result;
         }
 
         public Task<SquadCommandResult> RunAsync(

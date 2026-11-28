@@ -41,24 +41,41 @@ internal sealed class SquadInstallerService {
         if (resolvedCandidate.IsAvailable) {
             return await InitializeWorkspaceAsync(activeDirectory, resolvedCandidate, progress).ConfigureAwait(false);
         }
+        if (resolvedCandidate.SelectionMode != CliSelectionMode.Auto ||
+            resolvedCandidate.DetectedSource != CliInstallSource.Unknown) {
+            return new SquadCommandResult(false, null, string.Empty, resolvedCandidate.ProbeError ?? string.Empty,
+                $"The selected Squad CLI at '{resolvedCandidate.ExecutablePath}' is not usable. " +
+                "Correct that installation or explicitly select another source; it has not been replaced.");
+        }
 
         progress?.Report("No Squad CLI detected. Checking for winget...");
         var wingetProbe = await RunWhereAsync("winget", activeDirectory).ConfigureAwait(false);
         if (wingetProbe.Success) {
-            progress?.Report("Installing native Squad CLI via winget...");
+            progress?.Report($"Requesting Squad CLI {SquadRuntimeCompatibility.BaselineCliVersion} via {SquadCliCommands.WingetPackageId}. " +
+                "If that exact native version is unavailable, only the verified npm pin will be attempted.");
             var wingetInstallResult = await _commandRunner
                 .RunAsync(SquadCliCommands.InstallNativeCliWithWinget, activeDirectory)
                 .ConfigureAwait(false);
+            if (IsInstallCancellation(wingetInstallResult))
+                return TagSource(wingetInstallResult, "native (winget)");
             if (wingetInstallResult.Success) {
                 progress?.Report("Re-resolving Squad CLI after winget install...");
                 var nativeCandidate = await _cliResolutionService.ResolveAsync(activeDirectory).ConfigureAwait(false);
-                if (nativeCandidate.IsAvailable) {
+                if (nativeCandidate.IsAvailable && nativeCandidate.RuntimeType == CliRuntimeType.NativeExecutable &&
+                    nativeCandidate.Version == SquadRuntimeCompatibility.BaselineCliVersion) {
                     return await InitializeWorkspaceAsync(
                             activeDirectory,
                             nativeCandidate,
                             progress,
                             TagSource(wingetInstallResult, GetInstallSourceLabel(nativeCandidate)))
                         .ConfigureAwait(false);
+                }
+                if (nativeCandidate.IsAvailable) {
+                    return new SquadCommandResult(false, null, wingetInstallResult.StandardOutput, string.Empty,
+                        $"Native acquisition requested {SquadRuntimeCompatibility.BaselineCliVersion}, but resolved " +
+                        $"'{nativeCandidate.ExecutablePath}' version {nativeCandidate.Version}. " +
+                        "The unexpected installation was preserved; initialization and fallback were stopped.",
+                        null, GetInstallSourceLabel(nativeCandidate));
                 }
             }
 
@@ -79,10 +96,8 @@ internal sealed class SquadInstallerService {
         IProgress<string>? progress,
         params SquadCommandResult[] priorSteps) {
         progress?.Report("Checking Node.js/npm tooling for workspace npm install...");
-        var prerequisites = await ValidatePrerequisitesAsync(
-            activeDirectory,
-            requireNode: true,
-            requireNpm: true).ConfigureAwait(false);
+        var (prerequisites, installCommand) = await ValidateWorkspaceNpmPrerequisitesAsync(
+            activeDirectory).ConfigureAwait(false);
         if (!prerequisites.Success) {
             return CombineInstallResults(
                 priorSteps.Append(new SquadCommandResult(
@@ -105,7 +120,7 @@ internal sealed class SquadInstallerService {
 
         progress?.Report("Installing workspace-local Squad CLI via npm...");
         var installCliResult = await _commandRunner.RunAsync(
-            SquadCliCommands.InstallLocalCli,
+            installCommand!,
             activeDirectory).ConfigureAwait(false);
         if (!installCliResult.Success) {
             return CombineInstallResults(priorSteps.Concat(new[] {
@@ -129,7 +144,8 @@ internal sealed class SquadInstallerService {
         var resolvedWorkspaceCli = await _cliResolutionService
             .ResolveWithModeAsync(CliSelectionMode.WorkspaceLocal, activeDirectory)
             .ConfigureAwait(false);
-        if (!resolvedWorkspaceCli.IsAvailable) {
+        if (!resolvedWorkspaceCli.IsAvailable ||
+            resolvedWorkspaceCli.Version != SquadRuntimeCompatibility.BaselineCliVersion) {
             return CombineInstallResults(priorSteps.Concat(new[] {
                 TagSource(packageManifestResult, "workspace npm"),
                 TagSource(installCliResult, "workspace npm"),
@@ -139,8 +155,9 @@ internal sealed class SquadInstallerService {
                     null,
                     string.Empty,
                     resolvedWorkspaceCli.ProbeError ?? string.Empty,
-                    resolvedWorkspaceCli.UpdateInstruction.DisplayMessage ??
-                    "Workspace Squad CLI could not be resolved after installation.",
+                     $"Workspace Squad CLI acquisition required {SquadRuntimeCompatibility.BaselineCliVersion}; " +
+                     $"resolved '{resolvedWorkspaceCli.ExecutablePath}' version '{resolvedWorkspaceCli.Version ?? "unknown"}'. " +
+                     (resolvedWorkspaceCli.ProbeError ?? "Initialization was stopped."),
                     null,
                     "workspace npm")
             }).ToArray());
@@ -259,41 +276,58 @@ internal sealed class SquadInstallerService {
     private async Task<SquadPrerequisiteCheckResult> ValidatePrerequisitesAsync(
         string activeDirectory,
         ResolvedCliCandidate resolvedCandidate) {
-        var requireNpm = resolvedCandidate.DetectedSource is CliInstallSource.WorkspaceNpm or CliInstallSource.GlobalNpm;
-        var requireNode = requireNpm || resolvedCandidate.RuntimeType == CliRuntimeType.NodeScript;
-        return await ValidatePrerequisitesAsync(activeDirectory, requireNode, requireNpm).ConfigureAwait(false);
+        if (resolvedCandidate.RuntimeType == CliRuntimeType.NativeExecutable)
+            return SquadPrerequisiteCheckResult.SuccessResult;
+
+        var probed = await _cliResolutionService.ProbeVersionAsync(resolvedCandidate).ConfigureAwait(false);
+        return probed.IsAvailable && string.IsNullOrWhiteSpace(probed.ProbeError)
+            ? SquadPrerequisiteCheckResult.SuccessResult
+            : new SquadPrerequisiteCheckResult(false,
+                $"Squad CLI prerequisite failed for '{resolvedCandidate.ExecutablePath}': {probed.ProbeError}",
+                ["node"]);
     }
 
-    private async Task<SquadPrerequisiteCheckResult> ValidatePrerequisitesAsync(
-        string activeDirectory,
-        bool requireNode,
-        bool requireNpm) {
-        if (!requireNode && !requireNpm)
-            return SquadPrerequisiteCheckResult.SuccessResult;
+    private async Task<(SquadPrerequisiteCheckResult Prerequisites, SquadCliCommandDefinition? InstallCommand)>
+        ValidateWorkspaceNpmPrerequisitesAsync(string activeDirectory) {
+        static string? FirstPath(SquadCommandResult result) => result.Success
+            ? result.StandardOutput.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .FirstOrDefault()
+            : null;
 
-        var missingTools = new List<string>();
-        var requiredTools = new List<string>();
-        if (requireNode)
-            requiredTools.Add("node");
-        if (requireNpm)
-            requiredTools.Add("npm");
+        var nodePath = FirstPath(await RunWhereAsync("node", activeDirectory).ConfigureAwait(false));
+        var npmPath = FirstPath(await RunWhereAsync("npm", activeDirectory).ConfigureAwait(false));
+        if (string.IsNullOrWhiteSpace(npmPath) || !Path.IsPathFullyQualified(npmPath) || !File.Exists(npmPath))
+            return (new SquadPrerequisiteCheckResult(false,
+                "Missing required tooling: npm. Locate npm must return an existing absolute executable path.", ["npm"]), null);
 
-        foreach (var toolName in requiredTools) {
-            var result = await RunWhereAsync(toolName, activeDirectory).ConfigureAwait(false);
-            if (!result.Success)
-                missingTools.Add(toolName);
-        }
+        var npmDirectory = Path.GetDirectoryName(npmPath)!;
+        var npmScript = Path.Combine(npmDirectory, "node_modules", "npm", "bin", "npm-cli.js");
+        if (!File.Exists(npmScript))
+            return (new SquadPrerequisiteCheckResult(false,
+                $"Cannot bind npm at '{npmPath}' to a verified Node.js runtime: '{npmScript}' is missing.", ["npm"]), null);
 
-        if (missingTools.Count == 0)
-            return SquadPrerequisiteCheckResult.SuccessResult;
+        // Prefer npm's adjacent Node, then bypass the shim so acquisition cannot select a different runtime.
+        var adjacentNode = Path.Combine(npmDirectory, "node.exe");
+        var nodeExecutable = File.Exists(adjacentNode) ? adjacentNode : nodePath;
+        if (string.IsNullOrWhiteSpace(nodeExecutable) || !Path.IsPathFullyQualified(nodeExecutable) ||
+            !string.Equals(Path.GetFileName(nodeExecutable), "node.exe", StringComparison.OrdinalIgnoreCase))
+            return (new SquadPrerequisiteCheckResult(false,
+                "Missing required tooling: node. Node.js location probe returned no absolute node.exe path.", ["node"]), null);
 
-        var prerequisiteHint = requireNpm
-            ? "Install Node.js and npm so npm-based Squad CLI tooling is available on PATH."
-            : "Install Node.js so required tooling is available on PATH.";
-        return new SquadPrerequisiteCheckResult(
-            false,
-            $"Missing required tooling: {string.Join(", ", missingTools)}. {prerequisiteHint}",
-            missingTools);
+        var versionResult = await _commandRunner.RunAsync(
+            new SquadCliCommandDefinition(nodeExecutable, "--version", "Check acquisition Node.js version"),
+            activeDirectory).ConfigureAwait(false);
+        // Locked CLI 0.12.0's Copilot SDK 1.0.11 raises its package-only Node floor.
+        if (!versionResult.Success ||
+            !SquadNodePrerequisites.SatisfiesEngine(versionResult.StandardOutput.Trim(),
+                SquadNodePrerequisites.BaselineAcquisitionNodeEngine))
+            return (new SquadPrerequisiteCheckResult(false,
+                $"Squad CLI {SquadRuntimeCompatibility.BaselineCliVersion} npm acquisition requires Node.js {SquadNodePrerequisites.BaselineAcquisitionNodeEngine} for its locked dependency graph. " +
+                $"Executable '{nodeExecutable}' reported '{versionResult.StandardOutput.Trim()}'. " +
+                versionResult.StandardError, ["node"]), null);
+
+        return (SquadPrerequisiteCheckResult.SuccessResult,
+            SquadCliCommands.InstallLocalCliWithNode(nodeExecutable, npmScript));
     }
 
     private static string GetInstallSourceLabel(ResolvedCliCandidate candidate) {
@@ -306,6 +340,9 @@ internal sealed class SquadInstallerService {
             _ => "unknown"
         };
     }
+
+    private static bool IsInstallCancellation(SquadCommandResult result) =>
+        !result.Success && result.ExitCode is 130 or unchecked((int)0x800704C7) or unchecked((int)0x8A150002);
 
     private static SquadCommandResult TagSource(SquadCommandResult result, string source) =>
         result with { InstallSource = source };

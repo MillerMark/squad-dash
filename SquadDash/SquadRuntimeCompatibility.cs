@@ -99,27 +99,30 @@ internal static class SquadRuntimeCompatibility {
         IsVersionAtLeast(installedVersion, MinimumReasoningEffortPassThroughVersion);
 
     public static SquadCommandResult Repair(string rootDirectory, string displayName) {
-        var normalizedDirectory = Path.GetFullPath(rootDirectory)
-            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        var nodeModulesDirectory = Path.Combine(normalizedDirectory, "node_modules");
         var output = new StringBuilder();
-
-        if (!Directory.Exists(nodeModulesDirectory)) {
-            return new SquadCommandResult(
-                false,
-                null,
-                string.Empty,
-                string.Empty,
-                $"{displayName} dependencies were not found under {nodeModulesDirectory}.");
-        }
-
         try {
-            var patchedAnything = false;
-            patchedAnything |= PatchVscodeJsonrpcExports(nodeModulesDirectory, output);
-            patchedAnything |= PatchCopilotSdkSessionImport(nodeModulesDirectory, output);
+            var root = Path.GetFullPath(rootDirectory);
+            if (!Directory.Exists(Path.Combine(root, "node_modules")))
+                throw new InvalidOperationException($"dependencies were not found under {root}.");
 
-            if (!patchedAnything && output.Length == 0)
-                output.AppendLine("No compatibility patches were needed.");
+            var lockPath = Path.Combine(root, "package-lock.json");
+            var lockBytes = ReadRepairBytes(root, lockPath);
+            var lockJson = ParseRepairJson(lockBytes, lockPath);
+            if (lockJson["lockfileVersion"]?.GetValue<int>() is not (2 or 3) ||
+                lockJson["packages"] is not JsonObject packages)
+                throw new InvalidOperationException($"Failed unknown: {lockPath} needs a v2/v3 packages lock.");
+
+            var edits = new List<CompatibilityEdit>();
+            var evidence = new Dictionary<string, byte[]> { [lockPath] = lockBytes };
+            AssessJsonrpcRepair(root, packages, edits, evidence, output);
+            AssessCopilotRepair(root, packages, edits, evidence, output);
+
+            // Validate the complete bundle before the first write, including unchanged metadata.
+            foreach (var (path, original) in evidence)
+                RequireUnchanged(root, path, original);
+            CommitRepairs(root, edits);
+            foreach (var edit in edits)
+                output.AppendLine($"Repaired: {edit.Path}");
 
             return new SquadCommandResult(
                 true,
@@ -128,7 +131,8 @@ internal static class SquadRuntimeCompatibility {
                 string.Empty,
                 $"{displayName} compatibility checks completed.");
         }
-        catch (Exception ex) {
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException
+            or JsonException or DecoderFallbackException or FormatException or NotSupportedException or ArgumentException) {
             return new SquadCommandResult(
                 false,
                 null,
@@ -138,74 +142,197 @@ internal static class SquadRuntimeCompatibility {
         }
     }
 
-    private static bool PatchVscodeJsonrpcExports(string nodeModulesDirectory, StringBuilder output) {
-        var packageJsonPath = Path.Combine(nodeModulesDirectory, "vscode-jsonrpc", "package.json");
-        if (!File.Exists(packageJsonPath)) {
-            output.AppendLine("vscode-jsonrpc package was not found.");
-            return false;
+    private sealed record CompatibilityEdit(string Path, byte[] Original, byte[] Replacement);
+    private static readonly UTF8Encoding RepairEncoding = new(false, true);
+    private const string RepairStageSuffix = ".squaddash-repair.new";
+    private const string RepairBackupSuffix = ".squaddash-repair.bak";
+
+    // 8.2.1's main/browser/typings shape is present in the locked, unmodified nested
+    // root fixture. Do not apply this legacy exports map to 9.x (which has its own map).
+    private const string JsonrpcExports = """
+        {".":{"types":"./lib/common/api.d.ts","default":"./lib/node/main.js"},
+        "./node":{"node":"./lib/node/main.js","types":"./lib/node/main.d.ts"},
+        "./node.js":{"node":"./lib/node/main.js","types":"./lib/node/main.d.ts"},
+        "./browser":{"types":"./lib/browser/main.d.ts","browser":"./lib/browser/main.js"}}
+        """;
+
+    private static void AssessJsonrpcRepair(string root, JsonObject packages,
+        List<CompatibilityEdit> edits, Dictionary<string, byte[]> evidence, StringBuilder output) {
+        var (path, bytes, json, version) = ReadLockedPackage(root, packages, "vscode-jsonrpc", evidence);
+        if (version != "8.2.1") {
+            output.AppendLine($"Unaffected by this repair: vscode-jsonrpc {version} (not allowlisted; compatibility not assessed).");
+            return;
         }
-
-        var packageNode = JsonNode.Parse(File.ReadAllText(packageJsonPath))?.AsObject();
-        if (packageNode is null)
-            throw new InvalidOperationException($"Unable to parse {packageJsonPath}.");
-
-        var exportsNode = packageNode["exports"] as JsonObject;
-        if (exportsNode is not null &&
-            exportsNode.ContainsKey("./node") &&
-            exportsNode.ContainsKey("./node.js")) {
-            output.AppendLine("vscode-jsonrpc exports are already patched.");
-            return false;
+        var expectedExports = JsonNode.Parse(JsonrpcExports);
+        if (JsonNode.DeepEquals(json["exports"], expectedExports)) {
+            output.AppendLine("Already repaired: vscode-jsonrpc 8.2.1 exports.");
+            return;
         }
+        if (json.ContainsKey("exports") ||
+            json["main"]?.GetValue<string>() != "./lib/node/main.js" ||
+            json["typings"]?.GetValue<string>() != "./lib/common/api.d.ts" ||
+            !JsonNode.DeepEquals(json["browser"], JsonNode.Parse("""{"./lib/node/main.js":"./lib/browser/main.js"}""")))
+            throw new InvalidOperationException($"Failed unknown: {path} has an unrecognized 8.2.1 exports shape; left unchanged.");
 
-        packageNode["exports"] = new JsonObject {
-            ["."] = new JsonObject {
-                ["types"] = "./lib/common/api.d.ts",
-                ["default"] = "./lib/node/main.js"
-            },
-            ["./node"] = new JsonObject {
-                ["node"] = "./lib/node/main.js",
-                ["types"] = "./lib/node/main.d.ts"
-            },
-            ["./node.js"] = new JsonObject {
-                ["node"] = "./lib/node/main.js",
-                ["types"] = "./lib/node/main.d.ts"
-            },
-            ["./browser"] = new JsonObject {
-                ["types"] = "./lib/browser/main.d.ts",
-                ["browser"] = "./lib/browser/main.js"
-            }
-        };
-
-        File.WriteAllText(
-            packageJsonPath,
-            packageNode.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + Environment.NewLine,
-            Encoding.UTF8);
-        output.AppendLine("Patched vscode-jsonrpc exports for Node ESM compatibility.");
-        return true;
+        // Insert only the allowlisted member; retain every original byte (including BOM/newlines).
+        var text = RepairEncoding.GetString(bytes);
+        var close = text.LastIndexOf('}');
+        edits.Add(new(path, bytes, RepairEncoding.GetBytes(text.Insert(close, ",\"exports\":" + JsonrpcExports))));
+        output.AppendLine("Repairable: vscode-jsonrpc 8.2.1 exports.");
     }
 
-    private static bool PatchCopilotSdkSessionImport(string nodeModulesDirectory, StringBuilder output) {
-        var sessionJsPath = Path.Combine(nodeModulesDirectory, "@github", "copilot-sdk", "dist", "session.js");
-        if (!File.Exists(sessionJsPath)) {
-            output.AppendLine("@github/copilot-sdk session.js was not found.");
-            return false;
+    private static void AssessCopilotRepair(string root, JsonObject packages,
+        List<CompatibilityEdit> edits, Dictionary<string, byte[]> evidence, StringBuilder output) {
+        var (path, _, _, version) = ReadLockedPackage(root, packages, "@github/copilot-sdk", evidence);
+        if (version != "0.1.32") {
+            output.AppendLine($"Unaffected by this repair: @github/copilot-sdk {version} (not allowlisted; compatibility not assessed).");
+            return;
         }
+        var dist = Path.Combine(Path.GetDirectoryName(path)!, "dist");
+        // Provenance: Squad.SDK/patches/@github+copilot-sdk+0.1.32.patch.
+        AssessImportRepair(root, Path.Combine(dist, "session.js"), "",
+            "import { ConnectionError, ResponseError }", edits, evidence, output);
+        AssessImportRepair(root, Path.Combine(dist, "session.d.ts"),
+            "/**\n * Copilot Session - represents a single conversation session with the Copilot CLI.\n * @module session\n */\n",
+            "import type { MessageConnection }", edits, evidence, output);
+    }
 
-        var content = File.ReadAllText(sessionJsPath);
-        const string brokenImport = "\"vscode-jsonrpc/node\"";
-        const string fixedImport = "\"vscode-jsonrpc/node.js\"";
-
-        if (!content.Contains(brokenImport, StringComparison.Ordinal)) {
-            output.AppendLine("@github/copilot-sdk session.js is already patched.");
-            return false;
+    private static void AssessImportRepair(string root, string path, string header, string import,
+        List<CompatibilityEdit> edits, Dictionary<string, byte[]> evidence, StringBuilder output) {
+        var bytes = ReadRepairBytes(root, path);
+        evidence.Add(path, bytes);
+        var content = RepairEncoding.GetString(bytes);
+        var bom = content.StartsWith('\uFEFF') ? "\uFEFF" : "";
+        var newline = content.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var prefix = bom + header.Replace("\n", newline, StringComparison.Ordinal);
+        var suffix = newline + "import { createSessionRpc } from \"./generated/rpc.js\";" + newline;
+        var broken = import + " from \"vscode-jsonrpc/node\";";
+        var repaired = import + " from \"vscode-jsonrpc/node.js\";";
+        if (content.StartsWith(prefix + repaired + suffix, StringComparison.Ordinal)) {
+            output.AppendLine($"Already repaired: {path}");
+            return;
         }
+        if (!content.StartsWith(prefix + broken + suffix, StringComparison.Ordinal))
+            throw new InvalidOperationException($"Failed unknown: {path} does not have the locked 0.1.32 import shape; left unchanged.");
+        edits.Add(new(path, bytes, RepairEncoding.GetBytes(
+            content[..prefix.Length] + repaired + content[(prefix.Length + broken.Length)..])));
+        output.AppendLine($"Repairable: {path}");
+    }
 
-        File.WriteAllText(
-            sessionJsPath,
-            content.Replace(brokenImport, fixedImport, StringComparison.Ordinal),
-            Encoding.UTF8);
-        output.AppendLine("Patched @github/copilot-sdk session.js import.");
-        return true;
+    private static (string Path, byte[] Bytes, JsonObject Json, string Version) ReadLockedPackage(
+        string root, JsonObject packages, string name, Dictionary<string, byte[]> evidence) {
+        var key = "node_modules/" + name;
+        var lockedVersion = packages[key]?["version"]?.GetValue<string>();
+        if (lockedVersion is null || !TryParseVersion(lockedVersion, out _) ||
+            lockedVersion != lockedVersion.Trim() || lockedVersion.StartsWith('v') || lockedVersion.StartsWith('V'))
+            throw new InvalidOperationException($"Failed unknown: {key} has no valid locked version.");
+        var path = Path.Combine(root, key.Replace('/', Path.DirectorySeparatorChar), "package.json");
+        var bytes = ReadRepairBytes(root, path);
+        var json = ParseRepairJson(bytes, path);
+        if (json["name"]?.GetValue<string>() != name || json["version"]?.GetValue<string>() != lockedVersion)
+            throw new InvalidOperationException($"Failed unknown: {path} does not match locked {name} {lockedVersion}; left unchanged.");
+        evidence.Add(path, bytes);
+        return (path, bytes, json, lockedVersion);
+    }
+
+    private static JsonObject ParseRepairJson(byte[] bytes, string path) {
+        try {
+            var text = RepairEncoding.GetString(bytes);
+            if (text.StartsWith('\uFEFF'))
+                text = text[1..];
+            using var document = JsonDocument.Parse(text);
+            RejectDuplicateProperties(document.RootElement);
+            return JsonNode.Parse(text) as JsonObject ??
+                throw new InvalidOperationException("Expected a JSON object.");
+        } catch (Exception ex) when (ex is JsonException or InvalidOperationException or DecoderFallbackException) {
+            throw new InvalidOperationException($"Failed unknown: malformed metadata in {path}: {ex.Message}", ex);
+        }
+    }
+
+    private static void RejectDuplicateProperties(JsonElement element) {
+        if (element.ValueKind == JsonValueKind.Object) {
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var property in element.EnumerateObject()) {
+                if (!names.Add(property.Name))
+                    throw new InvalidOperationException($"Failed unknown: duplicate JSON property '{property.Name}'.");
+                RejectDuplicateProperties(property.Value);
+            }
+        } else if (element.ValueKind == JsonValueKind.Array) {
+            foreach (var item in element.EnumerateArray())
+                RejectDuplicateProperties(item);
+        }
+    }
+
+    private static void RequireRegularPath(string root, string path) {
+        for (var current = path; current is not null; current = Path.GetDirectoryName(current)) {
+            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException($"Failed unknown: linked dependency path is unsafe to repair: {current}");
+            // A caller-selected workspace may itself live beneath a drive junction.
+            // Reject links inside the repair boundary, not unrelated ancestors.
+            if (string.Equals(Path.TrimEndingDirectorySeparator(current),
+                Path.TrimEndingDirectorySeparator(root), StringComparison.OrdinalIgnoreCase))
+                return;
+        }
+        throw new IOException($"Repair path is outside the selected root: {path}");
+    }
+
+    private static byte[] ReadRepairBytes(string root, string path) {
+        RequireRegularPath(root, path);
+        foreach (var suffix in new[] { RepairStageSuffix, RepairBackupSuffix }) {
+            if (File.Exists(path + suffix) || Directory.Exists(path + suffix))
+                throw new IOException($"Interrupted repair: inspect/recover {path + suffix} before retrying; no files changed.");
+        }
+        return File.ReadAllBytes(path);
+    }
+
+    private static void RequireUnchanged(string root, string path, byte[] original) {
+        RequireRegularPath(root, path);
+        if (!File.ReadAllBytes(path).AsSpan().SequenceEqual(original))
+            throw new IOException($"Dependency changed during compatibility repair: {path}; retry after other writers finish.");
+    }
+
+    private static void CommitRepairs(string root, List<CompatibilityEdit> edits) {
+        var staged = new List<CompatibilityEdit>();
+        var committed = new List<CompatibilityEdit>();
+        try {
+            foreach (var edit in edits) {
+                using var stream = new FileStream(edit.Path + RepairStageSuffix, FileMode.CreateNew,
+                    FileAccess.Write, FileShare.None);
+                staged.Add(edit);
+                stream.Write(edit.Replacement);
+                stream.Flush(flushToDisk: true);
+            }
+            foreach (var edit in edits) {
+                RequireUnchanged(root, edit.Path, edit.Original);
+                if (File.Exists(edit.Path + RepairBackupSuffix) || Directory.Exists(edit.Path + RepairBackupSuffix))
+                    throw new IOException($"Recovery backup already exists: {edit.Path + RepairBackupSuffix}");
+                File.Replace(edit.Path + RepairStageSuffix, edit.Path, edit.Path + RepairBackupSuffix);
+                committed.Add(edit);
+            }
+        } catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
+            or NotSupportedException or ArgumentException) {
+            var recoveryErrors = new List<string>();
+            for (var index = committed.Count - 1; index >= 0; index--) {
+                var edit = committed[index];
+                try {
+                    RequireUnchanged(root, edit.Path, edit.Replacement);
+                    File.Replace(edit.Path + RepairBackupSuffix, edit.Path, null);
+                } catch (Exception recoveryError) when (recoveryError is IOException or UnauthorizedAccessException
+                    or InvalidOperationException or NotSupportedException or ArgumentException) {
+                    recoveryErrors.Add($"{edit.Path + RepairBackupSuffix}: {recoveryError.Message}");
+                }
+            }
+            if (recoveryErrors.Count > 0)
+                throw new IOException($"{error.Message} Recovery required from retained backups: {string.Join("; ", recoveryErrors)}", error);
+            throw;
+        } finally {
+            foreach (var edit in staged) {
+                if (File.Exists(edit.Path + RepairStageSuffix))
+                    File.Delete(edit.Path + RepairStageSuffix);
+            }
+        }
+        foreach (var edit in committed)
+            File.Delete(edit.Path + RepairBackupSuffix);
     }
 
     private static bool IsVersionAtLeast(string? installedVersion, Version minimumVersion) {

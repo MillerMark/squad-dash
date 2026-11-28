@@ -91,23 +91,80 @@ if ($LASTEXITCODE -ne 0) { Write-Error "App publish failed."; exit 1 }
 # 4. Bundle Squad.SDK (production deps only — omit devDependencies)
 # ---------------------------------------------------------------------------
 Write-Host "`n▶ Bundling Squad.SDK..."
-Push-Location "$root\Squad.SDK"
+
+function Assert-SdkPatchSet {
+    param([string]$SdkPath, [switch]$CheckInstalled)
+
+    # Node handles the lock's empty root key without requiring PowerShell 7's -AsHashtable.
+    $validate = @'
+const fs = require('node:fs');
+const path = require('node:path');
+const sdk = process.argv[1];
+const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+const lock = readJson(path.join(sdk, 'package-lock.json'));
+const required = {
+    '@bradygaster/squad-sdk': '0.9.5-insider.1',
+    '@github/copilot-sdk': '0.1.32'
+};
+const expected = Object.entries(required).map(([name, version]) =>
+    name.replaceAll('/', '+') + '+' + version + '.patch').sort();
+const actual = fs.readdirSync(path.join(sdk, 'patches'))
+    .filter(name => name.endsWith('.patch')).sort();
+if (JSON.stringify(actual) !== JSON.stringify(expected))
+    throw new Error('Required SDK patch set is missing or has unexpected versions in ' + sdk);
+for (const [name, version] of Object.entries(required)) {
+    if (lock.packages['node_modules/' + name]?.version !== version)
+        throw new Error('SDK patch version mismatch for ' + name + ' in package-lock.json');
+}
+if (process.argv[2] === 'True') {
+    for (const name of [...Object.keys(required), 'patch-package']) {
+        const installed = readJson(path.join(sdk, 'node_modules', name, 'package.json'));
+        if (installed.version !== lock.packages['node_modules/' + name]?.version)
+            throw new Error('Installed SDK package ' + name + ' does not match package-lock.json');
+    }
+}
+'@
+    node --input-type=commonjs -e $validate $SdkPath $CheckInstalled.IsPresent
+    if ($LASTEXITCODE -ne 0) { throw "SDK patch/version validation failed in $SdkPath." }
+}
+
+$sdkSource = Join-Path $root "Squad.SDK"
+$sdkBuild = Join-Path $artifacts "sdk-build"
+$sdkPayload = Join-Path $artifacts "publish\sdk"
+Assert-SdkPatchSet -SdkPath $sdkSource
+New-Item -ItemType Directory -Force $sdkBuild | Out-Null
+# Build from source in isolation; never prune or overwrite the developer's node_modules.
+Copy-Item "$sdkSource\*.ts" -Destination $sdkBuild
+Copy-Item "$sdkSource\tsconfig.json" -Destination $sdkBuild
+foreach ($destination in @($sdkBuild, $sdkPayload)) {
+    Copy-Item "$sdkSource\package.json", "$sdkSource\package-lock.json" -Destination $destination
+    Copy-Item "$sdkSource\patches" -Destination $destination -Recurse
+}
+
+Push-Location $sdkBuild
 try {
-    npm install *>&1 | Tee-Object -FilePath "$logs\npm-install.log"
-    if ($LASTEXITCODE -ne 0) { Write-Error "npm install failed."; exit 1 }
+    npm ci --include=dev --ignore-scripts=false --engine-strict *>&1 | Tee-Object -FilePath "$logs\npm-ci-sdk-build.log"
+    if ($LASTEXITCODE -ne 0) { throw "SDK build npm ci (including required patches) failed." }
+    Assert-SdkPatchSet -SdkPath $sdkBuild -CheckInstalled
 
     npm run build *>&1 | Tee-Object -FilePath "$logs\npm-build-sdk.log"
-    if ($LASTEXITCODE -ne 0) { Write-Error "npm run build failed."; exit 1 }
+    if ($LASTEXITCODE -ne 0) { throw "SDK npm run build failed." }
 
-    npm install --omit=dev *>&1 | Tee-Object -FilePath "$logs\npm-install-production.log"
-    if ($LASTEXITCODE -ne 0) { Write-Error "npm production install failed."; exit 1 }
+    Get-ChildItem -File -Filter "*.js" | Copy-Item -Destination $sdkPayload
+    Get-ChildItem -LiteralPath $sdkSource -File -Filter "*.mjs" |
+        Where-Object { $_.Name -notlike "*.test.mjs" -and $_.Name -ne "offline-test-guard.mjs" } |
+        Copy-Item -Destination $sdkPayload
+}
+finally {
+    Pop-Location
+}
 
-    # Copy runtime JS files and package manifest
-    Get-ChildItem -File -Filter "*.js" | Copy-Item -Destination "$artifacts\publish\sdk\"
-    Copy-Item "package.json" -Destination "$artifacts\publish\sdk\"
-
-    # Copy production node_modules
-    Copy-Item "node_modules" -Destination "$artifacts\publish\sdk\" -Recurse -Force
+# Install fresh production dependencies with the retained lock and required patches.
+Push-Location $sdkPayload
+try {
+    npm ci --omit=dev --ignore-scripts=false --engine-strict *>&1 | Tee-Object -FilePath "$logs\npm-ci-sdk-production.log"
+    if ($LASTEXITCODE -ne 0) { throw "SDK production npm ci (including required patches) failed." }
+    Assert-SdkPatchSet -SdkPath $sdkPayload -CheckInstalled
 }
 finally {
     Pop-Location

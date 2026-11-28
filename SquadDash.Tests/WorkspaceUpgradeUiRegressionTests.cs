@@ -129,7 +129,7 @@ internal sealed class WorkspaceUpgradeUiRegressionTests
     public void CliUpdateMenu_OffersWorkspaceAndGlobalActionsWithoutSelectionManager()
     {
         var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
-        var menu = ExtractMethod(source, "private async Task ShowVersionContextMenuAsync()");
+        var menu = ExtractMethod(source, "private async Task ShowVersionContextMenuAsync(");
 
         Assert.Multiple(() =>
         {
@@ -139,6 +139,9 @@ internal sealed class WorkspaceUpgradeUiRegressionTests
             Assert.That(menu, Does.Contain("Use global Squad CLI v"));
             Assert.That(menu, Does.Contain("InstallOrUpdateGlobalSquadCliAndUse"));
             Assert.That(menu, Does.Contain("UseGlobalSquadCliAsync"));
+            Assert.That(menu, Does.Contain("GetNewGlobalInstallVersion(globalCandidate)"));
+            Assert.That(menu, Does.Contain("InstallOrUpdateGlobalSquadCliAndUse(acquisitionVersion, newInstallation: true)"));
+            Assert.That(menu, Does.Contain("if (discoverUpdates)"));
             Assert.That(menu, Does.Not.Contain("Manage CLI selection"));
         });
     }
@@ -156,6 +159,8 @@ internal sealed class WorkspaceUpgradeUiRegressionTests
                 Is.LessThan(install.IndexOf("SaveSelectionAsync", StringComparison.Ordinal)));
             Assert.That(install, Does.Contain("CliSelectionMode.GlobalNpm"));
             Assert.That(install, Does.Contain("MatchesActiveCandidate"));
+            Assert.That(install.IndexOf("PrepareNewGlobalInstallAsync", StringComparison.Ordinal),
+                Is.LessThan(install.IndexOf("LaunchPowerShellCommandWindow", StringComparison.Ordinal)));
             Assert.That(select, Does.Contain("SaveSelectionAsync"));
             Assert.That(select.IndexOf("runtime.EnsureCurrent()", StringComparison.Ordinal),
                 Is.LessThan(select.IndexOf("SaveSelectionAsync", StringComparison.Ordinal)));

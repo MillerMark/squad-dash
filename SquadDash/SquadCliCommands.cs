@@ -7,17 +7,28 @@ namespace SquadDash;
 
 internal static class SquadCliCommands {
     public const string LocalCliEntryPath = "node_modules\\@bradygaster\\squad-cli\\dist\\cli-entry.js";
-    public const string WingetPackageId = "BradyGaster.SquadCLI";
-    public const string WingetUpgradeCommand = "winget upgrade --id BradyGaster.SquadCLI";
+    public const string WingetPackageId = "bradygaster.Squad";
+    public const string LegacyWingetPackageId = "BradyGaster.SquadCLI";
+    public const string WingetUpgradeCommand = "winget upgrade --id bradygaster.Squad --exact";
+
+    private const string LocalCliInstallArguments =
+        $"install --save-dev --save-exact @bradygaster/squad-cli@{SquadRuntimeCompatibility.BaselineCliVersion}";
 
     public static SquadCliCommandDefinition InstallLocalCli { get; } =
-        new("cmd.exe", "/c npm install --save-dev @bradygaster/squad-cli", "Install local Squad CLI");
+        new("cmd.exe", $"/d /c npm {LocalCliInstallArguments}", "Install local Squad CLI");
+
+    internal static SquadCliCommandDefinition InstallLocalCliWithNode(string nodeExecutable, string npmScript) =>
+        new(nodeExecutable, $"\"{npmScript}\" {LocalCliInstallArguments}", InstallLocalCli.DisplayName);
 
     public static SquadCliCommandDefinition InstallNativeCliWithWinget { get; } =
         new(
             "winget.exe",
-            $"install --id {WingetPackageId} --accept-package-agreements --accept-source-agreements",
+            $"install --id {WingetPackageId} --exact --version {SquadRuntimeCompatibility.BaselineCliVersion} --accept-package-agreements --accept-source-agreements",
             "Install native Squad CLI (winget)");
+
+    internal static string? GetNewGlobalInstallVersion(ResolvedCliCandidate? globalCandidate) =>
+        globalCandidate is { IsPresent: false, PresenceVerified: true }
+            ? SquadRuntimeCompatibility.BaselineCliVersion : null;
 
     // Use node + local path (same pattern as StartWatch) to avoid npx prompting
     // "Need to install? (y)" which blocks forever when stdin is not a real terminal.
@@ -25,7 +36,7 @@ internal static class SquadCliCommands {
         new("node", $"\"{LocalCliEntryPath}\" init", "Install Squad");
 
     public static SquadCliCommandDefinition Doctor { get; } =
-        new("cmd.exe", "/c npx @bradygaster/squad-cli doctor", "Run Squad Doctor");
+        new("node", $"\"{LocalCliEntryPath}\" doctor", "Run Squad Doctor");
 
     public static SquadCliCommandDefinition WatchHealth { get; } =
         new("node", $"\"{LocalCliEntryPath}\" watch --health", "Check Squad Watch Health");

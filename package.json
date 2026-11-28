@@ -2,11 +2,11 @@
   "name": "squadui",
   "private": true,
   "version": "1.0.0",
-  "scripts": {
-    "postinstall": "patch-package"
+  "engines": {
+    "node": ">=22.12.0"
   },
   "devDependencies": {
-    "@bradygaster/squad-cli": "^0.12.0",
+    "@bradygaster/squad-cli": "0.12.0",
     "patch-package": "^8.0.1"
   },
   "dependencies": {

@@ -445,7 +445,7 @@ internal sealed class PreferencesWindow : Window {
 
         _cliReprobeButton = new Button
         {
-            Content = "Re-probe CLI",
+            Content = "Re-probe / check for updates",
             HorizontalAlignment = HorizontalAlignment.Left,
             Padding = new Thickness(12, 4, 12, 4),
             Margin = new Thickness(0, 6, 0, 0)
@@ -3077,7 +3077,7 @@ internal sealed class PreferencesWindow : Window {
     {
         try
         {
-            await RefreshCliSelectionDisplayAsync();
+            await RefreshCliSelectionDisplayAsync(discoverUpdates: true);
         }
         catch (Exception ex)
         {
@@ -3098,7 +3098,7 @@ internal sealed class PreferencesWindow : Window {
             _cliSelectionStatusText.Text = "CLI selection saved.";
     }
 
-    private async Task RefreshCliSelectionDisplayAsync()
+    private async Task RefreshCliSelectionDisplayAsync(bool discoverUpdates = false)
     {
         var selectedMode = GetSelectedCliMode();
         _cliReprobeButton.IsEnabled = false;
@@ -3106,7 +3106,10 @@ internal sealed class PreferencesWindow : Window {
 
         try
         {
-            var candidate = await _cliResolutionService.ResolveWithModeAsync(selectedMode, _cliWorkspaceDirectory).ConfigureAwait(true);
+            var candidate = await _cliResolutionService.ResolveWithModeAsync(selectedMode,
+                selectedMode == CliSelectionMode.CustomPath ? _cliCustomPathBox.Text.Trim() : _cliWorkspaceDirectory).ConfigureAwait(true);
+            if (discoverUpdates)
+                candidate = await _cliResolutionService.DiscoverUpdateAsync(candidate).ConfigureAwait(true);
             _cliDetectedSourceText.Text = FormatCliInstallSource(candidate.DetectedSource);
             _cliInstalledVersionText.Text = string.IsNullOrWhiteSpace(candidate.Version)
                 ? "(unknown)"

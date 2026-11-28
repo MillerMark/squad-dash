@@ -14,7 +14,7 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(5);
     private static readonly ParsedSemVersion AgentCmdMinimumVersion = new(0, 9, 5);
     private static readonly Regex SemVersionRegex = new(
-        @"(?<![\w.])(?:v)?(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)(?:-[0-9A-Za-z\.-]+)?(?:\+[0-9A-Za-z\.-]+)?(?![\w.+-])",
+        @"(?<![\w.])(?:[vV])?(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)(?:-[0-9A-Za-z\.-]+)?(?:\+[0-9A-Za-z\.-]+)?(?![\w.+-])",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private readonly IProcessRunner _processRunner;
@@ -44,14 +44,15 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
     public async Task<ResolvedCliCandidate> ResolveWithModeAsync(CliSelectionMode mode, string workspaceDir)
     {
         var mergedPathEntries = GetMergedPathEntries();
+        if (mode == CliSelectionMode.Auto)
+            return await ResolveAutoAsync(workspaceDir, mergedPathEntries).ConfigureAwait(false);
 
         ResolvedCliCandidate candidate = mode switch
         {
-            CliSelectionMode.Auto => await ResolveAutoAsync(workspaceDir, mergedPathEntries).ConfigureAwait(false),
             CliSelectionMode.WorkspaceLocal => ResolveWorkspaceLocal(workspaceDir, mergedPathEntries),
             CliSelectionMode.GlobalNpm => await ResolveGlobalNpmAsync(mode, workspaceDir, mergedPathEntries).ConfigureAwait(false),
             CliSelectionMode.NativeSystem => await ResolveNativeSystemAsync(mode, mergedPathEntries).ConfigureAwait(false),
-            CliSelectionMode.CustomPath => ResolveCustomPath(workspaceDir),
+            CliSelectionMode.CustomPath => ResolveCustomPath(workspaceDir, mergedPathEntries),
             _ => CreateUnavailableCandidate(mode, CliInstallSource.Unknown)
         };
 
@@ -60,13 +61,13 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
 
     public async Task<ResolvedCliCandidate> ProbeVersionAsync(ResolvedCliCandidate candidate)
     {
-        var version = candidate.Version;
-        var capability = candidate.AgentCmdSupport;
-        var probeError = candidate.ProbeError;
+        string? version = null;
+        var capability = CliCapabilityStatus.Unknown;
+        string? probeError = null;
 
-        if (candidate.IsAvailable)
+        if (candidate.IsPresent)
         {
-            var probeResult = await RunVersionProbeAsync(candidate).ConfigureAwait(false);
+            var probeResult = await RunSafeProbeAsync(() => RunVersionProbeAsync(candidate)).ConfigureAwait(false);
             if (probeResult.TimedOut)
             {
                 capability = CliCapabilityStatus.Unknown;
@@ -92,41 +93,193 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
             }
         }
 
-        var probedCandidate = candidate with { Version = version, AgentCmdSupport = capability, ProbeError = probeError };
-        var targetVersion = await ProbeTargetVersionAsync(probedCandidate).ConfigureAwait(false);
-        var updateInstruction = CreateUpdateInstruction(candidate, version, targetVersion);
-        return candidate with
+        var probedCandidate = candidate with
         {
             Version = version,
+            IsAvailable = candidate.IsPresent && version is not null && probeError is null,
             AgentCmdSupport = capability,
             ProbeError = probeError,
-            UpdateInstruction = updateInstruction
+            ReleaseChannel = GetReleaseChannel(version)
         };
+        if (candidate.IsPresent && candidate.RuntimeType != CliRuntimeType.NativeExecutable)
+            probedCandidate = await CheckNodeAsync(probedCandidate).ConfigureAwait(false);
+        return probedCandidate with { UpdateInstruction = CreateUpdateInstruction(probedCandidate, version, null) };
+    }
+
+    public async Task<ResolvedCliCandidate> DiscoverUpdateAsync(ResolvedCliCandidate candidate)
+    {
+        // npm's registry is not evidence of a WinGet (or custom) package's publication history.
+        var target = candidate.IsAvailable && string.IsNullOrWhiteSpace(candidate.ProbeError) &&
+                     GetReleaseChannel(candidate.Version) is not (null or "unknown") &&
+                     candidate.DetectedSource is CliInstallSource.WorkspaceNpm or CliInstallSource.GlobalNpm
+            ? await ProbeTargetVersionAsync(candidate).ConfigureAwait(false)
+            : null;
+        var instruction = CreateUpdateInstruction(candidate, candidate.Version, target);
+        if (target is null && candidate.IsAvailable &&
+            candidate.DetectedSource is CliInstallSource.WorkspaceNpm or CliInstallSource.GlobalNpm)
+            instruction = instruction with { DisplayMessage = $"No verified update target for the selected {GetReleaseChannel(candidate.Version) ?? "unknown"} release channel." };
+        return candidate with { UpdateInstruction = instruction };
+    }
+
+    private static async Task<CliInvocationResult> RunSafeProbeAsync(Func<Task<CliInvocationResult>> probe)
+    {
+        try { return await probe().ConfigureAwait(false); }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or InvalidOperationException)
+        {
+            return new CliInvocationResult(-1, null, ex.Message, false);
+        }
     }
 
     private async Task<ResolvedCliCandidate> ResolveAutoAsync(
         string workspaceDir,
         IReadOnlyList<string> mergedPathEntries)
     {
-        var native = await ResolveNativeSystemAsync(CliSelectionMode.Auto, mergedPathEntries).ConfigureAwait(false);
+        var native = await ProbeVersionAsync(await ResolveNativeSystemAsync(CliSelectionMode.Auto, mergedPathEntries).ConfigureAwait(false)).ConfigureAwait(false);
         if (native.IsAvailable)
         {
             return native;
         }
 
-        var workspace = ResolveWorkspaceLocal(workspaceDir, mergedPathEntries);
+        var workspace = await ProbeVersionAsync(ResolveWorkspaceLocal(workspaceDir, mergedPathEntries) with { SelectionMode = CliSelectionMode.Auto }).ConfigureAwait(false);
         if (workspace.IsAvailable)
         {
             return workspace with { SelectionMode = CliSelectionMode.Auto };
         }
 
-        var global = await ResolveGlobalNpmAsync(CliSelectionMode.Auto, workspaceDir, mergedPathEntries).ConfigureAwait(false);
+        var global = await ProbeVersionAsync(await ResolveGlobalNpmAsync(CliSelectionMode.Auto, workspaceDir, mergedPathEntries).ConfigureAwait(false)).ConfigureAwait(false);
         if (global.IsAvailable)
         {
             return global;
         }
 
-        return CreateUnavailableCandidate(CliSelectionMode.Auto, CliInstallSource.Unknown);
+        return native.IsPresent ? native : workspace.IsPresent ? workspace : global.IsPresent ? global
+            : CreateUnavailableCandidate(CliSelectionMode.Auto, CliInstallSource.Unknown);
+    }
+
+    private async Task<ResolvedCliCandidate> CheckNodeAsync(ResolvedCliCandidate candidate)
+    {
+        var nodePath = candidate.RuntimeType == CliRuntimeType.NodeScript ? candidate.ExecutablePath
+            : FindNodeForShim(candidate.ExecutablePath, GetProcessPathEntries());
+        var packageJsonPath = candidate.PackageJsonPath ?? FindPackageJson(candidate.EntryScriptPath ?? candidate.ExecutablePath);
+        var engine = SquadNodePrerequisites.GetCliEngineRequirement(candidate.Version, ReadPackageEngine(packageJsonPath));
+        var dependencyEngines = new List<(string Path, string Engine)>();
+        var sdk = FindDeclaredDependency(packageJsonPath, "@bradygaster/squad-sdk");
+        var copilot = FindDeclaredDependency(sdk, "@github/copilot-sdk");
+        foreach (var dependency in new[] { sdk, copilot })
+            if (dependency is not null && ReadPackageEngine(dependency) is { } requirement)
+                dependencyEngines.Add((dependency, requirement));
+        string? error = null;
+        string? nodeVersion = null;
+        if (string.IsNullOrWhiteSpace(nodePath))
+            error = "Node executable was not found for the selected CLI.";
+        else
+        {
+            var probe = await RunSafeProbeAsync(() => _processRunner.RunAsync(nodePath, ["--version"], ProbeTimeout)).ConfigureAwait(false);
+            if (probe.TimedOut || probe.ExitCode != 0 || !SquadNodePrerequisites.TryParseVersion(probe.Stdout, out _))
+                error = $"Unable to probe Node executable '{nodePath}': {BuildProbeError(probe)}";
+            else
+            {
+                nodeVersion = probe.Stdout!.Trim().TrimStart('v', 'V');
+                var isCli2 = SquadRuntimeCompatibility.TryParseVersion(candidate.Version, out var cli) && cli.Major == 2;
+                if (engine is not null && !SquadNodePrerequisites.SatisfiesEngine(nodeVersion, engine) ||
+                    isCli2 && !SquadNodePrerequisites.SatisfiesEngine(nodeVersion, SquadNodePrerequisites.Cli2NodeEngine))
+                    error = $"Node {nodeVersion} at '{nodePath}' does not satisfy the selected CLI's requirement ({engine}" +
+                            (isCli2 ? $"; CLI 2.x requires {SquadNodePrerequisites.Cli2NodeEngine}" : "") + ").";
+                foreach (var dependency in dependencyEngines)
+                    if (error is null && !SquadNodePrerequisites.SatisfiesEngine(nodeVersion, dependency.Engine))
+                        error = $"Node {nodeVersion} at '{nodePath}' does not satisfy the selected CLI's bundled dependency " +
+                            $"'{dependency.Path}' requirement ({dependency.Engine}).";
+            }
+        }
+        return candidate with
+        {
+            NodeExecutablePath = nodePath,
+            NodeVersion = nodeVersion,
+            NodeEngineRequirement = dependencyEngines.Count == 0 ? engine :
+                string.Join("; ", new[] { engine }.Concat(dependencyEngines.Select(d => d.Engine))
+                    .Where(e => !string.IsNullOrWhiteSpace(e)).Distinct()),
+            PackageJsonPath = packageJsonPath,
+            IsAvailable = candidate.IsAvailable && error is null,
+            AgentCmdSupport = error is null ? candidate.AgentCmdSupport : CliCapabilityStatus.Unknown,
+            ProbeError = error is null ? candidate.ProbeError : string.Join(" ", new[] { candidate.ProbeError, error }.Where(s => !string.IsNullOrWhiteSpace(s)))
+        };
+    }
+
+    private IReadOnlyList<string> GetProcessPathEntries() =>
+        (_environmentProvider.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.Process) ?? "")
+        .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        .Select(NormalizePath).ToArray();
+
+    private string? FindNodeForShim(string shimPath, IReadOnlyList<string> pathEntries)
+    {
+        var adjacent = Path.Combine(Path.GetDirectoryName(shimPath) ?? "", "node.exe");
+        return _environmentProvider.FileExists(adjacent) ? adjacent : FindExecutableOnPath(pathEntries, "node.exe");
+    }
+
+    private string? FindPackageJson(string path)
+    {
+        var directory = Path.GetDirectoryName(path);
+        if (GetRuntimeTypeFromExtension(path) == CliRuntimeType.NpmShim && directory is not null)
+        {
+            var packageRoot = Path.GetFileName(directory).Equals(".bin", StringComparison.OrdinalIgnoreCase)
+                ? Path.Combine(Path.GetDirectoryName(directory)!, "@bradygaster", "squad-cli")
+                : Path.Combine(directory, "node_modules", "@bradygaster", "squad-cli");
+            var shimPackage = Path.Combine(packageRoot, "package.json");
+            if (_environmentProvider.FileExists(shimPackage))
+                return shimPackage;
+        }
+        while (!string.IsNullOrWhiteSpace(directory))
+        {
+            var packageJson = Path.Combine(directory, "package.json");
+            if (_environmentProvider.FileExists(packageJson))
+                return packageJson;
+            directory = Path.GetDirectoryName(directory);
+        }
+        return null;
+    }
+
+    private string? ReadPackageEngine(string? packageJsonPath)
+    {
+        if (packageJsonPath is null || !_environmentProvider.FileExists(packageJsonPath)) return null;
+        try
+        {
+            using var document = JsonDocument.Parse(File.ReadAllText(packageJsonPath));
+            return document.RootElement.ValueKind == JsonValueKind.Object &&
+                   document.RootElement.TryGetProperty("engines", out var engines) &&
+                   engines.ValueKind == JsonValueKind.Object &&
+                   engines.TryGetProperty("node", out var node) && node.ValueKind == JsonValueKind.String
+                ? node.GetString() : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            SquadDashTrace.Write("CliResolution", $"Unable to read installed Node engine: {ex.Message}");
+            return null;
+        }
+    }
+
+    private string? FindDeclaredDependency(string? packageJsonPath, string name)
+    {
+        if (packageJsonPath is null || !_environmentProvider.FileExists(packageJsonPath)) return null;
+        try
+        {
+            using var document = JsonDocument.Parse(File.ReadAllText(packageJsonPath));
+            if (document.RootElement.ValueKind != JsonValueKind.Object ||
+                !document.RootElement.TryGetProperty("dependencies", out var dependencies) ||
+                dependencies.ValueKind != JsonValueKind.Object || !dependencies.TryGetProperty(name, out _))
+                return null;
+            for (var directory = Path.GetDirectoryName(packageJsonPath); directory is not null; directory = Path.GetDirectoryName(directory))
+            {
+                var path = Path.Combine(directory, "node_modules", name.Replace('/', Path.DirectorySeparatorChar), "package.json");
+                if (_environmentProvider.FileExists(path)) return path;
+            }
+            SquadDashTrace.Write("CliResolution", $"Declared runtime dependency '{name}' was not found for '{packageJsonPath}'.");
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            SquadDashTrace.Write("CliResolution", $"Unable to inspect installed runtime dependencies: {ex.Message}");
+            return null;
+        }
     }
 
     private ResolvedCliCandidate ResolveWorkspaceLocal(string workspaceDir, IReadOnlyList<string> mergedPathEntries)
@@ -135,7 +288,7 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
         var hasShim = _environmentProvider.FileExists(shimPath);
         var packageRoot = Path.Combine(workspaceDir, "node_modules", "@bradygaster", "squad-cli");
         var entryScriptPath = ResolveEntryScriptPath(packageRoot);
-        var nodeExePath = FindExecutableOnPath(mergedPathEntries, "node.exe");
+        var nodeExePath = FindNodeForShim(shimPath, mergedPathEntries);
 
         if (!string.IsNullOrWhiteSpace(entryScriptPath) && !string.IsNullOrWhiteSpace(nodeExePath))
         {
@@ -144,7 +297,7 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
                 CliInstallSource.WorkspaceNpm,
                 CliRuntimeType.NodeScript,
                 nodeExePath,
-                entryScriptPath);
+                entryScriptPath) with { PackageId = SquadPackageName, PackageJsonPath = Path.Combine(packageRoot, "package.json") };
         }
 
         if (hasShim)
@@ -153,13 +306,22 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
                 CliSelectionMode.WorkspaceLocal,
                 CliInstallSource.WorkspaceNpm,
                 CliRuntimeType.NpmShim,
-                shimPath);
+                shimPath) with { PackageId = SquadPackageName, PackageJsonPath = Path.Combine(packageRoot, "package.json") };
         }
+
+        if (entryScriptPath is not null)
+            return CreateResolvedCandidate(CliSelectionMode.WorkspaceLocal, CliInstallSource.WorkspaceNpm,
+                CliRuntimeType.NodeScript, string.Empty, entryScriptPath) with
+            { PackageId = SquadPackageName, PackageJsonPath = Path.Combine(packageRoot, "package.json") };
+        if (_environmentProvider.FileExists(Path.Combine(packageRoot, "package.json")) || Directory.Exists(packageRoot))
+            return CreateUnavailableCandidate(CliSelectionMode.WorkspaceLocal, CliInstallSource.WorkspaceNpm,
+                $"The existing workspace package at '{packageRoot}' has no usable entry point.") with
+            { IsPresent = true, PackageJsonPath = Path.Combine(packageRoot, "package.json"), ProvenancePath = packageRoot };
 
         return CreateUnavailableCandidate(
             CliSelectionMode.WorkspaceLocal,
             CliInstallSource.WorkspaceNpm,
-            "Run 'npm install --save-dev @bradygaster/squad-cli' to install Squad CLI in this workspace.");
+            $"Run 'npm install --save-dev {SquadPackageName}@{SquadRuntimeCompatibility.BaselineCliVersion}' to install Squad CLI in this workspace.");
     }
 
     private async Task<ResolvedCliCandidate> ResolveGlobalNpmAsync(
@@ -168,60 +330,52 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
         IReadOnlyList<string> mergedPathEntries)
     {
         var npmPrefixResult = await ProbeNpmPrefixAsync().ConfigureAwait(false);
-        foreach (var pathEntry in mergedPathEntries)
+        if (npmPrefixResult.Prefix is not { } prefix)
         {
-            if (ContainsNodeModules(pathEntry))
-            {
-                continue;
-            }
-
-            var shimPath = Path.Combine(pathEntry, "squad.cmd");
-            if (!_environmentProvider.FileExists(shimPath))
-            {
-                continue;
-            }
-
-            var shimDirectory = Path.GetDirectoryName(shimPath) ?? pathEntry;
-            if (npmPrefixResult.Prefix is not null && IsPathWithin(shimDirectory, npmPrefixResult.Prefix))
-            {
-                var packageRoot = Path.Combine(npmPrefixResult.Prefix, "node_modules", "@bradygaster", "squad-cli");
-                var entryScriptPath = ResolveEntryScriptPath(packageRoot);
-                if (!string.IsNullOrWhiteSpace(entryScriptPath))
-                {
-                    var nodeExePath = FindExecutableOnPath(mergedPathEntries, "node.exe");
-                    if (!string.IsNullOrWhiteSpace(nodeExePath))
-                    {
-                        return CreateResolvedCandidate(
-                            selectionMode,
-                            CliInstallSource.GlobalNpm,
-                            CliRuntimeType.NodeScript,
-                            nodeExePath,
-                            entryScriptPath);
-                    }
-                }
-
-                return CreateResolvedCandidate(
-                    selectionMode,
-                    CliInstallSource.GlobalNpm,
-                    CliRuntimeType.NpmShim,
-                    shimPath);
-            }
-
-            return CreateResolvedCandidate(
-                selectionMode,
-                CliInstallSource.NativeOther,
-                CliRuntimeType.NpmShim,
-                shimPath);
+            return CreateUnavailableCandidate(selectionMode, CliInstallSource.GlobalNpm,
+                "The npm prefix could not be verified. Existing global installations have not been ruled out.") with
+            { PresenceVerified = false };
         }
+        var shimPath = Path.Combine(prefix, "squad.cmd");
+        var packageRoot = Path.Combine(prefix, "node_modules", "@bradygaster", "squad-cli");
+        var packageJson = Path.Combine(packageRoot, "package.json");
+        var entryScriptPath = ResolveEntryScriptPath(packageRoot);
+        if (entryScriptPath is not null)
+            return CreateResolvedCandidate(selectionMode, CliInstallSource.GlobalNpm, CliRuntimeType.NodeScript,
+                FindNodeForShim(shimPath, mergedPathEntries) ?? string.Empty, entryScriptPath) with
+            { PackageId = SquadPackageName, PackageJsonPath = packageJson };
+        if (_environmentProvider.FileExists(shimPath))
+            return CreateResolvedCandidate(selectionMode, CliInstallSource.GlobalNpm, CliRuntimeType.NpmShim, shimPath) with
+            { PackageId = SquadPackageName, PackageJsonPath = packageJson };
+        if (_environmentProvider.FileExists(packageJson) || Directory.Exists(packageRoot))
+            return CreateUnavailableCandidate(selectionMode, CliInstallSource.GlobalNpm,
+                $"The existing global package at '{packageRoot}' has no usable entry point.") with
+            { IsPresent = true, PackageJsonPath = packageJson, ProvenancePath = packageRoot };
+        return CreateUnavailableCandidate(selectionMode, CliInstallSource.GlobalNpm,
+            $"No global Squad CLI is installed in the verified npm prefix '{prefix}'.") with { ProvenancePath = prefix };
+    }
 
-        return CreateUnavailableCandidate(selectionMode, CliInstallSource.GlobalNpm);
+    public async Task<string> PrepareNewGlobalInstallAsync()
+    {
+        var candidate = await ResolveGlobalNpmAsync(CliSelectionMode.GlobalNpm, "", GetMergedPathEntries()).ConfigureAwait(false);
+        if (SquadCliCommands.GetNewGlobalInstallVersion(candidate) is null)
+            throw new InvalidOperationException("Global acquisition stopped: absence of an existing installation is not verified.");
+        var npm = FindNpmNodeInvocation() ??
+            throw new InvalidOperationException("Global acquisition requires a verified Node executable and npm-cli.js.");
+        var node = await RunSafeProbeAsync(() => _processRunner.RunAsync(npm.Node, ["--version"], ProbeTimeout)).ConfigureAwait(false);
+        if (node.TimedOut || node.ExitCode != 0 ||
+            !SquadNodePrerequisites.SatisfiesEngine(node.Stdout?.Trim(), SquadNodePrerequisites.BaselineAcquisitionNodeEngine))
+            throw new InvalidOperationException($"Global Squad CLI acquisition requires Node {SquadNodePrerequisites.BaselineAcquisitionNodeEngine} for its locked dependency graph; " +
+                $"'{npm.Node}' reported '{node.Stdout?.Trim()}': {node.Stderr}");
+        static string Quote(string value) => "'" + value.Replace("'", "''") + "'";
+        return $"& {Quote(npm.Node)} {Quote(npm.Script)} install --global --prefix {Quote(candidate.ProvenancePath!)} " +
+            $"{SquadPackageName}@{SquadRuntimeCompatibility.BaselineCliVersion}";
     }
 
     private async Task<ResolvedCliCandidate> ResolveNativeSystemAsync(
         CliSelectionMode selectionMode,
         IReadOnlyList<string> mergedPathEntries)
     {
-        var npmPrefixResult = await ProbeNpmPrefixAsync().ConfigureAwait(false);
         foreach (var pathEntry in mergedPathEntries)
         {
             if (ContainsNodeModules(pathEntry))
@@ -232,14 +386,16 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
             var exePath = Path.Combine(pathEntry, "squad.exe");
             if (_environmentProvider.FileExists(exePath))
             {
+                var provenancePath = GetExecutableProvenancePath(exePath);
                 return CreateResolvedCandidate(
                     selectionMode,
-                    GetNativeInstallSource(exePath),
+                    GetNativeInstallSource(provenancePath),
                     CliRuntimeType.NativeExecutable,
-                    exePath);
+                    exePath) with { ProvenancePath = provenancePath, PackageId = GetWingetPackageId(provenancePath) };
             }
         }
 
+        var npmPrefixResult = await ProbeNpmPrefixAsync().ConfigureAwait(false);
         foreach (var pathEntry in mergedPathEntries)
         {
             if (ContainsNodeModules(pathEntry))
@@ -268,7 +424,7 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
         return CreateUnavailableCandidate(selectionMode, CliInstallSource.NativeOther);
     }
 
-    private ResolvedCliCandidate ResolveCustomPath(string customPath)
+    private ResolvedCliCandidate ResolveCustomPath(string customPath, IReadOnlyList<string> mergedPathEntries)
     {
         if (!_environmentProvider.FileExists(customPath))
         {
@@ -279,15 +435,24 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
         }
 
         var runtimeType = GetRuntimeTypeFromExtension(customPath);
+        var provenancePath = runtimeType == CliRuntimeType.NativeExecutable ? GetExecutableProvenancePath(customPath) : customPath;
         return CreateResolvedCandidate(
             CliSelectionMode.CustomPath,
             CliInstallSource.Custom,
             runtimeType,
-            customPath);
+            runtimeType == CliRuntimeType.NodeScript ? FindExecutableOnPath(mergedPathEntries, "node.exe") ?? string.Empty : customPath,
+            runtimeType == CliRuntimeType.NodeScript ? customPath : null) with
+        {
+            ProvenancePath = provenancePath,
+            PackageId = runtimeType == CliRuntimeType.NativeExecutable ? GetWingetPackageId(provenancePath) : null,
+            PackageJsonPath = runtimeType == CliRuntimeType.NativeExecutable ? null : FindPackageJson(customPath)
+        };
     }
 
     private async Task<CliInvocationResult> RunVersionProbeAsync(ResolvedCliCandidate candidate)
     {
+        if (string.IsNullOrWhiteSpace(candidate.ExecutablePath))
+            return new CliInvocationResult(-1, null, "Node executable was not found for the selected CLI.", false);
         if (candidate.RuntimeType == CliRuntimeType.NpmShim)
         {
             var cmdInvocation = $"{CliCmdEscaping.CmdQuoteToken(candidate.ExecutablePath)} --version";
@@ -312,12 +477,14 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
     {
         if (SquadRuntimeCompatibility.Assess(candidate).UpdateCheckJson)
         {
-            var updateCheckResult = await RunUpdateCheckJsonAsync(candidate).ConfigureAwait(false);
+            var updateCheckResult = await RunSafeProbeAsync(() => RunUpdateCheckJsonAsync(candidate)).ConfigureAwait(false);
             if (!updateCheckResult.TimedOut &&
                 (updateCheckResult.ExitCode == 0 || updateCheckResult.ExitCode == 1 || updateCheckResult.ExitCode == 2) &&
                 TryParseUpdateCheckTargetVersion(updateCheckResult.Stdout, out var targetVersion))
             {
-                return targetVersion;
+                if (targetVersion is null || GetReleaseChannel(targetVersion) == GetReleaseChannel(candidate.Version))
+                    return targetVersion;
+                return null;
             }
 
             SquadDashTrace.Write(
@@ -325,9 +492,14 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
                 "Falling back to npm target-version probe after update-check --json returned an unparseable result.");
         }
 
-        var target = await RunNpmAsync(["view", SquadPackageName, "version"]).ConfigureAwait(false);
+        var channel = GetReleaseChannel(candidate.Version);
+        if (channel is null or "unknown")
+            return null;
+        var package = channel == "stable" ? SquadPackageName : $"{SquadPackageName}@{channel}";
+        var target = await RunSafeProbeAsync(() => RunNpmAsync(["view", package, "version"])).ConfigureAwait(false);
 
-        return target.ExitCode == 0 && !target.TimedOut && TryParseSemVersion(target.Stdout, out _, out var parsed)
+        return target.ExitCode == 0 && !target.TimedOut && TryParseSemVersion(target.Stdout, out _, out var parsed) &&
+               GetReleaseChannel(parsed) == channel
             ? parsed
             : null;
     }
@@ -337,7 +509,7 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
         if (candidate.RuntimeType == CliRuntimeType.NpmShim)
         {
             var cmdInvocation =
-                $"{CliCmdEscaping.CmdQuoteToken(candidate.ExecutablePath)} update-check --json";
+                 $"{CliCmdEscaping.CmdQuoteToken(candidate.ExecutablePath)} update-check --json --refresh";
             return await _processRunner
                 .RunAsync("cmd.exe", ["/d", "/s", "/c", cmdInvocation], ProbeTimeout)
                 .ConfigureAwait(false);
@@ -346,12 +518,12 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
         if (candidate.RuntimeType == CliRuntimeType.NodeScript && !string.IsNullOrWhiteSpace(candidate.EntryScriptPath))
         {
             return await _processRunner
-                .RunAsync(candidate.ExecutablePath, [candidate.EntryScriptPath, "update-check", "--json"], ProbeTimeout)
+                .RunAsync(candidate.ExecutablePath, [candidate.EntryScriptPath, "update-check", "--json", "--refresh"], ProbeTimeout)
                 .ConfigureAwait(false);
         }
 
         return await _processRunner
-            .RunAsync(candidate.ExecutablePath, ["update-check", "--json"], ProbeTimeout)
+            .RunAsync(candidate.ExecutablePath, ["update-check", "--json", "--refresh"], ProbeTimeout)
             .ConfigureAwait(false);
     }
 
@@ -400,7 +572,7 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
 
     private async Task<(string? Prefix, bool TimedOut)> ProbeNpmPrefixAsync()
     {
-        var result = await RunNpmAsync(["config", "get", "prefix"]).ConfigureAwait(false);
+        var result = await RunSafeProbeAsync(() => RunNpmAsync(["config", "get", "prefix"])).ConfigureAwait(false);
 
         if (result.TimedOut || result.ExitCode != 0 || string.IsNullOrWhiteSpace(result.Stdout))
         {
@@ -416,21 +588,8 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
         if (OperatingSystem.IsWindows())
         {
             var mergedPathEntries = GetMergedPathEntries();
-            var nodeExePath = FindExecutableOnPath(mergedPathEntries, "node.exe");
-            if (!string.IsNullOrWhiteSpace(nodeExePath))
-            {
-                foreach (var pathEntry in mergedPathEntries)
-                {
-                    var npmCliPath = Path.Combine(pathEntry, "node_modules", "npm", "bin", "npm-cli.js");
-                    if (_environmentProvider.FileExists(npmCliPath))
-                    {
-                        return _processRunner.RunAsync(
-                            nodeExePath,
-                            new[] { npmCliPath }.Concat(arguments).ToArray(),
-                            ProbeTimeout);
-                    }
-                }
-            }
+            if (FindNpmNodeInvocation() is { } npm)
+                return _processRunner.RunAsync(npm.Node, new[] { npm.Script }.Concat(arguments).ToArray(), ProbeTimeout);
 
             var npmExePath = FindExecutableOnPath(mergedPathEntries, "npm.exe");
             if (!string.IsNullOrWhiteSpace(npmExePath))
@@ -442,6 +601,19 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
         return _processRunner.RunAsync("npm", arguments, ProbeTimeout);
     }
 
+    private (string Node, string Script)? FindNpmNodeInvocation()
+    {
+        var paths = GetMergedPathEntries();
+        var node = FindExecutableOnPath(paths, "node.exe");
+        if (node is null) return null;
+        foreach (var path in paths)
+        {
+            var script = Path.Combine(path, "node_modules", "npm", "bin", "npm-cli.js");
+            if (_environmentProvider.FileExists(script)) return (node, script);
+        }
+        return null;
+    }
+
     private CliUpdateInstruction CreateUpdateInstruction(
         ResolvedCliCandidate candidate,
         string? installedVersion,
@@ -450,10 +622,13 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
         var canAutoUpdate = false;
         if (candidate.IsAvailable &&
             (candidate.DetectedSource is CliInstallSource.WorkspaceNpm or CliInstallSource.GlobalNpm) &&
-            TryParseSemVersion(installedVersion, out var installedParsed, out _) &&
-            TryParseSemVersion(targetVersion, out var targetParsed, out _))
+            string.IsNullOrWhiteSpace(candidate.ProbeError) &&
+            TryParseSemVersion(installedVersion, out _, out _) &&
+            TryParseSemVersion(targetVersion, out _, out _) &&
+            GetReleaseChannel(installedVersion) is not (null or "unknown") &&
+            GetReleaseChannel(installedVersion) == GetReleaseChannel(targetVersion))
         {
-            canAutoUpdate = targetParsed > installedParsed;
+            canAutoUpdate = CompareSemVersions(targetVersion!, installedVersion!) > 0;
         }
 
         return candidate.DetectedSource switch
@@ -462,29 +637,33 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
                 new CliUpdateInstruction(
                     UpdateCommand: null,
                     CanAutoUpdate: false,
-                    DisplayMessage: "Run 'npm install --save-dev @bradygaster/squad-cli' to install Squad CLI in this workspace.",
+                    DisplayMessage: candidate.IsPresent ? candidate.ProbeError :
+                        $"Run 'npm install --save-dev {SquadPackageName}@{SquadRuntimeCompatibility.BaselineCliVersion}' to install Squad CLI in this workspace.",
                     TargetVersion: targetVersion),
 
             CliInstallSource.WorkspaceNpm =>
                 new CliUpdateInstruction(
-                    UpdateCommand: canAutoUpdate ? $"npm install --save-dev {SquadPackageName}@{targetVersion}" : null,
+                    UpdateCommand: canAutoUpdate ? $"npm install --save-dev --save-exact {SquadPackageName}@{targetVersion}" : null,
                     CanAutoUpdate: canAutoUpdate,
-                    DisplayMessage: null,
+                    DisplayMessage: candidate.ProbeError ?? "Check for updates explicitly to discover a target in the selected release channel.",
                     TargetVersion: targetVersion),
 
             CliInstallSource.GlobalNpm =>
                 new CliUpdateInstruction(
                     UpdateCommand: canAutoUpdate ? $"npm install -g {SquadPackageName}@{targetVersion}" : null,
                     CanAutoUpdate: canAutoUpdate,
-                    DisplayMessage: null,
+                    DisplayMessage: candidate.ProbeError ?? candidate.UpdateInstruction.DisplayMessage ??
+                        "Check for updates explicitly to discover a target in the selected release channel.",
                     TargetVersion: targetVersion),
 
             CliInstallSource.NativeWinget =>
                 new CliUpdateInstruction(
-                    UpdateCommand: SquadCliCommands.WingetUpgradeCommand,
-                    CanAutoUpdate: candidate.IsAvailable,
-                    DisplayMessage: "Squad CLI is installed via winget. Run 'winget upgrade --id BradyGaster.SquadCLI' to update it.",
-                    TargetVersion: targetVersion),
+                    UpdateCommand: null,
+                    CanAutoUpdate: false,
+                    DisplayMessage: candidate.PackageId is not null
+                        ? $"Squad CLI package '{candidate.PackageId}' was detected at '{candidate.ProvenancePath}'. Check that exact WinGet package for available versions; no published target has been verified."
+                        : $"WinGet path '{candidate.ProvenancePath}' was detected, but the package identity is ambiguous. Verify the owning package before updating.",
+                    TargetVersion: null),
 
             CliInstallSource.NativeOther =>
                 new CliUpdateInstruction(
@@ -638,6 +817,45 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
         return SquadRuntimeCompatibility.TryParseVersion(normalized, out _);
     }
 
+    private static string? GetReleaseChannel(string? version)
+    {
+        if (!SquadRuntimeCompatibility.TryParseVersion(version, out _)) return null;
+        var withoutBuild = version!.Split('+')[0];
+        var dash = withoutBuild.IndexOf('-');
+        if (dash < 0) return "stable";
+        var qualifier = withoutBuild[(dash + 1)..].Split('.')[0].ToLowerInvariant();
+        return qualifier switch
+        {
+            "preview" => "preview",
+            "insider" or "insiders" => "insider",
+            _ => "unknown"
+        };
+    }
+
+    private static int CompareSemVersions(string left, string right)
+    {
+        SquadRuntimeCompatibility.TryParseVersion(left, out var leftCore);
+        SquadRuntimeCompatibility.TryParseVersion(right, out var rightCore);
+        var comparison = leftCore.CompareTo(rightCore);
+        if (comparison != 0) return comparison;
+        var leftPre = left.Split('+')[0].Split('-', 2).Skip(1).FirstOrDefault();
+        var rightPre = right.Split('+')[0].Split('-', 2).Skip(1).FirstOrDefault();
+        if (leftPre is null || rightPre is null) return leftPre == rightPre ? 0 : leftPre is null ? 1 : -1;
+        var leftParts = leftPre.Split('.');
+        var rightParts = rightPre.Split('.');
+        for (var i = 0; i < Math.Min(leftParts.Length, rightParts.Length); i++)
+        {
+            var leftNumeric = leftParts[i].All(char.IsDigit);
+            var rightNumeric = rightParts[i].All(char.IsDigit);
+            comparison = leftNumeric && rightNumeric
+                ? leftParts[i].Length.CompareTo(rightParts[i].Length)
+                : leftNumeric == rightNumeric ? 0 : leftNumeric ? -1 : 1;
+            if (comparison == 0) comparison = string.CompareOrdinal(leftParts[i], rightParts[i]);
+            if (comparison != 0) return comparison;
+        }
+        return leftParts.Length.CompareTo(rightParts.Length);
+    }
+
     private static string? BuildProbeError(CliInvocationResult result)
     {
         if (!string.IsNullOrWhiteSpace(result.Stderr))
@@ -670,7 +888,10 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
             IsAvailable: true,
             AgentCmdSupport: CliCapabilityStatus.Unknown,
             ProbeError: null,
-            UpdateInstruction: new CliUpdateInstruction(null, false, null, null));
+            UpdateInstruction: new CliUpdateInstruction(null, false, null, null))
+        {
+            ProvenancePath = entryScriptPath ?? executablePath
+        };
     }
 
     private static ResolvedCliCandidate CreateUnavailableCandidate(
@@ -700,7 +921,7 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
         return Path.GetExtension(path).ToLowerInvariant() switch
         {
             ".exe" => CliRuntimeType.NativeExecutable,
-            ".cmd" => CliRuntimeType.NpmShim,
+            ".cmd" or ".bat" => CliRuntimeType.NpmShim,
             _ => CliRuntimeType.NodeScript
         };
     }
@@ -775,11 +996,32 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
         public static bool operator <=(ParsedSemVersion left, ParsedSemVersion right) => left.CompareTo(right) <= 0;
     }
 
+    private static string GetExecutableProvenancePath(string executablePath)
+    {
+        try { return File.ResolveLinkTarget(executablePath, returnFinalTarget: true)?.FullName ?? executablePath; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return executablePath; }
+    }
+
+    private static string? GetWingetPackageId(string executablePath)
+    {
+        var segments = NormalizePath(executablePath).Split(Path.DirectorySeparatorChar);
+        var packages = Array.FindIndex(segments, s => s.Equals("Packages", StringComparison.OrdinalIgnoreCase));
+        if (packages < 1 || !segments[packages - 1].Equals("WinGet", StringComparison.OrdinalIgnoreCase) ||
+            packages + 1 >= segments.Length)
+            return null;
+        var packageDirectory = segments[packages + 1];
+        foreach (var id in new[] { SquadCliCommands.WingetPackageId, SquadCliCommands.LegacyWingetPackageId })
+            if (packageDirectory.StartsWith(id + "_", StringComparison.OrdinalIgnoreCase) ||
+                packageDirectory.Equals(id, StringComparison.OrdinalIgnoreCase))
+                return id;
+        return null;
+    }
+
     private static CliInstallSource GetNativeInstallSource(string executablePath)
     {
         var normalized = NormalizePath(executablePath)
             .Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar);
-        if (normalized.IndexOf($"{Path.DirectorySeparatorChar}Microsoft{Path.DirectorySeparatorChar}WinGet{Path.DirectorySeparatorChar}Packages{Path.DirectorySeparatorChar}",
+        if (normalized.IndexOf($"{Path.DirectorySeparatorChar}Microsoft{Path.DirectorySeparatorChar}WinGet{Path.DirectorySeparatorChar}",
                 StringComparison.OrdinalIgnoreCase) >= 0)
         {
             return CliInstallSource.NativeWinget;

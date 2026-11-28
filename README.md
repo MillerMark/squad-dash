@@ -12,9 +12,9 @@ A Windows WPF dashboard for managing AI coding agents powered by the [Squad CLI]
 |---|---|
 | **Windows** | WPF app — Windows only |
 | **.NET 10 SDK** | `net10.0-windows` target |
-| **Node.js LTS** | `node`, `npm`, and `npx` must be on `PATH` — required at runtime. Download from [nodejs.org](https://nodejs.org/). |
+| **Node.js** | Embedded bridge: Node 22.13+ within 22.x, or 24+. npm is needed for npm acquisition, not standalone CLI execution. Download from [nodejs.org](https://nodejs.org/). |
 
-> **Why Node.js?** SquadDash shells out to `node`/`npm`/`npx` at runtime to install and run the Squad CLI inside each workspace. The Squad SDK bridge (`Squad.SDK/runPrompt.js`) also invokes `node` directly from `PATH` to execute prompts — so Node.js must be installed system-wide, not just bundled with a single tool. The app checks for all three on startup and shows an error if any are missing. **Node.js LTS (v20 or later) is recommended.**
+> **Independent runtimes:** Standalone Squad CLI packages carry their own Node runtime. npm CLI 2.0 requires Node >=22.5.0; the installed and locked CLI 0.12.0 also declares that package-only floor, but its locked Copilot SDK `1.0.11` raises acquisition's floor to **22.12.0**. Existing npm installations use their own CLI and bundled Squad/Copilot SDK engine metadata. The embedded SDK remains `0.9.5-insider.1`: its `>=22.5.0` engine intersects with production parser dependencies' `^20.19.0 || ^22.13.0 || >=24` requirement, giving the bridge requirement above. Development-only ESLint requirements do not set the bridge floor. Failures identify the actual executable and whether the CLI or bridge is affected.
 
 ---
 
@@ -26,7 +26,7 @@ git clone <repo-url>
 cd squad-dash
 
 # 2. Install root-level npm dependencies (Squad CLI dev tooling)
-npm install
+npm ci
 
 # 3. Build
 dotnet build squad-dash.slnx
@@ -141,15 +141,11 @@ Tests use NUnit 4.4+. Test files live in `SquadDash.Tests/`.
 
 ## How Squad Installation Works
 
-When you point SquadDash at a workspace folder, it:
+Opening a workspace is read-only. Local discovery does not query the npm registry. Explicit installation preserves usable existing selections, with auto precedence native, workspace npm, then global npm.
 
-1. Verifies `node`, `npm`, and `npx` are on `PATH`
-2. Ensures a `package.json` exists in the workspace (creates one if not)
-3. Runs `npm install` to install the Squad CLI locally
-4. Applies Windows compatibility fixes to the installed CLI
-5. Runs `squad init` if the workspace hasn't been initialized yet
+New acquisition requests **exactly 0.12.0**: `winget install --id bradygaster.Squad --exact --version 0.12.0`, falling back only to `npm install --save-dev --save-exact @bradygaster/squad-cli@0.12.0` if that native pin is unavailable. This pin is backed by the root lockfile's artifact integrity and the installed CLI package/entry hashes in `SquadDash.Tests/Fixtures/SquadCompatibility/compatibility-fixture-contract.v1.json`; this is artifact identity evidence, not full release qualification. The current WinGet identity is verified by the [immutable 2.0.0 manifest](https://github.com/microsoft/winget-pkgs/blob/3c26f82f614b3aed900fa5828b57d4b8ff88bd0c/manifests/b/bradygaster/Squad/2.0.0/bradygaster.Squad.installer.yaml), not evidence that a 0.12.0 native package exists. Cancellation stops acquisition. Historical `BradyGaster.SquadCLI` installations remain detectable and are not renamed or uninstalled. Availability of historical or preview WinGet packages is not assumed.
 
-Installation state is tracked by the presence of `.squad/team.md`, `package.json`, and `node_modules/.bin/squad.cmd` in the workspace.
+Explicit npm installation checks its Node/npm prerequisites, creates a manifest only if absent, and applies only known version-and-shape compatibility repairs before initialization. Existing user dependencies are never repaired merely by discovery. The application-owned SDK bundle is checked at bridge startup and fails clearly if required repair is unsafe. Unknown/newer dependency shapes are preserved, not rewritten. Stable, preview and insider identities remain distinct; dist-tags are not exact version pins. Promotion of the default to 2.x belongs to task `SQUADCOMPAT-20261124-012`.
 
 ---
 

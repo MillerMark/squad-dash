@@ -864,15 +864,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         if (staleProcess is not null)
             TryKill(staleProcess);
 
-        if (_processStartInfoFactory is null) {
-            var compatibilityResult = SquadRuntimeCompatibility.Repair(
-                _workspacePaths?.SquadSdkDirectory ?? throw new InvalidOperationException("WorkspacePaths not configured"),
-                "Bundled Squad SDK");
-            if (!compatibilityResult.Success)
-                throw new InvalidOperationException(compatibilityResult.ToDisplayText());
-        }
-
-        var startInfo = _processStartInfoFactory?.Invoke() ?? BuildDefaultStartInfo();
+        var startInfo = _processStartInfoFactory?.Invoke() ?? BuildValidatedDefaultStartInfo();
         var process = new Process {
             StartInfo = startInfo,
             EnableRaisingEvents = true
@@ -989,6 +981,18 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         //    This preserves backward-compatibility for non-standard Node.js installations.
         SquadDashTrace.Write("Bridge", "node.exe not found in well-known locations or PATH scopes; falling back to bare 'node'.");
         return "node";
+    }
+
+    private ProcessStartInfo BuildValidatedDefaultStartInfo() {
+        var startInfo = BuildDefaultStartInfo();
+        var prerequisite = SquadBridgePrerequisites.ValidateAsync(startInfo.FileName, new SystemProcessRunner())
+            .GetAwaiter().GetResult();
+        if (!prerequisite.Success)
+            throw new InvalidOperationException(prerequisite.Message);
+        var compatibilityResult = SquadRuntimeCompatibility.Repair(startInfo.WorkingDirectory, "Bundled Squad SDK");
+        if (!compatibilityResult.Success)
+            throw new InvalidOperationException(compatibilityResult.ToDisplayText());
+        return startInfo;
     }
 
     private ProcessStartInfo BuildDefaultStartInfo() {
@@ -2405,7 +2409,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         var sessionId = "doc-revision-" + Guid.NewGuid().ToString("N")[..8];
         // Do NOT override WorkingDirectory — runPrompt.js must run from the SDK directory.
         // workingDirectory is only used as context in the prompt request payload.
-        var psi = _processStartInfoFactory?.Invoke() ?? BuildDefaultStartInfo();
+        var psi = _processStartInfoFactory?.Invoke() ?? BuildValidatedDefaultStartInfo();
 
         var process = new Process { StartInfo = psi };
         var accumulated = new StringBuilder();

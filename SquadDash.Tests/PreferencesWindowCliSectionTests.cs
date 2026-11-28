@@ -154,6 +154,7 @@ internal sealed class PreferencesWindowCliSectionTests
         var prefixDir   = workspace.GetPath("npm-prefix");
         Directory.CreateDirectory(prefixDir);
         File.WriteAllText(Path.Combine(prefixDir, "squad.cmd"), string.Empty);
+        File.WriteAllText(Path.Combine(prefixDir, "node.exe"), string.Empty);
         var packageRoot = Path.Combine(prefixDir, "node_modules", "@bradygaster", "squad-cli");
         var binSubDir   = Path.Combine(packageRoot, "bin");
         Directory.CreateDirectory(binSubDir);
@@ -163,6 +164,10 @@ internal sealed class PreferencesWindowCliSectionTests
 
         var runner = new StubProcessRunner((fileName, args, _) =>
         {
+            if (args is ["--version"])
+                return new CliInvocationResult(0, "v24.0.0", string.Empty, false);
+            if (args.Length == 2 && args[1] == "--version")
+                return new CliInvocationResult(0, "0.9.6", string.Empty, false);
             if (args is ["config", "get", "prefix"])
                 return new CliInvocationResult(0, prefixDir, string.Empty, false);
             // NpmShim probe: cmd.exe /d /s /c "squad.cmd" --version
@@ -177,6 +182,8 @@ internal sealed class PreferencesWindowCliSectionTests
         var service = new SquadCliResolutionService(runner, env);
 
         var candidate = await service.ResolveWithModeAsync(CliSelectionMode.GlobalNpm, workspace.GetPath("repo"));
+        Assert.That(candidate.UpdateInstruction.TargetVersion, Is.Null);
+        candidate = await service.DiscoverUpdateAsync(candidate);
 
         Assert.Multiple(() =>
         {
@@ -194,6 +201,7 @@ internal sealed class PreferencesWindowCliSectionTests
         var prefixDir   = workspace.GetPath("npm-prefix");
         Directory.CreateDirectory(prefixDir);
         File.WriteAllText(Path.Combine(prefixDir, "squad.cmd"), string.Empty);
+        File.WriteAllText(Path.Combine(prefixDir, "node.exe"), string.Empty);
         var packageRoot = Path.Combine(prefixDir, "node_modules", "@bradygaster", "squad-cli");
         var binSubDir   = Path.Combine(packageRoot, "bin");
         Directory.CreateDirectory(binSubDir);
@@ -203,6 +211,10 @@ internal sealed class PreferencesWindowCliSectionTests
 
         var runner = new StubProcessRunner((fileName, args, _) =>
         {
+            if (args is ["--version"])
+                return new CliInvocationResult(0, "v24.0.0", string.Empty, false);
+            if (args.Length == 2 && args[1] == "--version")
+                return new CliInvocationResult(0, installedVersion, string.Empty, false);
             if (args is ["config", "get", "prefix"])
                 return new CliInvocationResult(0, prefixDir, string.Empty, false);
             // NpmShim probe: cmd.exe /d /s /c "squad.cmd" --version
@@ -216,6 +228,7 @@ internal sealed class PreferencesWindowCliSectionTests
         var service = new SquadCliResolutionService(runner, env);
 
         var candidate = await service.ResolveWithModeAsync(CliSelectionMode.GlobalNpm, workspace.GetPath("repo"));
+        candidate = await service.DiscoverUpdateAsync(candidate);
 
         Assert.That(candidate.UpdateInstruction.CanAutoUpdate, Is.False);
     }

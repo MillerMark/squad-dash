@@ -5,13 +5,16 @@
     "description": "",
     "main": "app.js",
     "scripts": {
-        "test": "node --test offline-test-guard.test.mjs && node --test --import ./offline-test-guard.mjs steeringProtocol.test.mjs squadService.prompt.test.mjs ollamaCompatProxy.test.mjs",
+        "test": "node --test offline-test-guard.test.mjs && node --test --import ./offline-test-guard.mjs steeringProtocol.test.mjs squadService.prompt.test.mjs ollamaCompatProxy.test.mjs packaging.test.mjs",
         "build": "tsc --build",
         "clean": "tsc --build --clean",
         "conformance": "tsx modelConformance.ts",
         "ollama-proxy": "node ollamaCompatProxy.mjs",
         "runprompt": "tsx runPrompt.ts",
-        "postinstall": "patch-package"
+        "postinstall": "patch-package --error-on-fail --error-on-warn"
+    },
+    "engines": {
+        "node": "^22.13.0 || >=24"
     },
     "keywords": [],
     "author": "",
@@ -19,7 +22,6 @@
     "devDependencies": {
         "@types/node": "^25.5.2",
         "eslint": "^10.1.0",
-        "patch-package": "^8.0.1",
         "tsx": "^4.21.0",
         "typescript": "^6.0.2"
     },
@@ -66,6 +68,7 @@
         "optionator": "^0.9.4",
         "p-limit": "^3.1.0",
         "p-locate": "^5.0.0",
+        "patch-package": "^8.0.1",
         "path-exists": "^4.0.0",
         "path-key": "^3.1.1",
         "prelude-ls": "^1.2.1",

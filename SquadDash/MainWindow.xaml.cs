@@ -55615,7 +55615,7 @@ public partial class MainWindow : Window
         await ShowVersionContextMenuAsync().ConfigureAwait(true);
     }
 
-    private async Task ShowVersionContextMenuAsync()
+    private async Task ShowVersionContextMenuAsync(bool discoverUpdates = false)
     {
         var menu = MakeMenu();
         var copyItem = MakeItem("Copy Squad system info");
@@ -55624,9 +55624,26 @@ public partial class MainWindow : Window
 
         var runtime = _squadCliAdapter.RuntimeBinding;
         var candidate = runtime?.Candidate;
-        var updateInstruction = candidate?.UpdateInstruction;
         var workspaceFolder = _currentWorkspace?.FolderPath;
         var globalCandidate = await TryResolveGlobalSquadCliAsync(workspaceFolder).ConfigureAwait(true);
+        if (discoverUpdates)
+        {
+            try
+            {
+                if (candidate is not null)
+                    candidate = await _cliResolutionService.DiscoverUpdateAsync(candidate).ConfigureAwait(true);
+                if (globalCandidate is not null)
+                    globalCandidate = await _cliResolutionService.DiscoverUpdateAsync(globalCandidate).ConfigureAwait(true);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                AppendLine($"CLI update discovery failed: {ex.Message}");
+            }
+        }
+        var updateInstruction = candidate?.UpdateInstruction;
+        var checkUpdatesItem = MakeItem("Check for CLI updates…");
+        checkUpdatesItem.Click += async (_, _) => await ShowVersionContextMenuAsync(discoverUpdates: true).ConfigureAwait(true);
+        menu.Items.Add(checkUpdatesItem);
         bool SelectionIsCurrent()
         {
             if (runtime is not null && runtime.IsCurrent())
@@ -55687,12 +55704,12 @@ public partial class MainWindow : Window
                 { if (SelectionIsCurrent()) InstallOrUpdateGlobalSquadCliAndUse(globalTargetVersion!); };
                 AddCliAction(updateGlobalItem);
             }
-            else if (!detectedGlobalCli && !string.IsNullOrWhiteSpace(globalTargetVersion))
+            else if (SquadCliCommands.GetNewGlobalInstallVersion(globalCandidate) is { } acquisitionVersion)
             {
                 var installGlobalItem = MakeItem(
-                    $"Install global Squad CLI v{globalTargetVersion} and use it for this workspace");
+                    $"Install global Squad CLI v{acquisitionVersion} and use it for this workspace");
                 installGlobalItem.Click += (_, _) =>
-                { if (SelectionIsCurrent()) InstallOrUpdateGlobalSquadCliAndUse(globalTargetVersion!); };
+                { if (SelectionIsCurrent()) InstallOrUpdateGlobalSquadCliAndUse(acquisitionVersion, newInstallation: true); };
                 AddCliAction(installGlobalItem);
             }
 
@@ -55889,7 +55906,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void InstallOrUpdateGlobalSquadCliAndUse(string targetVersion)
+    private async void InstallOrUpdateGlobalSquadCliAndUse(string targetVersion, bool newInstallation = false)
     {
         var workspaceFolder = _currentWorkspace?.FolderPath;
         if (string.IsNullOrWhiteSpace(workspaceFolder) || string.IsNullOrWhiteSpace(targetVersion))
@@ -55897,12 +55914,14 @@ public partial class MainWindow : Window
 
         var runtime = CaptureWorkspaceRuntime();
         var previousVersion = runtime.Assessment.FullVersion;
-        var action = new WorkspaceIssueAction(
-            "Install global Squad CLI",
-            WorkspaceIssueActionKind.LaunchPowerShellCommand,
-            $"npm install -g @bradygaster/squad-cli@{targetVersion}");
         try
         {
+            var command = newInstallation
+                ? await _cliResolutionService.PrepareNewGlobalInstallAsync().ConfigureAwait(true)
+                : $"npm install -g @bradygaster/squad-cli@{targetVersion}";
+            runtime.EnsureCurrent();
+            var action = new WorkspaceIssueAction("Install global Squad CLI",
+                WorkspaceIssueActionKind.LaunchPowerShellCommand, command);
             using var updateProcess = _squadCliAdapter.LaunchPowerShellCommandWindow(action, workspaceFolder, keepOpen: false)
                 ?? throw new InvalidOperationException("Could not start the global Squad CLI installation.");
             await updateProcess.WaitForExitAsync();

@@ -21,6 +21,19 @@ internal sealed class SquadCliCommandsTests {
     }
 
     [Test]
+    public void InstallLocalCliWithNode_BindsExactExecutableAndQuotedScriptWithoutShell() {
+        var command = SquadCliCommands.InstallLocalCliWithNode(
+            @"C:\Node Tools\node.exe", @"D:\npm & tools\node_modules\npm\bin\npm-cli.js");
+
+        Assert.Multiple(() => {
+            Assert.That(command.FileName, Is.EqualTo(@"C:\Node Tools\node.exe"));
+            Assert.That(command.Arguments, Is.EqualTo(
+                "\"D:\\npm & tools\\node_modules\\npm\\bin\\npm-cli.js\" install --save-dev --save-exact @bradygaster/squad-cli@0.12.0"));
+            Assert.That(command.DisplayName, Is.EqualTo(SquadCliCommands.InstallLocalCli.DisplayName));
+        });
+    }
+
+    [Test]
     public void Init_HasNodeFileName() {
         Assert.That(SquadCliCommands.Init.FileName, Is.EqualTo("node"));
     }
@@ -40,13 +53,39 @@ internal sealed class SquadCliCommandsTests {
     }
 
     [Test]
-    public void Doctor_HasCmdExeFileName() {
-        Assert.That(SquadCliCommands.Doctor.FileName, Is.EqualTo("cmd.exe"));
+    public void Doctor_UsesExistingNodeRuntime() {
+        Assert.That(SquadCliCommands.Doctor.FileName, Is.EqualTo("node"));
     }
 
     [Test]
-    public void Doctor_ArgumentsContainNpxAndDoctor() {
-        Assert.That(SquadCliCommands.Doctor.Arguments, Does.Contain("npx").And.Contain("doctor"));
+    public void Doctor_DoesNotImplicitlyAcquireCli() {
+        Assert.That(SquadCliCommands.Doctor.Arguments,
+            Does.Contain(SquadCliCommands.LocalCliEntryPath).And.Contain("doctor").And.Not.Contain("npx"));
+    }
+
+    [Test]
+    public void Acquisition_UsesExactVerifiedPinAndCurrentWingetIdentity() {
+        Assert.Multiple(() => {
+            Assert.That(SquadCliCommands.InstallLocalCli.Arguments,
+                Is.EqualTo("/d /c npm install --save-dev --save-exact @bradygaster/squad-cli@0.12.0"));
+            Assert.That(SquadCliCommands.InstallNativeCliWithWinget.Arguments,
+                Does.Contain("--id bradygaster.Squad --exact --version 0.12.0"));
+            Assert.That(SquadCliCommands.LegacyWingetPackageId, Is.EqualTo("BradyGaster.SquadCLI"));
+        });
+    }
+
+    [TestCase(false, false, "0.12.0")]
+    [TestCase(true, false, null)]
+    [TestCase(true, true, null)]
+    public void NewGlobalAcquisition_IsPinnedAndNeverReplacesExistingInstall(
+        bool present, bool usable, string? expected) {
+        var candidate = CreateCandidate(CliRuntimeType.NpmShim, @"C:\npm\squad.cmd") with {
+            IsPresent = present, IsAvailable = usable, Version = "2.0.0-preview.1",
+            UpdateInstruction = new CliUpdateInstruction("npm install -g @bradygaster/squad-cli@2.0.0-preview.2",
+                true, null, "2.0.0-preview.2")
+        };
+        Assert.That(SquadCliCommands.GetNewGlobalInstallVersion(candidate), Is.EqualTo(expected));
+        Assert.That(SquadCliCommands.GetNewGlobalInstallVersion(null), Is.Null);
     }
 
     [Test]
