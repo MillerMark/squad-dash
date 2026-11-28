@@ -20,6 +20,12 @@ internal enum RecoveryInboxRefreshMode
     ExplicitRecoveryAction
 }
 
+/// <summary>
+/// Passive opening, discovery and diagnostic reads preserve workspace-owned trees.
+/// Previously authorized restored execution (including resume preflight) and reactive
+/// documentation invalidation after opening are explicit exceptions, not passive reads.
+/// User-initiated recovery and acceptance actions are also outside this guarantee.
+/// </summary>
 internal static class WorkspaceOpeningPresentation
 {
     internal static async Task<InterruptedPromptRecoveryState> EnrichInterruptedPromptRecoveryAsync(

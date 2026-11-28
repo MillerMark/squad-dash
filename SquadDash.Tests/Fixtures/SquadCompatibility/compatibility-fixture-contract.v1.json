@@ -12,6 +12,16 @@
   "immutability": "Retain v1 and its producer provenance; new captures and approved SDK changes require a new manifest revision and requalification of every ordinary-session row.",
   "qualificationFloor": "0.12.0",
   "olderFallbacks": "Existing downlevel tests remain in place. They are not an expanded support promise.",
+  "openingPreservationContract": {
+    "scope": "Passive opening, discovery and diagnostic reads preserve workspace-owned project, main-worktree, linked and external trees, including absent paths.",
+    "precondition": "Preservation fixtures contain no previously authorized runnable plan work or restored loop execution envelope, and inject no external documentation edits.",
+    "exceptions": [
+      "Previously authorized restored execution may resume, including queued-command reconstruction, execution preflight and durable runtime transitions; existing resume behavior is preserved.",
+      "Reactive documentation invalidation after opening may mark an externally edited approved, non-current document NeedsReview and persist docsRoot\\.doc-status.json."
+    ],
+    "explicitActions": "User-initiated recovery and acceptance actions are outside passive opening.",
+    "evidenceBoundary": "Production opening seams and drained presentation callbacks are exercised, not unrestricted MainWindow execution or exact-artifact ordinary-session qualification. Historical characterization and producer provenance below remain unchanged."
+  },
   "artifactSearchScope": [
     "node_modules\\@bradygaster\\squad-cli",
     "Squad.SDK\\node_modules\\@bradygaster\\squad-sdk",
@@ -69,7 +79,7 @@
       "workspaceProducerTargets": ["0.12.0", "previously-supported-older"],
       "layouts": ["local", "linked", "external", "worktree", "worktree-linked"],
       "embeddedSdk": "0.9.5-insider.1",
-      "target": "Existing sessions and explicit legacy actions preserved; opening read-only.",
+      "target": "Existing sessions and explicit legacy actions preserved; passive opening read-only under openingPreservationContract.",
       "status": "blocked-producer-capture-and-session-qualification"
     },
     {
@@ -78,7 +88,7 @@
       "workspaceProducerTargets": ["0.13.1", "0.12.0", "previously-supported-older"],
       "layouts": ["local", "linked", "external", "worktree", "worktree-linked"],
       "embeddedSdk": "0.9.5-insider.1",
-      "target": "Existing sessions and explicit legacy actions preserved; opening read-only.",
+      "target": "Existing sessions and explicit legacy actions preserved; passive opening read-only under openingPreservationContract.",
       "status": "blocked-exact-artifact"
     },
     {
@@ -144,7 +154,7 @@
       "source": "SquadDash\\MainWindow.xaml.cs:44842-44868",
       "observation": "Opening calls host instruction, scribe, planning, fact-checker, teamRoot repair and universe/casting initialization. Disposable helper replay demonstrates writes to linked state; not a complete real-MainWindow opening simulation.",
       "test": "SquadCompatibilityFixtureTests.OpeningHelpers_CurrentlyWriteLinkedState_NotAnApprovedOpeningContract",
-      "acceptance": "Replace helper-write characterization with real opening no-write assertions in Step 3; this defect is NOT accepted permanent behavior."
+      "acceptance": "Replace helper-write characterization with real passive-opening no-write assertions in Step 3 under openingPreservationContract; this defect is NOT accepted permanent behavior."
     },
     {
       "id": "MINIMUM-ONLY",

@@ -11,6 +11,10 @@ using App = ProductionApp::SquadDash;
 
 namespace SquadDash.Tests;
 
+// Preservation fixtures exercise passive opening without authorized runnable work or a
+// restored loop execution envelope. Previously authorized execution (including preflight)
+// and documentation invalidation reacting to later external edits are explicit exceptions;
+// explicit recovery/acceptance actions are not passive opening.
 [TestFixture, NonParallelizable]
 internal sealed class WorkspaceOpeningOrchestrationTests
 {
@@ -82,6 +86,8 @@ internal sealed class WorkspaceOpeningOrchestrationTests
                         new App.ApprovalActionCoordinator(), (_, _, _) =>
                             throw new AssertionException("Opening must not write approval evidence.")));
                 Assert.That(state.Plans.Select(plan => plan.PlanId), Does.Contain(waiting.PlanId));
+                Assert.That(state.Plans.Where(App.QueuedPlanRuntimeCommand.ShouldRestoreAutomaticResume), Is.Empty,
+                    "Passive preservation requires no previously authorized plan eligible for automatic resume.");
 
                 using var watchers = new App.WorkspaceFileWatcherCoordinator(
                     (action, _) => scheduled.Post(action),
