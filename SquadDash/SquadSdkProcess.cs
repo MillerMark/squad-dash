@@ -1235,21 +1235,19 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
 
     private async Task SendBridgeRequestAsync<TRequest>(TRequest request, SquadRuntimeBinding? runtimeBinding = null) {
         RequireProviderOrControlledContextReview();
-        object outgoing = request!;
         if (request is SquadSdkSteerRequest steer) {
             runtimeBinding ??= CaptureSessionRuntime(steer.SessionId);
-            if (runtimeBinding is not null)
-                outgoing = BuildRuntimeBoundRequest(outgoing, runtimeBinding);
         }
         else if ((runtimeBinding is not null || RuntimeBindingProvider is not null) &&
                  request is SquadSdkPromptRequest or SquadSdkDelegateRequest or SquadSdkNamedAgentRequest or SquadSdkPrepareSessionRequest or SquadSdkRunLoopRequest) {
             runtimeBinding ??= RuntimeBindingProvider?.Invoke() ?? throw new SquadRuntimeChangedException();
-            outgoing = BuildRuntimeBoundRequest(outgoing, runtimeBinding);
         }
-        var payload = JsonSerializer.Serialize(outgoing);
 
         await _stdinWriteLock.WaitAsync().ConfigureAwait(false);
         try {
+            // Reobserve after queued writers, not before waiting: workspace ownership can change without a CLI switch.
+            var outgoing = BuildRuntimeBoundRequest(request!, runtimeBinding);
+            var payload = JsonSerializer.Serialize(outgoing);
             runtimeBinding?.EnsureCurrent();
             StreamWriter? input;
             lock (_stateLock) {
@@ -1272,34 +1270,36 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
         }
     }
 
-    internal static object BuildRuntimeBoundRequest(object request, SquadRuntimeBinding binding) {
-        binding.EnsureCurrent();
-        if (request is SquadSdkPrepareSessionRequest prepare)
-            binding.EnsureMatches(binding.Candidate, prepare.Cwd);
-        if (request is SquadSdkRunLoopRequest loop)
-            binding.EnsureMatches(binding.Candidate, loop.Cwd);
+    internal static object BuildRuntimeBoundRequest(object request, SquadRuntimeBinding? binding) {
+        var cwd = request switch {
+            SquadSdkPromptRequest prompt => prompt.Cwd,
+            SquadSdkDelegateRequest delegation => delegation.Cwd,
+            SquadSdkNamedAgentRequest named => named.Cwd,
+            SquadSdkPrepareSessionRequest prepare => prepare.Cwd,
+            SquadSdkRunLoopRequest loop => loop.Cwd,
+            SquadSdkSteerRequest => binding?.WorkspaceDirectory ?? string.Empty,
+            _ => null
+        };
+        if (cwd is null)
+            return request;
+        binding = SquadBridgePromptBuilder.RefreshCastingBinding(binding, cwd);
+        var protectCasting = binding?.ProtectCasting != false;
+        var instruction = binding is null ? string.Empty : SquadBridgePromptBuilder.CastingInstruction(binding);
+        string AppendInstruction(string text) => string.IsNullOrEmpty(instruction)
+            ? text : text + Environment.NewLine + instruction;
         return request switch {
-            SquadSdkPromptRequest prompt => BindPrompt(prompt, binding),
-            SquadSdkDelegateRequest delegation => BindDelegation(delegation, binding),
-            SquadSdkNamedAgentRequest namedAgent => BindNamedAgent(namedAgent, binding),
-            SquadSdkSteerRequest steer => steer with { Prompt = steer.Prompt + Environment.NewLine + binding.CastingInstruction },
+            SquadSdkPromptRequest prompt => prompt with {
+                ProtectCasting = protectCasting, Prompt = AppendInstruction(prompt.Prompt) },
+            SquadSdkDelegateRequest delegation => delegation with {
+                ProtectCasting = protectCasting, SelectedOption = AppendInstruction(delegation.SelectedOption) },
+            SquadSdkNamedAgentRequest named => named with {
+                ProtectCasting = protectCasting, SelectedOption = AppendInstruction(named.SelectedOption) },
+            SquadSdkSteerRequest steer => steer with {
+                ProtectCasting = protectCasting, Prompt = AppendInstruction(steer.Prompt) },
+            SquadSdkPrepareSessionRequest prepare => prepare with { ProtectCasting = protectCasting },
+            SquadSdkRunLoopRequest loop => loop with { ProtectCasting = protectCasting },
             _ => request
         };
-    }
-
-    private static SquadSdkPromptRequest BindPrompt(SquadSdkPromptRequest request, SquadRuntimeBinding binding) {
-        binding.EnsureMatches(binding.Candidate, request.Cwd);
-        return request with { Prompt = request.Prompt + Environment.NewLine + binding.CastingInstruction };
-    }
-
-    private static SquadSdkDelegateRequest BindDelegation(SquadSdkDelegateRequest request, SquadRuntimeBinding binding) {
-        binding.EnsureMatches(binding.Candidate, request.Cwd);
-        return request with { SelectedOption = request.SelectedOption + Environment.NewLine + binding.CastingInstruction };
-    }
-
-    private static SquadSdkNamedAgentRequest BindNamedAgent(SquadSdkNamedAgentRequest request, SquadRuntimeBinding binding) {
-        binding.EnsureMatches(binding.Candidate, request.Cwd);
-        return request with { SelectedOption = request.SelectedOption + Environment.NewLine + binding.CastingInstruction };
     }
 
     private async Task ReadOutputLoopAsync(Process process, int processGeneration) {
@@ -2472,8 +2472,7 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
                 sessionId,
                 Model: ResolveRequestModel(ActiveProfile?.Model ?? CopilotDefaultModel),
                 ReasoningEffort: NormalizeReasoningEffort(ActiveProfile?.ReasoningEffort));
-            var payload = JsonSerializer.Serialize(runtimeBinding is null
-                ? request : BuildRuntimeBoundRequest(request, runtimeBinding));
+            var payload = JsonSerializer.Serialize(BuildRuntimeBoundRequest(request, runtimeBinding));
             runtimeBinding?.EnsureCurrent();
             await process.StandardInput.WriteLineAsync(payload).ConfigureAwait(false);
             await process.StandardInput.FlushAsync().ConfigureAwait(false);
@@ -2661,7 +2660,8 @@ internal sealed record SquadSdkPromptRequest(
     [property: JsonPropertyName("namedAgentRoutes"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<SquadSdkNamedAgentRoute>? NamedAgentRoutes = null,
     [property: JsonPropertyName("temporaryAgentRoute"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SquadSdkNamedAgentRoute? TemporaryAgentRoute = null,
     [property: JsonPropertyName("planDelegationGuard"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SquadSdkPlanDelegationGuard? PlanDelegationGuard = null,
-    [property: JsonPropertyName("profileId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ProfileId = null);
+    [property: JsonPropertyName("profileId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ProfileId = null,
+    [property: JsonPropertyName("protectCasting")] bool ProtectCasting = true);
 
 internal sealed record SquadSdkPrepareSessionRequest(
     [property: JsonPropertyName("cwd")] string Cwd,
@@ -2673,7 +2673,8 @@ internal sealed record SquadSdkPrepareSessionRequest(
     [property: JsonPropertyName("reasoningEffort"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReasoningEffort = null,
     [property: JsonPropertyName("namedAgentRoutes"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<SquadSdkNamedAgentRoute>? NamedAgentRoutes = null,
     [property: JsonPropertyName("temporaryAgentRoute"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SquadSdkNamedAgentRoute? TemporaryAgentRoute = null,
-    [property: JsonPropertyName("profileId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ProfileId = null);
+    [property: JsonPropertyName("profileId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ProfileId = null,
+    [property: JsonPropertyName("protectCasting")] bool ProtectCasting = true);
 
 public sealed record SquadSdkKnownPlanWork(
     [property: JsonPropertyName("planId")] string PlanId,
@@ -2706,7 +2707,8 @@ internal sealed record SquadSdkDelegateRequest(
     [property: JsonPropertyName("approvalGroupContext"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ApprovalGroupContext = null,
     [property: JsonPropertyName("namedAgentRoutes"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<SquadSdkNamedAgentRoute>? NamedAgentRoutes = null,
     [property: JsonPropertyName("temporaryAgentRoute"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SquadSdkNamedAgentRoute? TemporaryAgentRoute = null,
-    [property: JsonPropertyName("profileId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ProfileId = null);
+    [property: JsonPropertyName("profileId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ProfileId = null,
+    [property: JsonPropertyName("protectCasting")] bool ProtectCasting = true);
 
 internal sealed record SquadSdkNamedAgentRequest(
     [property: JsonPropertyName("targetAgent")] string TargetAgent,
@@ -2721,7 +2723,8 @@ internal sealed record SquadSdkNamedAgentRequest(
     [property: JsonPropertyName("reasoningEffort"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReasoningEffort = null,
     [property: JsonPropertyName("approvalGroupContext"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ApprovalGroupContext = null,
     [property: JsonPropertyName("agentRoute"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SquadSdkNamedAgentRoute? AgentRoute = null,
-    [property: JsonPropertyName("temporaryAgentRoute"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SquadSdkNamedAgentRoute? TemporaryAgentRoute = null);
+    [property: JsonPropertyName("temporaryAgentRoute"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SquadSdkNamedAgentRoute? TemporaryAgentRoute = null,
+    [property: JsonPropertyName("protectCasting")] bool ProtectCasting = true);
 
 internal sealed record SquadSdkNamedAgentRoute(
     [property: JsonPropertyName("handle")] string Handle,
@@ -2749,7 +2752,8 @@ internal sealed record SquadSdkSteerRequest(
     [property: JsonPropertyName("steeringTurnId")] string SteeringTurnId,
     [property: JsonPropertyName("prompt")] string Prompt,
     [property: JsonPropertyName("requestId")] string RequestId,
-    [property: JsonPropertyName("type")] string Type = "steer");
+    [property: JsonPropertyName("type")] string Type = "steer",
+    [property: JsonPropertyName("protectCasting")] bool ProtectCasting = true);
 
 public sealed record SquadSdkSteerResult(
     bool Accepted,
@@ -2772,7 +2776,8 @@ internal sealed record SquadSdkRunLoopRequest(
     [property: JsonPropertyName("cwd")] string Cwd,
     [property: JsonPropertyName("requestId")] string? RequestId,
     [property: JsonPropertyName("sessionId")] string? SessionId,
-    [property: JsonPropertyName("displayLoopMdPath"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DisplayLoopMdPath)
+    [property: JsonPropertyName("displayLoopMdPath"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DisplayLoopMdPath,
+    [property: JsonPropertyName("protectCasting")] bool ProtectCasting = true)
 {
     public SquadSdkRunLoopRequest(
         string loopMdPath,

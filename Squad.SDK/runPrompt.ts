@@ -17,6 +17,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 type PromptRequest = {
     type?: "prompt";
+    protectCasting?: boolean;
     requestId?: string;
     prompt: string;
     cwd: string;
@@ -32,6 +33,7 @@ type PromptRequest = {
 
 type PrepareSessionRequest = {
     type: "prepare_session";
+    protectCasting?: boolean;
     requestId?: string;
     cwd: string;
     sessionId?: string;
@@ -45,6 +47,7 @@ type PrepareSessionRequest = {
 
 type DelegateRequest = {
     type: "delegate";
+    protectCasting?: boolean;
     requestId?: string;
     selectedOption: string;
     targetAgent: string;
@@ -60,6 +63,7 @@ type DelegateRequest = {
 
 type NamedAgentRequest = {
     type: "named_agent";
+    protectCasting?: boolean;
     requestId?: string;
     targetAgent: string;
     selectedOption: string;
@@ -131,6 +135,7 @@ type HealthCheckRequest = {
 
 type RunLoopRequest = {
     type: "run_loop";
+    protectCasting?: boolean;
     requestId?: string;
     loopMdPath: string;
     displayLoopMdPath?: string;
@@ -599,6 +604,7 @@ function tryParsePromptRequest(parsed: Partial<PromptRequest>): PromptRequest | 
 
     return {
         type: "prompt",
+        protectCasting: parsed.protectCasting !== false,
         requestId,
         prompt,
         cwd,
@@ -623,6 +629,7 @@ function tryParsePrepareSessionRequest(parsed: Partial<PrepareSessionRequest>): 
 
     return {
         type: "prepare_session",
+        protectCasting: parsed.protectCasting !== false,
         requestId: extractRequiredOrUUID(parsed.requestId),
         cwd,
         sessionId: extractOptionalString(parsed.sessionId),
@@ -659,6 +666,7 @@ function tryParseDelegateRequest(parsed: Partial<DelegateRequest>): DelegateRequ
 
     return {
         type: "delegate",
+        protectCasting: parsed.protectCasting !== false,
         requestId,
         selectedOption,
         targetAgent,
@@ -682,6 +690,7 @@ function tryParseNamedAgentRequest(parsed: Partial<NamedAgentRequest>): NamedAge
     if (!targetAgent || !selectedOption || !cwd) return null;
     return {
         type: "named_agent",
+        protectCasting: parsed.protectCasting !== false,
         requestId: extractOptionalString(parsed.requestId),
         targetAgent,
         selectedOption,
@@ -712,6 +721,7 @@ function tryParseRunLoopRequest(parsed: Partial<RunLoopRequest>): RunLoopRequest
 
     return {
         type: "run_loop",
+        protectCasting: parsed.protectCasting !== false,
         requestId,
         loopMdPath,
         displayLoopMdPath,
@@ -1098,6 +1108,11 @@ function buildRunHandlers(requestId: string | undefined, remoteBridge?: RemoteBr
 }
 
 async function handleRunLoop(request: RunLoopRequest): Promise<void> {
+    // The CLI loop bypasses our session hooks. Only a fresh explicit host legacy
+    // assessment may authorize it; prompt text is never an authorization signal.
+    if (request.protectCasting !== false)
+        throw new Error("Casting protection disables run_loop; an explicit host legacy assessment is required.");
+
     const { requestId, sessionId, loopMdPath, cwd } = request;
     const eventLoopMdPath = request.displayLoopMdPath ?? loopMdPath;
 
@@ -1267,6 +1282,7 @@ async function handlePrepareSession(request: PrepareSessionRequest) {
 
     await bridge.prepareSession({
         cwd: request.cwd,
+        protectCasting: request.protectCasting,
         sessionId: request.sessionId,
         configDir: request.configDir,
         model: request.model,
@@ -1429,6 +1445,8 @@ async function handleNamedAgent(request: NamedAgentRequest): Promise<void> {
         finalResponse = await bridge.runNamedAgent(
             {
                 cwd: request.cwd,
+                protectCasting: request.protectCasting,
+                parentSessionId: request.sessionId,
                 selectedOption: request.selectedOption,
                 handoffContext,
                 targetAgent: handle,
@@ -1912,8 +1930,11 @@ async function main() {
             request.sessionId,
             request.prompt,
             request.steeringTurnId,
-            request.attachments),
-        emit);
+            request.attachments,
+            request.protectCasting),
+        emit,
+        request => bridge.tightenSteeringProtection(
+            request.sessionId, request.steeringTurnId, request.protectCasting));
 
     for await (const line of rl) {
         const request = tryParseRequest(line);

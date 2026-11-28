@@ -6,6 +6,7 @@ export type SteerRequest = {
     sessionId: string;
     steeringTurnId: string;
     prompt: string;
+    protectCasting?: boolean;
     attachments?: SquadPromptAttachment[];
 };
 
@@ -28,10 +29,24 @@ export class SteerRequestDispatcher {
 
     public constructor(
         private readonly deliver: (request: SteerRequest) => void | Promise<void>,
-        private readonly emit: (result: SteerResult) => void
+        private readonly emit: (result: SteerResult) => void,
+        private readonly assessProtection?: (request: SteerRequest) => void
     ) { }
 
     public dispatch(request: SteerRequest): void {
+        // Host protection must not wait behind a hung provider delivery.
+        try {
+            this.assessProtection?.(request);
+        } catch (error) {
+            this.emit({
+                type: "steer_result",
+                requestId: request.requestId,
+                sessionId: request.sessionId,
+                accepted: false,
+                message: error instanceof Error ? error.message : String(error)
+            });
+            return;
+        }
         const previous = this.pendingBySession.get(request.sessionId) ?? Promise.resolve();
         const delivery = previous
             .then(() => this.deliver(request))
@@ -162,6 +177,7 @@ export function tryParseSteerRequest(value: unknown): SteerRequest | null {
         sessionId,
         steeringTurnId,
         prompt,
+        protectCasting: record.protectCasting !== false,
         ...(attachments && attachments.length > 0 ? { attachments } : {})
     };
 }

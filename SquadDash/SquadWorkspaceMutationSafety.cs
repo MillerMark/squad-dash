@@ -38,34 +38,46 @@ internal sealed record SquadWorkspaceMutationSafety(bool ProtectCasting, string 
                 }
                 foreach (var name in new[] { "policy.json", "registry.json", "history.json" }) {
                     var path = Path.Combine(root, "casting", name);
-                    if (!File.Exists(path))
-                        continue;
-                    using var document = JsonDocument.Parse(File.ReadAllText(path));
-                    if (document.RootElement.ValueKind != JsonValueKind.Object)
-                        return Protected("Casting metadata is not a recognized legacy object.");
-                    // Do not invent a 2.x schema. Unrecognized ownership/schema markers protect state
-                    // until the managed-casting task qualifies the exact producer format.
-                    var allowed = name switch {
-                        "policy.json" => new[] { "casting_policy_version", "universe", "allowlist", "universes", "rules", "max_agents", "overflow_strategy", "allowlist_universes", "universe_capacity" },
-                        "registry.json" => new[] { "version", "agents", "universe", "created", "updated" },
-                        _ => new[] { "version", "entries", "history", "universe_usage", "assignments", "universe_usage_history", "assignment_cast_snapshots" }
-                    };
-                    if (document.RootElement.EnumerateObject().Any(p => !allowed.Contains(p.Name)))
-                        return Protected("Casting state contains managed or unqualified metadata.");
-                    if (document.RootElement.TryGetProperty("version", out var version) &&
-                        (version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var number) || number != 1))
-                        return Protected("Casting schema version is not qualified for legacy mutation.");
-                    if (document.RootElement.TryGetProperty("casting_policy_version", out var policyVersion) &&
-                        (policyVersion.ValueKind != JsonValueKind.String || policyVersion.GetString() is not ("1.0" or "1.1")))
-                        return Protected("Casting policy version is not qualified for legacy mutation.");
-                    if (document.RootElement.TryGetProperty("agents", out var agents) && agents.ValueKind != JsonValueKind.Object)
-                        return Protected("Casting membership is ambiguous.");
+                    var castingSafety = ObserveCastingFile(path, name);
+                    if (castingSafety.ProtectCasting)
+                        return castingSafety;
                 }
             }
             return new(false, "Observed legacy workspace metadata; no managed ownership inferred from CLI selection.");
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or NotSupportedException or System.Security.SecurityException) {
             return Protected($"Workspace state cannot be safely interpreted: {ex.Message}");
+        }
+    }
+
+    internal static SquadWorkspaceMutationSafety ObserveCastingFile(string path, string name) {
+        try {
+            if (!File.Exists(path))
+                return new(false, "No existing casting file.");
+            using var document = JsonDocument.Parse(File.ReadAllText(path));
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+                return Protected("Casting metadata is not a recognized legacy object.");
+            // Do not invent a 2.x schema. Unrecognized ownership/schema markers protect state
+            // until the managed-casting task qualifies the exact producer format.
+            var allowed = name switch {
+                "policy.json" => new[] { "casting_policy_version", "universe", "allowlist", "universes", "rules", "max_agents", "overflow_strategy", "allowlist_universes", "universe_capacity" },
+                "registry.json" => new[] { "version", "agents", "universe", "created", "updated" },
+                _ => new[] { "version", "entries", "history", "universe_usage", "assignments", "universe_usage_history", "assignment_cast_snapshots" }
+            };
+            if (document.RootElement.EnumerateObject().Any(p => !allowed.Contains(p.Name)))
+                return Protected("Casting state contains managed or unqualified metadata.");
+            if (document.RootElement.TryGetProperty("version", out var version) &&
+                (version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var number) || number != 1))
+                return Protected("Casting schema version is not qualified for legacy mutation.");
+            if (document.RootElement.TryGetProperty("casting_policy_version", out var policyVersion) &&
+                (policyVersion.ValueKind != JsonValueKind.String || policyVersion.GetString() is not ("1.0" or "1.1")))
+                return Protected("Casting policy version is not qualified for legacy mutation.");
+            if (document.RootElement.TryGetProperty("agents", out var agents) && agents.ValueKind != JsonValueKind.Object)
+                return Protected("Casting membership is ambiguous.");
+            return new(false, "Observed legacy casting metadata.");
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or NotSupportedException or System.Security.SecurityException) {
+            return Protected($"Casting state cannot be safely interpreted: {ex.Message}");
         }
     }
 

@@ -22,13 +22,15 @@ internal static class SquadTeamRootRepairService {
         var normalized = Path.GetFullPath(workspaceFolder)
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
-        var squadDir = Path.Combine(normalized, ".squad");
+        var layout = SquadWorkspaceLayoutResolver.Resolve(normalized);
+        var squadDir = layout?.ProjectSquadFolderPath ?? Path.Combine(normalized, ".squad");
         if (!Directory.Exists(squadDir))
             return SquadTeamRootAssessment.Clean(normalized);
 
         try {
             var configPath = Path.Combine(squadDir, "config.json");
-            var configNeedsRepair = File.Exists(configPath) && IsTeamRootMisconfigured(configPath, normalized);
+            var configNeedsRepair = File.Exists(configPath) &&
+                IsTeamRootMisconfigured(configPath, Path.GetDirectoryName(squadDir)!);
             var pollution = FindRootPollution(normalized, squadDir);
             var safety = SquadWorkspaceMutationSafety.Observe(normalized);
             return new SquadTeamRootAssessment(normalized, configNeedsRepair, pollution,
@@ -48,21 +50,24 @@ internal static class SquadTeamRootRepairService {
     public static bool RepairConfig(string workspaceFolder, SquadRuntimeAssessment assessment) {
         var normalized = Path.GetFullPath(workspaceFolder)
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        var configPath = Path.Combine(normalized, ".squad", "config.json");
+        var layout = SquadWorkspaceLayoutResolver.Resolve(normalized);
+        var squadDir = layout?.ProjectSquadFolderPath ?? Path.Combine(normalized, ".squad");
+        var projectDirectory = Path.GetDirectoryName(squadDir)!;
+        var configPath = Path.Combine(squadDir, "config.json");
 
         var blocked = SquadInstallerService.GetHostMutationBlockReason(normalized, assessment);
         if (blocked is not null)
             throw new InvalidOperationException(blocked);
 
-        if (!IsTeamRootMisconfigured(configPath, normalized))
+        if (!IsTeamRootMisconfigured(configPath, projectDirectory))
             return false;
 
-        var rootCastingBlock = GetRootCastingBlockReason(normalized, Path.Combine(normalized, ".squad"));
+        var rootCastingBlock = GetRootCastingBlockReason(projectDirectory, squadDir);
         if (rootCastingBlock is not null)
             throw new InvalidOperationException(rootCastingBlock);
 
         var obj = JsonNode.Parse(File.ReadAllText(configPath))!.AsObject();
-        obj["teamRoot"] = ".squad";
+        obj["teamRoot"] = Path.GetFileName(squadDir);
         var updated = obj.ToJsonString(JsonFileStorage.PrettyPrint);
         File.WriteAllText(configPath, updated + Environment.NewLine, Encoding.UTF8);
         return true;
@@ -74,7 +79,8 @@ internal static class SquadTeamRootRepairService {
     public static SquadTeamRootCleanupResult CleanRootPollution(string workspaceFolder, SquadRuntimeAssessment assessment) {
         var normalized = Path.GetFullPath(workspaceFolder)
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        var squadDir = Path.Combine(normalized, ".squad");
+        var layout = SquadWorkspaceLayoutResolver.Resolve(normalized);
+        var squadDir = layout?.ProjectSquadFolderPath ?? Path.Combine(normalized, ".squad");
         var cleaned = new List<string>();
         var failed = new List<string>();
 
@@ -84,14 +90,14 @@ internal static class SquadTeamRootRepairService {
                 return new([], [blocked]);
             if (!Directory.Exists(squadDir))
                 return new([], []);
-            var layout = SquadWorkspaceLayoutResolver.Resolve(normalized);
-            if (layout is null || !PathsEqual(layout.TeamSquadFolderPath, squadDir) || layout.IsRemote)
-                return new([], ["Root cleanup requires resolved local .squad state; linked or external state is not root pollution."]);
+            if (layout is null || !PathsEqual(layout.TeamSquadFolderPath, squadDir) || layout.IsRemote ||
+                !PathsEqual(Path.GetDirectoryName(squadDir)!, normalized))
+                return new([], ["Root cleanup requires resolved project-local state; linked or external state is not root pollution."]);
             var castingBlock = GetRootCastingBlockReason(normalized, squadDir);
             if (castingBlock is not null)
                 return new([], [castingBlock]);
             if (RepairConfig(normalized, assessment))
-                cleaned.Add(".squad/config.json (teamRoot repaired)");
+                cleaned.Add(Path.GetFileName(squadDir) + "/config.json (teamRoot repaired)");
         }
         catch (Exception ex) {
             return new([], [$"Root cleanup could not be safely prepared: {ex.Message}"]);

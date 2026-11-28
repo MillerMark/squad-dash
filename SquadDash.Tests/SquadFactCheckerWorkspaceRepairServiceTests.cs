@@ -5,13 +5,18 @@ namespace SquadDash.Tests;
 [TestFixture]
 internal sealed class SquadFactCheckerWorkspaceRepairServiceTests
 {
+    private static readonly SquadRuntimeAssessment LegacyAssessment = SquadRuntimeCompatibility.Assess(
+        new ResolvedCliCandidate(CliSelectionMode.Auto, CliInstallSource.NativeOther, CliRuntimeType.NativeExecutable,
+            @"C:\fixture\squad.exe", null, "0.13.0", true, CliCapabilityStatus.Supported, null,
+            new CliUpdateInstruction(null, false, null, null)));
+
     [Test]
     public void Repair_CreatesVerityAsBuiltInFactCheckerWithoutEditingTeamRoster()
     {
         using var workspace = new TestWorkspace();
         workspace.CreateFile(".squad/team.md", "# Squad Team\n\n## Members\n");
 
-        var result = SquadFactCheckerWorkspaceRepairService.Repair(workspace.RootPath);
+        var result = SquadFactCheckerWorkspaceRepairService.Repair(workspace.RootPath, LegacyAssessment);
         var charterPath = workspace.GetPath(".squad", "agents", "fact-checker", "charter.md");
 
         Assert.Multiple(() =>
@@ -45,7 +50,7 @@ internal sealed class SquadFactCheckerWorkspaceRepairServiceTests
             - **Casting:** Gets a universe name like any other agent (not exempt like Scribe/Ralph).
             """);
 
-        var result = SquadFactCheckerWorkspaceRepairService.Repair(workspace.RootPath);
+        var result = SquadFactCheckerWorkspaceRepairService.Repair(workspace.RootPath, LegacyAssessment);
         var content = File.ReadAllText(workspace.GetPath(".squad", "agents", "fact-checker", "charter.md"));
 
         Assert.Multiple(() =>
@@ -64,7 +69,7 @@ internal sealed class SquadFactCheckerWorkspaceRepairServiceTests
         workspace.CreateFile(".squad/agents/fact-checker/charter.md", custom);
         workspace.CreateFile(".squad/agents/fact-checker/history.md", "# Custom history");
 
-        var result = SquadFactCheckerWorkspaceRepairService.Repair(workspace.RootPath);
+        var result = SquadFactCheckerWorkspaceRepairService.Repair(workspace.RootPath, LegacyAssessment);
         var effective = FactCheckerInstructions.BuildEffectiveCharter(custom);
 
         Assert.Multiple(() =>

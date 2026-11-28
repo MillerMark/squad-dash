@@ -93,6 +93,8 @@ internal static class SquadCliCommands {
         {
             WorkingDirectory = workingDirectory
         };
+        if (commandArguments.FirstOrDefault() is "cast" or "roster")
+            startInfo.Environment.Remove("SQUAD_TEAM_ROOT");
 
         switch (candidate.RuntimeType)
         {
@@ -122,6 +124,20 @@ internal static class SquadCliCommands {
         }
 
         return startInfo;
+    }
+
+    internal static IReadOnlyList<string> BuildCastingArguments(SquadCastingRequest request) {
+        var error = SquadCastingService.GetRequestBlockReason(request);
+        if (error is not null)
+            throw new ArgumentException(error, nameof(request));
+        return request.Action switch {
+            SquadCastingAction.List => ["cast"],
+            SquadCastingAction.Add => ["cast", "--name", request.Name!.Trim(), "--role", request.Role!.Trim()],
+            SquadCastingAction.AddBuiltIn or SquadCastingAction.RemoveBuiltIn => request.DryRun
+                ? ["roster", request.Action == SquadCastingAction.AddBuiltIn ? "add" : "remove", request.Name!, "--dry-run"]
+                : ["roster", request.Action == SquadCastingAction.AddBuiltIn ? "add" : "remove", request.Name!],
+            _ => throw new ArgumentException("No verified casting operation.", nameof(request))
+        };
     }
 
     internal static ProcessStartInfo BuildCommandStartInfo(

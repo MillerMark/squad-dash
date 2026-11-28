@@ -4,6 +4,22 @@ namespace SquadDash.Tests;
 
 [TestFixture]
 internal sealed class SquadTeamRootRepairServiceTests {
+    [Test]
+    public void RepairConfig_UsesResolvedLegacyDirectoryAndPreservesCasting() {
+        using var ws = new TestWorkspace();
+        ws.CreateFile(@".ai-team\config.json", """{"version":1,"teamRoot":"."}""");
+        ws.CreateFile(@".ai-team\team.md", "# Team");
+        ws.CreateFile(@".ai-team\casting\registry.json", """{"agents":{}}""");
+        var roots = new Dictionary<string, string> { ["casting"] = ws.GetPath(".ai-team", "casting") };
+        var before = CompatibilityTreeSnapshot.Capture(roots);
+
+        Assert.That(SquadTeamRootRepairService.Assess(ws.RootPath).ConfigNeedsRepair, Is.True);
+        Assert.That(SquadTeamRootRepairService.RepairConfig(ws.RootPath, LegacyAssessment()), Is.True);
+        Assert.That(File.ReadAllText(ws.GetPath(".ai-team", "config.json")), Does.Contain("\"teamRoot\": \".ai-team\""));
+        Assert.That(Directory.Exists(ws.GetPath(".squad")), Is.False);
+        Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+    }
+
 
     // ── Assess ─────────────────────────────────────────────────────────────────
 

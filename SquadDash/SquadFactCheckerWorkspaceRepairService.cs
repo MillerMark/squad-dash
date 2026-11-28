@@ -10,15 +10,19 @@ namespace SquadDash;
 /// </summary>
 internal static class SquadFactCheckerWorkspaceRepairService
 {
-    internal static SquadFactCheckerWorkspaceRepairResult Repair(string workspaceFolder)
+    internal static SquadFactCheckerWorkspaceRepairResult Repair(string workspaceFolder, SquadRuntimeAssessment assessment)
     {
         if (string.IsNullOrWhiteSpace(workspaceFolder))
             throw new ArgumentException("Workspace folder cannot be empty.", nameof(workspaceFolder));
 
         var normalizedWorkspace = Path.GetFullPath(workspaceFolder);
+        var blocked = SquadInstallerService.GetHostMutationBlockReason(normalizedWorkspace, assessment);
+        if (blocked is not null)
+            throw new InvalidOperationException(blocked);
         var layout = SquadWorkspaceLayoutResolver.Resolve(normalizedWorkspace);
         var squadFolder = layout?.TeamSquadFolderPath ?? Path.Combine(normalizedWorkspace, ".squad");
-        if (!Directory.Exists(squadFolder))
+        if (!Directory.Exists(squadFolder) ||
+            SquadTeamRosterLoader.IsUtilityAgentSuppressed(normalizedWorkspace, FactCheckerInstructions.Handle))
             return new(normalizedWorkspace, false, false, false, false);
 
         var agentFolder = Path.Combine(squadFolder, "agents", FactCheckerInstructions.Handle);

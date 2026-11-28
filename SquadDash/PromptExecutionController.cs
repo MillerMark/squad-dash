@@ -38,6 +38,10 @@ internal sealed class PromptExecutionController {
     internal bool LastDispatchSucceeded { get; private set; }
     internal bool HasPendingCoordinatorFinalization => _coordinatorTurnGate.CurrentCount == 0;
     internal PlanRuntimeDispatchContext? CurrentPlanRuntimeDispatch { get; private set; }
+    private readonly Func<SquadRuntimeBinding, SquadCastingRequest, Task<SquadCommandResult>> _executeCastingAsync;
+    private readonly Func<string, bool> _confirmCasting;
+    private readonly Func<string, Task> _refreshCastingAsync;
+    private bool _castingInProgress;
     internal WorkstreamPressureMonitor PressureMonitor { get; } = new();
     private LocalCommandDispatch? _localCommandDispatch;
     private bool OwnsQueuedLocalSessionMutation =>
@@ -509,8 +513,15 @@ internal sealed class PromptExecutionController {
         Action<InterruptedPromptRecoveryState>? onInterruptedPromptRecoverySaved = null,
         Action<string>? onInterruptedPromptRecoveryCleared = null,
         Func<int>? getVisibleCoordinatorResponseLength = null,
-        Func<string, string?, string?, Task<string>>? prepareSessionAsync = null) {
+        Func<string, string?, string?, Task<string>>? prepareSessionAsync = null,
+        Func<SquadRuntimeBinding, SquadCastingRequest, Task<SquadCommandResult>>? executeCastingAsync = null,
+        Func<string, bool>? confirmCasting = null,
+        Func<string, Task>? refreshCastingAsync = null) {
 
+        _executeCastingAsync = executeCastingAsync ?? new SquadCastingService().ExecuteAsync;
+        _confirmCasting = confirmCasting ?? (message =>
+            MessageBox.Show(message, "Confirm Squad casting", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes);
+        _refreshCastingAsync = refreshCastingAsync ?? squadCliAdapter.ResolveSquadVersionAsync;
         _runPromptAsync                        = runPromptAsync;
         _prepareSessionAsync                   = prepareSessionAsync ?? ((_, _, _) =>
             Task.FromException<string>(new InvalidOperationException("PrepareSessionAsync delegate was not configured.")));
@@ -1057,6 +1068,12 @@ internal sealed class PromptExecutionController {
         if (TryMatchCommandWithArguments(trimmed, "/activate", out var activateArgs))
             return () => HandleLocalActivateCommand(prompt, activateArgs, addToHistory, clearPromptBox);
 
+        if (TryMatchCommandWithArguments(trimmed, "/restore", out var restoreArgs))
+            return () => HandleLocalActivateCommand(prompt, restoreArgs, addToHistory, clearPromptBox);
+
+        if (TryMatchCommandWithArguments(trimmed, "/roster", out var rosterArgs))
+            return () => HandleLocalRosterCommand(prompt, rosterArgs, addToHistory, clearPromptBox);
+
         if (TryMatchCommandWithArguments(trimmed, "/deactivate", out var deactivateArgs))
             return () => HandleLocalDeactivateCommand(prompt, deactivateArgs, addToHistory, clearPromptBox);
 
@@ -1093,11 +1110,11 @@ internal sealed class PromptExecutionController {
         if (string.Equals(trimmed, "/help", StringComparison.OrdinalIgnoreCase))
             return () => HandleLocalHelpCommand(prompt, addToHistory, clearPromptBox);
 
-        if (string.Equals(trimmed, "/cast", StringComparison.OrdinalIgnoreCase))
-            return () => HandleLocalCastCommand(prompt, addToHistory, clearPromptBox);
+        if (TryMatchCommandWithArguments(trimmed, "/cast", out var castArgs))
+            return () => HandleCastArguments(prompt, castArgs, addToHistory, clearPromptBox, false);
 
-        if (string.Equals(trimmed, "/hire", StringComparison.OrdinalIgnoreCase))
-            return () => HandleLocalHireCommand(prompt, addToHistory, clearPromptBox);
+        if (TryMatchCommandWithArguments(trimmed, "/hire", out var hireArgs))
+            return () => HandleCastArguments(prompt, hireArgs, addToHistory, clearPromptBox, true);
 
         if (string.Equals(trimmed, "/model", StringComparison.OrdinalIgnoreCase))
             return () => HandleLocalModelCommand(prompt, addToHistory, clearPromptBox);
@@ -1241,9 +1258,130 @@ internal sealed class PromptExecutionController {
             return true;
         }
 
-        _enqueuePrompt(submission.PromptText, false);
+        StartLocalCommandOperation(() => SubmitCastAgentAsync(submission));
         return true;
     }
+
+    internal static bool CanUseLegacyCasting(SquadRuntimeBinding? runtime, string? workspaceDirectory) =>
+        runtime is not null && runtime.IsCurrent() && !runtime.ProtectCasting &&
+        !string.IsNullOrWhiteSpace(workspaceDirectory) &&
+        string.Equals(runtime.WorkspaceDirectory, workspaceDirectory, StringComparison.OrdinalIgnoreCase) &&
+        !SquadWorkspaceMutationSafety.Observe(workspaceDirectory).ProtectCasting;
+
+    private bool CanUseLegacyCasting() =>
+        CanUseLegacyCasting(_squadCliAdapter.RuntimeBinding, _workspaceContext.GetCurrentWorkspace()?.FolderPath);
+
+    internal async Task SubmitCastAgentAsync(CastAgentWindow.CastAgentSubmission submission) {
+        var runtime = _squadCliAdapter.RuntimeBinding;
+        if (submission.RuntimeBinding is not null && !ReferenceEquals(submission.RuntimeBinding, runtime)) {
+            _transcriptSink.AppendLine(SquadRuntimeBinding.StaleMessage, null);
+            return;
+        }
+        var workspace = _workspaceContext.GetCurrentWorkspace()?.FolderPath;
+        var conflict = CastAgentWindow.GetExistingIdentityBlockReason(workspace, submission.AgentName);
+        if (conflict is not null) {
+            _transcriptSink.AppendLine(conflict, null);
+            return;
+        }
+        if (submission.CastingRequest is { } request) {
+            await ExecuteCastingRequestAsync(request);
+            return;
+        }
+        if (!CanUseLegacyCasting()) {
+            _transcriptSink.AppendLine("Legacy casting is blocked. Use the explicit /cast form with a verified selected CLI; no AI edits were queued.", null);
+            return;
+        }
+        _enqueuePrompt(submission.PromptText, false);
+    }
+
+    internal async Task ExecuteCastingRequestAsync(SquadCastingRequest request) {
+        if (_castingInProgress || _getIsPromptRunning() || !IsWorkspaceFullyIdle()) {
+            _transcriptSink.AppendLine("Finish the current operation before changing the roster.", null);
+            return;
+        }
+        var runtime = _squadCliAdapter.RuntimeBinding;
+        var workspace = _workspaceContext.GetCurrentWorkspace()?.FolderPath;
+        if (runtime is null || !runtime.IsCurrent() ||
+            !string.Equals(runtime.WorkspaceDirectory, workspace, StringComparison.OrdinalIgnoreCase)) {
+            _transcriptSink.AppendLine(SquadRuntimeBinding.StaleMessage, null);
+            return;
+        }
+        // Preview admission must not require confirmation. The actual request is checked again after the dialog.
+        var reason = SquadCastingService.GetBlockReason(runtime, request with { Confirmed = true });
+        if (reason is not null) {
+            _transcriptSink.AppendLine(reason, null);
+            return;
+        }
+        if (request.Action == SquadCastingAction.Add &&
+            CastAgentWindow.GetExistingIdentityBlockReason(workspace, request.Name) is { } identityReason) {
+            _transcriptSink.AppendLine(identityReason, null);
+            return;
+        }
+        var mutates = request.Action != SquadCastingAction.List && !request.DryRun;
+        if (mutates && !request.Confirmed) {
+            if (!_confirmCasting($"{request.Action}: {request.Name}\n\n{SquadCastingService.MutationDisclosure}"))
+                return;
+            request = request with { Confirmed = true };
+        }
+        reason = SquadCastingService.GetBlockReason(runtime, request);
+        if (reason is not null || !ReferenceEquals(runtime, _squadCliAdapter.RuntimeBinding) ||
+            !string.Equals(workspace, _workspaceContext.GetCurrentWorkspace()?.FolderPath, StringComparison.OrdinalIgnoreCase)) {
+            _transcriptSink.AppendLine(reason ?? SquadRuntimeBinding.StaleMessage, null);
+            return;
+        }
+        _castingInProgress = true;
+        try {
+            var result = await _executeCastingAsync(runtime, request);
+            _transcriptSink.AppendLine(result.ToDisplayText(), result.Success ? null : Brushes.Red);
+        }
+        catch (Exception ex) {
+            _transcriptSink.AppendLine("Casting failed; no legacy fallback was attempted. " + ex.Message, Brushes.Red);
+        }
+        finally {
+            try {
+                if (mutates) {
+                    await _refreshCastingAsync(runtime.WorkspaceDirectory);
+                    _refreshAgentCards();
+                    _refreshSidebar();
+                }
+            }
+            catch (Exception ex) {
+                _transcriptSink.AppendLine("Refresh the runtime and roster before retrying. " + ex.Message, Brushes.Red);
+            }
+            finally {
+                _castingInProgress = false;
+                _updateInteractiveControlState();
+            }
+        }
+    }
+
+    private bool HandleCastArguments(string prompt, string arguments, bool addToHistory, bool clearPromptBox, bool hireAlias) {
+        if (string.IsNullOrWhiteSpace(arguments))
+            return hireAlias ? HandleLocalHireCommand(prompt, addToHistory, clearPromptBox)
+                : HandleLocalCastCommand(prompt, addToHistory, clearPromptBox);
+        return ExecuteLocalCoordinatorCommand(prompt, addToHistory, clearPromptBox, () => {
+            if (!hireAlias && string.Equals(arguments, "list", StringComparison.OrdinalIgnoreCase))
+                StartLocalCommandOperation(() => ExecuteCastingRequestAsync(new(SquadCastingAction.List)));
+            else
+                _transcriptSink.AppendLine("Use /cast (or /hire) to open the explicit cast form, or /cast list. Casting arguments are not sent to AI.", null);
+        });
+    }
+
+    private bool HandleLocalRosterCommand(string prompt, string arguments, bool addToHistory, bool clearPromptBox) =>
+        ExecuteLocalCoordinatorCommand(prompt, addToHistory, clearPromptBox, () => {
+            var parts = arguments.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length is < 2 or > 3 ||
+                (parts[0].ToLowerInvariant() is not ("add" or "remove")) ||
+                (parts[1].ToLowerInvariant() is not ("rai" or "fact-checker" or "all")) ||
+                (parts.Length == 3 && !string.Equals(parts[2], "--dry-run", StringComparison.OrdinalIgnoreCase))) {
+                _transcriptSink.AppendLine("Usage: /roster add|remove rai|fact-checker|all [--dry-run]. Other built-ins are not supported.", null);
+                return;
+            }
+            var request = new SquadCastingRequest(
+                string.Equals(parts[0], "add", StringComparison.OrdinalIgnoreCase) ? SquadCastingAction.AddBuiltIn : SquadCastingAction.RemoveBuiltIn,
+                parts[1].ToLowerInvariant(), DryRun: parts.Length == 3);
+            StartLocalCommandOperation(() => ExecuteCastingRequestAsync(request));
+        });
 
     private bool HandleLocalActivateCommand(string prompt, string targetName, bool addToHistory, bool clearPromptBox) =>
         HandleLifecycleCommand(
@@ -1327,16 +1465,27 @@ internal sealed class PromptExecutionController {
                 refreshLeadAgentBackgroundStatusAfterCompletion: true);
         }
 
-        var lifecyclePrompt = BuildLifecyclePrompt(targetName, summaryInstruction, guidanceLines);
+        if (!CanUseLegacyCasting()) {
+            var action = commandName switch {
+                "activate" => SquadCastingAction.Restore,
+                "deactivate" => SquadCastingAction.Deactivate,
+                _ => SquadCastingAction.Retire
+            };
+            StartLocalCommandOperation(() => ExecuteCastingRequestAsync(new(action, targetName)));
+            return true;
+        }
+        var lifecyclePrompt = BuildLifecyclePrompt(targetName, summaryInstruction, guidanceLines,
+            _workspaceContext.GetCurrentWorkspace()!.FolderPath);
         StartLocalCommandOperation(() => ExecutePromptAsync(lifecyclePrompt, addToHistory: false, clearPromptBox: false),
             startsProvider: true);
         return true;
     }
 
-    private static string BuildLifecyclePrompt(
+    internal static string BuildLifecyclePrompt(
         string targetName,
         string summaryInstruction,
-        IReadOnlyList<string> guidanceLines) {
+        IReadOnlyList<string> guidanceLines,
+        string workspaceDirectory) {
         var builder = new StringBuilder();
         builder.AppendLine($"Update team member status for \"{targetName}\" in this workspace.");
         builder.AppendLine();
@@ -1350,8 +1499,13 @@ internal sealed class PromptExecutionController {
         builder.AppendLine();
         foreach (var line in guidanceLines)
             builder.AppendLine("- " + line);
-        return builder.ToString().TrimEnd();
+        return ResolveLegacyCastingPaths(builder.ToString().TrimEnd(), workspaceDirectory);
     }
+
+    internal static string ResolveLegacyCastingPaths(string prompt, string workspaceDirectory) =>
+        System.Text.RegularExpressions.Regex.Replace(prompt, @"\.squad/[A-Za-z0-9_./-]+", match =>
+            SquadWorkspaceLayoutResolver.ResolveTeamFilePath(workspaceDirectory,
+                match.Value[".squad/".Length..].TrimEnd('.', '/').Split('/')));
 
     private static bool TryMatchCommandWithArguments(string trimmedPrompt, string command, out string arguments) {
         if (string.Equals(trimmedPrompt, command, StringComparison.OrdinalIgnoreCase)) {
@@ -1359,7 +1513,9 @@ internal sealed class PromptExecutionController {
             return true;
         }
 
-        if (trimmedPrompt.StartsWith(command + " ", StringComparison.OrdinalIgnoreCase)) {
+        if (trimmedPrompt.Length > command.Length &&
+            trimmedPrompt.StartsWith(command, StringComparison.OrdinalIgnoreCase) &&
+            char.IsWhiteSpace(trimmedPrompt[command.Length])) {
             arguments = trimmedPrompt[command.Length..].Trim();
             return true;
         }
@@ -2200,20 +2356,31 @@ internal sealed class PromptExecutionController {
         if (string.Equals(universeName, SquadInstallerService.SquadDashUniverseName, StringComparison.OrdinalIgnoreCase))
             return $"Create a team exclusively from the {SquadInstallerService.SquadDashUniverseName}. " +
                    $"IMPORTANT: You MUST only cast characters from this universe. Do NOT invent characters, do NOT borrow from any other universe (Goonies, Star Wars, etc.), and do NOT create fictional personas outside of this universe. " +
-                   $"Before selecting members, read `.squad/universes/squaddash.md` — it describes each character's best-fit work, areas to avoid, and related roles. Choose the best fit for this project.";
+                   $"Before selecting members, read `{SquadWorkspaceLayoutResolver.ResolveTeamFilePath(_workspaceContext.GetCurrentWorkspace()!.FolderPath, "universes", "squaddash.md")}` — it describes each character's best-fit work, areas to avoid, and related roles. Choose the best fit for this project.";
         return $"Create a suitable team exclusively from the {universeName} universe. " +
                $"IMPORTANT: You MUST only cast characters from the {universeName} universe. Do NOT invent characters and do NOT borrow from any other universe.";
     }
 
     private void FireHirePromptForUniverse(string universeName) {
+        if (!AdmitUniverseHiring())
+            return;
         StartLocalCommandOperation(() => ExecutePromptAsync(BuildUniverseHireClause(universeName),
             addToHistory: false, clearPromptBox: false), startsProvider: true);
     }
 
     private void FireHirePromptForUniverseWithAppType(string universeName, string appTypeDescription) {
+        if (!AdmitUniverseHiring())
+            return;
         var combinedPrompt = $"{BuildUniverseHireClause(universeName)} The user wants to build: {appTypeDescription}";
         StartLocalCommandOperation(() => ExecutePromptAsync(combinedPrompt, addToHistory: false, clearPromptBox: false),
             startsProvider: true);
+    }
+
+    private bool AdmitUniverseHiring() {
+        if (CanUseLegacyCasting())
+            return true;
+        _transcriptSink.AppendLine("Automatic universe hiring is blocked for managed or unverified state. Use the explicit /cast form; no legacy hiring prompt was sent.", null);
+        return false;
     }
 
     // ─────────────────────────────────────────────────────────────────────

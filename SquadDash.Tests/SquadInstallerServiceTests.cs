@@ -7,6 +7,140 @@ namespace SquadDash.Tests;
 
 [TestFixture]
 internal sealed class SquadInstallerServiceTests {
+    [Test]
+    public async Task ExplicitOperation_UnsafeTemplateStopsBeforeCliOrWorkspaceWrites(
+        [Values("install", "doctor")] string operation,
+        [Values("policy.json", "history.json", "registry.json")] string castingFile) {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(Path.Combine(".squad", "templates", "casting-" + castingFile), """{"owner":"runtime"}""");
+        var candidate = CreateNodeScriptCandidate(workspace.RootPath);
+        var runner = new FakeCommandRunner((command, _) => Task.FromResult(Success(command.DisplayName)));
+        var service = new SquadInstallerService(runner, new SequenceResolutionService([candidate], candidate));
+        var roots = new Dictionary<string, string> { ["workspace"] = workspace.RootPath };
+        var before = CompatibilityTreeSnapshot.Capture(roots);
+
+        var result = operation == "install"
+            ? await service.InstallAsync(workspace.RootPath)
+            : await service.RunDoctorAsync(workspace.RootPath, candidate);
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(runner.Calls, Is.Empty);
+        Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+    }
+
+    [Test]
+    public async Task ExplicitOperation_RuntimeChangesDuringProbe_DoesNotRunOrWrite(
+        [Values("install", "doctor")] string operation,
+        [Values("2.0.0", "unknown", null)] string? probedVersion,
+        [Values(CliRuntimeType.NodeScript, CliRuntimeType.NativeExecutable)] CliRuntimeType runtimeType) {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(@".squad\team.md", "# Existing team");
+        var candidate = CreateNodeScriptCandidate(workspace.RootPath) with { RuntimeType = runtimeType };
+        var resolution = new SequenceResolutionService([candidate], candidate) {
+            Probe = selected => selected with { Version = probedVersion }
+        };
+        var runner = new FakeCommandRunner((command, _) => Task.FromResult(Success(command.DisplayName)));
+        var service = new SquadInstallerService(runner, resolution);
+        var roots = new Dictionary<string, string> { ["workspace"] = workspace.RootPath };
+        var before = CompatibilityTreeSnapshot.Capture(roots);
+
+        var result = operation == "install"
+            ? await service.InstallAsync(workspace.RootPath)
+            : await service.RunDoctorAsync(workspace.RootPath, candidate);
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.Message, Does.Contain("changed"));
+        Assert.That(runner.Calls, Is.Empty);
+        Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+    }
+
+    [Test]
+    public void ExplicitOperation_SelectionChangesDuringAwait_NoSubsequentHostRepair(
+        [Values("install", "doctor")] string operation,
+        [Values("probe", "command")] string phase) {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(@".squad\casting\registry.json", """{"agents":{}}""");
+        var candidate = CreateNodeScriptCandidate(workspace.RootPath);
+        var current = true;
+        var binding = new SquadRuntimeBinding(workspace.RootPath, 1, candidate,
+            SquadRuntimeCompatibility.Assess(candidate), SquadWorkspaceMutationSafety.Observe(workspace.RootPath),
+            () => current);
+        var resolution = new SequenceResolutionService([candidate], candidate) {
+            Probe = selected => { if (phase == "probe") current = false; return selected; }
+        };
+        var runner = new FakeCommandRunner((command, _) => {
+            if (phase == "command") current = false;
+            return Task.FromResult(Success(command.DisplayName));
+        });
+        var service = new SquadInstallerService(runner, resolution) { RuntimeBindingProvider = () => binding };
+        var roots = new Dictionary<string, string> { ["workspace"] = workspace.RootPath };
+        var before = CompatibilityTreeSnapshot.Capture(roots);
+
+        Assert.ThrowsAsync<SquadRuntimeChangedException>(async () => {
+            if (operation == "install")
+                await service.InstallAsync(workspace.RootPath);
+            else
+                await service.RunDoctorAsync(workspace.RootPath, candidate);
+        });
+        Assert.That(runner.Calls.Count, Is.EqualTo(phase == "command" ? 1 : 0));
+        Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+    }
+
+    [Test]
+    public async Task ExplicitOperation_ReobservesStateAfterProbeBeforeRunningCli(
+        [Values("install", "doctor")] string operation) {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(@".squad\team.md", "# Existing team");
+        var candidate = CreateNodeScriptCandidate(workspace.RootPath);
+        var roots = new Dictionary<string, string> { ["workspace"] = workspace.RootPath };
+        SortedDictionary<string, string>? afterProbe = null;
+        var resolution = new SequenceResolutionService([candidate], candidate) {
+            Probe = selected => {
+                workspace.CreateFile(@".squad\casting\history.json", """{"owner":"runtime"}""");
+                afterProbe = CompatibilityTreeSnapshot.Capture(roots);
+                return selected;
+            }
+        };
+        var runner = new FakeCommandRunner((command, _) => Task.FromResult(Success(command.DisplayName)));
+        var service = new SquadInstallerService(runner, resolution);
+
+        var result = operation == "install"
+            ? await service.InstallAsync(workspace.RootPath)
+            : await service.RunDoctorAsync(workspace.RootPath, candidate);
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(runner.Calls, Is.Empty);
+        Assert.That(afterProbe, Is.Not.Null);
+        Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(afterProbe));
+    }
+
+    [Test]
+    public async Task ExplicitOperation_CliProducesManagedState_NoPostCommandHostWrites(
+        [Values("install", "doctor")] string operation,
+        [Values("policy.json", "history.json", "registry.json")] string castingFile) {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(Path.Combine(".squad", "casting", castingFile), "{}");
+        var candidate = CreateNodeScriptCandidate(workspace.RootPath);
+        var roots = new Dictionary<string, string> { ["workspace"] = workspace.RootPath };
+        SortedDictionary<string, string>? afterCli = null;
+        var runner = new FakeCommandRunner((command, _) => {
+            workspace.CreateFile(@".squad\team.md", "# Initialized by CLI");
+            workspace.CreateFile(Path.Combine(".squad", "casting", castingFile), """{"owner":"runtime"}""");
+            afterCli = CompatibilityTreeSnapshot.Capture(roots);
+            return Task.FromResult(Success(command.DisplayName));
+        });
+        var service = new SquadInstallerService(runner, new SequenceResolutionService([candidate], candidate));
+
+        var result = operation == "install"
+            ? await service.InstallAsync(workspace.RootPath)
+            : await service.RunDoctorAsync(workspace.RootPath, candidate);
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(runner.Calls, Has.Count.EqualTo(1));
+        Assert.That(afterCli, Is.Not.Null);
+        Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(afterCli));
+    }
+
     [TestCase("2.0.0", """{"version":1,"stateBackend":"local"}""", """{"agents":{}}""")]
     [TestCase(null, """{"version":1,"stateBackend":"local"}""", """{"agents":{}}""")]
     [TestCase("unknown", """{"version":1,"stateBackend":"local"}""", """{"agents":{}}""")]
@@ -1042,7 +1176,10 @@ internal sealed class SquadInstallerServiceTests {
                 : ResolveAsync(workspaceDir);
         }
 
-        public Task<ResolvedCliCandidate> ProbeVersionAsync(ResolvedCliCandidate candidate) => Task.FromResult(candidate);
+        public Func<ResolvedCliCandidate, ResolvedCliCandidate>? Probe { get; init; }
+
+        public Task<ResolvedCliCandidate> ProbeVersionAsync(ResolvedCliCandidate candidate) =>
+            Task.FromResult(Probe?.Invoke(candidate) ?? candidate);
     }
 
     private sealed class FakeCommandRunner : ISquadCommandRunner {

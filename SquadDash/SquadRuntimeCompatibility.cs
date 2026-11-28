@@ -23,6 +23,9 @@ internal sealed record SquadRuntimeAssessment(
     string Diagnostic) {
     public bool PersonalSquadEligible => Lane is SquadRuntimeLane.Legacy012 or SquadRuntimeLane.Legacy013 or SquadRuntimeLane.One;
     public bool RequiresManagedCasting => !PersonalSquadEligible;
+    // Source-qualified against github/squad 26654f0c (v2.0.0), not a floating 2.x promise.
+    public bool VerifiedCastingOperations => ProbeStatus == SquadRuntimeProbeStatus.Succeeded &&
+        FullVersion?.Trim().TrimStart('v', 'V') == "2.0.0";
 
     // 2.x command semantics need source-qualified evidence from the command/upgrade tasks.
     // Merely clearing the old minimum-version gate is not evidence of support.

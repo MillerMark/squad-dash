@@ -13,15 +13,19 @@ internal static class SquadPlanningWorkspaceRepairService
 {
     internal const string AgentFolderName = "rory";
 
-    internal static SquadPlanningWorkspaceRepairResult Repair(string workspaceFolder)
+    internal static SquadPlanningWorkspaceRepairResult Repair(string workspaceFolder, SquadRuntimeAssessment assessment)
     {
         if (string.IsNullOrWhiteSpace(workspaceFolder))
             throw new ArgumentException("Workspace folder cannot be empty.", nameof(workspaceFolder));
 
         var normalizedWorkspace = Path.GetFullPath(workspaceFolder);
+        var blocked = SquadInstallerService.GetHostMutationBlockReason(normalizedWorkspace, assessment);
+        if (blocked is not null)
+            throw new InvalidOperationException(blocked);
         var layout = SquadWorkspaceLayoutResolver.Resolve(normalizedWorkspace);
         var squadFolder = layout?.TeamSquadFolderPath ?? Path.Combine(normalizedWorkspace, ".squad");
-        if (!Directory.Exists(squadFolder))
+        if (!Directory.Exists(squadFolder) ||
+            SquadTeamRosterLoader.IsUtilityAgentSuppressed(normalizedWorkspace, AgentFolderName))
             return new SquadPlanningWorkspaceRepairResult(normalizedWorkspace, false, false, false);
 
         var agentFolder = Path.Combine(squadFolder, "agents", AgentFolderName);

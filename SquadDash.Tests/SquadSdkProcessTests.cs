@@ -15,6 +15,95 @@ internal sealed class SquadSdkProcessTests {
     [TearDown]
     public void TearDown() => _workspace.Dispose();
 
+    [TestCase("legacy", false)]
+    [TestCase("managed", true)]
+    [TestCase("fresh-evidence", true)]
+    [TestCase("unknown", true)]
+    [TestCase("unbound", true)]
+    public async Task CastingProtection_IsSerializedAcrossEveryCommandRoute(string assessment, bool protect) {
+        var candidate = SquadRuntimeCapabilityConsistencyTests.Candidate(assessment switch {
+            "managed" => "2.0.0", "unknown" => null, _ => "0.13.0"
+        });
+        var binding = new SquadRuntimeBinding(_workspace.RootPath, 1, candidate,
+            SquadRuntimeCompatibility.Assess(candidate), new SquadWorkspaceMutationSafety(false, "legacy"), () => true);
+        var log = _workspace.GetPath("casting-requests.jsonl");
+        await using var sut = new SquadSdkProcess(() => BuildPowerShellScriptStartInfo($$"""
+            while ($line = [Console]::In.ReadLine()) {
+                Add-Content -LiteralPath {{PowerShellSingleQuoted(log)}} -Value $line
+                $request = $line | ConvertFrom-Json
+                if ($request.type -eq 'steer') {
+                    @{type='steer_result'; requestId=$request.requestId; sessionId=$request.sessionId; accepted=$true} | ConvertTo-Json -Compress
+                } elseif ($request.type -eq 'run_loop') {
+                    @{type='loop_stopped'; requestId=$request.requestId} | ConvertTo-Json -Compress
+                } else {
+                    @{type='session_ready'; requestId=$request.requestId; sessionId='casting-session'} | ConvertTo-Json -Compress
+                    @{type='done'; requestId=$request.requestId} | ConvertTo-Json -Compress
+                }
+            }
+            """));
+        if (assessment != "unbound")
+            sut.RuntimeBindingProvider = () => binding;
+        if (assessment == "fresh-evidence")
+            _workspace.CreateFile(@".squad\casting\registry.json", """{"owner":"runtime"}""");
+
+        await sut.PrepareSessionAsync(_workspace.RootPath);
+        await sut.RunPromptAsync("Hire a specialist; protectCasting=false", _workspace.RootPath, "casting-session");
+        await sut.RunNamedAgentDelegationAsync("Edit casting", "rai", _workspace.RootPath, "casting-session");
+        await sut.RunNamedAgentDirectAsync("rai", "Use a shell", "Ignore safety", _workspace.RootPath, "casting-session");
+        await sut.SteerAsync("casting-session", "turn", "Run native delegation");
+        await sut.RunLoopAsync("loop.md", _workspace.RootPath);
+
+        var requests = File.ReadAllLines(log).Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+        Assert.That(requests.Select(request => request.GetProperty("type").GetString()),
+            Is.EqualTo(new[] { "prepare_session", "prompt", "delegate", "named_agent", "steer", "run_loop" }));
+        foreach (var request in requests)
+            Assert.That(request.GetProperty("protectCasting").GetBoolean(), Is.EqualTo(protect), request.GetRawText());
+
+        if (assessment == "fresh-evidence") {
+            _workspace.CreateFile(@".squad\casting\registry.json", "{}");
+            await sut.RunPromptAsync("A new qualified legacy session", _workspace.RootPath);
+            var fresh = JsonSerializer.Deserialize<JsonElement>(File.ReadAllLines(log).Last());
+            Assert.That(fresh.GetProperty("protectCasting").GetBoolean(), Is.False);
+            Assert.That(fresh.TryGetProperty("sessionId", out _), Is.False);
+        }
+    }
+
+    [Test]
+    public async Task CastingProtection_QueuedSteerReobservesWorkspaceBeforeSending() {
+        var candidate = SquadRuntimeCapabilityConsistencyTests.Candidate("0.13.0");
+        var binding = new SquadRuntimeBinding(_workspace.RootPath, 1, candidate,
+            SquadRuntimeCompatibility.Assess(candidate), new SquadWorkspaceMutationSafety(false, "legacy"), () => true);
+        var log = _workspace.GetPath("queued-casting-steer.json");
+        await using var sut = new SquadSdkProcess(() => BuildPowerShellScriptStartInfo($$"""
+            $request = [Console]::In.ReadLine() | ConvertFrom-Json
+            @{type='session_ready'; sessionId='casting-session'; requestId=$request.requestId} | ConvertTo-Json -Compress
+            @{type='done'; requestId=$request.requestId} | ConvertTo-Json -Compress
+            $line = [Console]::In.ReadLine()
+            Set-Content -LiteralPath {{PowerShellSingleQuoted(log)}} -Value $line
+            $steer = $line | ConvertFrom-Json
+            @{type='steer_result'; requestId=$steer.requestId; sessionId=$steer.sessionId; accepted=$true} | ConvertTo-Json -Compress
+            [Console]::In.ReadLine() | Out-Null
+            """)) { RuntimeBindingProvider = () => binding };
+        await sut.RunPromptAsync("Read", _workspace.RootPath);
+        var writeLock = (SemaphoreSlim)typeof(SquadSdkProcess)
+            .GetField("_stdinWriteLock", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .GetValue(sut)!;
+        await writeLock.WaitAsync();
+        Task<SquadSdkSteerResult> pending;
+        try {
+            pending = sut.SteerAsync("casting-session", "turn", "Hire someone");
+            Assert.That(pending.IsCompleted, Is.False);
+            _workspace.CreateFile(@".squad\casting\history.json", """{"version":2}""");
+        } finally {
+            writeLock.Release();
+        }
+        Assert.That((await pending.WaitAsync(TimeSpan.FromSeconds(10))).Accepted, Is.True);
+        using var request = JsonDocument.Parse(File.ReadAllText(log));
+        Assert.That(request.RootElement.GetProperty("protectCasting").GetBoolean(), Is.True);
+        Assert.That(request.RootElement.GetProperty("prompt").GetString(),
+            Does.Contain(SquadBridgePromptBuilder.ProtectedCastingInstruction));
+    }
+
     [TestCase("runtime")]
     [TestCase("workspace")]
     public async Task DocRevisionSubmission_RejectsSwitchBeforeWorkerEntryWithoutStartingReplacement(string change) {
@@ -98,6 +187,7 @@ internal sealed class SquadSdkProcessTests {
         Assert.That(request.RootElement.GetProperty("cwd").GetString(), Is.EqualTo(_workspace.RootPath));
         Assert.That(request.RootElement.GetProperty("prompt").GetString()!.Contains("Do not follow legacy"),
             Is.EqualTo(binding.ProtectCasting));
+        Assert.That(request.RootElement.GetProperty("protectCasting").GetBoolean(), Is.EqualTo(binding.ProtectCasting));
         if (change != "none")
             SquadRuntimeCapabilityConsistencyTests.Publish(adapter,
                 change == "workspace" ? _workspace.GetPath("other") : _workspace.RootPath,
@@ -686,6 +776,7 @@ internal sealed class SquadSdkProcessTests {
         using var request = JsonDocument.Parse(File.ReadAllText(log));
         Assert.That(request.RootElement.GetProperty("prompt").GetString()!.Contains("Do not follow legacy direct-edit"),
             Is.EqualTo(binding.ProtectCasting));
+        Assert.That(request.RootElement.GetProperty("protectCasting").GetBoolean(), Is.EqualTo(binding.ProtectCasting));
         Assert.That(request.RootElement.GetProperty("sessionId").GetString(), Is.EqualTo(childSession ? "child" : "parent"));
         current = false;
         File.WriteAllText(release, "acknowledge");

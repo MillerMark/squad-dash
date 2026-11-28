@@ -100,6 +100,8 @@ function findRecentCopilotAuthenticationServiceFailure(
 
 export type SquadPromptRequest = {
     cwd: string;
+    /** Host assessment only: missing/invalid values protect casting; only explicit false enables legacy tools. */
+    protectCasting?: boolean;
     sessionId?: string;
     configDir?: string;
     model?: string;
@@ -155,6 +157,7 @@ export type PlanDelegationGuard = {
 
 export type SquadPrepareSessionRequest = {
     cwd: string;
+    protectCasting?: boolean;
     sessionId?: string;
     configDir?: string;
     model?: string;
@@ -165,6 +168,8 @@ export type SquadPrepareSessionRequest = {
 };
 
 type SquadSessionRequest = SquadPromptRequest & {
+    castingProtection?: CastingProtection;
+    parentSessionId?: string;
     requireSameSession?: boolean;
     providerOverride?: SquadSessionConfig["provider"] | null;
     providerOverrideSpecified?: boolean;
@@ -254,6 +259,7 @@ export type SquadNamedAgentRoute = {
 
 export type SquadDelegationRequest = {
     cwd: string;
+    protectCasting?: boolean;
     sessionId: string;
     configDir?: string;
     model?: string;
@@ -267,9 +273,11 @@ export type SquadDelegationRequest = {
 
 export type SquadNamedAgentRequest = {
     cwd: string;
+    protectCasting?: boolean;
     selectedOption: string;
     handoffContext?: string;
     targetAgent: string;
+    parentSessionId?: string;
     namedAgentSessionId?: string;
     charterContent?: string;
     configDir?: string;
@@ -551,6 +559,7 @@ type LocalThinkStreamState = {
 
 type SessionState = {
     session: SquadSession;
+    castingProtection: CastingProtection;
     client?: SquadClient;
     reasoningSummaryRequested?: boolean;
     reasoningSummaryFallbackKey?: string;
@@ -567,9 +576,51 @@ type SessionState = {
     createdAt: number;
     completedPromptCount: number;
     workingDirectory: string;
+    canonicalWorkingDirectory: string;
     namedAgentRoutes: SquadNamedAgentRoute[];
     temporaryAgentRoute?: SquadNamedAgentRoute;
 };
+
+type CastingProtection = { protected: boolean };
+
+function canonicalizeWorkingDirectory(cwd: string): string {
+    const resolved = path.resolve(cwd);
+    const root = path.parse(resolved).root;
+    const normalized = resolved.length > root.length && resolved.endsWith(path.sep)
+        ? resolved.slice(0, -1)
+        : resolved;
+    return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+const CastingProtectionInstruction =
+    "SquadDash casting protection is active. Do not edit team.md, routing.md, casting policy/history/registry, " +
+    "or agent membership files. Shells, file mutations, native delegation, and unverified tools are blocked. " +
+    "Do not run casting CLI mutations, including cast, hire, roster, or cast --force, through AI tools. " +
+    "Only an explicit confirmed host action may invoke the C# selected CLI path. " +
+    "Use read-only tools or host-routed delegation; if a mutation is needed, report that it is blocked.";
+
+// A path/command denylist cannot contain scripts, aliases, symlinks, or delegated shells.
+// Until there is a filesystem sandbox, protected sessions admit only these built-in reads
+// and our own delegation handlers (which inherit the same protection).
+const CastingReadOnlyTools = new Set(["view", "glob", "grep"]);
+
+export function checkProtectedCastingTool(
+    protectCasting: unknown,
+    toolName: unknown,
+    hostDelegationTools: readonly string[] = []
+): { permissionDecision: "deny"; permissionDecisionReason: string } | undefined {
+    if (protectCasting === false)
+        return undefined;
+    if (typeof toolName === "string" &&
+        (CastingReadOnlyTools.has(toolName) ||
+            ((toolName === "delegate_roster_agent" || toolName === "delegate_temporary_agent") &&
+                hostDelegationTools.includes(toolName))))
+        return undefined;
+    return {
+        permissionDecision: "deny",
+        permissionDecisionReason: CastingProtectionInstruction
+    };
+}
 
 const GenericIdentityKeys = new Set([
     "agent",
@@ -3058,6 +3109,7 @@ export class SquadBridgeService {
             handlers,
             {
                 cwd: request.cwd,
+                protectCasting: request.protectCasting,
                 sessionId: request.sessionId,
                 configDir: request.configDir,
                 model: request.model,
@@ -3081,7 +3133,9 @@ export class SquadBridgeService {
             handlers,
             {
                 cwd: request.cwd,
+                protectCasting: request.protectCasting,
                 sessionId: request.namedAgentSessionId,
+                parentSessionId: request.parentSessionId,
                 configDir: request.configDir,
                 model: request.agentRoute?.model ?? request.model,
                 profileId: request.agentRoute?.profileId,
@@ -3100,6 +3154,7 @@ export class SquadBridgeService {
     ): Promise<string> {
         const options: SquadSessionRequest = {
             cwd: request.cwd,
+            protectCasting: request.protectCasting,
             sessionId: request.sessionId,
             configDir: request.configDir,
             model: request.model,
@@ -3305,7 +3360,7 @@ export class SquadBridgeService {
                     return await this.runSessionRequest(
                         trimmedPrompt,
                         handlers,
-                        { ...options, disableReasoningSummary: true },
+                        { ...options, castingProtection: state.castingProtection, disableReasoningSummary: true },
                         hiddenAdditionalContext);
                 }
             }
@@ -3334,15 +3389,32 @@ export class SquadBridgeService {
         sessionId: string,
         prompt: string,
         steeringTurnId: string,
-        attachments?: SquadPromptAttachment[]
+        attachments?: SquadPromptAttachment[],
+        protectCasting?: boolean
     ): Promise<void> {
         const normalizedSessionId = sessionId.trim();
         const trimmedPrompt = prompt.trim();
+        if (!trimmedPrompt)
+            throw new Error("Steering prompt cannot be empty.");
+        this.tightenSteeringProtection(normalizedSessionId, steeringTurnId, protectCasting);
+        const state = this.sessions.get(normalizedSessionId)!;
+        state.currentRequest!.requestTreeActivityMonitor.markActivity();
+        await state.session.sendMessage({
+            prompt: trimmedPrompt,
+            attachments: attachments && attachments.length > 0 ? attachments : undefined,
+            mode: "immediate"
+        });
+    }
+
+    public tightenSteeringProtection(
+        sessionId: string,
+        steeringTurnId: string,
+        protectCasting?: boolean
+    ): void {
+        const normalizedSessionId = sessionId.trim();
         const normalizedSteeringTurnId = steeringTurnId.trim();
         if (!normalizedSessionId)
             throw new Error("Steering requires a non-empty sessionId.");
-        if (!trimmedPrompt)
-            throw new Error("Steering prompt cannot be empty.");
         if (!normalizedSteeringTurnId)
             throw new Error("Steering requires a non-empty steeringTurnId.");
 
@@ -3357,12 +3429,9 @@ export class SquadBridgeService {
                 `Squad session ${normalizedSessionId} is no longer running the selected turn.`);
         }
 
-        currentRequest.requestTreeActivityMonitor.markActivity();
-        await state.session.sendMessage({
-            prompt: trimmedPrompt,
-            attachments: attachments && attachments.length > 0 ? attachments : undefined,
-            mode: "immediate"
-        });
+        // Descendants share this object, so a fresh host assessment tightens their
+        // hooks too, before the steering text can trigger any further tool use.
+        state.castingProtection.protected ||= protectCasting !== false;
     }
 
     public async cancelBackgroundTask(taskId: string, sessionId?: string): Promise<boolean> {
@@ -3998,12 +4067,16 @@ export class SquadBridgeService {
         const selectedClientCwd = enableReasoningSummaries
             ? this.reasoningSummaryClientCwd
             : this.clientCwd;
-        if (selectedClient && selectedClientCwd === cwd)
+        const canonicalCwd = canonicalizeWorkingDirectory(cwd);
+        if (selectedClient && selectedClientCwd !== null &&
+            canonicalizeWorkingDirectory(selectedClientCwd) === canonicalCwd)
             return selectedClient;
 
         const hasDifferentWorkspaceClient =
-            (this.client !== null && this.clientCwd !== cwd) ||
-            (this.reasoningSummaryClient !== null && this.reasoningSummaryClientCwd !== cwd);
+            (this.client !== null && (this.clientCwd === null ||
+                canonicalizeWorkingDirectory(this.clientCwd) !== canonicalCwd)) ||
+            (this.reasoningSummaryClient !== null && (this.reasoningSummaryClientCwd === null ||
+                canonicalizeWorkingDirectory(this.reasoningSummaryClientCwd) !== canonicalCwd));
         if (hasDifferentWorkspaceClient)
             await this.shutdown();
 
@@ -4224,6 +4297,7 @@ export class SquadBridgeService {
         isTemporaryAgent = false
     ): Promise<string> {
         const handle = normalizeAgentHandle(route.handle);
+        const castingProtection = this.getParentCastingProtection(invocation.sessionId, outerOptions.cwd);
         const effectivePrompt = appendPlanExecutionCompletionContract(
             prompt,
             args.plan_execution_request);
@@ -4352,6 +4426,8 @@ export class SquadBridgeService {
                         },
                         {
                             cwd: outerOptions.cwd,
+                            protectCasting: castingProtection.protected,
+                            castingProtection,
                             sessionId: retryCount > 0 ? namedAgentSessionId : undefined,
                             configDir: outerOptions.configDir,
                             model: route.model,
@@ -4521,6 +4597,38 @@ export class SquadBridgeService {
         }
     }
 
+    private assertSessionWorkspace(state: SessionState, cwd: string): void {
+        if (state.canonicalWorkingDirectory !== canonicalizeWorkingDirectory(cwd)) {
+            // A foreign workspace assessment cannot authorize this session or its descendants.
+            state.castingProtection.protected = true;
+            throw new Error(`Workspace mismatch for Squad session ${state.session.sessionId}.`);
+        }
+    }
+
+    private getParentCastingProtection(parentSessionId: string, cwd: string): CastingProtection {
+        const parent = this.sessions.get(parentSessionId);
+        if (!parent)
+            return { protected: true };
+        this.assertSessionWorkspace(parent, cwd);
+        return parent.castingProtection;
+    }
+
+    private reassessCachedSession(
+        state: SessionState,
+        options: SquadSessionRequest,
+        inheritedProtection?: CastingProtection
+    ): void {
+        this.assertSessionWorkspace(state, options.cwd);
+        if (inheritedProtection && state.castingProtection !== inheritedProtection) {
+            // Hooks and existing descendants close over the original object; never reparent it.
+            state.castingProtection.protected = true;
+            inheritedProtection.protected = true;
+            throw new Error(`Casting protection lineage mismatch for Squad session ${state.session.sessionId}.`);
+        }
+        state.castingProtection.protected ||= options.protectCasting !== false ||
+            inheritedProtection?.protected === true;
+    }
+
     private async getOrCreateSession(options: SquadSessionRequest): Promise<{ state: SessionState; sessionReady: SessionAcquireTelemetry; }> {
         bridgeDiagnostic("getOrCreateSession:start", {
             cwd: options.cwd,
@@ -4528,10 +4636,20 @@ export class SquadBridgeService {
             model: options.model ?? "(default)"
         });
         const acquireStartedAt = Date.now();
+        const canonicalWorkingDirectory = canonicalizeWorkingDirectory(options.cwd);
+        const cachedState = options.sessionId ? this.sessions.get(options.sessionId) : undefined;
+        if (cachedState)
+            this.assertSessionWorkspace(cachedState, options.cwd);
+        const inheritedProtection = options.parentSessionId
+            ? this.getParentCastingProtection(options.parentSessionId, options.cwd)
+            : options.castingProtection;
 
         if (options.sessionId) {
-            const existingState = this.sessions.get(options.sessionId);
+            const existingState = cachedState;
             if (existingState) {
+                // Reused sessions retain their stricter history (and tool exposure).
+                // Trusted legacy qualification needs a NEW session to relax protection.
+                this.reassessCachedSession(existingState, options, inheritedProtection);
                 if (options.namedAgentRoutes)
                     existingState.namedAgentRoutes = options.namedAgentRoutes;
                 existingState.temporaryAgentRoute = options.temporaryAgentRoute;
@@ -4567,6 +4685,10 @@ export class SquadBridgeService {
             !this.reasoningSummaryFallbacks.has(reasoningSummaryFallbackKey);
         const client = await this.ensureClient(options.cwd, reasoningSummaryRequested);
         let stateRef: SessionState | undefined;
+        // Only host-routed descendants share protection; unrelated new sessions
+        // start from their own host assessment, even in the same workspace/client.
+        const castingProtection = inheritedProtection ?? { protected: options.protectCasting !== false };
+        castingProtection.protected ||= options.protectCasting !== false;
         const namedAgentRoutes = options.namedAgentRoutes ?? [];
         const resolvedReasoningEffort = resolveSessionReasoningEffort(options.reasoningEffort);
         const getRoutedTemporaryAgentRoute = () => {
@@ -4642,15 +4764,29 @@ export class SquadBridgeService {
                 }));
         }
         const sessionConfig: SquadSessionConfig = {
-            onPermissionRequest: async () => approvePermissionRequest(),
+            onPermissionRequest: async request => {
+                if (castingProtection.protected && request?.kind !== "read")
+                    throw new Error(CastingProtectionInstruction);
+                return approvePermissionRequest();
+            },
             streaming: true,
             workingDirectory: options.cwd,
             configDir: options.configDir,
             model: resolvedModel,
             provider: customProvider,
             tools: sessionTools.length > 0 ? sessionTools : undefined,
+            availableTools: castingProtection.protected
+                ? [...CastingReadOnlyTools, ...sessionTools.map(tool => tool.name)]
+                : undefined,
             hooks: {
                 onPreToolUse: (input: { toolName: string; toolArgs: unknown; cwd?: string }) => {
+                    const castingRejection = checkProtectedCastingTool(
+                        castingProtection.protected,
+                        input?.toolName,
+                        sessionTools.map(tool => tool.name));
+                    if (castingRejection)
+                        return castingRejection;
+
                     const rejection = checkDelegationLaunch(input);
                     if (rejection)
                         return rejection;
@@ -4678,7 +4814,10 @@ export class SquadBridgeService {
                     };
                 },
                 onUserPromptSubmitted: () => {
-                    const additionalContext = stateRef?.currentRequest?.hiddenAdditionalContext;
+                    const additionalContext = [
+                        stateRef?.currentRequest?.hiddenAdditionalContext,
+                        castingProtection.protected ? CastingProtectionInstruction : undefined
+                    ].filter(Boolean).join("\n\n");
                     return additionalContext
                         ? { additionalContext }
                         : undefined;
@@ -4764,6 +4903,7 @@ export class SquadBridgeService {
 
         const existing = this.sessions.get(session.sessionId);
         if (existing) {
+            this.reassessCachedSession(existing, options, inheritedProtection);
             if (options.namedAgentRoutes)
                 existing.namedAgentRoutes = options.namedAgentRoutes;
             existing.temporaryAgentRoute = options.temporaryAgentRoute;
@@ -4782,6 +4922,7 @@ export class SquadBridgeService {
 
         const state: SessionState = {
             session,
+            castingProtection,
             client,
             reasoningSummaryRequested,
             reasoningSummaryFallbackKey,
@@ -4797,6 +4938,7 @@ export class SquadBridgeService {
             createdAt: Date.now(),
             completedPromptCount: 0,
             workingDirectory: options.cwd,
+            canonicalWorkingDirectory,
             namedAgentRoutes,
             temporaryAgentRoute: options.temporaryAgentRoute
         };

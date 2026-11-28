@@ -8,11 +8,14 @@ namespace SquadDash;
 internal static class SquadScribeWorkspaceRepairService {
     private const string SessionLoggingRow = "| Session logging | Scribe | Automatic — never needs routing |";
 
-    public static SquadScribeWorkspaceRepairResult Repair(string workspaceFolder) {
+    public static SquadScribeWorkspaceRepairResult Repair(string workspaceFolder, SquadRuntimeAssessment assessment) {
         if (string.IsNullOrWhiteSpace(workspaceFolder))
             throw new ArgumentException("Workspace folder cannot be empty.", nameof(workspaceFolder));
 
         var normalizedWorkspace = Path.GetFullPath(workspaceFolder);
+        var blocked = SquadInstallerService.GetHostMutationBlockReason(normalizedWorkspace, assessment);
+        if (blocked is not null)
+            throw new InvalidOperationException(blocked);
         var layout = SquadWorkspaceLayoutResolver.Resolve(normalizedWorkspace);
         var squadFolder = layout?.TeamSquadFolderPath ?? Path.Combine(normalizedWorkspace, ".squad");
         if (!Directory.Exists(squadFolder)) {
@@ -26,6 +29,10 @@ internal static class SquadScribeWorkspaceRepairService {
                 RoutingRepaired: false,
                 "No Squad folder was found.");
         }
+
+        if (SquadTeamRosterLoader.IsUtilityAgentSuppressed(normalizedWorkspace, "scribe"))
+            return new(normalizedWorkspace, false, false, false, false, 0, false,
+                "Scribe is inactive or retired; no repair was attempted.");
 
         var createdDirectories = 0;
         createdDirectories += EnsureDirectory(Path.Combine(squadFolder, "log"));

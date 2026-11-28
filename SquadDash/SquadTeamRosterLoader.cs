@@ -20,6 +20,7 @@ internal sealed class SquadTeamRosterLoader {
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var squadFolder = ResolveSquadFolder(normalizedWorkspace);
         var agentsFolder = Path.Combine(squadFolder, "agents");
+        var inactiveIdentities = LoadInactiveIdentitiesFromRegistry(squadFolder);
         var listedMembers = LoadFromTeamFile(normalizedWorkspace, Path.Combine(squadFolder, "team.md"));
         var listedUtilityNames = new HashSet<string>(
             listedMembers
@@ -30,7 +31,8 @@ internal sealed class SquadTeamRosterLoader {
 
         return UtilityAgentFolderNames
             .Where(folderName =>
-                !Directory.Exists(Path.Combine(agentsFolder, folderName)) &&
+                 !inactiveIdentities.ContainsKey(NormalizeIdentityKey(folderName)) &&
+                 !Directory.Exists(Path.Combine(agentsFolder, folderName)) &&
                  !listedUtilityNames.Contains(folderName == FactCheckerInstructions.Handle
                      ? FactCheckerInstructions.DisplayName
                      : TitleCase(folderName)))
@@ -47,12 +49,11 @@ internal sealed class SquadTeamRosterLoader {
         var squadFolder = ResolveSquadFolder(normalizedWorkspace);
         var agentsFolder = Path.Combine(squadFolder, "agents");
 
-        // Read registry.json to get authoritative retirement status (may differ from team.md Status column).
-        var retiredSlugs = LoadRetiredSlugsFromRegistry(squadFolder);
+        var inactiveIdentities = LoadInactiveIdentitiesFromRegistry(squadFolder);
 
-        var members = LoadFromTeamFile(normalizedWorkspace, Path.Combine(squadFolder, "team.md"), retiredSlugs);
+        var members = LoadFromTeamFile(normalizedWorkspace, Path.Combine(squadFolder, "team.md"), inactiveIdentities);
         if (members.Count == 0)
-            return ReconcileFactChecker(LoadFromAgentFolders(agentsFolder), agentsFolder);
+            return ReconcileFactChecker(LoadFromAgentFolders(agentsFolder, inactiveIdentities), agentsFolder);
 
         var existingFolders = new HashSet<string>(
             members
@@ -69,6 +70,8 @@ internal sealed class SquadTeamRosterLoader {
             StringComparer.OrdinalIgnoreCase);
 
         foreach (var utilityFolderName in UtilityAgentFolderNames) {
+            if (members.Any(member => string.Equals(GetUtilityIdentity(member), utilityFolderName, StringComparison.OrdinalIgnoreCase)))
+                continue;
             var folderPath = Path.Combine(agentsFolder, utilityFolderName);
             if (!Directory.Exists(folderPath))
                 continue;
@@ -77,7 +80,7 @@ internal sealed class SquadTeamRosterLoader {
             if (existingFolders.Contains(normalizedFolderPath))
                 continue;
 
-            var folderMember = BuildFromDirectory(folderPath, isUtility: true);
+            var folderMember = ApplyInactiveStatus(BuildFromDirectory(folderPath, isUtility: true), inactiveIdentities);
             if (existingNames.Contains(folderMember.Name))
                 continue;
 
@@ -85,6 +88,43 @@ internal sealed class SquadTeamRosterLoader {
         }
 
         return ReconcileFactChecker(members, agentsFolder);
+    }
+
+    internal static bool IsUtilityAgentSuppressed(string workspaceFolder, string folderName) {
+        var inactiveIdentities = LoadInactiveIdentitiesFromRegistry(ResolveSquadFolder(workspaceFolder), requireReadable: true);
+        return inactiveIdentities.ContainsKey(NormalizeIdentityKey(folderName)) ||
+            new SquadTeamRosterLoader().Load(workspaceFolder).Any(member =>
+                string.Equals(GetUtilityIdentity(member), folderName, StringComparison.OrdinalIgnoreCase) &&
+                IsInactiveStatus(member.Status));
+    }
+
+    internal static void ValidateLifecycleForRepair(string workspaceFolder) =>
+        LoadInactiveIdentitiesFromRegistry(ResolveSquadFolder(workspaceFolder), requireReadable: true);
+
+    internal static void ValidateRegistryLifecycleForRepair(string registryPath) =>
+        LoadInactiveIdentitiesFromRegistryFile(registryPath, requireReadable: true);
+
+    private static string? GetUtilityIdentity(SquadTeamMember member) {
+        if (FactCheckerInstructions.IsAgent(member.Name, member.FolderPath))
+            return FactCheckerInstructions.Handle;
+        return UtilityAgentFolderNames.FirstOrDefault(name =>
+            string.Equals(name, Path.GetFileName(member.FolderPath), StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(NormalizeIdentityKey(name), NormalizeIdentityKey(member.Name), StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool IsInactiveStatus(string? status) =>
+        string.Equals(status?.Trim(), "Inactive", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(status?.Trim(), "Retired", StringComparison.OrdinalIgnoreCase);
+
+    private static SquadTeamMember ApplyInactiveStatus(
+        SquadTeamMember member, IReadOnlyDictionary<string, string> inactiveIdentities) {
+        var status = member.Status;
+        foreach (var identity in new[] { member.Name, Path.GetFileName(member.FolderPath), GetUtilityIdentity(member) }) {
+            if (inactiveIdentities.TryGetValue(NormalizeIdentityKey(identity), out var inactiveStatus) &&
+                !string.Equals(status, "Retired", StringComparison.OrdinalIgnoreCase))
+                status = inactiveStatus;
+        }
+        return member with { Status = status };
     }
 
     private static IReadOnlyList<SquadTeamMember> ReconcileFactChecker(
@@ -111,6 +151,13 @@ internal sealed class SquadTeamRosterLoader {
             }
         }
 
+        var inactiveVerifier = canonicalized
+            .Where(member => member.AccentKey == FactCheckerInstructions.Handle && IsInactiveStatus(member.Status))
+            .OrderByDescending(member => string.Equals(member.Status, "Retired", StringComparison.OrdinalIgnoreCase))
+            .FirstOrDefault();
+        if (inactiveVerifier is not null)
+            verifier = verifier with { Status = inactiveVerifier.Status };
+
         var result = new List<SquadTeamMember>(canonicalized.Length);
         var addedVerifier = false;
         foreach (var member in canonicalized) {
@@ -127,11 +174,15 @@ internal sealed class SquadTeamRosterLoader {
     }
 
     /// <summary>
-    /// Reads .squad/casting/registry.json and returns the set of agent slugs (folder-name keys)
-    /// whose status is "retired". Returns an empty set if the file is absent or unreadable.
+    /// Reads explicit inactive/retired identities without requiring their agent folders to exist.
     /// </summary>
-    private static HashSet<string> LoadRetiredSlugsFromRegistry(string squadFolder) {
+    private static Dictionary<string, string> LoadInactiveIdentitiesFromRegistry(string squadFolder, bool requireReadable = false) {
         var registryPath = Path.Combine(squadFolder, "casting", "registry.json");
+        return LoadInactiveIdentitiesFromRegistryFile(registryPath, requireReadable);
+    }
+
+    private static Dictionary<string, string> LoadInactiveIdentitiesFromRegistryFile(string registryPath, bool requireReadable) {
+        var inactive = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (!File.Exists(registryPath))
             return [];
 
@@ -141,22 +192,48 @@ internal sealed class SquadTeamRosterLoader {
             if (!doc.RootElement.TryGetProperty("agents", out var agents))
                 return [];
 
-            var retired = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var invalidEntry = false;
             foreach (var entry in agents.EnumerateObject()) {
-                if (entry.Value.TryGetProperty("status", out var statusProp) &&
-                    string.Equals(statusProp.GetString(), "retired", StringComparison.OrdinalIgnoreCase))
-                    retired.Add(entry.Name);
+                if (entry.Value.ValueKind != JsonValueKind.Object) {
+                    invalidEntry = true;
+                    continue;
+                }
+                if (!entry.Value.TryGetProperty("status", out var statusProp))
+                    continue;
+                if (statusProp.ValueKind != JsonValueKind.String) {
+                    invalidEntry = true;
+                    continue;
+                }
+                if (!IsInactiveStatus(statusProp.GetString()))
+                    continue;
+                var status = NormalizeStatus(statusProp.GetString());
+                AddIdentity(entry.Name);
+                foreach (var field in new[] { "name", "display_name", "persistent_name" }) {
+                    if (entry.Value.TryGetProperty(field, out var name) && name.ValueKind == JsonValueKind.String)
+                        AddIdentity(name.GetString());
+                }
+
+                void AddIdentity(string? identity) {
+                    var key = FactCheckerInstructions.IsAgent(identity, null)
+                        ? FactCheckerInstructions.Handle : NormalizeIdentityKey(identity);
+                    if (!inactive.TryGetValue(key, out var existing) || existing != "Retired")
+                        inactive[key] = status;
+                }
             }
-            return retired;
+            if (invalidEntry)
+                throw new InvalidOperationException("Casting registry contains unreadable lifecycle metadata.");
+            return inactive;
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException
                                    or InvalidOperationException or System.Security.SecurityException) {
             SquadDashTrace.Write("Workspace", $"Cannot read casting registry '{registryPath}': {ex.Message}. Roster is diagnostic only; no repair was attempted.");
-            return [];
+            if (requireReadable)
+                throw new InvalidOperationException("Casting membership cannot be safely interpreted; built-in repair is blocked.", ex);
+            return inactive;
         }
     }
 
-    private static List<SquadTeamMember> LoadFromTeamFile(string workspaceFolder, string teamFilePath, HashSet<string>? retiredSlugs = null) {
+    private static List<SquadTeamMember> LoadFromTeamFile(string workspaceFolder, string teamFilePath, IReadOnlyDictionary<string, string>? inactiveIdentities = null) {
         if (!File.Exists(teamFilePath))
             return [];
 
@@ -183,21 +260,22 @@ internal sealed class SquadTeamRosterLoader {
             if (string.IsNullOrWhiteSpace(name) && string.IsNullOrWhiteSpace(charter))
                 continue;
 
-            members.Add(BuildFromTeamRow(workspaceFolder, name, role, charter, status, retiredSlugs));
+            members.Add(BuildFromTeamRow(workspaceFolder, name, role, charter, status, inactiveIdentities));
         }
 
         return members;
     }
 
-    private static IReadOnlyList<SquadTeamMember> LoadFromAgentFolders(string agentsFolder) {
+    private static IReadOnlyList<SquadTeamMember> LoadFromAgentFolders(
+        string agentsFolder, IReadOnlyDictionary<string, string> inactiveIdentities) {
         if (!Directory.Exists(agentsFolder))
             return [];
 
         return Directory
             .GetDirectories(agentsFolder)
-            .Select(directory => BuildFromDirectory(
+            .Select(directory => ApplyInactiveStatus(BuildFromDirectory(
                 directory,
-                IsUtilityDirectory(directory)))
+                IsUtilityDirectory(directory)), inactiveIdentities))
             .OrderBy(member => member.IsUtilityAgent)
             .ThenBy(member => member.Name, StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -209,7 +287,7 @@ internal sealed class SquadTeamRosterLoader {
         string? role,
         string? charterPathText,
         string? status,
-        HashSet<string>? retiredSlugs = null) {
+        IReadOnlyDictionary<string, string>? inactiveIdentities = null) {
         var charterPath = ResolvePath(workspaceFolder, charterPathText);
         var folderPath = !string.IsNullOrWhiteSpace(charterPath)
             ? Path.GetDirectoryName(charterPath)
@@ -243,12 +321,7 @@ internal sealed class SquadTeamRosterLoader {
         var displayRole = FirstNonEmpty(role, metadata.Role) ?? string.Empty;
         var isUtility = IsUtilityIdentity(displayName, normalizedFolderPath);
 
-        // registry.json is the authoritative source for retirement; override team.md Status if needed.
-        var folderSlug = normalizedFolderPath is not null ? Path.GetFileName(normalizedFolderPath) : null;
-        if (retiredSlugs is not null && folderSlug is not null && retiredSlugs.Contains(folderSlug))
-            status = "Retired";
-
-        return new SquadTeamMember(
+        var member = new SquadTeamMember(
             displayName,
             displayRole,
             NormalizeStatus(status),
@@ -257,6 +330,7 @@ internal sealed class SquadTeamRosterLoader {
             normalizedFolderPath,
             isUtility,
             GetAccentKey(normalizedFolderPath, displayName));
+        return inactiveIdentities is null ? member : ApplyInactiveStatus(member, inactiveIdentities);
     }
 
     private static SquadTeamMember BuildFromDirectory(string directoryPath, bool isUtility) {
@@ -361,12 +435,18 @@ internal sealed class SquadTeamRosterLoader {
                 : null;
         }
 
-        // Try workspace-relative first, then .squad-relative as fallback
+        var squadFolder = ResolveSquadFolder(workspaceFolder);
+        foreach (var prefix in new[] { $".squad{Path.DirectorySeparatorChar}", $".ai-team{Path.DirectorySeparatorChar}" }) {
+            if (cleaned.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                return NormalizePath(Path.Combine(squadFolder, cleaned[prefix.Length..]));
+        }
+        if (cleaned.StartsWith($"agents{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+            return NormalizePath(Path.Combine(squadFolder, cleaned));
+
         var workspaceRelative = NormalizePath(Path.Combine(workspaceFolder, cleaned));
         if (File.Exists(workspaceRelative))
             return workspaceRelative;
 
-        var squadFolder = ResolveSquadFolder(workspaceFolder);
         var squadRelative = NormalizePath(Path.Combine(squadFolder, cleaned));
         if (File.Exists(squadRelative))
             return squadRelative;

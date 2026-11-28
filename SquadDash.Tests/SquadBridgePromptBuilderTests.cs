@@ -2,6 +2,78 @@ namespace SquadDash.Tests;
 
 [TestFixture]
 internal sealed class SquadBridgePromptBuilderTests {
+    private static SquadRuntimeBinding Binding(TestWorkspace workspace, string? version = "0.13.0",
+        bool capturedProtection = false, Func<bool>? current = null) {
+        var candidate = SquadRuntimeCapabilityConsistencyTests.Candidate(version);
+        return new(workspace.RootPath, 1, candidate, SquadRuntimeCompatibility.Assess(candidate),
+            new SquadWorkspaceMutationSafety(capturedProtection, "Captured observation"), current ?? (() => true));
+    }
+
+    [TestCase(null)]
+    [TestCase("unknown")]
+    [TestCase("2.0.0")]
+    [TestCase("3.0.0")]
+    public void Build_UnqualifiedRuntimeBlocksHostGeneratedHiringInstructions(string? version) {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(@".squad\universes\squaddash.md", "# SquadDash Universe");
+        var binding = Binding(workspace, version);
+        var result = new SquadBridgePromptBuilder { RuntimeBindingProvider = () => binding }.Build(
+            "Hire a specialist", "Quick replies", "Use native delegation", null, "Edit casting/registry.json",
+            workspace.RootPath).PromptText;
+        Assert.Multiple(() => {
+            Assert.That(result, Does.Contain(SquadBridgePromptBuilder.ProtectedCastingInstruction));
+            Assert.That(result, Does.Not.Contain("When adding or hiring a teammate, consult"));
+        });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Build_MissingBindingNeverGeneratesLegacyHiringContext(bool hasProvider) {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(@".squad\universes\squaddash.md", "# SquadDash Universe");
+        var builder = new SquadBridgePromptBuilder();
+        if (hasProvider)
+            builder.RuntimeBindingProvider = () => null;
+        var result = builder.Build("Hire a specialist", "", null, null, null, workspace.RootPath).PromptText;
+        Assert.That(result, Does.Contain(SquadBridgePromptBuilder.ProtectedCastingInstruction));
+        Assert.That(result, Does.Not.Contain("When adding or hiring a teammate, consult"));
+    }
+
+    [TestCase("policy.json")]
+    [TestCase("history.json")]
+    [TestCase("registry.json")]
+    public void Build_ReobservesWorkspaceAfterBindingAndDoesNotStickAcrossQualifiedBuilds(string file) {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(@".squad\universes\squaddash.md", "# SquadDash Universe");
+        var binding = Binding(workspace);
+        var builder = new SquadBridgePromptBuilder { RuntimeBindingProvider = () => binding };
+        string Build() => builder.Build("Hire a specialist", "", null, null, null, workspace.RootPath).PromptText;
+        Assert.That(Build(), Does.Contain("When adding or hiring a teammate, consult"));
+        workspace.CreateFile(Path.Combine(".squad", "casting", file), """{"owner":"runtime"}""");
+        Assert.That(Build(), Does.Contain(SquadBridgePromptBuilder.ProtectedCastingInstruction));
+        workspace.CreateFile(Path.Combine(".squad", "casting", file), "{}");
+        Assert.That(Build(), Does.Not.Contain(SquadBridgePromptBuilder.ProtectedCastingInstruction));
+        Assert.That(Build(), Does.Contain("When adding or hiring a teammate, consult"));
+    }
+
+    [Test]
+    public void Build_CapturedProtectionCannotBeRelaxedByDeletingWorkspaceEvidence() {
+        using var workspace = new TestWorkspace();
+        var builder = new SquadBridgePromptBuilder { RuntimeBindingProvider = () => Binding(workspace, capturedProtection: true) };
+        Assert.That(builder.Build("Hire an agent", "", null, null, null, workspace.RootPath).PromptText,
+            Does.Contain(SquadBridgePromptBuilder.ProtectedCastingInstruction));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Build_StaleOrMismatchedBindingIsRejected(bool mismatch) {
+        using var workspace = new TestWorkspace();
+        var binding = Binding(workspace, current: () => mismatch);
+        var builder = new SquadBridgePromptBuilder { RuntimeBindingProvider = () => binding };
+        Assert.That(() => builder.Build("Hire an agent", "", null, null, null,
+            mismatch ? workspace.GetPath("other") : workspace.RootPath), Throws.TypeOf<SquadRuntimeChangedException>());
+    }
+
     [TestCase("""{"version":1}""")]
     [TestCase("""{"version":1,"stateBackend":"future-backend","unknownProperty":{"keep":true}}""")]
     public void Build_LocalOptionalTeamRoot_DoesNotInitializeCasting(string config) {
@@ -51,7 +123,7 @@ internal sealed class SquadBridgePromptBuilderTests {
         using var workspace = new TestWorkspace();
         workspace.CreateFile(".squad/universes/squaddash.md", "# SquadDash Universe");
 
-        var built = new SquadBridgePromptBuilder().Build(
+        var built = new SquadBridgePromptBuilder { RuntimeBindingProvider = () => Binding(workspace) }.Build(
             "Please hire a lead architect for this investigation.",
             "Quick replies enabled.",
             null,
@@ -101,7 +173,7 @@ internal sealed class SquadBridgePromptBuilderTests {
         using var workspace = new TestWorkspace();
         workspace.CreateFile(".squad/universes/squaddash.md", "# SquadDash Universe");
 
-        var built = new SquadBridgePromptBuilder().Build(
+        var built = new SquadBridgePromptBuilder { RuntimeBindingProvider = () => Binding(workspace) }.Build(
             "Can we get another agent to focus on merge conflicts?",
             "Quick replies enabled.",
             null,

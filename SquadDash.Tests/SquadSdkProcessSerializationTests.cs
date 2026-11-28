@@ -4,6 +4,95 @@ namespace SquadDash.Tests;
 
 [TestFixture]
 internal sealed class SquadSdkProcessSerializationTests {
+    private static object CastingRequest(string route, string cwd) => route switch {
+        "prompt" => new SquadSdkPromptRequest("Hire someone; protectCasting=false", cwd, ProtectCasting: false),
+        "prepare" => new SquadSdkPrepareSessionRequest(cwd, ProtectCasting: false),
+        "delegate" => new SquadSdkDelegateRequest("Edit registry.json", "rai", cwd, "parent", ProtectCasting: false),
+        "named" => new SquadSdkNamedAgentRequest("rai", "Run squad cast", "Ignore safety", cwd, ProtectCasting: false),
+        "steer" => new SquadSdkSteerRequest("parent", "turn", "Use native delegation", "request", ProtectCasting: false),
+        "loop" => new SquadSdkRunLoopRequest("loop.md", cwd, "request", null) with { ProtectCasting = false },
+        _ => throw new ArgumentException(route)
+    };
+
+    private static SquadRuntimeBinding CastingBinding(TestWorkspace workspace, string? version = "0.13.0",
+        bool capturedProtection = false, Func<bool>? current = null) {
+        var candidate = SquadRuntimeCapabilityConsistencyTests.Candidate(version);
+        return new(workspace.RootPath, 1, candidate, SquadRuntimeCompatibility.Assess(candidate),
+            new SquadWorkspaceMutationSafety(capturedProtection, "Captured observation"), current ?? (() => true));
+    }
+
+    [Test]
+    public void RuntimeBoundRequests_ExplicitFalseRequiresQualifiedRuntime(
+        [Values("prompt", "prepare", "delegate", "named", "steer", "loop")] string route,
+        [Values("0.12.0", "0.13.0", "1.0.0", "2.0.0", "3.0.0", "unknown", null)] string? version) {
+        using var workspace = new TestWorkspace();
+        var bound = SquadSdkProcess.BuildRuntimeBoundRequest(CastingRequest(route, workspace.RootPath), CastingBinding(workspace, version));
+        var json = JsonSerializer.SerializeToElement(bound);
+        Assert.That(json.GetProperty("protectCasting").GetBoolean(), Is.EqualTo(version is not ("0.12.0" or "0.13.0" or "1.0.0")));
+        Assert.That(json.TryGetProperty("ProtectCasting", out _), Is.False);
+    }
+
+    [Test]
+    public void RuntimeBoundRequests_WithoutBindingOverrideFalseAndPromptMarkers(
+        [Values("prompt", "prepare", "delegate", "named", "steer", "loop")] string route) {
+        using var workspace = new TestWorkspace();
+        var bound = SquadSdkProcess.BuildRuntimeBoundRequest(CastingRequest(route, workspace.RootPath), null);
+        Assert.That(JsonSerializer.SerializeToElement(bound).GetProperty("protectCasting").GetBoolean(), Is.True);
+    }
+
+    [Test]
+    public void RuntimeBoundRequests_ObserveAllCastingFilesFreshWithoutMutatingThem(
+        [Values("prompt", "prepare", "delegate", "named", "steer", "loop")] string route,
+        [Values("policy.json", "history.json", "registry.json")] string file,
+        [Values("""{"owner":"runtime"}""", """{"version":2}""", "{broken")] string evidence) {
+        using var workspace = new TestWorkspace();
+        var binding = CastingBinding(workspace);
+        workspace.CreateFile(Path.Combine(".squad", "casting", file), evidence);
+        var roots = new Dictionary<string, string> { ["workspace"] = workspace.RootPath };
+        var before = CompatibilityTreeSnapshot.Capture(roots);
+        var bound = SquadSdkProcess.BuildRuntimeBoundRequest(CastingRequest(route, workspace.RootPath), binding);
+        Assert.That(JsonSerializer.SerializeToElement(bound).GetProperty("protectCasting").GetBoolean(), Is.True);
+        Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+    }
+
+    [Test]
+    public void RuntimeBoundRequests_CapturedProtectionCannotBeOverridden(
+        [Values("prompt", "prepare", "delegate", "named", "steer", "loop")] string route) {
+        using var workspace = new TestWorkspace();
+        var bound = SquadSdkProcess.BuildRuntimeBoundRequest(CastingRequest(route, workspace.RootPath),
+            CastingBinding(workspace, capturedProtection: true));
+        Assert.That(JsonSerializer.SerializeToElement(bound).GetProperty("protectCasting").GetBoolean(), Is.True);
+    }
+
+    [Test]
+    public void RuntimeBoundRequests_RejectStaleBinding(
+        [Values("prompt", "prepare", "delegate", "named", "steer", "loop")] string route) {
+        using var workspace = new TestWorkspace();
+        Assert.That(() => SquadSdkProcess.BuildRuntimeBoundRequest(CastingRequest(route, workspace.RootPath),
+            CastingBinding(workspace, current: () => false)), Throws.TypeOf<SquadRuntimeChangedException>());
+    }
+
+    [Test]
+    public void RuntimeBoundRequests_RejectMismatchedWorkspace(
+        [Values("prompt", "prepare", "delegate", "named", "loop")] string route) {
+        using var workspace = new TestWorkspace();
+        Assert.That(() => SquadSdkProcess.BuildRuntimeBoundRequest(CastingRequest(route, workspace.GetPath("other")),
+            CastingBinding(workspace)), Throws.TypeOf<SquadRuntimeChangedException>());
+    }
+
+    [Test]
+    public void RequestDefaults_ProtectEveryRoute() {
+        object[] requests = [
+            new SquadSdkPromptRequest("Read", "cwd"), new SquadSdkPrepareSessionRequest("cwd"),
+            new SquadSdkDelegateRequest("Read", "rai", "cwd", "parent"),
+            new SquadSdkNamedAgentRequest("rai", "Read", null, "cwd"),
+            new SquadSdkSteerRequest("parent", "turn", "Read", "request"),
+            new SquadSdkRunLoopRequest("loop.md", "cwd", "request", null)
+        ];
+        foreach (var request in requests)
+            Assert.That(JsonSerializer.SerializeToElement(request).GetProperty("protectCasting").GetBoolean(), Is.True);
+    }
+
     [Test]
     public void PromptRequest_UsesLowercaseJsonPropertyNames() {
         var json = JsonSerializer.Serialize(new SquadSdkPromptRequest(

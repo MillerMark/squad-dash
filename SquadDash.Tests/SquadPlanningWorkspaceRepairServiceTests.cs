@@ -5,13 +5,18 @@ namespace SquadDash.Tests;
 [TestFixture]
 internal sealed class SquadPlanningWorkspaceRepairServiceTests
 {
+    private static readonly SquadRuntimeAssessment LegacyAssessment = SquadRuntimeCompatibility.Assess(
+        new ResolvedCliCandidate(CliSelectionMode.Auto, CliInstallSource.NativeOther, CliRuntimeType.NativeExecutable,
+            @"C:\fixture\squad.exe", null, "0.13.0", true, CliCapabilityStatus.Supported, null,
+            new CliUpdateInstruction(null, false, null, null)));
+
     [Test]
     public void Repair_CreatesBuiltInRoryWithoutChangingEditableRoster()
     {
         using var workspace = new TestWorkspace();
         workspace.CreateFile(".squad/team.md", "# Squad Team\n\n## Members\n");
 
-        var result = SquadPlanningWorkspaceRepairService.Repair(workspace.RootPath);
+        var result = SquadPlanningWorkspaceRepairService.Repair(workspace.RootPath, LegacyAssessment);
         var charterPath = workspace.GetPath(".squad", "agents", "rory", "charter.md");
         var historyPath = workspace.GetPath(".squad", "agents", "rory", "history.md");
 
@@ -46,7 +51,7 @@ internal sealed class SquadPlanningWorkspaceRepairServiceTests
         workspace.CreateFile(".squad/agents/rory/charter.md", "# Rory — Custom Planner");
         workspace.CreateFile(".squad/agents/rory/history.md", "# Custom History");
 
-        var result = SquadPlanningWorkspaceRepairService.Repair(workspace.RootPath);
+        var result = SquadPlanningWorkspaceRepairService.Repair(workspace.RootPath, LegacyAssessment);
 
         Assert.Multiple(() =>
         {

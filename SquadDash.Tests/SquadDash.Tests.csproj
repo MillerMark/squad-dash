@@ -241,6 +241,7 @@
     <Compile Include="..\SquadDash\SquadNodePrerequisites.cs" Link="Source\SquadNodePrerequisites.cs" />
     <Compile Include="..\SquadDash\SquadCliSelectionStore.cs" Link="Source\SquadCliSelectionStore.cs" />
     <Compile Include="..\SquadDash\SquadCliCommands.cs" Link="Source\SquadCliCommands.cs" />
+    <Compile Include="..\SquadDash\SquadCastingService.cs" Link="Source\SquadCastingService.cs" />
     <Compile Include="..\SquadDash\TraceCategory.cs" Link="Source\TraceCategory.cs" />
     <Compile Include="..\SquadDash\TranscriptTitleFitPolicy.cs" Link="Source\TranscriptTitleFitPolicy.cs" />
     <Compile Include="..\SquadDash\TranscriptTitleSpinnerLayout.cs" Link="Source\TranscriptTitleSpinnerLayout.cs" />

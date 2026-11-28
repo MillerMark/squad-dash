@@ -1023,6 +1023,7 @@ public partial class MainWindow : Window
         _workspacePendingUpgradeStore = serviceProvider?.GetService<IWorkspacePendingUpgradeStore>() ??
             new WorkspacePendingUpgradeStore(_settingsStore);
         _bridge.RuntimeBindingProvider = () => _squadCliAdapter.RuntimeBinding;
+        _installerService.RuntimeBindingProvider = () => _squadCliAdapter.RuntimeBinding;
         if (_workspaceUpgradeService is WorkspaceUpgradeService upgradeService)
             upgradeService.RuntimeBindingProvider = () => _squadCliAdapter.RuntimeBinding;
         if (_cliModelCatalogService is CliModelCatalogService modelCatalog)
@@ -36084,7 +36085,7 @@ public partial class MainWindow : Window
             if (!string.IsNullOrWhiteSpace(result.InstallSource))
                 installSourceLabel = result.InstallSource;
 
-            if (_currentInstallationState?.IsSquadInstalledForActiveDirectory == true)
+            if (result.Success && _currentInstallationState?.IsSquadInstalledForActiveDirectory == true)
             {
                 WorkspaceIssueTitleTextBlock.Text = "Squad workspace successfully installed.";
                 SetInstallUiState(
@@ -57657,10 +57658,7 @@ public partial class MainWindow : Window
         };
         castMenuItem.Click += (_, _) =>
         {
-            var submission = ShowCastAgentWindow();
-            if (submission is null)
-                return;
-            EnqueuePrompt(submission.PromptText, isSystemInjected: false);
+            _pec.TryHandleLocalCommand("/cast", addToHistory: false, clearPromptBox: false);
         };
         WorkspaceMenuItem.Items.Add(castMenuItem);
 
@@ -61464,7 +61462,7 @@ public partial class MainWindow : Window
         if (_currentWorkspace is null || !CanShowOwnedWindow())
             return null;
         var runtime = _squadCliAdapter.RuntimeBinding;
-        if (runtime is null || !runtime.IsCurrent() || runtime.ProtectCasting)
+        if (runtime is null || !runtime.IsCurrent())
         {
             AppendLine(runtime?.CastingInstruction ?? "Casting is blocked until the selected CLI assessment has refreshed.");
             return null;
@@ -61475,11 +61473,21 @@ public partial class MainWindow : Window
             .Select(card => card.Name)
             .Where(name => !string.IsNullOrWhiteSpace(name))
             .ToArray();
-        var universes = CastAgentWindow.LoadCatalog(
-            _currentWorkspace.FolderPath,
-            _settingsSnapshot,
-            _workspacePaths.AgentImageAssetsDirectory,
-            existingNames);
+        IReadOnlyList<CastAgentWindow.CastUniverseDefinition> universes;
+        try
+        {
+            universes = CastAgentWindow.LoadCatalog(
+                _currentWorkspace.FolderPath,
+                _settingsSnapshot,
+                _workspacePaths.AgentImageAssetsDirectory,
+                existingNames);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException
+            or InvalidOperationException or ArgumentException or NotSupportedException or System.Security.SecurityException)
+        {
+            AppendLine("Casting is blocked because existing identities could not be verified. " + ex.Message);
+            return null;
+        }
         var activeUniverse = CastAgentWindow.ResolveActiveUniverseName(_currentWorkspace.FolderPath);
         var submission = CastAgentWindow.Show(
             this,
@@ -61492,7 +61500,8 @@ public partial class MainWindow : Window
                     _currentWorkspace.FolderPath,
                     agentKey,
                     imagePath));
-            });
+            },
+            runtime);
         if (submission is null)
             return null;
 

@@ -4,6 +4,11 @@ namespace SquadDash.Tests;
 
 [TestFixture]
 internal sealed class SquadScribeWorkspaceRepairServiceTests {
+    private static readonly SquadRuntimeAssessment LegacyAssessment = SquadRuntimeCompatibility.Assess(
+        new ResolvedCliCandidate(CliSelectionMode.Auto, CliInstallSource.NativeOther, CliRuntimeType.NativeExecutable,
+            @"C:\fixture\squad.exe", null, "0.13.0", true, CliCapabilityStatus.Supported, null,
+            new CliUpdateInstruction(null, false, null, null)));
+
     [Test]
     public void Repair_CreatesMissingScribeSupportArtifacts_AndRepairsSessionLoggingRoute() {
         using var workspace = new TestWorkspace();
@@ -23,7 +28,7 @@ internal sealed class SquadScribeWorkspaceRepairServiceTests {
             """);
         workspace.CreateFile(Path.Combine(".squad", "templates", "scribe-charter.md"), "# Scribe Template");
 
-        var result = SquadScribeWorkspaceRepairService.Repair(workspace.RootPath);
+        var result = SquadScribeWorkspaceRepairService.Repair(workspace.RootPath, LegacyAssessment);
 
         Assert.Multiple(() => {
             Assert.That(result.Repaired, Is.True);
@@ -63,7 +68,7 @@ internal sealed class SquadScribeWorkspaceRepairServiceTests {
         Directory.CreateDirectory(workspace.GetPath(".squad", "orchestration-log"));
         Directory.CreateDirectory(workspace.GetPath(".squad", "decisions", "inbox"));
 
-        var result = SquadScribeWorkspaceRepairService.Repair(workspace.RootPath);
+        var result = SquadScribeWorkspaceRepairService.Repair(workspace.RootPath, LegacyAssessment);
 
         Assert.Multiple(() => {
             Assert.That(result.Repaired, Is.False);

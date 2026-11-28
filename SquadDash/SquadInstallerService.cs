@@ -13,6 +13,17 @@ namespace SquadDash;
 internal sealed class SquadInstallerService {
     private readonly ISquadCommandRunner _commandRunner;
     private readonly ISquadCliResolutionService _cliResolutionService;
+    internal Func<SquadRuntimeBinding?>? RuntimeBindingProvider { get; set; }
+
+    private SquadRuntimeBinding? CaptureRuntime(string activeDirectory) {
+        if (RuntimeBindingProvider is null)
+            return null;
+        var binding = RuntimeBindingProvider() ?? throw new SquadRuntimeChangedException();
+        binding.EnsureCurrent();
+        if (!string.Equals(binding.WorkspaceDirectory, activeDirectory, StringComparison.OrdinalIgnoreCase))
+            throw new SquadRuntimeChangedException();
+        return binding;
+    }
 
     public SquadInstallerService()
         : this(
@@ -36,10 +47,12 @@ internal sealed class SquadInstallerService {
     public async Task<SquadCommandResult> InstallAsync(
         string activeDirectory,
         IProgress<string>? progress = null) {
+        var binding = CaptureRuntime(activeDirectory);
         progress?.Report("Resolving Squad CLI...");
         var resolvedCandidate = await _cliResolutionService.ResolveAsync(activeDirectory).ConfigureAwait(false);
+        binding?.EnsureMatches(resolvedCandidate, activeDirectory);
         if (resolvedCandidate.IsAvailable) {
-            return await InitializeWorkspaceAsync(activeDirectory, resolvedCandidate, progress).ConfigureAwait(false);
+            return await InitializeWorkspaceAsync(activeDirectory, resolvedCandidate, progress, binding).ConfigureAwait(false);
         }
         if (resolvedCandidate.SelectionMode != CliSelectionMode.Auto ||
             resolvedCandidate.DetectedSource != CliInstallSource.Unknown) {
@@ -50,17 +63,19 @@ internal sealed class SquadInstallerService {
 
         var blocker = SquadAcquisitionPolicy.NativeBlocker;
         progress?.Report(blocker);
-        var result = await InstallViaWorkspaceNpmAsync(activeDirectory, progress).ConfigureAwait(false);
+        var result = await InstallViaWorkspaceNpmAsync(activeDirectory, progress, binding).ConfigureAwait(false);
         return result with { Message = blocker + Environment.NewLine + result.Message };
     }
 
     private async Task<SquadCommandResult> InstallViaWorkspaceNpmAsync(
         string activeDirectory,
         IProgress<string>? progress,
+        SquadRuntimeBinding? binding,
         params SquadCommandResult[] priorSteps) {
         progress?.Report("Checking Node.js/npm tooling for workspace npm install...");
         var (prerequisites, installCommand) = await ValidateWorkspaceNpmPrerequisitesAsync(
             activeDirectory).ConfigureAwait(false);
+        binding?.EnsureCurrent();
         if (!prerequisites.Success) {
             return CombineInstallResults(
                 priorSteps.Append(new SquadCommandResult(
@@ -85,6 +100,7 @@ internal sealed class SquadInstallerService {
         var installCliResult = await _commandRunner.RunAsync(
             installCommand!,
             activeDirectory).ConfigureAwait(false);
+        binding?.EnsureCurrent();
         if (!installCliResult.Success) {
             return CombineInstallResults(priorSteps.Concat(new[] {
                 TagSource(packageManifestResult, "workspace npm"),
@@ -107,6 +123,7 @@ internal sealed class SquadInstallerService {
         var resolvedWorkspaceCli = await _cliResolutionService
             .ResolveWithModeAsync(CliSelectionMode.WorkspaceLocal, activeDirectory)
             .ConfigureAwait(false);
+        binding?.EnsureCurrent();
         if (!resolvedWorkspaceCli.IsAvailable ||
             resolvedWorkspaceCli.Version != SquadRuntimeCompatibility.BaselineCliVersion) {
             return CombineInstallResults(priorSteps.Concat(new[] {
@@ -130,6 +147,7 @@ internal sealed class SquadInstallerService {
                 activeDirectory,
                 resolvedWorkspaceCli,
                 progress,
+                binding,
                 priorSteps.Concat(new[] {
                     TagSource(packageManifestResult, "workspace npm"),
                     TagSource(installCliResult, "workspace npm"),
@@ -141,7 +159,9 @@ internal sealed class SquadInstallerService {
     public async Task<SquadCommandResult> RunDoctorAsync(
         string activeDirectory,
         IProgress<string>? progress = null) {
+        var binding = CaptureRuntime(activeDirectory);
         var resolvedCandidate = await _cliResolutionService.ResolveAsync(activeDirectory).ConfigureAwait(false);
+        binding?.EnsureMatches(resolvedCandidate, activeDirectory);
         return await RunDoctorAsync(activeDirectory, resolvedCandidate, progress).ConfigureAwait(false);
     }
 
@@ -150,6 +170,8 @@ internal sealed class SquadInstallerService {
         ResolvedCliCandidate resolvedCandidate,
         IProgress<string>? progress = null,
         bool repairHostFiles = true) {
+        var binding = CaptureRuntime(activeDirectory);
+        binding?.EnsureMatches(resolvedCandidate, activeDirectory);
         progress?.Report("Running Squad doctor...");
         if (!resolvedCandidate.IsAvailable) {
             return new SquadCommandResult(
@@ -166,7 +188,9 @@ internal sealed class SquadInstallerService {
             return HostRepairFailure(blocked);
 
         var prerequisites = await ValidatePrerequisitesAsync(activeDirectory, resolvedCandidate).ConfigureAwait(false);
+        binding?.EnsureCurrent();
         if (!prerequisites.Success) {
+            binding?.InvalidateIfCurrent?.Invoke();
             return new SquadCommandResult(
                 false,
                 null,
@@ -176,12 +200,17 @@ internal sealed class SquadInstallerService {
                 prerequisites.MissingTools);
         }
 
+        blocked = GetHostMutationBlockReason(activeDirectory, SquadRuntimeCompatibility.Assess(resolvedCandidate));
+        if (blocked is not null)
+            return HostRepairFailure(blocked);
+
         var doctorResult = await _commandRunner.RunAsync(
                 resolvedCandidate,
                 activeDirectory,
                 "Run Squad Doctor",
                 ["doctor"])
             .ConfigureAwait(false);
+        binding?.EnsureCurrent();
         if (doctorResult.Success && repairHostFiles)
             return CombineInstallResults(doctorResult, EnsureSquadDashUniverseFiles(activeDirectory, resolvedCandidate));
 
@@ -192,14 +221,18 @@ internal sealed class SquadInstallerService {
         string activeDirectory,
         ResolvedCliCandidate resolvedCandidate,
         IProgress<string>? progress,
+        SquadRuntimeBinding? binding,
         params SquadCommandResult[] priorSteps) {
+        binding?.EnsureCurrent();
         var sourceLabel = GetInstallSourceLabel(resolvedCandidate);
         var blocked = GetHostMutationBlockReason(activeDirectory, SquadRuntimeCompatibility.Assess(resolvedCandidate));
         if (blocked is not null)
             return CombineInstallResults(priorSteps.Append(TagSource(HostRepairFailure(blocked), sourceLabel)).ToArray());
 
         var prerequisites = await ValidatePrerequisitesAsync(activeDirectory, resolvedCandidate).ConfigureAwait(false);
+        binding?.EnsureCurrent();
         if (!prerequisites.Success) {
+            binding?.InvalidateIfCurrent?.Invoke();
             return CombineInstallResults(
                 priorSteps.Append(new SquadCommandResult(
                         false,
@@ -211,6 +244,10 @@ internal sealed class SquadInstallerService {
                         sourceLabel))
                     .ToArray());
         }
+
+        blocked = GetHostMutationBlockReason(activeDirectory, SquadRuntimeCompatibility.Assess(resolvedCandidate));
+        if (blocked is not null)
+            return CombineInstallResults(priorSteps.Append(TagSource(HostRepairFailure(blocked), sourceLabel)).ToArray());
 
         if (IsWorkspaceInitialized(activeDirectory)) {
             return CombineInstallResults(
@@ -226,6 +263,7 @@ internal sealed class SquadInstallerService {
                 "Install Squad",
                 ["init"])
             .ConfigureAwait(false);
+        binding?.EnsureCurrent();
 
         if (initResult.Success)
             return CombineInstallResults(priorSteps.Concat(new[] {
@@ -239,15 +277,14 @@ internal sealed class SquadInstallerService {
     private async Task<SquadPrerequisiteCheckResult> ValidatePrerequisitesAsync(
         string activeDirectory,
         ResolvedCliCandidate resolvedCandidate) {
-        if (resolvedCandidate.RuntimeType == CliRuntimeType.NativeExecutable)
-            return SquadPrerequisiteCheckResult.SuccessResult;
-
         var probed = await _cliResolutionService.ProbeVersionAsync(resolvedCandidate).ConfigureAwait(false);
+        if (SquadRuntimeCompatibility.Assess(probed) != SquadRuntimeCompatibility.Assess(resolvedCandidate))
+            return new SquadPrerequisiteCheckResult(false, SquadRuntimeBinding.StaleMessage, []);
         return probed.IsAvailable && string.IsNullOrWhiteSpace(probed.ProbeError)
             ? SquadPrerequisiteCheckResult.SuccessResult
             : new SquadPrerequisiteCheckResult(false,
                 $"Squad CLI prerequisite failed for '{resolvedCandidate.ExecutablePath}': {probed.ProbeError}",
-                ["node"]);
+                resolvedCandidate.RuntimeType == CliRuntimeType.NativeExecutable ? [] : ["node"]);
     }
 
     private async Task<(SquadPrerequisiteCheckResult Prerequisites, SquadCliCommandDefinition? InstallCommand)>
@@ -356,7 +393,28 @@ internal sealed class SquadInstallerService {
         if (!assessment.PersonalSquadEligible)
             return assessment.Diagnostic + " Host workspace repairs require a qualified legacy runtime.";
         var safety = SquadWorkspaceMutationSafety.Observe(activeDirectory);
-        return safety.ProtectCasting ? safety.Diagnostic : null;
+        if (safety.ProtectCasting)
+            return safety.Diagnostic;
+        try {
+            SquadTeamRosterLoader.ValidateLifecycleForRepair(activeDirectory);
+            var layout = SquadWorkspaceLayoutResolver.Resolve(activeDirectory);
+            if (layout is not null) {
+                foreach (var name in new[] { "policy.json", "history.json", "registry.json" }) {
+                    if (File.Exists(Path.Combine(layout.TeamSquadFolderPath, "casting", name)))
+                        continue;
+                    var templatePath = Path.Combine(layout.TeamSquadFolderPath, "templates", "casting-" + name);
+                    var templateSafety = SquadWorkspaceMutationSafety.ObserveCastingFile(templatePath, name);
+                    if (templateSafety.ProtectCasting)
+                        return templateSafety.Diagnostic;
+                    if (name == "registry.json")
+                        SquadTeamRosterLoader.ValidateRegistryLifecycleForRepair(templatePath);
+                }
+            }
+            return null;
+        }
+        catch (InvalidOperationException ex) {
+            return ex.Message;
+        }
     }
 
     public static SquadCommandResult EnsureSquadDashUniverseFiles(
@@ -378,9 +436,9 @@ internal sealed class SquadInstallerService {
             layout = SquadWorkspaceLayoutResolver.Resolve(activeDirectory)!;
             HostInstructionStore.EnsureWorkspaceBundle(layout.TeamSquadFolderPath);
             WriteSquadDashUniverseFiles(activeDirectory, layout.TeamSquadFolderPath);
-            SquadScribeWorkspaceRepairService.Repair(activeDirectory);
-            SquadPlanningWorkspaceRepairService.Repair(activeDirectory);
-            SquadFactCheckerWorkspaceRepairService.Repair(activeDirectory);
+            SquadScribeWorkspaceRepairService.Repair(activeDirectory, assessment);
+            SquadPlanningWorkspaceRepairService.Repair(activeDirectory, assessment);
+            SquadFactCheckerWorkspaceRepairService.Repair(activeDirectory, assessment);
             return new(true, 0, string.Empty, string.Empty, "Explicit SquadDash workspace repairs completed.");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or

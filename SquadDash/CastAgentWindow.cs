@@ -64,6 +64,9 @@ internal sealed class CastAgentWindow : Window {
 
     // ── CamelCase navigation ──────────────────────────────────────────────────
     private readonly CamelCaseTextBoxAttachment _camelCaseNav = new();
+    private readonly SquadRuntimeBinding? _runtime;
+    private readonly string _workspaceDirectory;
+    private readonly bool _useVerifiedCli;
 
     internal sealed record CastAgentSubmission(
         string UniverseName,
@@ -75,7 +78,9 @@ internal sealed class CastAgentWindow : Window {
         string? ModelPreference,
         string? ExtraGuidance,
         string? ImagePath,
-        string PromptText);
+        string PromptText,
+        SquadCastingRequest? CastingRequest = null,
+        SquadRuntimeBinding? RuntimeBinding = null);
 
     internal sealed record CastUniverseDefinition(
         string Name,
@@ -121,8 +126,12 @@ internal sealed class CastAgentWindow : Window {
         IReadOnlyList<CastUniverseDefinition> universes,
         string activeUniverseName,
         string roleIconAssetsDirectory,
-        Action<string, string?> persistAgentImage) {
+        Action<string, string?> persistAgentImage,
+        SquadRuntimeBinding runtime) {
         _universes = universes;
+        _runtime = runtime;
+        _workspaceDirectory = runtime.WorkspaceDirectory;
+        _useVerifiedCli = !PromptExecutionController.CanUseLegacyCasting(runtime, _workspaceDirectory);
         _persistAgentImage = persistAgentImage;
         _roleIconAssetsDirectory = roleIconAssetsDirectory;
 
@@ -414,6 +423,15 @@ internal sealed class CastAgentWindow : Window {
         extraSection.Children.Add(extraHint);
         _advancedOptionsPanel.Children.Add(extraSection);
 
+        if (_useVerifiedCli) {
+            _advancedOptionsPanel.IsEnabled = false;
+            _advancedOptionsButton.IsEnabled = false;
+            _advancedOptionsButton.Content = "Advanced fields unavailable with verified CLI";
+            roleSection.Children.Add(BuildHintText(
+                "Only name and role are submitted. Universe templates are suggestions; advanced fields cannot be applied by the verified CLI.\n" +
+                SquadCastingService.MutationDisclosure));
+        }
+
         PopulateUniverseTabs(activeUniverseName);
         Loaded += CastAgentWindow_Loaded;
         UpdatePreviewState();
@@ -443,8 +461,9 @@ internal sealed class CastAgentWindow : Window {
         IReadOnlyList<CastUniverseDefinition> universes,
         string activeUniverseName,
         string roleIconAssetsDirectory,
-        Action<string, string?> persistAgentImage) {
-        var window = new CastAgentWindow(universes, activeUniverseName, roleIconAssetsDirectory, persistAgentImage) {
+        Action<string, string?> persistAgentImage,
+        SquadRuntimeBinding runtime) {
+        var window = new CastAgentWindow(universes, activeUniverseName, roleIconAssetsDirectory, persistAgentImage, runtime) {
             Owner = owner
         };
 
@@ -463,6 +482,7 @@ internal sealed class CastAgentWindow : Window {
                 .Where(name => !string.IsNullOrWhiteSpace(name))
                 .Select(name => name.Trim()),
             StringComparer.OrdinalIgnoreCase);
+        existing.UnionWith(ReadReservedIdentityNames(workspaceFolderPath));
 
         var universes = new List<CastUniverseDefinition> {
             BuildSquadDashUniverse(workspaceFolderPath, settingsSnapshot, agentImageAssetsDirectory, existing)
@@ -475,7 +495,7 @@ internal sealed class CastAgentWindow : Window {
         if (string.IsNullOrWhiteSpace(workspaceFolderPath))
             return SquadInstallerService.SquadDashUniverseName;
 
-        var historyPath = Path.Combine(workspaceFolderPath, ".squad", "casting", "history.json");
+        var historyPath = SquadWorkspaceLayoutResolver.ResolveTeamFilePath(workspaceFolderPath, "casting", "history.json");
         if (File.Exists(historyPath)) {
             try {
                 using var document = JsonDocument.Parse(File.ReadAllText(historyPath));
@@ -495,7 +515,7 @@ internal sealed class CastAgentWindow : Window {
             }
         }
 
-        var registryPath = Path.Combine(workspaceFolderPath, ".squad", "casting", "registry.json");
+        var registryPath = SquadWorkspaceLayoutResolver.ResolveTeamFilePath(workspaceFolderPath, "casting", "registry.json");
         if (File.Exists(registryPath)) {
             try {
                 using var document = JsonDocument.Parse(File.ReadAllText(registryPath));
@@ -518,6 +538,60 @@ internal sealed class CastAgentWindow : Window {
 
         return SquadInstallerService.SquadDashUniverseName;
     }
+
+    internal static IReadOnlySet<string> ReadReservedIdentityNames(string? workspaceDirectory) {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(workspaceDirectory))
+            return names;
+        foreach (var member in new SquadTeamRosterLoader().Load(workspaceDirectory))
+            names.Add(member.Name);
+        var path = SquadWorkspaceLayoutResolver.ResolveTeamFilePath(workspaceDirectory, "casting", "registry.json");
+        if (File.Exists(path)) {
+            using var document = JsonDocument.Parse(File.ReadAllText(path));
+            if (!document.RootElement.TryGetProperty("agents", out var agents) || agents.ValueKind != JsonValueKind.Object)
+                throw new InvalidOperationException("Casting identities cannot be verified from this registry. Inspect the roster before casting.");
+            foreach (var agent in agents.EnumerateObject()) {
+                names.Add(agent.Name);
+                if (agent.Value.ValueKind != JsonValueKind.Object)
+                    throw new InvalidOperationException("Casting identity metadata is invalid. Inspect the registry before casting.");
+                foreach (var field in new[] { "name", "display_name", "persistent_name" }) {
+                    if (agent.Value.TryGetProperty(field, out var name) && name.ValueKind == JsonValueKind.String &&
+                        !string.IsNullOrWhiteSpace(name.GetString()))
+                        names.Add(name.GetString()!);
+                }
+            }
+        }
+        var agentsPath = SquadWorkspaceLayoutResolver.ResolveTeamFilePath(workspaceDirectory, "agents");
+        foreach (var directory in new[] { agentsPath, Path.Combine(agentsPath, "_alumni") }) {
+            if (!Directory.Exists(directory))
+                continue;
+            foreach (var folder in Directory.EnumerateDirectories(directory))
+                names.Add(Path.GetFileName(folder));
+        }
+        return names;
+    }
+
+    internal static string? GetExistingIdentityBlockReason(string? workspaceDirectory, string? name) {
+        if (string.IsNullOrWhiteSpace(workspaceDirectory))
+            return "Open and refresh a workspace before casting.";
+        try {
+            var normalized = NormalizeIdentity(name);
+            return ReadReservedIdentityNames(workspaceDirectory).Any(existing => NormalizeIdentity(existing) == normalized)
+                ? "That identity already exists or is reserved (including inactive and retired members). Use an explicit lifecycle action; casting never restores an existing identity."
+                : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException) {
+            return "Casting is blocked because existing identities could not be verified. " + ex.Message;
+        }
+    }
+
+    private static string NormalizeIdentity(string? name) =>
+        new((name ?? string.Empty).Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
+
+    internal static CastAgentSubmission CreateVerifiedSubmission(
+        string universe, string name, string role, string? imagePath, SquadRuntimeBinding runtime) =>
+        new(universe, name, role, [], [], [], null, null, imagePath, string.Empty,
+            new SquadCastingRequest(SquadCastingAction.Add, name, role), runtime);
 
     internal static IReadOnlyList<string> BuildImageKeyCandidates(string agentName) {
         var candidates = new List<string>();
@@ -1175,6 +1249,28 @@ internal sealed class CastAgentWindow : Window {
         var activeUniverse = (_universeTabs.SelectedItem as TabItem)?.Tag as string
             ?? _selectedTemplate?.UniverseName
             ?? SquadInstallerService.SquadDashUniverseName;
+        var identityReason = GetExistingIdentityBlockReason(_workspaceDirectory, name);
+        if (identityReason is not null) {
+            MessageBox.Show(this, identityReason, "Cast Agent", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        if (_useVerifiedCli) {
+            var request = new SquadCastingRequest(SquadCastingAction.Add, name, role);
+            var reason = SquadCastingService.GetBlockReason(_runtime, request with { Confirmed = true });
+            if (reason is not null) {
+                MessageBox.Show(this, reason, "Cast Agent", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            // The shared controller asks for confirmation immediately before invoking the service.
+            Result = CreateVerifiedSubmission(activeUniverse, name, role, _selectedImagePath, _runtime!);
+            DialogResult = true;
+            Close();
+            return;
+        }
+        if (!PromptExecutionController.CanUseLegacyCasting(_runtime, _workspaceDirectory)) {
+            MessageBox.Show(this, SquadRuntimeBinding.StaleMessage, "Cast Agent", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
         var bestFor = _bestForBox.GetBulletItems();
         var avoid = _avoidBox.GetBulletItems();
         var whatIOwn = _whatIOwnBox.GetBulletItems();
@@ -1195,7 +1291,8 @@ internal sealed class CastAgentWindow : Window {
             modelPreference,
             extraGuidance,
             _selectedImagePath,
-            BuildCoordinatorPrompt(activeUniverse, name, role));
+            BuildCoordinatorPrompt(activeUniverse, name, role),
+            RuntimeBinding: _runtime);
 
         DialogResult = true;
         Close();
@@ -1243,7 +1340,7 @@ internal sealed class CastAgentWindow : Window {
         builder.AppendLine("Update .squad/team.md, .squad/routing.md, and .squad/casting/registry.json.");
         builder.AppendLine("Prefer role-based collaboration references over hard-coded teammate names.");
         builder.AppendLine("If the requested name conflicts with an existing team member, stop and ask for direction before making changes.");
-        return builder.ToString().TrimEnd();
+        return PromptExecutionController.ResolveLegacyCastingPaths(builder.ToString().TrimEnd(), _workspaceDirectory);
     }
 
     private static void AppendBulletSection(StringBuilder builder, string title, IReadOnlyList<string> items) {
@@ -1307,7 +1404,7 @@ internal sealed class CastAgentWindow : Window {
 
         // Try workspace-local casting-reference.md first.
         if (!string.IsNullOrWhiteSpace(workspaceFolderPath)) {
-            var referencePath = Path.Combine(workspaceFolderPath, ".squad", "templates", "casting-reference.md");
+            var referencePath = SquadWorkspaceLayoutResolver.ResolveTeamFilePath(workspaceFolderPath, "templates", "casting-reference.md");
             if (File.Exists(referencePath))
                 workspaceLines = File.ReadAllLines(referencePath);
         }
@@ -1380,7 +1477,7 @@ internal sealed class CastAgentWindow : Window {
 
     private static string LoadSquadDashRoutingMd(string? workspaceFolderPath) {
         if (!string.IsNullOrWhiteSpace(workspaceFolderPath)) {
-            var workspacePath = Path.Combine(workspaceFolderPath, ".squad", "universes", "squaddash.md");
+            var workspacePath = SquadWorkspaceLayoutResolver.ResolveTeamFilePath(workspaceFolderPath, "universes", "squaddash.md");
             if (File.Exists(workspacePath))
                 return File.ReadAllText(workspacePath);
         }

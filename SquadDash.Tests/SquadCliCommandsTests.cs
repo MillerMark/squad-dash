@@ -5,6 +5,45 @@ namespace SquadDash.Tests;
 
 [TestFixture]
 internal sealed class SquadCliCommandsTests {
+    [TestCase(CliRuntimeType.NodeScript)]
+    [TestCase(CliRuntimeType.NativeExecutable)]
+    public void Casting_UsesSelectedExecutableAndArgumentTokens(CliRuntimeType type) {
+        var candidate = CreateCandidate(type, @"C:\selected\cli.exe", @"C:\selected\cli-entry.js");
+        var arguments = SquadCliCommands.BuildCastingArguments(new(SquadCastingAction.Add,
+            "Bob Smith", "Backend Engineer", Confirmed: true));
+        var start = SquadCliCommands.BuildCommandStartInfo(candidate, @"D:\workspace", arguments);
+        Assert.Multiple(() => {
+            Assert.That(start.FileName, Is.EqualTo(candidate.ExecutablePath));
+            Assert.That(start.Arguments, Is.Empty);
+            Assert.That(start.ArgumentList.Skip(type == CliRuntimeType.NodeScript ? 1 : 0), Is.EqualTo(arguments));
+            Assert.That(start.Environment.ContainsKey("SQUAD_TEAM_ROOT"), Is.False);
+            Assert.That(start.ArgumentList, Does.Not.Contain("--force").And.Not.Contain("--dry-run"));
+        });
+    }
+
+    [TestCase(SquadCastingAction.Restore)]
+    [TestCase(SquadCastingAction.Deactivate)]
+    [TestCase(SquadCastingAction.Retire)]
+    public void CastingBuilderCannotConstructUnsupportedLifecycle(SquadCastingAction action) =>
+        Assert.Throws<ArgumentException>(() =>
+            SquadCliCommands.BuildCastingArguments(new(action, "Alice", Confirmed: true)));
+
+    [TestCase("cast")]
+    [TestCase("roster")]
+    [NonParallelizable]
+    public void CastingCommandsRemoveInheritedTeamRoot(string command) {
+        var original = Environment.GetEnvironmentVariable("SQUAD_TEAM_ROOT");
+        try {
+            Environment.SetEnvironmentVariable("SQUAD_TEAM_ROOT", @"C:\unrelated-team");
+            var candidate = CreateCandidate(CliRuntimeType.NpmShim, @"C:\selected\squad.cmd");
+            var start = SquadCliCommands.BuildCommandStartInfo(candidate, @"D:\workspace", command);
+            Assert.That(start.Environment.ContainsKey("SQUAD_TEAM_ROOT"), Is.False);
+            Assert.That(start.ArgumentList[3], Does.Contain("selected").And.Contain(command));
+        } finally {
+            Environment.SetEnvironmentVariable("SQUAD_TEAM_ROOT", original);
+        }
+    }
+
     [Test]
     public void InstallLocalCli_HasCmdExeFileName() {
         Assert.That(SquadCliCommands.InstallLocalCli.FileName, Is.EqualTo("cmd.exe"));

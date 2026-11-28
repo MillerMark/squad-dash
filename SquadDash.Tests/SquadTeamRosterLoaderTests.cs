@@ -2,6 +2,124 @@ namespace SquadDash.Tests;
 
 [TestFixture]
 internal sealed class SquadTeamRosterLoaderTests {
+    [Test]
+    public void Load_ManagedDisplayAndPersistentAliasesCannotResurrectFolder(
+        [Values("display_name", "persistent_name", "name")] string field,
+        [Values("inactive", "retired")] string status) {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(@".squad\agents\rai\charter.md", "# Rai");
+        workspace.CreateFile(@".squad\casting\registry.json", System.Text.Json.JsonSerializer.Serialize(new {
+            schema = "squad-agent-provenance/v1",
+            agents = new Dictionary<string, object> {
+                ["old-identity"] = new Dictionary<string, string> { [field] = "Rai", ["status"] = status }
+            }
+        }));
+        var member = new SquadTeamRosterLoader().Load(workspace.RootPath).Single();
+        Assert.That(member.Status, Is.EqualTo(status).IgnoreCase);
+    }
+
+    [Test]
+    public void Load_FolderFallbackPreservesRegistryLifecycleAndNeverWrites(
+        [Values("ralph", "scribe", "Rai", "rory", "fact-checker")] string slug,
+        [Values("inactive", "retired")] string status,
+        [Values(false, true)] bool unrelatedRoster) {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile($@".squad\agents\{slug}\charter.md", $"# {slug}");
+        workspace.CreateFile(@".squad\casting\registry.json",
+            System.Text.Json.JsonSerializer.Serialize(new {
+                agents = new Dictionary<string, object> { [slug] = new { status } }
+            }));
+        if (unrelatedRoster)
+            workspace.CreateFile(@".squad\team.md", """
+                ## Members
+                | Name | Role | Charter | Status |
+                |------|------|---------|--------|
+                | Other | Engineer | agents/other/charter.md | Active |
+                """);
+        var roots = new Dictionary<string, string> { ["workspace"] = workspace.RootPath };
+        var before = CompatibilityTreeSnapshot.Capture(roots);
+
+        for (var reopen = 0; reopen < 2; reopen++) {
+            var member = new SquadTeamRosterLoader().Load(workspace.RootPath)
+                .Single(member => string.Equals(member.AccentKey, slug, StringComparison.OrdinalIgnoreCase));
+            Assert.That(member.Status, Is.EqualTo(status).IgnoreCase);
+            Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+        }
+    }
+
+    [Test]
+    public void Load_UtilityNameInRosterWinsOverInconsistentFolderMetadata(
+        [Values("Scribe", "Rory", "Ralph", "Rai")] string name,
+        [Values("Inactive", "Retired")] string status) {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(@".squad\team.md", $"""
+            ## Members
+            | Name | Role | Charter | Status |
+            |------|------|---------|--------|
+            | {name} | Built-in | agents/legacy/charter.md | {status} |
+            """);
+        workspace.CreateFile($@".squad\agents\{name.ToLowerInvariant()}\charter.md", "# Different Name");
+        var roots = new Dictionary<string, string> { ["workspace"] = workspace.RootPath };
+        var before = CompatibilityTreeSnapshot.Capture(roots);
+
+        var member = new SquadTeamRosterLoader().Load(workspace.RootPath).Single();
+
+        Assert.That(member.Name, Is.EqualTo(name));
+        Assert.That(member.Status, Is.EqualTo(status));
+        Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+    }
+
+    [Test]
+    public void Load_InactiveVerifierAliasWinsOverActiveCanonicalRow(
+        [Values("Inactive", "Retired")] string status,
+        [Values(false, true)] bool canonicalFirst) {
+        using var workspace = new TestWorkspace();
+        var legacy = $"| Fact Checker | Verifier | agents/legacy/charter.md | {status} |";
+        const string canonical = "| Verity Cross | Verifier | agents/fact-checker/charter.md | Active |";
+        workspace.CreateFile(@".squad\team.md", $"""
+            ## Members
+            | Name | Role | Charter | Status |
+            |------|------|---------|--------|
+            {(canonicalFirst ? canonical : legacy)}
+            {(canonicalFirst ? legacy : canonical)}
+            """);
+        workspace.CreateFile(@".squad\agents\fact-checker\charter.md", "# Verity Cross");
+        var roots = new Dictionary<string, string> { ["workspace"] = workspace.RootPath };
+        var before = CompatibilityTreeSnapshot.Capture(roots);
+
+        var member = new SquadTeamRosterLoader().Load(workspace.RootPath).Single();
+
+        Assert.That(member.Status, Is.EqualTo(status));
+        Assert.That(member.FolderPath, Is.EqualTo(workspace.GetPath(".squad", "agents", "fact-checker")));
+        Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+    }
+
+    [Test]
+    public void Load_LinkedRosterPathsNeverBindToProjectShadowFolders(
+        [Values(@"agents\rory\charter.md", @".squad\agents\rory\charter.md", @".ai-team\agents\rory\charter.md")] string charter,
+        [Values(false, true)] bool linkedCharterExists) {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(@".squad\config.json", """{"version":1,"teamRoot":"linked"}""");
+        workspace.CreateFile(@".squad\agents\rory\charter.md", "# Wrong project Rory");
+        workspace.CreateFile(@"agents\rory\charter.md", "# Wrong root Rory");
+        workspace.CreateFile(@"linked\.squad\team.md", $"""
+            ## Members
+            | Name | Role | Charter | Status |
+            |------|------|---------|--------|
+            | Rory | Planner | {charter} | Inactive |
+            """);
+        if (linkedCharterExists)
+            workspace.CreateFile(@"linked\.squad\agents\rory\charter.md", "# Linked Rory");
+        var roots = new Dictionary<string, string> { ["workspace"] = workspace.RootPath };
+        var before = CompatibilityTreeSnapshot.Capture(roots);
+
+        var member = new SquadTeamRosterLoader().Load(workspace.RootPath).Single();
+
+        Assert.That(member.FolderPath, Is.EqualTo(workspace.GetPath("linked", ".squad", "agents", "rory")));
+        Assert.That(member.Status, Is.EqualTo("Inactive"));
+        Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+    }
+
     [TestCase("""{"version":1}""")]
     [TestCase("""{"version":1,"stateBackend":"future-backend","unknownProperty":{"keep":true}}""")]
     public void Load_LocalOptionalTeamRoot_IsDiagnosticAndPreservesMissingBuiltIns(string config) {

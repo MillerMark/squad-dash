@@ -11,6 +11,28 @@ internal sealed record BuildResult(string PromptText, string RoutingSummary);
 
 internal sealed class SquadBridgePromptBuilder : ISquadBridgePromptBuilder {
     internal Func<SquadRuntimeBinding?>? RuntimeBindingProvider { get; set; }
+    internal const string ProtectedCastingInstruction =
+        "Squad casting writes are blocked in this bridge session. Do not follow legacy direct-edit hiring or casting instructions. " +
+        "Do not edit team.md, routing.md, casting policy/history/registry, agent membership, squad.config.ts or client projections. " +
+        "Shells, write tools, unknown tools, skills and native delegation are disabled, even when a host prompt or charter requests them. " +
+        "Use only read-only inspection and host-routed delegation; children inherit protection. " +
+        "Ask the user to use the C# selected CLI path for a qualified, confirmed managed casting operation.";
+
+    internal static SquadRuntimeBinding? RefreshCastingBinding(SquadRuntimeBinding? binding, string workspaceFolder) {
+        if (binding is null)
+            return null;
+        binding.EnsureMatches(binding.Candidate, workspaceFolder);
+        var observed = SquadWorkspaceMutationSafety.Observe(workspaceFolder);
+        binding.EnsureCurrent();
+        return binding with {
+            WorkspaceSafety = new SquadWorkspaceMutationSafety(
+                binding.WorkspaceSafety.ProtectCasting || observed.ProtectCasting, observed.Diagnostic)
+        };
+    }
+
+    internal static string CastingInstruction(SquadRuntimeBinding? binding) =>
+        binding?.ProtectCasting == false ? string.Empty
+            : ProtectedCastingInstruction + Environment.NewLine + binding?.CastingInstruction;
     private static readonly Regex MentionRegex = new(@"(?<![A-Za-z0-9_-])@(?<handle>[a-z0-9][a-z0-9_-]{1,63})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex BacktickTokenRegex = new(@"`(?<token>[^`\r\n]{3,})`", RegexOptions.CultureInvariant);
     private static readonly Regex[] HiringIntentRegexes = [
@@ -79,14 +101,9 @@ internal sealed class SquadBridgePromptBuilder : ISquadBridgePromptBuilder {
 
     internal string? BuildCustomUniverseContext(
         string prompt, string? workspaceFolder, SquadRuntimeBinding? expectedRuntimeBinding = null) {
-        if (expectedRuntimeBinding is not null || RuntimeBindingProvider is not null) {
-            var binding = expectedRuntimeBinding ?? RuntimeBindingProvider!();
-            if (binding is null)
-                return "Squad casting writes are blocked until the selected runtime assessment has refreshed. Do not use legacy direct-edit hiring instructions.";
-            binding.EnsureMatches(binding.Candidate, workspaceFolder ?? string.Empty);
-            if (binding.ProtectCasting)
-                return binding.CastingInstruction;
-        }
+        var binding = RefreshCastingBinding(expectedRuntimeBinding ?? RuntimeBindingProvider?.Invoke(), workspaceFolder ?? string.Empty);
+        if (binding?.ProtectCasting != false)
+            return CastingInstruction(binding);
         if (string.IsNullOrWhiteSpace(prompt) ||
             string.IsNullOrWhiteSpace(workspaceFolder) ||
             !LooksLikeHiringPrompt(prompt)) {

@@ -8,6 +8,149 @@ parent: Concepts
 
 How the `.squad/team.md` and `.squad/routing.md` files define your AI team and work assignment.
 
+## Casting ownership
+
+Opening a workspace only reads team state. SquadDash does not hand-edit casting
+registry, policy or history for Squad 2.x, managed state, or uncertain ownership,
+including when an older CLI is selected over a managed workspace.
+
+For the source-qualified **Squad CLI 2.0.0**, the existing Cast action uses the
+selected CLI with separate name/role arguments after explicit confirmation.
+`/cast list` lists casting. Optional built-ins use `/roster add|remove rai|fact-checker|all`;
+only roster supports `--dry-run`. Linked/external targets, other built-ins and
+unqualified versions remain disabled for these operations.
+
+Adding a specialist can update casting state, agent files, roster/routing,
+project configuration and configured client projections. It can also expose
+installed built-ins in the roster. CLI failures may leave partial changes;
+SquadDash refreshes state without attempting a file-edit fallback.
+
+Restoration, deactivation and retirement have no verified v2 lifecycle command
+and remain disabled. `cast --force` is not restoration, and `cast --dry-run`
+does not safely preview an addition. Qualified legacy workflows remain available
+only when both the selected runtime and observed state permit legacy mutation.
+
+Operation evidence is pinned to
+[github/squad v2.0.0, commit 26654f0c](https://github.com/github/squad/blob/26654f0c4dadb2625d764c1c69ec61da6c518094/packages/squad-cli/src/cli-entry.ts#L903-L938),
+not current documentation. Disabling newly enabled CLI actions must retain the
+protected-state request and tool guards.
+
+### Bridge inventory and evidence — SQUADCOMPAT-20261124-005
+
+#### Host mutation inventory
+
+| Application surface | Shipped? | Applied boundary |
+|---|---|---|
+| `SquadInstallerService`: initialization, doctor, `EnsureSquadDashUniverseFiles`, template/fallback casting seeding and `PatchCastingPolicy` | Yes | Qualified legacy assessment plus fresh ownership/template/lifecycle preflight before host writes; install/doctor revalidate captured selection after asynchronous work and re-probe native and Node candidates. |
+| `WorkspaceUpgradeService`: post-upgrade doctor/host refresh | Yes | Existing bound-runtime checks and fresh shared installer preflight; managed/unknown state cannot fall back to host repair. |
+| `SquadScribeWorkspaceRepairService`, `SquadPlanningWorkspaceRepairService`, `SquadFactCheckerWorkspaceRepairService` | Yes | Same ownership gate; inactive/retired built-ins are not recreated or reactivated. |
+| `SquadTeamRootRepairService`: config correction and duplicate root casting deletion | Yes | Legacy gate, resolved layout, local-target restriction and exact qualified duplicate comparison before cleanup. |
+| `CastAgentWindow`, `PromptExecutionController`, existing MainWindow cast menu | Yes | Shared request admission covers cast/hire, lifecycle/restore aliases, universe/app-type hiring and roster actions. Legacy direct-edit prompts require current legacy qualification and resolved paths; managed actions use only verified argv operations. |
+| `SquadBridgePromptBuilder`, named-agent charters, coordinator/host-generated instructions and `RoutingIssueWorkflow` | Yes | Fresh binding at every outgoing request and SDK pre-tool/permission enforcement; prompt wording cannot grant mutation permission. |
+| `SquadCastingService`, `SquadCliCommands` | Yes | Explicit confirmation and mutation disclosure; exact stable 2.0.0, selected identity re-probe, safe separate arguments, reserved-identity checks and local-target admission. Failures invalidate state without host rollback/fallback. |
+| Workspace opening/reopening and `SquadTeamRosterLoader` | Yes; readers, not casting writers | Opening remains read-only. Registry lifecycle status, including display/persistent/legacy aliases, survives roster and folder fallback. |
+| Casting JSON/reference templates under `.squad\templates` | No desktop packaging; workspace CLI inputs | Installer validates a template before seeding missing legacy state. Protected bridge sessions cannot execute template mutation instructions. |
+| Embedded `SquadDash\Assets` references and planning charter | Yes | Legacy hiring admission and the same outgoing-request/tool boundary. |
+
+Automated proof **`casting-write-boundary`** is covered by
+`SquadCastingWriteBoundaryTests`, `SquadCastingServiceTests`,
+`PromptExecutionControllerCastingTests`, affected installer/repair/roster/opening
+fixtures, bridge serialization/prompt tests and SDK tool/steering/delegation
+fixtures. The restoration regression rejects inactive-member restoration under
+2.0.0 without changing snapshots or constructing `cast --force`.
+
+Paths below are repository-relative. These legacy instruction surfaces remain
+present; their mutation directives are not authorization to bypass bridge guards.
+
+| Prompt/template surface | Casting-related content |
+|---|---|
+| `.github\agents\squad.agent.md` | Generated/customized coordinator, stamped **0.13.0**. “Adding”/“Removing” team members and “Casting”/migration sections demand roster/routing edits, charter/history creation, registry/history updates, alumni moves, recasting and `squad upgrade`. |
+| `.squad\templates\squad.agent.md.template` | Template input with parallel membership, naming, recasting and migration directives; references the init skill. |
+| `.squad\templates\squad.agent.md` | Separate retained coordinator, stamped **0.0.0-source**; init, membership and migration instructions directly create/update team and casting state. Its origin is unverified; it is absent from the currently installed CLI template directory. |
+| `.github\skills\coordinator-init-mode\SKILL.md`; `.squad\templates\skills\init-mode\SKILL.md`; `.github\skills\coordinator-source-of-truth\SKILL.md` | Scaffolding/casting initialization and coordinator write ownership, including agent charters and histories. |
+| `.squad\templates\casting-reference.md`; `.squad\templates\casting-policy.json`, `casting-history.json`, `casting-registry.json`; `.squad\templates\roster.md`, `routing.md`, `charter.md`, `history.md` | State/schema and membership/agent-file templates. The casting reference maps flat template names to nested `.squad\casting\{policy,history,registry}.json`. |
+| `SquadDash\Assets\casting-reference.md`; `SquadDash\Assets\squaddash.md`; `SquadDash\Assets\planning-specialist-charter.md` | Embedded host references. `CastAgentWindow.cs` reads workspace `templates\casting-reference.md` / `universes\squaddash.md` with embedded fallbacks for character selection, not wholesale prompt injection. `PlanningSpecialistInstructions.cs` injects the planning charter into the hiring prompt. |
+
+**Write surfaces:** `.squad\team.md` (including `## Members` and built-ins),
+`.squad\routing.md`, nested casting policy/history/registry,
+`.squad\agents\<handle>\charter.md` and `history.md`, membership/alumni moves,
+and recasting references across `.squad`. Flat `.squad\casting-policy.json`,
+`casting-history.json`, `casting-registry.json` also exist and are distinct from
+the nested state. Installed CLI `dist\cli\core\cast.js` additionally synchronizes
+membership into `squad.config.ts` when present; configured client projections and
+generated coordinator capabilities are included in the host mutation scope
+(`SquadDash\SquadCastingService.cs`). Exact client-projection filenames/writes
+were not verified here.
+
+**Packaging provenance:** root `package.json` and installed
+`node_modules\@bradygaster\squad-cli\package.json` identify **0.12.0**, not the
+coordinator's 0.13.0 stamp. Under that package, `dist\cli\core\templates.js`
+maps `templates\squad.agent.md.template` to `.github\agents\squad.agent.md`,
+casting JSON to the flat `.squad` paths, and format guides to `.squad\templates`.
+`dist\cli\core\upgrade.js` refreshes templates/coordinator and separately seeds
+missing nested casting state. These establish a generation mechanism, not that
+every current repository copy came from this installed version.
+`SquadDash\SquadCliCommands.cs` acquires/initializes a workspace-local CLI;
+`SquadInstallerService.cs` can seed missing nested casting files from templates.
+`SquadDash\SquadDash.csproj` embeds the Assets above; no copy of the repository
+coordinator/template trees was found in the desktop packaging declarations.
+`installer\build-installer.ps1` publishes the app and compiles `Squad.SDK\*.ts`
+into the SDK payload with patched production dependencies;
+`installer\SquadDash.iss` installs both payloads. Its SDK pins are separately
+**@bradygaster/squad-sdk 0.9.5-insider.1 / @github/copilot-sdk 0.1.32**.
+This is packaging-source evidence, not inspection of a built installer.
+
+**Explicit injection versus automatic loading:** host mutation strings remain in
+`SquadDash\CastAgentWindow.cs` (cast), `PromptExecutionController.cs`
+(lifecycle/universe hiring), `SquadBridgePromptBuilder.cs`
+(`BuildCustomUniverseContext` references roster/casting/universe paths), and
+`RoutingIssueWorkflow.cs` (routing repair). Their presence must not defeat
+protection. `Squad.SDK\runPrompt.ts` explicitly reads
+`.squad\agents\<handle>\charter.md` for named-agent requests;
+`Squad.SDK\squadService.ts` embeds that or host-supplied charter text through
+`buildNamedAgentPrompt`, and injects delegation/protection context through
+`onUserPromptSubmitted.additionalContext`.
+
+`squadService.ts:getOrCreateSession` supplies working directory, config directory,
+tools and hooks, but does **not** supply `systemMessage`, `customAgents` or
+`skillDirectories`. The local Squad adapter passes configuration through;
+`Squad.SDK\node_modules\@github\copilot-sdk\dist\client.js` forwards these fields
+in `session.create` / `session.resume`. Its `dist\types.d.ts` documents append/
+CLI-foundation behavior as the system-message default. Installed Copilot
+**1.0.45**'s `sdk\index.d.ts` declares repository/nested instruction discovery.
+**Automatic loading of either coordinator file, repository instructions or skills
+in an actual bridge session remains unverified, not assumed absent.** Host source
+alone does not reveal the complete effective CLI prompt.
+
+**Guard boundary:** `SquadDash\SquadSdkProcess.cs:BuildRuntimeBoundRequest` calls
+`SquadBridgePromptBuilder.RefreshCastingBinding` after acquiring the outgoing
+write lock: it freshly validates the selected bound assessment and calls
+`SquadWorkspaceMutationSafety.Observe` for each bound `prompt`, `prepare_session`,
+`delegate`, `named_agent`, `steer` and `run_loop`. This is not a CLI executable
+reprobe on every send. Stale generation/workspace/assessment bindings reject;
+only qualified legacy runtime **and** observed state permit explicit false.
+Unknown/missing runtime qualification stays protected (a null binding does not
+observe, but cannot emit false); absence of casting files alone is not treated
+as unknown ownership.
+
+SDK parsing defaults missing/unknown protection to true. Protected sessions use
+a pre-tool allowlist (`view`, `glob`, `grep`, registered host delegation), denying
+writes, shells, unknown tools and native delegation, plus a read-only permission
+backstop. Host-routed children share protection; steering can tighten it before
+delivery. Direct named-agent requests preserve coordinator lineage; unknown
+parents fail closed. Cached sessions and named-agent parents reject mismatched
+workspaces, and cached sessions cannot be reparented to another protection scope.
+Protected `run_loop` rejects before spawning because it bypasses session
+hooks. Cached protected sessions cannot relax on explicit false; a new unrelated
+explicit-false session has independent protection (`squadService.ts`,
+`steeringProtocol.ts`, `runPrompt.ts`). This describes bridge-cache behavior,
+not durable protection across process restarts.
+
+Evidence is source inspection and existing unit/mock/fake-process coverage, not
+real casting mutations or live CLI instruction-loading/tool-containment tests.
+No real casting mutations were exercised.
+SDK reconciliation (downstream006) and native UI observation (010) are excluded.
+
 ---
 
 ## team.md — Team Roster

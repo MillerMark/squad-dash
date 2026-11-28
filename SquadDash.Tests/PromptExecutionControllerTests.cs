@@ -306,9 +306,13 @@ internal sealed class PromptExecutionControllerTests {
         host.QueuedIndicatorsChanged += () => order.Add("indicators");
         var waitingForFinalization = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var candidate = SquadRuntimeCapabilityConsistencyTests.Candidate("0.13.0");
+        var adapter = new SquadCliAdapter(new WorkspacePathsProvider(folder),
+            new SquadRuntimeCapabilityConsistencyTests.Resolver(candidate));
+        SquadRuntimeCapabilityConsistencyTests.Publish(adapter, folder, candidate);
         var controller = BuildPromptExecutionControllerForLocalCommandTests(
             () => null, [],
-            workspace: new SessionWorkspace(folder, null, null), store: store,
+            workspace: new SessionWorkspace(folder, null, null), store: store, squadCliAdapter: adapter,
             runProvider: () => {
                 Assert.That(host.RunningWorkstreamId, Is.EqualTo(id));
                 Assert.That(order.Take(2), Is.EqualTo(new[] { "activation", "indicators" }));
@@ -1225,7 +1229,10 @@ internal sealed class PromptExecutionControllerTests {
         Func<Task>? waitForBridgeUiEventsApplied = null,
         Action<bool>? setIsPromptRunning = null,
         Func<Task<string?>>? consumeFreshness = null,
-        Func<string, SquadRuntimeBinding?, Task>? runBoundProvider = null) {
+        Func<string, SquadRuntimeBinding?, Task>? runBoundProvider = null,
+        Func<SquadRuntimeBinding, SquadCastingRequest, Task<SquadCommandResult>>? executeCastingAsync = null,
+        Func<string, bool>? confirmCasting = null,
+        Func<string, Task>? refreshCastingAsync = null) {
         IWorkspaceContext workspaceContext = new StubWorkspaceContext(workspace);
         IPromptBoxState promptBoxState = new StubPromptBoxState();
 
@@ -1317,7 +1324,10 @@ internal sealed class PromptExecutionControllerTests {
             getVisibleCoordinatorResponseLength: getVisibleCoordinatorResponseLength,
             prepareSessionAsync: prepareSession,
             promptBuilder: promptBuilder,
-            consumeInterruptedPromptFreshnessInstructionAsync: consumeFreshness);
+            consumeInterruptedPromptFreshnessInstructionAsync: consumeFreshness,
+            executeCastingAsync: executeCastingAsync,
+            confirmCasting: confirmCasting,
+            refreshCastingAsync: refreshCastingAsync);
     }
 
     private static TranscriptThreadState BuildCompletedBackgroundAgentThread() {
