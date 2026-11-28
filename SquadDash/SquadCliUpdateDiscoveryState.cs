@@ -10,6 +10,20 @@ internal sealed class SquadCliUpdateDiscoveryState
     private long _generation;
     private long _request;
 
+    public static async Task<bool> ResolveGlobalAndDiscoverIfCurrentAsync(
+        SquadRuntimeBinding? runtime,
+        Func<Task<ResolvedCliCandidate?>> resolveGlobal,
+        Func<SquadRuntimeBinding?> getCurrentRuntime,
+        Func<ResolvedCliCandidate?, Task> applyAndDiscover)
+    {
+        // Keep the UI context so publication cannot interleave the guard and state application.
+        var globalCandidate = await resolveGlobal().ConfigureAwait(true);
+        if (!ReferenceEquals(runtime, getCurrentRuntime()) || (runtime is not null && !runtime.IsCurrent()))
+            return false;
+        await applyAndDiscover(globalCandidate).ConfigureAwait(true);
+        return true;
+    }
+
     public ResolvedCliCandidate? Apply(ResolvedCliCandidate? candidate)
     {
         lock (_gate)

@@ -99,6 +99,78 @@ internal sealed class SquadCliUpdateDiscoveryStateTests
         Assert.That(state.HasUpdate(Candidate), Is.False);
     }
 
+    [Test]
+    public async Task SupersededGlobalResolution_DoesNotDiscoverOrClearCurrentRuntimeUpdate()
+    {
+        using var workspace = new TestWorkspace();
+        var service = new DiscoveryService();
+        var adapter = new SquadCliAdapter(new WorkspacePathsProvider(workspace.RootPath), service);
+        await adapter.ResolveSquadVersionAsync(workspace.RootPath);
+        var runtimeA = adapter.RuntimeBinding!;
+        var pendingGlobal = new TaskCompletionSource<ResolvedCliCandidate?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var staleService = new DiscoveryService();
+        var stateApplications = 0;
+        var checkA = SquadCliUpdateDiscoveryState.ResolveGlobalAndDiscoverIfCurrentAsync(
+            runtimeA, () => pendingGlobal.Task, () => adapter.RuntimeBinding,
+            async _ =>
+            {
+                stateApplications++;
+                var candidate = adapter.UpdateDiscovery.Apply(runtimeA.Candidate)!;
+                await adapter.UpdateDiscovery.DiscoverAsync(candidate, staleService);
+            });
+        Assert.That(checkA.IsCompleted, Is.False);
+
+        service.Resolved = Candidate with { Version = "0.12.1" };
+        await adapter.ResolveSquadVersionAsync(workspace.RootPath);
+        var runtimeB = adapter.RuntimeBinding!;
+        var discoveredB = await adapter.UpdateDiscovery.DiscoverAsync(runtimeB.Candidate, service);
+        Assert.That(adapter.UpdateDiscovery.HasUpdate(runtimeB.Candidate), Is.True);
+        Assert.That(discoveredB.UpdateInstruction.UpdateCommand, Is.Not.Null.And.Not.Empty);
+
+        pendingGlobal.SetResult(null);
+        var applied = await checkA;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(applied, Is.False);
+            Assert.That(stateApplications, Is.Zero);
+            Assert.That(staleService.DiscoveryCalls, Is.Zero, "A must never enter discovery after B is published.");
+            Assert.That(adapter.RuntimeBinding, Is.SameAs(runtimeB));
+            Assert.That(adapter.UpdateDiscovery.HasUpdate(runtimeB.Candidate), Is.True, "B's badge must remain visible.");
+            Assert.That(adapter.UpdateDiscovery.Apply(runtimeB.Candidate)!.UpdateInstruction,
+                Is.EqualTo(discoveredB.UpdateInstruction), "B's reusable update instruction must remain intact.");
+            Assert.That(adapter.LatestSquadVersion, Is.EqualTo("0.13.0"));
+        });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task CurrentGlobalResolution_AppliesAndDiscoversAfterResolution(bool hasRuntime)
+    {
+        using var workspace = new TestWorkspace();
+        var service = new DiscoveryService();
+        var adapter = new SquadCliAdapter(new WorkspacePathsProvider(workspace.RootPath), service);
+        if (hasRuntime)
+            await adapter.ResolveSquadVersionAsync(workspace.RootPath);
+        var runtime = adapter.RuntimeBinding;
+        var pendingGlobal = new TaskCompletionSource<ResolvedCliCandidate?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var global = Candidate with { DetectedSource = CliInstallSource.GlobalNpm };
+        var globalState = new SquadCliUpdateDiscoveryState();
+        var check = SquadCliUpdateDiscoveryState.ResolveGlobalAndDiscoverIfCurrentAsync(
+            runtime, () => pendingGlobal.Task, () => adapter.RuntimeBinding,
+            async resolvedGlobal =>
+            {
+                Assert.That(resolvedGlobal, Is.SameAs(global));
+                await globalState.DiscoverAsync(globalState.Apply(resolvedGlobal)!, service);
+            });
+        Assert.That(service.DiscoveryCalls, Is.Zero);
+        pendingGlobal.SetResult(global);
+
+        Assert.That(await check, Is.True);
+        Assert.That(service.DiscoveryCalls, Is.EqualTo(1));
+        Assert.That(globalState.HasUpdate(global), Is.True);
+    }
+
     private sealed class DiscoveryService : ISquadCliResolutionService
     {
         public int DiscoveryCalls { get; private set; }

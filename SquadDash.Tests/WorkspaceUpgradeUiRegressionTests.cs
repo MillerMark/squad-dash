@@ -150,6 +150,26 @@ internal sealed class WorkspaceUpgradeUiRegressionTests
     }
 
     [Test]
+    public void CliUpdateMenu_GuardsStateApplicationAndBadgeReadsRetainedDiscovery()
+    {
+        var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        var menu = ExtractMethod(source, "private async Task ShowVersionContextMenuAsync(");
+        var guardedCallback = menu.IndexOf("async resolvedGlobal =>", StringComparison.Ordinal);
+        Assert.That(guardedCallback, Is.GreaterThan(0));
+        Assert.Multiple(() =>
+        {
+            Assert.That(menu, Does.Contain("if (!await SquadCliUpdateDiscoveryState.ResolveGlobalAndDiscoverIfCurrentAsync("));
+            Assert.That(menu, Does.Contain("() => _squadCliAdapter.RuntimeBinding"));
+            Assert.That(menu[..guardedCallback], Does.Not.Contain("UpdateDiscovery.Apply("));
+            Assert.That(menu[..guardedCallback], Does.Not.Contain("UpdateDiscovery.DiscoverAsync("));
+            var badge = ExtractMethod(source, "private void UpdateSquadUpdateBadge()");
+            Assert.That(badge, Does.Contain("_squadCliAdapter.UpdateDiscovery.Apply(selected)?.UpdateInstruction"));
+            Assert.That(badge, Does.Contain("_squadCliAdapter.UpdateDiscovery.HasUpdate(selected)"));
+            Assert.That(badge, Does.Contain("hasUpdate ? Visibility.Visible : Visibility.Collapsed"));
+        });
+    }
+
+    [Test]
     public void GlobalCliActions_PersistSelectionOnlyAfterSuccessfulDetection()
     {
         var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));

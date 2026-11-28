@@ -55624,24 +55624,36 @@ public partial class MainWindow : Window
         menu.Items.Add(copyItem);
 
         var runtime = _squadCliAdapter.RuntimeBinding;
-        var candidate = _squadCliAdapter.UpdateDiscovery.Apply(runtime?.Candidate);
+        ResolvedCliCandidate? candidate = null;
+        ResolvedCliCandidate? globalCandidate = null;
         var workspaceFolder = _currentWorkspace?.FolderPath;
-        var globalCandidate = _globalCliUpdateDiscovery.Apply(
-            await TryResolveGlobalSquadCliAsync(workspaceFolder).ConfigureAwait(true));
-        if (discoverUpdates)
+        if (!await SquadCliUpdateDiscoveryState.ResolveGlobalAndDiscoverIfCurrentAsync(
+            runtime,
+            () => TryResolveGlobalSquadCliAsync(workspaceFolder),
+            () => _squadCliAdapter.RuntimeBinding,
+            async resolvedGlobal =>
+            {
+                candidate = _squadCliAdapter.UpdateDiscovery.Apply(runtime?.Candidate);
+                globalCandidate = _globalCliUpdateDiscovery.Apply(resolvedGlobal);
+                if (discoverUpdates)
+                {
+                    try
+                    {
+                        if (candidate is not null)
+                            candidate = await _squadCliAdapter.UpdateDiscovery.DiscoverAsync(candidate, _cliResolutionService).ConfigureAwait(true);
+                        if (globalCandidate is not null)
+                            globalCandidate = await _globalCliUpdateDiscovery.DiscoverAsync(globalCandidate, _cliResolutionService).ConfigureAwait(true);
+                        UpdateSquadUpdateBadge();
+                    }
+                    catch (Exception ex) when (ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
+                    {
+                        AppendLine($"CLI update discovery failed: {ex.Message}");
+                    }
+                }
+            }).ConfigureAwait(true))
         {
-            try
-            {
-                if (candidate is not null)
-                    candidate = await _squadCliAdapter.UpdateDiscovery.DiscoverAsync(candidate, _cliResolutionService).ConfigureAwait(true);
-                if (globalCandidate is not null)
-                    globalCandidate = await _globalCliUpdateDiscovery.DiscoverAsync(globalCandidate, _cliResolutionService).ConfigureAwait(true);
-                UpdateSquadUpdateBadge();
-            }
-            catch (Exception ex) when (ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
-            {
-                AppendLine($"CLI update discovery failed: {ex.Message}");
-            }
+            AppendLine(SquadRuntimeBinding.StaleMessage);
+            return;
         }
         var updateInstruction = candidate?.UpdateInstruction;
         var checkUpdatesItem = MakeItem("Check for CLI updates…");
