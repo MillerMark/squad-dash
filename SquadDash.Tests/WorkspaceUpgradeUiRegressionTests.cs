@@ -158,10 +158,16 @@ internal sealed class WorkspaceUpgradeUiRegressionTests
         Assert.That(guardedCallback, Is.GreaterThan(0));
         Assert.Multiple(() =>
         {
-            Assert.That(menu, Does.Contain("if (!await SquadCliUpdateDiscoveryState.ResolveGlobalAndDiscoverIfCurrentAsync("));
+            Assert.That(menu, Does.Contain("discoveryIsCurrent = await SquadCliUpdateDiscoveryState.ResolveGlobalAndDiscoverIfCurrentAsync("));
+            Assert.That(menu, Does.Contain("if (!discoveryIsCurrent)"));
             Assert.That(menu, Does.Contain("() => _squadCliAdapter.RuntimeBinding"));
             Assert.That(menu[..guardedCallback], Does.Not.Contain("UpdateDiscovery.Apply("));
             Assert.That(menu[..guardedCallback], Does.Not.Contain("UpdateDiscovery.DiscoverAsync("));
+            var selectedDiscovery = menu.IndexOf("_squadCliAdapter.UpdateDiscovery.DiscoverAsync(", StringComparison.Ordinal);
+            var globalCallback = menu.IndexOf("async () =>", selectedDiscovery, StringComparison.Ordinal);
+            var globalDiscovery = menu.IndexOf("_globalCliUpdateDiscovery.DiscoverAsync(", StringComparison.Ordinal);
+            Assert.That(globalCallback, Is.GreaterThan(selectedDiscovery));
+            Assert.That(globalDiscovery, Is.GreaterThan(globalCallback), "Global discovery must stay in the separately guarded callback.");
             var badge = ExtractMethod(source, "private void UpdateSquadUpdateBadge()");
             Assert.That(badge, Does.Contain("_squadCliAdapter.UpdateDiscovery.Apply(selected)?.UpdateInstruction"));
             Assert.That(badge, Does.Contain("_squadCliAdapter.UpdateDiscovery.HasUpdate(selected)"));

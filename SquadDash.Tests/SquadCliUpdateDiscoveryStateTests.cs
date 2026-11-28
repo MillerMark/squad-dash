@@ -117,7 +117,7 @@ internal sealed class SquadCliUpdateDiscoveryStateTests
                 stateApplications++;
                 var candidate = adapter.UpdateDiscovery.Apply(runtimeA.Candidate)!;
                 await adapter.UpdateDiscovery.DiscoverAsync(candidate, staleService);
-            });
+            }, () => Task.CompletedTask);
         Assert.That(checkA.IsCompleted, Is.False);
 
         service.Resolved = Candidate with { Version = "0.12.1" };
@@ -145,6 +145,63 @@ internal sealed class SquadCliUpdateDiscoveryStateTests
 
     [TestCase(false)]
     [TestCase(true)]
+    public async Task SupersededSelectedDiscovery_DoesNotStartGlobalDiscoveryOrClearCurrentGlobalUpdate(bool globalDiscoveryPending)
+    {
+        using var workspace = new TestWorkspace();
+        var service = new DiscoveryService();
+        var adapter = new SquadCliAdapter(new WorkspacePathsProvider(workspace.RootPath), service);
+        await adapter.ResolveSquadVersionAsync(workspace.RootPath);
+        var runtimeA = adapter.RuntimeBinding!;
+        var globalA = Candidate with { DetectedSource = CliInstallSource.GlobalNpm };
+        var globalState = new SquadCliUpdateDiscoveryState();
+        var pendingSelected = new TaskCompletionSource<ResolvedCliCandidate>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var selectedServiceA = new DiscoveryService { Pending = pendingSelected.Task };
+        var globalServiceA = new DiscoveryService();
+        ResolvedCliCandidate? capturedGlobal = null;
+        var checkA = SquadCliUpdateDiscoveryState.ResolveGlobalAndDiscoverIfCurrentAsync(
+            runtimeA, () => Task.FromResult<ResolvedCliCandidate?>(globalA), () => adapter.RuntimeBinding,
+            async resolvedGlobal =>
+            {
+                var selected = adapter.UpdateDiscovery.Apply(runtimeA.Candidate)!;
+                capturedGlobal = globalState.Apply(resolvedGlobal);
+                await adapter.UpdateDiscovery.DiscoverAsync(selected, selectedServiceA);
+            },
+            async () => await globalState.DiscoverAsync(capturedGlobal!, globalServiceA));
+        Assert.That(selectedServiceA.DiscoveryCalls, Is.EqualTo(1));
+        Assert.That(checkA.IsCompleted, Is.False);
+
+        service.Resolved = Candidate with { Version = "0.12.1" };
+        await adapter.ResolveSquadVersionAsync(workspace.RootPath);
+        var runtimeB = adapter.RuntimeBinding!;
+        var globalB = globalA with { Version = "0.12.1" };
+        var pendingGlobalB = new TaskCompletionSource<ResolvedCliCandidate>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var globalServiceB = new DiscoveryService { Pending = globalDiscoveryPending ? pendingGlobalB.Task : null };
+        var discoveryB = globalState.DiscoverAsync(globalState.Apply(globalB)!, globalServiceB);
+        if (globalDiscoveryPending)
+            Assert.That(discoveryB.IsCompleted, Is.False);
+        else
+            await discoveryB;
+
+        pendingSelected.SetResult(runtimeA.Candidate with { UpdateInstruction = selectedServiceA.Instruction });
+        var applied = await checkA;
+        if (globalDiscoveryPending)
+            pendingGlobalB.SetResult(globalB with { UpdateInstruction = globalServiceB.Instruction });
+        var discoveredB = await discoveryB;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(applied, Is.False, "A must not open its menu after B is published.");
+            Assert.That(globalServiceA.DiscoveryCalls, Is.Zero, "A must not start global discovery after selected discovery resumes.");
+            Assert.That(adapter.RuntimeBinding, Is.SameAs(runtimeB));
+            Assert.That(discoveredB.UpdateInstruction, Is.EqualTo(globalServiceB.Instruction));
+            Assert.That(globalState.Apply(globalB)!.UpdateInstruction, Is.EqualTo(globalServiceB.Instruction),
+                "B's reusable global update instruction must survive A resuming.");
+            Assert.That(globalState.HasUpdate(globalB), Is.True);
+        });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
     public async Task CurrentGlobalResolution_AppliesAndDiscoversAfterResolution(bool hasRuntime)
     {
         using var workspace = new TestWorkspace();
@@ -158,11 +215,13 @@ internal sealed class SquadCliUpdateDiscoveryStateTests
         var globalState = new SquadCliUpdateDiscoveryState();
         var check = SquadCliUpdateDiscoveryState.ResolveGlobalAndDiscoverIfCurrentAsync(
             runtime, () => pendingGlobal.Task, () => adapter.RuntimeBinding,
-            async resolvedGlobal =>
+            resolvedGlobal =>
             {
                 Assert.That(resolvedGlobal, Is.SameAs(global));
-                await globalState.DiscoverAsync(globalState.Apply(resolvedGlobal)!, service);
-            });
+                globalState.Apply(resolvedGlobal);
+                return Task.CompletedTask;
+            },
+            async () => await globalState.DiscoverAsync(global, service));
         Assert.That(service.DiscoveryCalls, Is.Zero);
         pendingGlobal.SetResult(global);
 
