@@ -228,6 +228,9 @@ internal static class DecomposePlanInbox
         var reviewCard = durablePlan is null
             ? null
             : PlanRecoveryPresentationBuilder.BuildHumanReviewCard(durablePlan, taskId);
+        var decisionPresentation = durablePlan is null
+            ? null
+            : PlanDecisionCardPresentationBuilder.Build(durablePlan, taskId);
         var reviewAttention = durablePlan is null
             ? null
             : PlanReviewAttentionPresentationResolver.Resolve(durablePlan, taskId);
@@ -246,7 +249,9 @@ internal static class DecomposePlanInbox
         var isReadyToResume = attentionCard.Category == PlanAttentionCategory.ReadyToResume;
         InboxAction BuildEvidenceLink() => new()
         {
-            Label = completedWorkReview?.ComparisonLabel ??
+            Label = decisionPresentation is not null
+                ? "View supporting evidence"
+                : completedWorkReview?.ComparisonLabel ??
                     (hasCommitEvidence
                         ? PlanRecoveryPresentationBuilder.BuildCommittedReviewLabel(
                             stepLabel,
@@ -308,9 +313,11 @@ internal static class DecomposePlanInbox
         foreach (var action in canonicalActions.Actions)
             actions.Add(BuildAction(action));
 
-        var reviewAnalysis = !isReadyToResume && reviewCard is { AnalysisBullets.Count: > 0 }
-            ? "\n\n**Automated review**\n" +
-              string.Join("\n", reviewCard.AnalysisBullets.Select(bullet => "- " + bullet.Text))
+        var evidenceGroups = durablePlan is null || decisionPresentation is not null
+            ? null
+            : PlanHumanReviewEvidenceGroupBuilder.Build(durablePlan, taskId, reviewCard);
+        var reviewAnalysis = !isReadyToResume && evidenceGroups is not null
+            ? BuildReviewAnalysis(evidenceGroups)
             : string.Empty;
         var operatorRecommendation = !isReadyToResume &&
                                      !string.IsNullOrWhiteSpace(reviewCard?.Recommendation)
@@ -324,7 +331,23 @@ internal static class DecomposePlanInbox
               CommitReferenceText.Shorten(
                   PlanRecoveryPresentationBuilder.BuildReviewProvenanceNotice(durablePlan!, taskId))
             : string.Empty;
-        var body = $"**{attentionCard.Title}**\n\n" +
+        var decisionRequest = durablePlan?.InterruptionData?.DecisionRequest;
+        string body;
+        if (decisionPresentation is not null && decisionRequest is not null)
+        {
+            body = $"**{decisionPresentation.Title}**\n\n" +
+                   $"Plan: **{plan.Group.GroupTitle}**  \n" +
+                   $"{stepLabel}: **{taskTitle}**\n\n" +
+                   decisionPresentation.Question + "\n\n" +
+                   "**Why your decision is needed**\n" + decisionPresentation.Reason + "\n";
+            if (!string.IsNullOrWhiteSpace(decisionPresentation.Details))
+                body += "\n**Details**\n" + decisionPresentation.Details.Trim() + "\n";
+            body += "\n**Choices**\n" + string.Join("\n", decisionRequest.Choices.Select(choice =>
+                $"- **{choice.Label}** — {choice.Consequence}")) + "\n";
+        }
+        else
+        {
+            body = $"**{attentionCard.Title}**\n\n" +
                    $"Plan: **{plan.Group.GroupTitle}**  \n" +
                    $"{stepLabel}: **{taskTitle}**\n\n" +
                    attentionCard.Explanation + "\n\n" +
@@ -334,14 +357,6 @@ internal static class DecomposePlanInbox
                        : "What happened: ") +
                    CommitReferenceText.Shorten(attentionCard.RecordedReason) +
                    operatorRecommendation + reviewAnalysis + previousReviewNotice + "\n";
-
-        var decisionRequest = durablePlan?.InterruptionData?.DecisionRequest;
-        if (decisionRequest is not null)
-        {
-            if (!string.IsNullOrWhiteSpace(decisionRequest.Details))
-                body += "\n**Details**\n" + decisionRequest.Details.Trim() + "\n";
-            body += "\n**Choices**\n" + string.Join("\n", decisionRequest.Choices.Select(choice =>
-                $"- **{choice.Label}** — {choice.Consequence}")) + "\n";
         }
 
         if (isReadyToResume)
@@ -402,9 +417,9 @@ internal static class DecomposePlanInbox
         return new InboxMessage
         {
             Id = BuildRecoveryMessageId(plan, taskId),
-            Subject = $"{attentionCard.Title}: {plan.Group.GroupTitle}",
+            Subject = $"{decisionPresentation?.Title ?? attentionCard.Title}: {plan.Group.GroupTitle}",
             From = "SquadDash",
-            Timestamp = timestamp,
+            Timestamp = decisionPresentation?.RequestedAt ?? timestamp,
             Read = false,
             Priority = attentionCard.Category == PlanAttentionCategory.UncommittedChangesNeedReview
                 ? "mid"
@@ -413,6 +428,22 @@ internal static class DecomposePlanInbox
             Attachments = attachments,
             Actions = actions,
         };
+
+        static string BuildReviewAnalysis(PlanHumanReviewEvidenceGroups groups)
+        {
+            var sections = new List<string>();
+            if (groups.NeedsAttention.Count > 0)
+                sections.Add("**Needs attention**\n" +
+                             string.Join("\n", groups.NeedsAttention.Select(item => "- " + item)));
+            if (groups.VerificationNotes.Count > 0)
+                sections.Add("**Verification notes**\n" +
+                             string.Join("\n", groups.VerificationNotes.Select(item => "- " + item)));
+            if (groups.Confirmed.Count > 0)
+                sections.Add($"**Confirmed**\n{groups.Confirmed.Count} review " +
+                             (groups.Confirmed.Count == 1 ? "finding is" : "findings are") +
+                             " available in supporting evidence.");
+            return sections.Count == 0 ? string.Empty : "\n\n" + string.Join("\n\n", sections);
+        }
     }
 
     /// <summary>

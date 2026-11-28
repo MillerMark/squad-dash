@@ -24228,6 +24228,9 @@ public partial class MainWindow : Window
         var humanReview = durablePlan is null
             ? null
             : PlanRecoveryPresentationBuilder.BuildHumanReviewCard(durablePlan, taskId);
+        var decisionPresentation = durablePlan is null
+            ? null
+            : PlanDecisionCardPresentationBuilder.Build(durablePlan, taskId);
         var reviewAttention = durablePlan is null
             ? null
             : PlanReviewAttentionPresentationResolver.Resolve(durablePlan, taskId);
@@ -24343,7 +24346,9 @@ public partial class MainWindow : Window
         var stepLabel = PlanRecoveryPresentationBuilder.FormatStepLabel(
             durableTask?.DisplayStepLabel ?? (taskIndex >= 0 ? (taskIndex + 1).ToString() : null),
             taskTitle);
-        var cardTitle = attentionCard.Title;
+        var cardTitle = decisionPresentation?.Title ?? attentionCard.Title;
+        var cardExplanation = decisionPresentation?.Question ?? attentionCard.Explanation;
+        var cardReason = decisionPresentation?.Reason ?? attentionCard.RecordedReason;
         var titleParagraph = CreateTranscriptParagraph(bottomMargin: 9);
         titleParagraph.FontSize = _transcriptFontSize + 2;
         var titleRun = new Run(cardTitle) { FontWeight = FontWeights.SemiBold };
@@ -24379,39 +24384,38 @@ public partial class MainWindow : Window
         copyParts.Add($"{stepLabel}: {taskTitle}");
 
         var explanationParagraph = CreateTranscriptParagraph(bottomMargin: 8);
-        var explanationRun = new Run(attentionCard.Explanation);
+        var explanationRun = new Run(cardExplanation);
         explanationRun.SetResourceReference(TextElement.ForegroundProperty, "BodyText");
         explanationParagraph.Inlines.Add(explanationRun);
         blocks.Add(explanationParagraph);
         copyParts.Add(string.Empty);
-        copyParts.Add(attentionCard.Explanation);
+        copyParts.Add(cardExplanation);
 
         var reasonParagraph = CreateTranscriptParagraph(bottomMargin: 11);
-        var reasonLabel = new Run(attentionCard.Category is PlanAttentionCategory.HumanVerificationRequired or
+        var reasonLabelText = decisionPresentation is not null
+            ? "Why your decision is needed: "
+            : attentionCard.Category is PlanAttentionCategory.HumanVerificationRequired or
                 PlanAttentionCategory.HumanInputRequired
-            ? "Human check: "
-            : "What happened: ");
+                ? "Human check: "
+                : "What happened: ";
+        var reasonLabel = new Run(reasonLabelText);
         reasonLabel.SetResourceReference(TextElement.ForegroundProperty, "SubtleText");
         reasonParagraph.Inlines.Add(reasonLabel);
         var reasonText = new Span();
         reasonText.SetResourceReference(TextElement.ForegroundProperty, "ImportantText");
-        AddRecoveryCommitLinkedText(reasonText.Inlines, attentionCard.RecordedReason);
+        AddRecoveryCommitLinkedText(reasonText.Inlines, cardReason);
         reasonParagraph.Inlines.Add(reasonText);
         blocks.Add(reasonParagraph);
         copyParts.Add(string.Empty);
-        copyParts.Add((attentionCard.Category is PlanAttentionCategory.HumanVerificationRequired or
-                PlanAttentionCategory.HumanInputRequired
-            ? "Human check: "
-            : "What happened: ") + CommitReferenceText.Shorten(attentionCard.RecordedReason));
+        copyParts.Add(reasonLabelText + CommitReferenceText.Shorten(cardReason));
 
-        var decisionRequest = durablePlan?.InterruptionData?.DecisionRequest;
-        if (decisionRequest is not null)
+        if (decisionPresentation is not null && durablePlan is not null)
         {
             var detailLines = new List<string>();
-            if (!string.IsNullOrWhiteSpace(decisionRequest.Details))
-                detailLines.Add(decisionRequest.Details.Trim());
-            detailLines.AddRange(decisionRequest.Choices.Select(choice =>
-                $"{choice.Label}: {choice.Consequence}"));
+            if (!string.IsNullOrWhiteSpace(decisionPresentation.Details))
+                detailLines.Add(decisionPresentation.Details.Trim());
+            detailLines.AddRange(decisionPresentation.Actions.Actions.Select(action =>
+                $"{action.Label}: {action.Hint}"));
             var decisionDetailsText = new TextBlock
             {
                 Text = string.Join(Environment.NewLine + Environment.NewLine, detailLines),
@@ -24435,6 +24439,27 @@ public partial class MainWindow : Window
             copyParts.Add(string.Empty);
             copyParts.Add("Why this decision matters:");
             copyParts.AddRange(detailLines);
+
+            if (completedWorkReview is not null)
+            {
+                AddNavigationLink(
+                    "View supporting evidence",
+                    completedWorkReview.ComparisonHint,
+                    () => _ = OpenInterruptedTaskReviewAsync(durablePlan.PlanId, durablePlan.Revision));
+                copyParts.Add("View supporting evidence");
+            }
+            foreach (var action in decisionPresentation.Actions.Actions)
+                AddCanonicalRecoveryAction(action);
+            if (decisionPresentation.Actions.Actions.Count > 0)
+            {
+                copyParts.Add(string.Empty);
+                copyParts.Add(string.Join(
+                    "  ",
+                    decisionPresentation.Actions.Actions.Select(action => $"[{action.Label}]")));
+            }
+            blocks.Add(TranscriptQuickReplyFactory.CreateContainer(panel, recoveryTag));
+            ScrollToEndIfAtBottom(CoordinatorThread);
+            return;
         }
 
         var humanActionGuideReference = ResolveHumanActionGuideReference(durablePlan, taskId);
@@ -24611,10 +24636,13 @@ public partial class MainWindow : Window
                 margin: new Thickness(0)));
         }
 
-        if (humanReview is { AnalysisBullets.Count: > 0 })
+        var reviewEvidenceGroups = durablePlan is null
+            ? null
+            : PlanHumanReviewEvidenceGroupBuilder.Build(durablePlan, taskId, humanReview);
+        if (reviewEvidenceGroups is { NeedsAttention.Count: > 0 })
         {
             var analysisLabel = CreateTranscriptParagraph(bottomMargin: 2);
-            var analysisLabelRun = new Run("Automated Review Status:");
+            var analysisLabelRun = new Run("Needs attention:");
             analysisLabelRun.SetResourceReference(TextElement.ForegroundProperty, "SubtleText");
             analysisLabel.Inlines.Add(analysisLabelRun);
             blocks.Add(analysisLabel);
@@ -24625,16 +24653,21 @@ public partial class MainWindow : Window
                 Margin = new Thickness(18, 0, 0, 7),
                 Padding = new Thickness(0),
             };
-            foreach (var bullet in humanReview.AnalysisBullets)
+            foreach (var item in reviewEvidenceGroups.NeedsAttention)
             {
                 var bulletParagraph = CreateTranscriptParagraph(bottomMargin: 2);
-                // Keep every conclusion readable. Severity must not reduce text contrast.
                 bulletParagraph.SetResourceReference(TextElement.ForegroundProperty, "ImportantText");
-                AddRecoveryCommitLinkedText(bulletParagraph.Inlines, bullet.Text);
+                AddRecoveryCommitLinkedText(bulletParagraph.Inlines, item);
                 analysisList.ListItems.Add(new ListItem(bulletParagraph));
-                copyParts.Add("• " + bullet.Text);
+                copyParts.Add("• " + item);
             }
             blocks.Add(analysisList);
+        }
+
+        if (reviewEvidenceGroups is not null)
+        {
+            AddReviewEvidenceExpander("Verification notes", reviewEvidenceGroups.VerificationNotes);
+            AddReviewEvidenceExpander("Confirmed", reviewEvidenceGroups.Confirmed);
         }
 
         if (humanReview?.PreviousReview is { } previousReview)
@@ -24693,6 +24726,36 @@ public partial class MainWindow : Window
                 durablePlan.Revision);
             copyParts.Add(CompletedWorkReviewPresentationBuilder.BuildCompactCopyText(
                 completedWorkReview));
+        }
+
+        void AddReviewEvidenceExpander(string heading, IReadOnlyList<string> items)
+        {
+            if (items.Count == 0) return;
+            var content = new StackPanel { Margin = new Thickness(8, 4, 4, 4) };
+            foreach (var item in items)
+            {
+                var text = new TextBlock
+                {
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(8, 1, 0, 2),
+                };
+                text.SetResourceReference(TextBlock.ForegroundProperty, "ImportantText");
+                text.Inlines.Add(new Run("• "));
+                AddRecoveryCommitLinkedText(text.Inlines, item);
+                content.Children.Add(text);
+            }
+            var expander = new Expander
+            {
+                Header = $"{heading} ({items.Count})",
+                Content = content,
+                IsExpanded = false,
+                Margin = new Thickness(0, 0, 0, 6),
+            };
+            expander.SetResourceReference(Expander.ForegroundProperty, "SubtleText");
+            if (TryFindResource("TranscriptExpanderStyle") is Style expanderStyle)
+                expander.Style = expanderStyle;
+            blocks.Add(TranscriptCardLayout.CreateContainer(expander, margin: new Thickness(0)));
+            copyParts.Add($"{heading} ({items.Count}) available in the card.");
         }
 
         var recoveryHead = ReadCachedRecoveryHeadCommit();

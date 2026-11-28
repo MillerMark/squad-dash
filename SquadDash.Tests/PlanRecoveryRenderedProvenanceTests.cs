@@ -197,7 +197,7 @@ internal sealed class PlanRecoveryRenderedProvenanceTests
             Assert.That(text, Does.Contain("Implementation agent reported 98 tests passed"));
             if (hasMatchingReport)
             {
-                Assert.That(text, Does.Contain("Automated review"));
+                Assert.That(text, Does.Contain("Verification notes"));
                 Assert.That(text, Does.Contain(NewConclusion));
                 Assert.That(text, Does.Not.Contain(OldCriticism),
                     "The old interruption reason must not reintroduce obsolete conclusions.");

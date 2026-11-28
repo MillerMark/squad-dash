@@ -20,6 +20,111 @@ internal sealed record PlanHumanReviewCardPresentation(
     string? RecommendedAction = null,
     string? InstructionProblem = null);
 
+internal sealed record PlanDecisionCardPresentation(
+    string Title,
+    string Question,
+    string Reason,
+    string? Details,
+    DateTimeOffset RequestedAt,
+    PlanRecoveryActionSetPresentation Actions);
+
+/// <summary>
+/// Resolves the one durable decision presentation shared by the transcript, Inbox, and plan
+/// viewer. Surfaces render this result exclusively instead of combining it with ordinary review
+/// or recovery content.
+/// </summary>
+internal static class PlanDecisionCardPresentationBuilder
+{
+    internal static PlanDecisionCardPresentation? Build(Plan plan, string taskId)
+    {
+        var request = plan.InterruptionData?.DecisionRequest;
+        if (request is null ||
+            !string.Equals(request.PlanId, plan.PlanId, StringComparison.Ordinal) ||
+            !string.Equals(request.Revision, plan.Revision, StringComparison.Ordinal) ||
+            !string.Equals(request.TaskId, taskId, StringComparison.Ordinal))
+            return null;
+
+        return new PlanDecisionCardPresentation(
+            "Decision Required",
+            request.Question,
+            request.WhyHuman,
+            request.Details,
+            request.RequestedAt,
+            PlanRecoveryActionSetBuilder.Build(plan, taskId));
+    }
+}
+
+internal sealed record PlanHumanReviewEvidenceGroups(
+    IReadOnlyList<string> NeedsAttention,
+    IReadOnlyList<string> VerificationNotes,
+    IReadOnlyList<string> Confirmed);
+
+/// <summary>
+/// Groups review evidence from structured dispositions. This avoids classifying localized review
+/// prose with English-language keyword heuristics.
+/// </summary>
+internal static class PlanHumanReviewEvidenceGroupBuilder
+{
+    internal static PlanHumanReviewEvidenceGroups Build(
+        Plan plan,
+        string taskId,
+        PlanHumanReviewCardPresentation? fallback = null)
+    {
+        var report = PlanRecoveryPresentationBuilder.ResolveCurrentReviewReport(plan, taskId);
+        if (report is null)
+        {
+            var attention = (fallback?.AnalysisBullets ?? [])
+                .Where(item => item.Severity != PlanHumanReviewAnalysisSeverity.Information)
+                .Select(item => item.Text);
+            var confirmed = (fallback?.AnalysisBullets ?? [])
+                .Where(item => item.Severity == PlanHumanReviewAnalysisSeverity.Information)
+                .Select(item => item.Text);
+            return new PlanHumanReviewEvidenceGroups(
+                Distinct(attention),
+                [],
+                Distinct(confirmed));
+        }
+
+        var needsAttention = new List<string>();
+        var confirmedItems = new List<string>();
+        foreach (var finding in report.ClaimFindings ?? [])
+        {
+            if (string.IsNullOrWhiteSpace(finding.Claim)) continue;
+            var target = string.Equals(
+                finding.Disposition,
+                "supported",
+                StringComparison.OrdinalIgnoreCase)
+                ? confirmedItems
+                : needsAttention;
+            target.Add(PlanRecoveryPresentationBuilder.HumanizePlanText(plan, finding.Claim.Trim()));
+        }
+
+        needsAttention.AddRange((report.MissingOrOverstatedWork ?? [])
+            .Where(item => !string.IsNullOrWhiteSpace(item))
+            .Select(item => PlanRecoveryPresentationBuilder.HumanizePlanText(plan, item.Trim())));
+
+        var notes = PlanRecoveryPresentationBuilder.SplitAnalysisSentences(report.TestAssessment)
+            .Concat(PlanRecoveryPresentationBuilder.SplitAnalysisSentences(report.Summary))
+            .Select(item => PlanRecoveryPresentationBuilder.HumanizePlanText(plan, item));
+        return new PlanHumanReviewEvidenceGroups(
+            Distinct(needsAttention),
+            Distinct(notes),
+            Distinct(confirmedItems));
+    }
+
+    private static IReadOnlyList<string> Distinct(IEnumerable<string> items)
+    {
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in items)
+        {
+            var trimmed = item.Trim();
+            if (trimmed.Length > 0 && seen.Add(trimmed)) result.Add(trimmed);
+        }
+        return result;
+    }
+}
+
 internal sealed record PlanPreviousReviewPresentation(
     string EvaluatedCommit,
     string CurrentCommit,

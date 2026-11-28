@@ -883,12 +883,15 @@ internal sealed class PlanViewerWindow : ChromedWindow
         var completedWorkReview = durablePlan is null || string.IsNullOrWhiteSpace(currentInterruptedTaskId)
             ? null
             : CompletedWorkReviewPresentationBuilder.Build(durablePlan, currentInterruptedTaskId);
+        var decisionPresentation = durablePlan is null || string.IsNullOrWhiteSpace(currentInterruptedTaskId)
+            ? null
+            : PlanDecisionCardPresentationBuilder.Build(durablePlan, currentInterruptedTaskId);
         var interruptedCorrectionState = string.IsNullOrWhiteSpace(currentInterruptedTaskId)
             ? PlanTaskCorrectionActivityState.None
             : ResolveTaskCorrectionActivity(currentInterruptedTaskId!);
         var hasClaimedInterruptedCorrection =
             interruptedCorrectionState != PlanTaskCorrectionActivityState.None;
-        var reviewAttention = durablePlan is null
+        var reviewAttention = durablePlan is null || decisionPresentation is not null
             ? null
             : PlanReviewAttentionPresentationResolver.Resolve(durablePlan, currentInterruptedTaskId);
 
@@ -1391,6 +1394,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
         }
 
         if (durablePlan is not null &&
+            decisionPresentation is null &&
             durablePlan.LifecycleStatus == PlanLifecycleStatus.Interrupted &&
             durablePlan.InterruptionData?.RecoveryAssessment is not null &&
             !hasClaimedInterruptedCorrection && reviewAttention is null)
@@ -1459,6 +1463,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
         }
 
         if (durablePlan is not null &&
+            decisionPresentation is null &&
             durablePlan.InterruptionData?.RecoveryAssessment is null &&
             durablePlan.LifecycleStatus is PlanLifecycleStatus.Interrupted or
                 PlanLifecycleStatus.WaitingForCleanWorktree &&
@@ -1701,7 +1706,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
 
             var intRow1 = new TextBlock
             {
-                Text       = attentionCard.Title,
+                Text       = decisionPresentation?.Title ?? attentionCard.Title,
                 FontWeight = FontWeights.SemiBold,
                 Margin = new Thickness(0, 0, 0, 4),
             };
@@ -1711,7 +1716,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
 
             var explanationRow = new TextBlock
             {
-                Text = attentionCard.Explanation,
+                Text = decisionPresentation?.Question ?? attentionCard.Explanation,
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 0, 0, 4),
             };
@@ -1721,7 +1726,10 @@ internal sealed class PlanViewerWindow : ChromedWindow
 
             var reasonRow = new TextBlock
             {
-                Text = "What happened: " + attentionCard.RecordedReason,
+                Text = (decisionPresentation is null
+                           ? "What happened: "
+                           : "Why your decision is needed: ") +
+                       (decisionPresentation?.Reason ?? attentionCard.RecordedReason),
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 0, 0, 5),
             };
@@ -1729,13 +1737,13 @@ internal sealed class PlanViewerWindow : ChromedWindow
             reasonRow.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeSmall");
             interruptionStack.Children.Add(reasonRow);
 
-            if (interruptionData.DecisionRequest is { } decisionRequest)
+            if (decisionPresentation is not null)
             {
                 var detailLines = new List<string>();
-                if (!string.IsNullOrWhiteSpace(decisionRequest.Details))
-                    detailLines.Add(decisionRequest.Details.Trim());
-                detailLines.AddRange(decisionRequest.Choices.Select(choice =>
-                    $"{choice.Label}: {choice.Consequence}"));
+                if (!string.IsNullOrWhiteSpace(decisionPresentation.Details))
+                    detailLines.Add(decisionPresentation.Details.Trim());
+                detailLines.AddRange(decisionPresentation.Actions.Actions.Select(action =>
+                    $"{action.Label}: {action.Hint}"));
                 var decisionDetailText = new TextBlock
                 {
                     Text = string.Join(Environment.NewLine + Environment.NewLine, detailLines),
@@ -1752,9 +1760,27 @@ internal sealed class PlanViewerWindow : ChromedWindow
                 };
                 decisionDetails.SetResourceReference(Expander.ForegroundProperty, "SubtleText");
                 interruptionStack.Children.Add(decisionDetails);
+
+                if (completedWorkReview is not null && _onOpenInterruptedChanges is not null)
+                {
+                    var evidenceLinkText = new TextBlock
+                    {
+                        Margin = new Thickness(0, 2, 0, 5),
+                    };
+                    evidenceLinkText.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeSmall");
+                    var evidenceLink = new Hyperlink(new Run("View supporting evidence"))
+                    {
+                        Cursor = Cursors.Hand,
+                        ToolTip = ToolTipHelper.MakeThemedToolTip(completedWorkReview.ComparisonHint),
+                    };
+                    evidenceLink.SetResourceReference(TextElement.ForegroundProperty, "DocumentLinkText");
+                    evidenceLink.Click += (_, _) => _onOpenInterruptedChanges(durablePlan!);
+                    evidenceLinkText.Inlines.Add(evidenceLink);
+                    interruptionStack.Children.Add(evidenceLinkText);
+                }
             }
 
-            if (completedWorkReview is not null)
+            if (decisionPresentation is null && completedWorkReview is not null)
             {
                 foreach (var text in new[]
                 {
@@ -1785,14 +1811,14 @@ internal sealed class PlanViewerWindow : ChromedWindow
                 technical.SetResourceReference(Expander.ForegroundProperty, "SubtleText");
                 interruptionStack.Children.Add(technical);
             }
-            else if (interruptionData.InterruptedTaskId is { } interruptedTaskId)
+            else if (decisionPresentation is null && interruptionData.InterruptedTaskId is { } interruptedTaskId)
             {
                 var intRow2 = new TextBlock { Text = $"Last step: {interruptedTaskId}" };
                 intRow2.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
                 intRow2.SetResourceReference(TextBlock.FontSizeProperty,   "FontSizeSmall");
                 interruptionStack.Children.Add(intRow2);
             }
-            if (completedWorkReview is null && interruptionData.LastCommit is { } lastCommit)
+            if (decisionPresentation is null && completedWorkReview is null && interruptionData.LastCommit is { } lastCommit)
             {
                 var shortLastCommit = lastCommit.Length >= 7 ? lastCommit[..7] : lastCommit;
                 var intRow3 = new TextBlock
@@ -1804,7 +1830,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
                 intRow3.SetResourceReference(TextBlock.FontSizeProperty,   "FontSizeSmall");
                 interruptionStack.Children.Add(intRow3);
             }
-            if (completedWorkReview is null && interruptionData.PartialWorkEvidence is { } evidence && evidence.Length > 0)
+            if (decisionPresentation is null && completedWorkReview is null && interruptionData.PartialWorkEvidence is { } evidence && evidence.Length > 0)
             {
                 var excerpt = evidence.Length > 100 ? evidence[..100] + "…" : evidence;
                 var intRow4 = new TextBlock { Text = excerpt, TextWrapping = TextWrapping.Wrap };

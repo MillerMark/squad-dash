@@ -39,14 +39,28 @@ internal sealed class PlanDecisionRequestTests
     [Test]
     public void Request_CreatesOneDurableDecisionAndCanonicalSurfaceChoices()
     {
-        var plan = MakePlan();
+        var report = new PlanTaskVerificationReport(
+            PlanTaskVerificationVerdict.HumanReviewRequired,
+            "This ordinary review summary must not appear on a decision card.",
+            [new PlanTaskVerificationFinding("Opening is read-only", "supported", "Fixture passed")],
+            ["Restart policy still needs a decision."],
+            "The focused checks passed.",
+            [],
+            "commit-1",
+            DateTimeOffset.Parse("2026-11-27T11:00:00Z"));
+        var plan = MakePlan() with
+        {
+            Tasks = [MakePlan().Tasks[0] with { VerificationHistory = [report] }],
+        };
         var proposal = MakeProposal();
+        var requestedAt = DateTimeOffset.Parse("2026-11-27T12:00:00Z");
         Assert.That(PlanDecisionRequestPolicy.TryCreate(
-            plan, proposal, DateTimeOffset.Parse("2026-11-27T12:00:00Z"),
+            plan, proposal, requestedAt,
             out var request, out var errors), Is.True, string.Join(" ", errors));
 
         var updated = PlanStoreUpdater.ApplyDecisionRequested(plan, request!);
         var actions = PlanRecoveryActionSetBuilder.Build(updated, proposal.TaskId);
+        var decisionCard = PlanDecisionCardPresentationBuilder.Build(updated, proposal.TaskId);
         var attention = PlanAttentionCardPresentationBuilder.Build(
             updated, proposal.TaskId, humanReview: null, hasHumanChecklist: false);
         var inbox = DecomposePlanInbox.BuildRecoveryMessage(
@@ -62,6 +76,9 @@ internal sealed class PlanDecisionRequestTests
             Assert.That(updated.InterruptionData?.DecisionRequest?.Question, Is.EqualTo(proposal.Question));
             Assert.That(attention.Title, Is.EqualTo("Decision Required"));
             Assert.That(attention.Explanation, Is.EqualTo(proposal.Question));
+            Assert.That(decisionCard, Is.Not.Null);
+            Assert.That(decisionCard!.Reason, Is.EqualTo(proposal.WhyHuman));
+            Assert.That(decisionCard.RequestedAt, Is.EqualTo(requestedAt));
             Assert.That(actions.DecisionPrompt, Is.EqualTo(proposal.Question));
             Assert.That(actions.Actions.Select(action => action.Label),
                 Is.EqualTo(proposal.Choices.Select(choice => choice.Label)));
@@ -72,6 +89,41 @@ internal sealed class PlanDecisionRequestTests
                 Is.EqualTo(proposal.Choices.Select(choice => choice.Label)));
             Assert.That(inbox.Body, Does.Contain(proposal.Details!));
             Assert.That(inbox.Body, Does.Contain(proposal.Choices[0].Consequence));
+            Assert.That(inbox.Body, Does.Not.Contain("ordinary review summary"));
+            Assert.That(inbox.Body, Does.Not.Contain("Automated review"));
+            Assert.That(inbox.Timestamp, Is.EqualTo(requestedAt));
+            Assert.That(inbox.Read, Is.False);
+        });
+    }
+
+    [Test]
+    public void ReviewEvidenceGroups_UseStructuredDispositionsWithoutProseHeuristics()
+    {
+        var report = new PlanTaskVerificationReport(
+            PlanTaskVerificationVerdict.HumanReviewRequired,
+            "The review finished.",
+            [
+                new PlanTaskVerificationFinding("Supported behavior", "supported", "Passed"),
+                new PlanTaskVerificationFinding("Unclear behavior", "unclear", "Needs observation"),
+            ],
+            ["Missing behavior"],
+            "Focused checks passed.",
+            [],
+            "commit-1",
+            DateTimeOffset.UtcNow);
+        var plan = MakePlan() with
+        {
+            Tasks = [MakePlan().Tasks[0] with { VerificationHistory = [report] }],
+        };
+
+        var groups = PlanHumanReviewEvidenceGroupBuilder.Build(plan, "PLAN-003");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(groups.Confirmed, Is.EqualTo(new[] { "Supported behavior" }));
+            Assert.That(groups.NeedsAttention, Is.EqualTo(new[] { "Unclear behavior", "Missing behavior" }));
+            Assert.That(groups.VerificationNotes, Does.Contain("Focused checks passed."));
+            Assert.That(groups.VerificationNotes, Does.Contain("The review finished."));
         });
     }
 
