@@ -545,6 +545,55 @@ internal sealed class PlanTaskVerificationTests
     }
 
     [Test]
+    public void Context_ContinuationIncludesCurrentSavedHandoffCompletedWork()
+    {
+        var task = MakePlan().Tasks[1] with
+        {
+            Handoff = new PlanTaskHandoff(
+                "7ea62981234567890",
+                "Implemented the saved restart boundary.",
+                ["RestartBoundary.cs"],
+                new DecomposeStepVerification("passed", "dotnet test", "green"),
+                DateTimeOffset.UtcNow,
+                CompletedWork: ["Kept passive opening read-only."]),
+            ResumeInstructions = "Clarify restart behavior without repeating saved work.",
+        };
+        var plan = MakePlan() with { Tasks = [MakePlan().Tasks[0], task] };
+
+        var text = PlanExecutionContextBuilder.Build(plan, task);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(text, Does.Contain("Current saved handoff"));
+            Assert.That(text, Does.Contain("7ea62981234567890"));
+            Assert.That(text, Does.Contain("Implemented the saved restart boundary."));
+            Assert.That(text, Does.Contain("Kept passive opening read-only."));
+            Assert.That(text, Does.Contain("must not be repeated"));
+        });
+    }
+
+    [Test]
+    public void Context_InitialCandidateHandoffDoesNotPretendToBeContinuationProgress()
+    {
+        var task = MakePlan().Tasks[1] with
+        {
+            Handoff = new PlanTaskHandoff(
+                "7ea62981234567890",
+                "Initial candidate handoff.",
+                ["Feature.cs"],
+                new DecomposeStepVerification("passed", "dotnet test", "green"),
+                DateTimeOffset.UtcNow,
+                CompletedWork: ["Initial candidate work."]),
+        };
+        var plan = MakePlan() with { Tasks = [MakePlan().Tasks[0], task] };
+
+        var text = PlanExecutionContextBuilder.Build(plan, task);
+
+        Assert.That(text, Does.Not.Contain("Preserved current-step progress"));
+        Assert.That(text, Does.Not.Contain("Current saved handoff"));
+    }
+
+    [Test]
     public void ExecutionJournal_PersistsExactSentAndReturnedPayloadsOutsidePlanState()
     {
         var directory = Path.Combine(Path.GetTempPath(), "SquadDashJournalTests", Guid.NewGuid().ToString("N"));
@@ -710,6 +759,8 @@ internal sealed class PlanTaskVerificationTests
             Assert.That(prompt, Does.Contain("\"evaluatedCommit\": \"abcdef1\""));
             Assert.That(prompt, Does.Contain("production approval actions are still enabled"));
             Assert.That(prompt, Does.Contain("Exact validation error: An accepted result cannot contain missing work."));
+            Assert.That(prompt, Does.Contain("required current verification target is `abcdef1`"));
+            Assert.That(prompt, Does.Contain("Do not reuse or return a verdict for an earlier candidate"));
             Assert.That(prompt, Does.Contain("Never return `accepted` with a `missing`, `overstated`, or `unclear` finding"));
         });
     }
@@ -735,6 +786,8 @@ internal sealed class PlanTaskVerificationTests
             Assert.That(prompt, Does.Not.Contain("verification-result-recovery"));
             Assert.That(prompt, Does.Contain(PlanTaskVerificationResultParser.Marker + "\r\n```json").Or.Contain(PlanTaskVerificationResultParser.Marker + "\n```json"));
             Assert.That(prompt, Does.Contain("Do not omit or rename that marker"));
+            Assert.That(prompt, Does.Contain("required current verification target is `abcdef1`"));
+            Assert.That(prompt, Does.Contain("Do not return a saved verdict for any earlier candidate"));
         });
     }
 

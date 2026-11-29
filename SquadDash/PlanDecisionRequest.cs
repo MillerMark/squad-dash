@@ -192,12 +192,18 @@ internal static class PlanDecisionRequestParser
 
             ```text
             PLAN_DECISION_REQUEST_JSON:
-            {"planId":"{{plan.PlanId}}","revision":"{{plan.Revision}}","taskId":"{{taskId}}","headline":"Short decision topic","question":"One concise question?","whyHuman":"Why the approved plan and repository cannot decide this safely.","details":"Optional supporting context.","choices":[{"choiceId":"stable-choice-id","label":"Short button label","consequence":"What choosing this changes.","continuation":"continue-step","instructions":"Exact requirement the task agent must follow after this choice."},{"choiceId":"other-stable-choice","label":"Other short label","consequence":"What this alternative changes.","continuation":"continue-step","instructions":"Exact alternative requirement for the task agent."}]}
+            {"planId":"{{plan.PlanId}}","revision":"{{plan.Revision}}","taskId":"{{taskId}}","headline":"Short decision topic","question":"One concise question?","whyHuman":"In simple, self-contained terms: what already happened and remains preserved, and why the user must choose now.","details":"Optional technical or supporting context.","choices":[{"choiceId":"stable-choice-id","label":"Short button label","consequence":"In plain language, what this choice will cause next and only what differs from the other choices.","continuation":"continue-step","instructions":"Exact requirement the task agent must follow after this choice."},{"choiceId":"other-stable-choice","label":"Other short label","consequence":"In plain language, what this alternative will cause next and only what differs from the other choices.","continuation":"continue-step","instructions":"Exact alternative requirement for the task agent."}]}
             ```
 
-            Use two to four choices with unique `choiceId` values. Do not add a generic accept-step,
-            retry, or cancel choice. Do not claim that the card was created; only SquadDash can report
-            that after durable validation.
+            Write `whyHuman` for a user who has not read the agent transcript: state the minimum shared
+            context needed to understand the choice, including preserved work when relevant. Put a fact
+            shared by every choice there once instead of repeating it in every consequence. Each choice
+            consequence must explain its distinct immediate effect in simple terms. Mention work that a
+            choice will preserve, discard, or repeat only when that behavior is important and differs from
+            the other choices. Put optional technical evidence in `details`, not in the question or button
+            labels. Use two to four choices with unique `choiceId` values. Do not add a generic accept-step,
+            retry, or cancel choice. Do not claim that the card was created; only SquadDash can report that
+            after durable validation.
             """;
     }
 }

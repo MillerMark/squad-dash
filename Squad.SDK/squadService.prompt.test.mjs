@@ -701,7 +701,7 @@ test("known plan task references do not turn ordinary roster delegation into pla
     });
 });
 
-test("plan delegation is idempotent by execution attempt and roster agent", async () => {
+test("plan delegation is idempotent only for the exact assignment", async () => {
     const configs = [];
     const started = [];
     let sessionNumber = 0;
@@ -714,19 +714,20 @@ test("plan delegation is idempotent by execution attempt and roster agent", asyn
         createSession: async config => {
             configs.push(config);
             sessionNumber++;
-            const sessionId = `idempotent-plan-session-${sessionNumber}`;
+            const createdSessionNumber = sessionNumber;
+            const sessionId = `idempotent-plan-session-${createdSessionNumber}`;
             return {
                 sessionId,
                 on() {},
                 getBackgroundTasks: async () => [],
                 sendAndWait: async () => {
-                    if (sessionNumber !== 1)
-                        return { content: "One authoritative worker result" };
+                    if (createdSessionNumber !== 1)
+                        return { content: `Authoritative worker result ${createdSessionNumber - 1}` };
 
                     const tool = config.tools.find(candidate => candidate.name === "delegate_roster_agent");
                     const args = {
                         agent_handle: "arjun-sen",
-                        prompt: "Complete the authorized plan task.",
+                        prompt: "Review candidate commit 1ac7d1a for the authorized plan task.",
                         plan_execution_request: {
                             planId: "PLAN-1",
                             revision: "revision-1",
@@ -740,8 +741,21 @@ test("plan delegation is idempotent by execution attempt and roster agent", asyn
                         tool.handler(args, { sessionId, toolCallId: "plan-primary-1" }),
                         tool.handler(args, { sessionId, toolCallId: "plan-primary-duplicate" })
                     ]);
-                    assert.equal(first, "One authoritative worker result");
+                    assert.equal(first, "Authoritative worker result 1");
                     assert.equal(duplicate, first);
+
+                    const revisedArgs = {
+                        ...args,
+                        prompt: "Review current candidate d4f42eb; do not return the previous 1ac7d1a verdict."
+                    };
+                    const revised = await tool.handler(
+                        revisedArgs,
+                        { sessionId, toolCallId: "plan-revised-assignment" });
+                    const revisedDuplicate = await tool.handler(
+                        revisedArgs,
+                        { sessionId, toolCallId: "plan-revised-assignment-duplicate" });
+                    assert.equal(revised, "Authoritative worker result 2");
+                    assert.equal(revisedDuplicate, revised);
                     return { content: "Coordinator done" };
                 }
             };
@@ -767,8 +781,84 @@ test("plan delegation is idempotent by execution attempt and roster agent", asyn
         }
     });
 
-    assert.equal(configs.length, 2, "the duplicate must reuse the first worker rather than create another session");
-    assert.equal(started.length, 1, "only one assigned worker lifecycle may start for an attempt and agent");
+    assert.equal(configs.length, 3,
+        "exact duplicates must reuse a worker, while a changed assignment must start a new worker");
+    assert.equal(started.length, 2,
+        "the corrected assignment must start once without duplicating either worker lifecycle");
+});
+
+test("a failed exact plan delegation can launch again on bounded retry", async () => {
+    const configs = [];
+    const started = [];
+    let sessionNumber = 0;
+    const cwd = "D:\\Drive\\Source\\SquadDash-public";
+    const service = new SquadBridgeService({
+        onSubagentStarted(_sessionId, agent) { started.push(agent); }
+    });
+    service.clientCwd = cwd;
+    service.client = {
+        createSession: async config => {
+            configs.push(config);
+            sessionNumber++;
+            const createdSessionNumber = sessionNumber;
+            const sessionId = `failed-plan-session-${createdSessionNumber}`;
+            return {
+                sessionId,
+                on() {},
+                getBackgroundTasks: async () => [],
+                sendAndWait: async () => {
+                    if (createdSessionNumber === 2)
+                        throw new Error("transient worker launch failure");
+                    if (createdSessionNumber > 2)
+                        return { content: "Recovered authoritative worker result" };
+
+                    const tool = config.tools.find(candidate => candidate.name === "delegate_roster_agent");
+                    const args = {
+                        agent_handle: "arjun-sen",
+                        prompt: "Complete the exact authorized plan assignment.",
+                        plan_execution_request: {
+                            planId: "PLAN-1",
+                            revision: "revision-1",
+                            workItemId: "PLAN-1-001",
+                            phase: "implementation",
+                            attemptId: "attempt-1",
+                            branch: "feature/plan"
+                        }
+                    };
+                    await assert.rejects(
+                        tool.handler(args, { sessionId, toolCallId: "failed-plan-primary" }),
+                        /transient worker launch failure/);
+                    const recovered = await tool.handler(
+                        args,
+                        { sessionId, toolCallId: "retried-plan-primary" });
+                    assert.equal(recovered, "Recovered authoritative worker result");
+                    return { content: "Coordinator done" };
+                }
+            };
+        }
+    };
+
+    await service.runPrompt("Execute the plan", {}, {
+        cwd,
+        namedAgentRoutes: [{ handle: "arjun-sen", displayName: "Arjun Sen" }],
+        planDelegationGuard: {
+            knownPlans: [{ planId: "PLAN-1", workItemIds: ["PLAN-1-001"] }],
+            active: {
+                planId: "PLAN-1",
+                revision: "revision-1",
+                workItemId: "PLAN-1-001",
+                phase: "implementation",
+                attemptId: "attempt-1",
+                branch: "feature/plan",
+                currentBranch: "feature/plan",
+                workspacePath: cwd,
+                agentHandles: ["arjun-sen"]
+            }
+        }
+    });
+
+    assert.equal(configs.length, 3, "the retry must create a replacement worker session");
+    assert.equal(started.length, 2, "the failed and recovered launches must each have one lifecycle");
 });
 
 for (const toolName of ["delegate_roster_agent", "delegate_temporary_agent"]) {

@@ -128,6 +128,25 @@ internal static class PlanExecutionContextBuilder
                            "before declaring any referenced artifact missing, preserve these results, and continue only " +
                            "the remaining work.");
 
+        if (currentTask.Handoff is { } handoff)
+        {
+            builder.AppendLine();
+            builder.AppendLine("- Current saved handoff");
+            var preservedCommit = !string.IsNullOrWhiteSpace(handoff.Commit)
+                ? handoff.Commit
+                : handoff.EvaluatedCommit;
+            if (!string.IsNullOrWhiteSpace(preservedCommit))
+                builder.AppendLine($"  - Preserved commit: `{preservedCommit}`");
+            if (!string.IsNullOrWhiteSpace(handoff.Summary))
+                builder.AppendLine($"  - Recorded result: {handoff.Summary}");
+            if (handoff.CompletedWork is { Count: > 0 })
+            {
+                builder.AppendLine("  - Completed work that must not be repeated:");
+                foreach (var item in handoff.CompletedWork)
+                    builder.AppendLine($"    - {item}");
+            }
+        }
+
         if (currentTask.AttemptHistory is { Count: > 0 })
         {
             foreach (var (attempt, index) in currentTask.AttemptHistory.Select((value, index) => (value, index)))

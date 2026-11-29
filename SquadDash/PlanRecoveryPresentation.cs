@@ -163,6 +163,10 @@ internal static class PlanAutomatedReviewInterruptionPolicy
         "The automated reviewer returned a decision, but SquadDash could not read its structured response after the " +
         "bounded format-repair attempt. It preserved the candidate instead of guessing at the verdict.";
     internal const string NoDecisionAfterCompletedOutputSearchSummary =
+        "The automated review and two result-only requests did not produce a usable verdict for the current candidate. " +
+        "SquadDash then searched completed review outputs and found no verdict matching this plan, step, revision, and " +
+        "candidate commit. The implementation candidate remains preserved.";
+    internal const string LegacyNoDecisionAfterCompletedOutputSearchSummary =
         "The automated review finished, but its structured decision was still missing after two result-only requests. " +
         "SquadDash then searched completed review outputs and found no verdict matching this plan, step, revision, and " +
         "candidate commit. The implementation candidate remains preserved.";
@@ -195,7 +199,7 @@ internal static class PlanAutomatedReviewInterruptionPolicy
             ? "The automated-review response remained unreadable after one format-repair attempt. " +
               "SquadDash also searched completed review outputs but found no verdict matching the active plan, " +
               $"step, revision, and candidate commit. Last response problem: {problem}"
-            : "The automated review did not return its verdict after two result-only requests. " +
+            : "The automated review did not produce a usable verdict for the current candidate after two result-only requests. " +
               "SquadDash also searched completed review outputs but found no verdict matching the active plan, " +
               $"step, revision, and candidate commit. Last response problem: {problem}";
     }
@@ -203,10 +207,14 @@ internal static class PlanAutomatedReviewInterruptionPolicy
     internal static bool CompletedOutputSearchWasExhausted(Plan plan) =>
         plan.InterruptionData?.AttentionSummary is
             NoDecisionAfterCompletedOutputSearchSummary or
+            LegacyNoDecisionAfterCompletedOutputSearchSummary or
             UnreadableDecisionAfterCompletedOutputSearchSummary;
 
-    internal static string ResolveAttentionSummary(Plan plan) =>
-        plan.InterruptionData?.AttentionSummary is
+    internal static string ResolveAttentionSummary(Plan plan)
+    {
+        if (plan.InterruptionData?.AttentionSummary is LegacyNoDecisionAfterCompletedOutputSearchSummary)
+            return NoDecisionAfterCompletedOutputSearchSummary;
+        return plan.InterruptionData?.AttentionSummary is
             NoDecisionOnRetrySummary or
             UnreadableDecisionOnRetrySummary or
             NoDecisionAfterCompletedOutputSearchSummary or
@@ -215,6 +223,7 @@ internal static class PlanAutomatedReviewInterruptionPolicy
                 : IsLegacyRunnerStoppedDuringReview(plan)
                     ? LegacyRunnerStoppedDuringReviewSummary
                     : AttentionSummary;
+    }
 
     internal static bool IsMatch(Plan plan)
     {
@@ -735,7 +744,8 @@ internal static class PlanRecoveryActionSetBuilder
                     : $"Recover a saved verdict when available; otherwise run automated review again for the preserved {stepLabel} work.",
                 "resume-verification",
                 PrimaryKind: PlanRecoveryPrimaryActionKind.ResumeVerification));
-            if (PlanRecoveryActionPresentationBuilder.HasExactTaskEvidenceWithAncestry(
+            if (PlanRecoveryActionPresentationBuilder.HasRecordedInterruptionTaskEvidence(plan, taskId) ||
+                PlanRecoveryActionPresentationBuilder.HasExactTaskEvidenceWithAncestry(
                     plan,
                     taskId,
                     currentHead,
@@ -744,7 +754,8 @@ internal static class PlanRecoveryActionSetBuilder
                 actions.Add(new PlanRecoverySurfaceActionPresentation(
                     PlanRecoverySurfaceActionKind.AcceptStep,
                     "Continue Without Review",
-                    $"After reviewing the preserved commit, explicitly accept {stepLabel} without an automated-review verdict and continue the plan.",
+                    $"After reviewing the preserved commit, request acceptance of {stepLabel} without an automated-review verdict. " +
+                    "SquadDash will revalidate the branch, commit, ancestry, and changed paths before accepting it and continuing.",
                     "accept-step-complete",
                     PrimaryKind: PlanRecoveryPrimaryActionKind.AcceptStep));
             }
@@ -752,7 +763,7 @@ internal static class PlanRecoveryActionSetBuilder
             return new PlanRecoveryActionSetPresentation(
                 actions.Count > 1
                     ? completedOutputSearchExhausted
-                        ? "Choose whether to run independent review again or explicitly continue without its verdict."
+                        ? $"Choose whether to run independent review again or explicitly accept the preserved {stepLabel} candidate without an automated verdict."
                         : "Choose whether to continue automated review or continue without it."
                     : completedOutputSearchExhausted
                         ? $"Run independent review again for the preserved {stepLabel} candidate; implementation will not repeat."
@@ -904,6 +915,15 @@ internal static class PlanAmendmentGateAcceptancePolicy
 /// </summary>
 internal static class PlanRecoveryActionPresentationBuilder
 {
+    internal static bool HasRecordedInterruptionTaskEvidence(Plan plan, string taskId)
+    {
+        var evidence = plan.InterruptionData?.TaskCommitEvidence;
+        return evidence is not null &&
+               string.Equals(evidence.TaskId, taskId, StringComparison.Ordinal) &&
+               !string.IsNullOrWhiteSpace(evidence.Commit) &&
+               !string.IsNullOrWhiteSpace(evidence.BaselineCommit);
+    }
+
     internal static bool HasExactTaskEvidence(
         Plan plan,
         string taskId,

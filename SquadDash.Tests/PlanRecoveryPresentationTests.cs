@@ -1943,7 +1943,7 @@ internal sealed class PlanRecoveryPresentationTests
             task.TaskId,
             currentHead: commit,
             isAncestor: (_, _) => true);
-        var unrelatedPresentation = PlanRecoveryActionSetBuilder.Build(
+        var snapshotMismatchPresentation = PlanRecoveryActionSetBuilder.Build(
             plan,
             task.TaskId,
             currentHead: commit,
@@ -1961,10 +1961,16 @@ internal sealed class PlanRecoveryPresentationTests
             Assert.That(presentation.Actions,
                 Has.None.Matches<PlanRecoverySurfaceActionPresentation>(action =>
                     action.Kind == PlanRecoverySurfaceActionKind.ContinueWorking));
-            Assert.That(unrelatedPresentation.DecisionPrompt,
-                Is.EqualTo("Continue automated review for the preserved Step 3 candidate."));
-            Assert.That(unrelatedPresentation.Actions.Select(action => action.Kind),
-                Is.EqualTo(new[] { PlanRecoverySurfaceActionKind.ResumeVerification }));
+            Assert.That(snapshotMismatchPresentation.DecisionPrompt,
+                Is.EqualTo("Choose whether to continue automated review or continue without it."));
+            Assert.That(snapshotMismatchPresentation.Actions.Select(action => action.Kind),
+                Is.EqualTo(new[]
+                {
+                    PlanRecoverySurfaceActionKind.ResumeVerification,
+                    PlanRecoverySurfaceActionKind.AcceptStep,
+                }));
+            Assert.That(snapshotMismatchPresentation.Actions.Last().Hint,
+                Does.Contain("revalidate the branch, commit, ancestry, and changed paths"));
         });
     }
 
@@ -2014,6 +2020,29 @@ internal sealed class PlanRecoveryPresentationTests
             task.TaskId,
             currentHead: commit,
             isAncestor: (_, _) => false);
+        var beforeGitSnapshot = PlanRecoveryActionSetBuilder.Build(
+            plan,
+            task.TaskId,
+            currentHead: null,
+            isAncestor: null);
+        var legacySavedPlan = plan with
+        {
+            InterruptionData = plan.InterruptionData! with
+            {
+                AttentionSummary =
+                    PlanAutomatedReviewInterruptionPolicy.LegacyNoDecisionAfterCompletedOutputSearchSummary,
+            },
+        };
+        var legacySavedActions = PlanRecoveryActionSetBuilder.Build(
+            legacySavedPlan,
+            task.TaskId,
+            currentHead: null,
+            isAncestor: null);
+        var legacySavedCard = PlanAttentionCardPresentationBuilder.Build(
+            legacySavedPlan,
+            task.TaskId,
+            humanReview: null,
+            hasHumanChecklist: false);
         var card = PlanAttentionCardPresentationBuilder.Build(
             plan,
             task.TaskId,
@@ -2025,16 +2054,22 @@ internal sealed class PlanRecoveryPresentationTests
             Assert.That(card.RecordedReason, Does.Contain("searched completed review outputs"));
             Assert.That(withAcceptance.DecisionPrompt,
                 Is.EqualTo(
-                    "Choose whether to run independent review again or explicitly continue without its verdict."));
+                    "Choose whether to run independent review again or explicitly accept the preserved Step 3 candidate without an automated verdict."));
             Assert.That(withAcceptance.Actions.Select(action => action.Label), Is.EqualTo(new[]
             {
                 "Run Automated Review Again",
                 "Continue Without Review",
             }));
-            Assert.That(reviewOnly.DecisionPrompt,
-                Is.EqualTo(
-                    "Run independent review again for the preserved Step 3 candidate; implementation will not repeat."));
-            Assert.That(reviewOnly.Actions.Single().Label, Is.EqualTo("Run Automated Review Again"));
+            Assert.That(reviewOnly.Actions.Select(action => action.Label),
+                Is.EqualTo(withAcceptance.Actions.Select(action => action.Label)));
+            Assert.That(beforeGitSnapshot.Actions.Select(action => action.Label),
+                Is.EqualTo(withAcceptance.Actions.Select(action => action.Label)));
+            Assert.That(withAcceptance.Actions.Last().Hint,
+                Does.Contain("revalidate the branch, commit, ancestry, and changed paths"));
+            Assert.That(legacySavedActions.Actions.First().Label,
+                Is.EqualTo("Run Automated Review Again"));
+            Assert.That(legacySavedCard.RecordedReason,
+                Is.EqualTo(PlanAutomatedReviewInterruptionPolicy.NoDecisionAfterCompletedOutputSearchSummary));
         });
     }
 

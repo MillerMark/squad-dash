@@ -14606,8 +14606,8 @@ public partial class MainWindow : Window
         ClearPlanActionIssue(planId);
         TranscriptQuickReplyFactory.RemoveDecomposeRecoveryContainers(
             CoordinatorThread.Document.Blocks, planId);
-        ScheduleDecomposeSystemEntry(
-            $"Decision recorded: {resolution.Choice!.Label}. SquadDash will continue the same step with that requirement.");
+        ScheduleDecomposeSystemEntry(PlanDecisionContinuationReceiptBuilder.Build(
+            current, resolution.Choice!));
         if (_isPromptRunning || IsLoopRunning || _queueDrainActive)
             ScheduleApprovalResumeWhenIdle(planId);
         else

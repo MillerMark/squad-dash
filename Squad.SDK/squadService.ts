@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -570,7 +570,7 @@ type SessionState = {
     subagentReasoningByToolCallId: Map<string, string>;
     subagentPendingMessageReasoningByToolCallId?: Map<string, string>;
     subagentPendingIdentifiedReasoningByToolCallId?: Map<string, string>;
-    planDelegationsByAttemptAndAgent: Map<string, Promise<string>>;
+    planDelegationsByAssignment: Map<string, Promise<string>>;
     currentRequest?: RequestContext;
     lastAssistantMessageContent: string;
     createdAt: number;
@@ -4195,24 +4195,46 @@ export class SquadBridgeService {
                     throw new Error("Named-agent delegation requires a non-empty prompt.");
 
                 const attemptId = normalizeOptionalString(args.plan_execution_request?.attemptId);
+                // One plan attempt can legitimately send the same roster agent a revised candidate or a
+                // result-recovery assignment. Reuse only the exact assignment; attempt+agent alone would
+                // replay the earlier worker's completed result for the new prompt.
+                const assignmentFingerprint = createHash("sha256")
+                    .update(JSON.stringify({
+                        prompt,
+                        planId: normalizeOptionalString(args.plan_execution_request?.planId),
+                        revision: normalizeOptionalString(args.plan_execution_request?.revision),
+                        workItemId: normalizeOptionalString(args.plan_execution_request?.workItemId),
+                        phase: normalizeOptionalString(args.plan_execution_request?.phase),
+                        branch: normalizeOptionalString(args.plan_execution_request?.branch)
+                    }), "utf8")
+                    .digest("hex");
                 const planDelegationKey = attemptId
-                    ? `${attemptId}\0${normalizeAgentHandle(route.handle)}`
+                    ? `${attemptId}\0${normalizeAgentHandle(route.handle)}\0${assignmentFingerprint}`
                     : undefined;
                 const sessionState = this.sessions.get(invocation.sessionId);
                 if (planDelegationKey && sessionState) {
-                    const existing = sessionState.planDelegationsByAttemptAndAgent.get(planDelegationKey);
+                    const existing = sessionState.planDelegationsByAssignment.get(planDelegationKey);
                     if (existing)
                         return await existing;
 
                     const launch = this.runNamedAgentTool(route, prompt, args, invocation, options);
-                    sessionState.planDelegationsByAttemptAndAgent.set(planDelegationKey, launch);
-                    while (sessionState.planDelegationsByAttemptAndAgent.size > 64) {
-                        const oldest = sessionState.planDelegationsByAttemptAndAgent.keys().next().value;
+                    sessionState.planDelegationsByAssignment.set(planDelegationKey, launch);
+                    while (sessionState.planDelegationsByAssignment.size > 64) {
+                        const oldest = sessionState.planDelegationsByAssignment.keys().next().value;
                         if (oldest === undefined)
                             break;
-                        sessionState.planDelegationsByAttemptAndAgent.delete(oldest);
+                        sessionState.planDelegationsByAssignment.delete(oldest);
                     }
-                    return await launch;
+                    try {
+                        return await launch;
+                    }
+                    catch (error) {
+                        // A failed launch is not an authoritative assignment result. Remove only this
+                        // promise so a later bounded retry can actually launch the same assignment again.
+                        if (sessionState.planDelegationsByAssignment.get(planDelegationKey) === launch)
+                            sessionState.planDelegationsByAssignment.delete(planDelegationKey);
+                        throw error;
+                    }
                 }
 
                 return await this.runNamedAgentTool(route, prompt, args, invocation, options);
@@ -4933,7 +4955,7 @@ export class SquadBridgeService {
             subagentReasoningByToolCallId: new Map<string, string>(),
             subagentPendingMessageReasoningByToolCallId: new Map<string, string>(),
             subagentPendingIdentifiedReasoningByToolCallId: new Map<string, string>(),
-            planDelegationsByAttemptAndAgent: new Map<string, Promise<string>>(),
+            planDelegationsByAssignment: new Map<string, Promise<string>>(),
             lastAssistantMessageContent: "",
             createdAt: Date.now(),
             completedPromptCount: 0,

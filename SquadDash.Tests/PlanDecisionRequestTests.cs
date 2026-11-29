@@ -297,7 +297,40 @@ internal sealed class PlanDecisionRequestTests
             Assert.That(context, Does.Contain("\"revision\":\"revision\""));
             Assert.That(context, Does.Contain("\"taskId\":\"PLAN-003\""));
             Assert.That(context, Does.Contain("only SquadDash can report"));
+            Assert.That(context, Does.Contain("user who has not read the agent transcript"));
+            Assert.That(context, Does.Contain("shared by every choice there once"));
+            Assert.That(context, Does.Contain("distinct immediate effect"));
         });
+    }
+
+    [Test]
+    public void ContinuationReceipt_UsesOnlyPersistedChoiceStepAndCommitData()
+    {
+        var source = MakePlan();
+        var task = source.Tasks.Single() with
+        {
+            Handoff = new PlanTaskHandoff(
+                "7ea62981234567890",
+                "Preserved implementation.",
+                ["Feature.cs"],
+                new DecomposeStepVerification("passed", "dotnet test", "green"),
+                DateTimeOffset.UtcNow,
+                CompletedWork: ["Implemented the restart boundary."]),
+        };
+        var plan = source with { Tasks = [task] };
+        PlanDecisionRequestPolicy.TryCreate(
+            plan, MakeProposal(), DateTimeOffset.UtcNow,
+            out var request, out _);
+        var waiting = PlanStoreUpdater.ApplyDecisionRequested(plan, request!);
+
+        var receipt = PlanDecisionContinuationReceiptBuilder.Build(
+            waiting,
+            request!.Choices[0]);
+
+        Assert.That(receipt, Is.EqualTo(
+            "Decision recorded: Allow automatic resume." + Environment.NewLine +
+            "Continuing Step 3 from preserved commit 7ea6298. Existing implementation is preserved." + Environment.NewLine +
+            "Remaining work: Resume previously authorized work after restart."));
     }
 
     [Test]

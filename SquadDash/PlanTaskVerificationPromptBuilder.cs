@@ -59,6 +59,8 @@ internal static class PlanTaskVerificationPromptBuilder
         {
             builder.AppendLine($"Candidate commit: `{candidate.Commit}`");
         }
+        builder.AppendLine($"The only valid verdict is for the current verification target `{candidate.VerificationTargetCommit}`. " +
+                           "Do not reuse or return a verdict for an earlier candidate, even when it belongs to the same plan attempt.");
         builder.AppendLine("Host-recorded changed files:");
         foreach (var file in changedFiles) builder.AppendLine($"- `{file}`");
         builder.AppendLine("Host-recorded diff summary:");
@@ -176,6 +178,8 @@ internal static class PlanTaskVerificationPromptBuilder
         builder.AppendLine("Your verification completed, but SquadDash could not accept the structured result.");
         if (!string.IsNullOrWhiteSpace(validationError))
             builder.AppendLine($"Exact validation error: {validationError.Trim()}");
+        builder.AppendLine($"The required current verification target is `{candidate.VerificationTargetCommit}`. " +
+                           "Do not reuse or return a verdict for an earlier candidate, and do not relabel an earlier verdict as current.");
         builder.AppendLine("The completed verification must be the spawned `fact-checker` utility agent's result. Do not replace it with the coordinator's own assessment.");
         builder.AppendLine("Do not inspect files again, run tools, modify the repository, or launch workers.");
         builder.AppendLine("Convert the findings already reached into the required result. Do not omit, soften, or reinterpret a discrepancy.");
@@ -206,6 +210,9 @@ internal static class PlanTaskVerificationPromptBuilder
         if (!string.IsNullOrWhiteSpace(validationError))
             builder.AppendLine($"Exact delivery error: {validationError.Trim()}");
         builder.AppendLine("This is result recovery, not another repository review. Do not inspect files, run tests, modify the repository, or repeat verification work.");
+        builder.AppendLine($"The required current verification target is `{candidate.VerificationTargetCommit}`. " +
+                           "Do not return a saved verdict for any earlier candidate. If the completed conclusion evaluated a different commit, " +
+                           "it is not a recoverable result for this request and must not be relabeled as current.");
         builder.AppendLine("Call `delegate_roster_agent` exactly once with `agent_handle` set to `fact-checker`. Ask the existing fact-checker workstream to return the conclusion already reached as the required PLAN_TASK_VERIFICATION_JSON. The delegated prompt must forbid new inspection and include the schema below.");
         builder.AppendLine($"After the fact-checker returns, relay its complete result exactly as the only top-level result, including the literal `{PlanTaskVerificationResultParser.Marker}` line. Do not substitute a coordinator assessment.");
         builder.AppendLine(PlanDelegationRequestContext.Build(
