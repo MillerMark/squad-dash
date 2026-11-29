@@ -744,14 +744,13 @@ internal static class PlanRecoveryActionSetBuilder
                     : $"Recover a saved verdict when available; otherwise run automated review again for the preserved {stepLabel} work.",
                 "resume-verification",
                 PrimaryKind: PlanRecoveryPrimaryActionKind.ResumeVerification));
-            var gitEvidencePending = string.IsNullOrWhiteSpace(currentHead) || isAncestor is null;
-            if ((gitEvidencePending &&
-                 PlanRecoveryActionPresentationBuilder.HasRecordedInterruptionTaskEvidence(plan, taskId)) ||
-                PlanRecoveryActionPresentationBuilder.HasExactTaskEvidenceWithAncestry(
-                    plan,
-                    taskId,
-                    currentHead,
-                    isAncestor))
+            // Keep this explicit human override stable for the lifetime of the recovery state.
+            // Repository discovery completes asynchronously after startup; using its transient
+            // snapshot here made the action appear and disappear while the same card was open.
+            // Recorded evidence is enough to present the request. The click path remains the
+            // authority: it reloads the plan and revalidates branch, commits, ancestry, changed
+            // paths, and (when continuing immediately) the worktree before accepting anything.
+            if (PlanRecoveryActionPresentationBuilder.HasDurableTaskCommitEvidence(plan, taskId))
             {
                 actions.Add(new PlanRecoverySurfaceActionPresentation(
                     PlanRecoverySurfaceActionKind.AcceptStep,
@@ -917,9 +916,10 @@ internal static class PlanAmendmentGateAcceptancePolicy
 /// </summary>
 internal static class PlanRecoveryActionPresentationBuilder
 {
-    internal static bool HasRecordedInterruptionTaskEvidence(Plan plan, string taskId)
+    internal static bool HasDurableTaskCommitEvidence(Plan plan, string taskId)
     {
-        var evidence = plan.InterruptionData?.TaskCommitEvidence;
+        var evidence = plan.InterruptionData?.TaskCommitEvidence ??
+                       PlanRuntimeVerificationPolicy.BuildCandidateCommitEvidence(plan, taskId);
         return evidence is not null &&
                string.Equals(evidence.TaskId, taskId, StringComparison.Ordinal) &&
                !string.IsNullOrWhiteSpace(evidence.Commit) &&
@@ -939,21 +939,6 @@ internal static class PlanRecoveryActionPresentationBuilder
                !string.IsNullOrWhiteSpace(evidence.BaselineCommit) &&
                !string.IsNullOrWhiteSpace(currentHead) &&
                string.Equals(evidence.Commit, currentHead, StringComparison.OrdinalIgnoreCase);
-    }
-
-    internal static bool HasExactTaskEvidenceWithAncestry(
-        Plan plan,
-        string taskId,
-        string? currentHead,
-        Func<string, string, bool>? isAncestor)
-    {
-        if (!HasExactTaskEvidence(plan, taskId, currentHead) || isAncestor is null)
-            return false;
-
-        var evidence = plan.InterruptionData?.TaskCommitEvidence ??
-                       PlanRuntimeVerificationPolicy.BuildCandidateCommitEvidence(plan, taskId);
-        return evidence is not null &&
-               isAncestor(evidence.BaselineCommit, evidence.Commit);
     }
 
     internal static PlanRecoveryPrimaryActionPresentation Build(

@@ -1943,10 +1943,15 @@ internal sealed class PlanRecoveryPresentationTests
             task.TaskId,
             currentHead: commit,
             isAncestor: (_, _) => true);
-        var snapshotMismatchPresentation = PlanRecoveryActionSetBuilder.Build(
+        var afterHeadAdvanced = PlanRecoveryActionSetBuilder.Build(
             plan,
             task.TaskId,
-            currentHead: commit,
+            currentHead: "9e4326ee533b20912c2b2a7440ca0fbad11d7c80",
+            isAncestor: (_, _) => true);
+        var afterRepositoryMismatch = PlanRecoveryActionSetBuilder.Build(
+            plan,
+            task.TaskId,
+            currentHead: "77b79ea8ee5d374c66fc5b2bcbf1eb36f3996bd1",
             isAncestor: (_, _) => false);
 
         Assert.Multiple(() =>
@@ -1961,10 +1966,12 @@ internal sealed class PlanRecoveryPresentationTests
             Assert.That(presentation.Actions,
                 Has.None.Matches<PlanRecoverySurfaceActionPresentation>(action =>
                     action.Kind == PlanRecoverySurfaceActionKind.ContinueWorking));
-            Assert.That(snapshotMismatchPresentation.DecisionPrompt,
-                Is.EqualTo("Continue automated review for the preserved Step 3 candidate."));
-            Assert.That(snapshotMismatchPresentation.Actions.Select(action => action.Kind),
-                Is.EqualTo(new[] { PlanRecoverySurfaceActionKind.ResumeVerification }));
+            Assert.That(afterHeadAdvanced.DecisionPrompt,
+                Is.EqualTo("Choose whether to continue automated review or continue without it."));
+            Assert.That(afterHeadAdvanced.Actions.Select(action => action.Kind),
+                Is.EqualTo(presentation.Actions.Select(action => action.Kind)));
+            Assert.That(afterRepositoryMismatch.Actions.Select(action => action.Kind),
+                Is.EqualTo(presentation.Actions.Select(action => action.Kind)));
         });
     }
 
@@ -2009,10 +2016,15 @@ internal sealed class PlanRecoveryPresentationTests
             task.TaskId,
             currentHead: commit,
             isAncestor: (_, _) => true);
-        var reviewOnly = PlanRecoveryActionSetBuilder.Build(
+        var afterHeadAdvanced = PlanRecoveryActionSetBuilder.Build(
             plan,
             task.TaskId,
-            currentHead: commit,
+            currentHead: "9e4326ee533b20912c2b2a7440ca0fbad11d7c80",
+            isAncestor: (_, _) => true);
+        var afterRepositoryMismatch = PlanRecoveryActionSetBuilder.Build(
+            plan,
+            task.TaskId,
+            currentHead: "77b79ea8ee5d374c66fc5b2bcbf1eb36f3996bd1",
             isAncestor: (_, _) => false);
         var beforeGitSnapshot = PlanRecoveryActionSetBuilder.Build(
             plan,
@@ -2054,11 +2066,12 @@ internal sealed class PlanRecoveryPresentationTests
                 "Run Automated Review Again",
                 "Continue Without Review",
             }));
-            Assert.That(reviewOnly.DecisionPrompt,
-                Is.EqualTo(
-                    "Run independent review again for the preserved Step 3 candidate; implementation will not repeat."));
-            Assert.That(reviewOnly.Actions.Single().Label,
-                Is.EqualTo("Run Automated Review Again"));
+            Assert.That(afterHeadAdvanced.DecisionPrompt,
+                Is.EqualTo(withAcceptance.DecisionPrompt));
+            Assert.That(afterHeadAdvanced.Actions.Select(action => action.Label),
+                Is.EqualTo(withAcceptance.Actions.Select(action => action.Label)));
+            Assert.That(afterRepositoryMismatch.Actions.Select(action => action.Label),
+                Is.EqualTo(withAcceptance.Actions.Select(action => action.Label)));
             Assert.That(beforeGitSnapshot.Actions.Select(action => action.Label),
                 Is.EqualTo(withAcceptance.Actions.Select(action => action.Label)));
             Assert.That(withAcceptance.Actions.Last().Hint,

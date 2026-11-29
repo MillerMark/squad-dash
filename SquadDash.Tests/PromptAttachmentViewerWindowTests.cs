@@ -903,6 +903,10 @@ internal sealed class PromptAttachmentViewerWindowTests
             return;
         }
         try { action(); }
+        catch (COMException ex) when (ex.HResult == unchecked((int)0x800401D0))
+        {
+            Assert.Ignore("Windows clipboard became locked; annotation paste integration could not be completed.");
+        }
         finally
         {
             try

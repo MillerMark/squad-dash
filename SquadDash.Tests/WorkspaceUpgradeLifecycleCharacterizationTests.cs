@@ -73,6 +73,8 @@ internal sealed class WorkspaceUpgradeLifecycleCharacterizationTests
             Assert.That(failed.GeneratedFilesAtRisk, Is.Empty);
             Assert.That(fixture.Runner.Invocations, Has.Count.EqualTo(1));
             Assert.That(fixture.Resolver.Calls, Is.Empty, "Failed apply must not run doctor/re-resolution.");
+            Assert.That(fixture.Resolver.ProbeCalls, Is.Empty,
+                "Failed apply must not probe the selected CLI after the failed mutation.");
             Assert.That(File.ReadAllBytes(fixture.SettingsPath), Is.EqualTo(pendingBytes));
             Assert.That(fixture.SettingsSnapshot(), Is.EqualTo(settingsBefore));
         });
@@ -116,6 +118,8 @@ internal sealed class WorkspaceUpgradeLifecycleCharacterizationTests
             Assert.That(fixture.Runner.Invocations, Has.Count.EqualTo(3));
             Assert.That(fixture.Runner.RemainingResults, Is.Zero);
             Assert.That(fixture.Resolver.Calls, Is.EqualTo(new[] { fixture.Project }));
+            Assert.That(fixture.Resolver.ProbeCalls, Is.EqualTo(new[] { fixture.Candidate }),
+                "Successful apply revalidates the selected CLI before Doctor uses it.");
             Assert.That(File.ReadAllBytes(fixture.SettingsPath), Is.EqualTo(pendingBytes),
                 "The service itself never resolves pending state; MainWindow owns that callback.");
             Assert.That(fixture.SettingsSnapshot(), Is.EqualTo(settingsBefore));
@@ -286,6 +290,7 @@ internal sealed class WorkspaceUpgradeLifecycleCharacterizationTests
     private sealed class RecordingResolver(ResolvedCliCandidate candidate) : ISquadCliResolutionService
     {
         public List<string> Calls { get; } = new();
+        public List<ResolvedCliCandidate> ProbeCalls { get; } = new();
         public Task<ResolvedCliCandidate> ResolveAsync(string workspaceDir)
         {
             Calls.Add(workspaceDir);
@@ -295,7 +300,10 @@ internal sealed class WorkspaceUpgradeLifecycleCharacterizationTests
         public Task<ResolvedCliCandidate> ResolveWithModeAsync(CliSelectionMode mode, string workspaceDir) =>
             throw new AssertionException("Unexpected CLI selection.");
 
-        public Task<ResolvedCliCandidate> ProbeVersionAsync(ResolvedCliCandidate resolvedCandidate) =>
-            throw new AssertionException("Unexpected CLI probe.");
+        public Task<ResolvedCliCandidate> ProbeVersionAsync(ResolvedCliCandidate resolvedCandidate)
+        {
+            ProbeCalls.Add(resolvedCandidate);
+            return Task.FromResult(candidate);
+        }
     }
 }
