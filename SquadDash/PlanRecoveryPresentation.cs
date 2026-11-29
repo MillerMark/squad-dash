@@ -744,7 +744,9 @@ internal static class PlanRecoveryActionSetBuilder
                     : $"Recover a saved verdict when available; otherwise run automated review again for the preserved {stepLabel} work.",
                 "resume-verification",
                 PrimaryKind: PlanRecoveryPrimaryActionKind.ResumeVerification));
-            if (PlanRecoveryActionPresentationBuilder.HasRecordedInterruptionTaskEvidence(plan, taskId) ||
+            var gitEvidencePending = string.IsNullOrWhiteSpace(currentHead) || isAncestor is null;
+            if ((gitEvidencePending &&
+                 PlanRecoveryActionPresentationBuilder.HasRecordedInterruptionTaskEvidence(plan, taskId)) ||
                 PlanRecoveryActionPresentationBuilder.HasExactTaskEvidenceWithAncestry(
                     plan,
                     taskId,

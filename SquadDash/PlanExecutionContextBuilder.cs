@@ -120,18 +120,17 @@ internal static class PlanExecutionContextBuilder
             return;
 
         builder.AppendLine();
-        builder.AppendLine("### Preserved current-step progress (host-owned and authoritative)");
+        builder.AppendLine("### Preserved current-step context (host-owned)");
         builder.AppendLine("This is a continuation of the same step. The original contract remains the final goal, but " +
                            "the durable progress below supersedes any original prerequisite, recovery instruction, or " +
-                           "historical file location that would repeat this completed work. Do not recover, recreate, " +
-                           "or ask the user to provide an item recorded as completed here. Inspect the current repository " +
-                           "before declaring any referenced artifact missing, preserve these results, and continue only " +
-                           "the remaining work.");
+                           "historical file location that would repeat confirmed work. Inspect the current repository before " +
+                           "declaring any referenced artifact missing or recreating it. Preserve confirmed results, correct " +
+                           "unsupported worker claims, and continue only the remaining work.");
 
         if (currentTask.Handoff is { } handoff)
         {
             builder.AppendLine();
-            builder.AppendLine("- Current saved handoff");
+            builder.AppendLine("- Current saved candidate handoff (worker-reported; verify against the repository)");
             var preservedCommit = !string.IsNullOrWhiteSpace(handoff.Commit)
                 ? handoff.Commit
                 : handoff.EvaluatedCommit;
@@ -141,7 +140,7 @@ internal static class PlanExecutionContextBuilder
                 builder.AppendLine($"  - Recorded result: {handoff.Summary}");
             if (handoff.CompletedWork is { Count: > 0 })
             {
-                builder.AppendLine("  - Completed work that must not be repeated:");
+                builder.AppendLine("  - Reported completed work to preserve when repository evidence confirms it:");
                 foreach (var item in handoff.CompletedWork)
                     builder.AppendLine($"    - {item}");
             }

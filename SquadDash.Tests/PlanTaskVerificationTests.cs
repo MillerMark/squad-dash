@@ -532,15 +532,15 @@ internal sealed class PlanTaskVerificationTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(text, Does.Contain("Preserved current-step progress (host-owned and authoritative)"));
+            Assert.That(text, Does.Contain("Preserved current-step context (host-owned)"));
             Assert.That(text, Does.Contain("durable progress below supersedes any original prerequisite"));
-            Assert.That(text, Does.Contain("Do not recover, recreate, or ask the user to provide an item recorded as completed here"));
+            Assert.That(text, Does.Contain("Preserve confirmed results, correct unsupported worker claims"));
             Assert.That(text, Does.Contain("8044fddc837ae180ad4af6e0969e6d0c5264a3ce"));
             Assert.That(text, Does.Contain("Preserved both supplied glyphs without substituting geometry or fills."));
             Assert.That(text, Does.Contain("Complete navigation and panel integration."));
             Assert.That(
                 text.IndexOf("ask the user to reattach them", StringComparison.Ordinal),
-                Is.LessThan(text.IndexOf("Preserved current-step progress", StringComparison.Ordinal)));
+                Is.LessThan(text.IndexOf("Preserved current-step context", StringComparison.Ordinal)));
         });
     }
 
@@ -564,11 +564,11 @@ internal sealed class PlanTaskVerificationTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(text, Does.Contain("Current saved handoff"));
+            Assert.That(text, Does.Contain("Current saved candidate handoff"));
             Assert.That(text, Does.Contain("7ea62981234567890"));
             Assert.That(text, Does.Contain("Implemented the saved restart boundary."));
             Assert.That(text, Does.Contain("Kept passive opening read-only."));
-            Assert.That(text, Does.Contain("must not be repeated"));
+            Assert.That(text, Does.Contain("preserve when repository evidence confirms it"));
         });
     }
 
@@ -589,8 +589,8 @@ internal sealed class PlanTaskVerificationTests
 
         var text = PlanExecutionContextBuilder.Build(plan, task);
 
-        Assert.That(text, Does.Not.Contain("Preserved current-step progress"));
-        Assert.That(text, Does.Not.Contain("Current saved handoff"));
+        Assert.That(text, Does.Not.Contain("Preserved current-step context"));
+        Assert.That(text, Does.Not.Contain("Current saved candidate handoff"));
     }
 
     [Test]
@@ -766,7 +766,7 @@ internal sealed class PlanTaskVerificationTests
     }
 
     [Test]
-    public void MissingResultRecovery_UsesAuthorizedVerificationPhaseAndExplicitWireFormat()
+    public void MissingResultRecovery_RelaysOnlyCompletedExactCandidateOutput()
     {
         var plan = MakePlan();
         var task = plan.Tasks[1];
@@ -782,12 +782,16 @@ internal sealed class PlanTaskVerificationTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(prompt, Does.Contain("\"phase\":\"verification\""));
-            Assert.That(prompt, Does.Not.Contain("verification-result-recovery"));
+            Assert.That(prompt, Does.Contain("Do not call a delegation tool"));
+            Assert.That(prompt, Does.Contain("already-completed fact-checker or tool output"));
+            Assert.That(prompt, Does.Contain("without launching another agent"));
+            Assert.That(prompt, Does.Not.Contain("delegate_roster_agent"));
             Assert.That(prompt, Does.Contain(PlanTaskVerificationResultParser.Marker + "\r\n```json").Or.Contain(PlanTaskVerificationResultParser.Marker + "\n```json"));
             Assert.That(prompt, Does.Contain("Do not omit or rename that marker"));
             Assert.That(prompt, Does.Contain("required current verification target is `abcdef1`"));
             Assert.That(prompt, Does.Contain("Do not return a saved verdict for any earlier candidate"));
+            Assert.That(prompt, Does.Contain("fabricate a conclusion"));
+            Assert.That(prompt, Does.Not.Contain("fact-checker workstream"));
         });
     }
 

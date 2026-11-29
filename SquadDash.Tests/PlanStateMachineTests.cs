@@ -1451,6 +1451,66 @@ internal sealed class PlanStateMachineTests
     }
 
     [Test]
+    public void VerificationResultReceived_RejectsStaleCandidateThenAcceptsCurrentCandidate()
+    {
+        var source = BeginSend(MakeAutomatedReviewFailurePlan());
+        var initialHistoryCount = source.Tasks.Single().VerificationHistory?.Count ?? 0;
+        var staleResult = new PlanTaskVerificationResult(
+            source.PlanId,
+            "PLAN-001-001",
+            source.Revision,
+            "1111111111111111",
+            PlanTaskVerificationVerdict.Accepted,
+            "Accepted an earlier candidate.",
+            [],
+            [],
+            "Earlier checks passed.",
+            []);
+
+        var stale = _machine.Decide(source, new VerificationResultReceivedEvent(
+            "verification-stale-candidate",
+            "operation-1",
+            source.PlanId,
+            source.Revision,
+            Now.AddSeconds(2),
+            "send-1",
+            "PLAN-001-001",
+            JsonSerializer.Serialize(staleResult)));
+
+        var currentResult = staleResult with
+        {
+            EvaluatedCommit = "abcdef1234567890",
+            Summary = "Accepted the current candidate.",
+            TestAssessment = "Current-candidate checks passed.",
+        };
+        var recovered = _machine.Decide(stale.Plan, new VerificationResultReceivedEvent(
+            "verification-current-candidate",
+            "operation-1",
+            source.PlanId,
+            source.Revision,
+            Now.AddSeconds(3),
+            "send-1",
+            "PLAN-001-001",
+            JsonSerializer.Serialize(currentResult)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(stale.Applied, Is.False);
+            Assert.That(stale.RejectionReason, Does.Contain("candidate commit"));
+            Assert.That(stale.Plan.Tasks.Single().VerificationHistory, Has.Count.EqualTo(initialHistoryCount));
+            Assert.That(recovered.Applied, Is.True, recovered.RejectionReason);
+            Assert.That(recovered.Plan.Tasks.Single().VerificationHistory,
+                Has.Count.EqualTo(initialHistoryCount + 1));
+            Assert.That(recovered.Plan.Tasks.Single().VerificationHistory!.Last().EvaluatedCommit,
+                Is.EqualTo("abcdef1234567890"));
+            Assert.That(recovered.Plan.Tasks.Single().VerificationHistory!.Last().Summary,
+                Is.EqualTo("Accepted the current candidate."));
+            Assert.That(recovered.Plan.RuntimeState!.CurrentOperation!.Status,
+                Is.EqualTo(PlanRuntimeOperationStatus.Completed));
+        });
+    }
+
+    [Test]
     public void VerificationResultReceived_ActionableReworkWithUnclearEvidenceDoesNotEnterRepairOrStop()
     {
         var activeReview = MakeAutomatedReviewFailurePlan() with

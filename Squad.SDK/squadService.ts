@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -547,6 +547,7 @@ type RequestContext = {
     hiddenAdditionalContext?: string;
     planDelegationGuard?: PlanDelegationGuard;
     planLaunchCorrectionCount: number;
+    planDelegationsByWorkAndAgent: Map<string, Promise<string>>;
     hasObservableActivity: boolean;
     requestTreeActivityMonitor: RequestTreeActivityMonitor;
 };
@@ -570,7 +571,6 @@ type SessionState = {
     subagentReasoningByToolCallId: Map<string, string>;
     subagentPendingMessageReasoningByToolCallId?: Map<string, string>;
     subagentPendingIdentifiedReasoningByToolCallId?: Map<string, string>;
-    planDelegationsByAssignment: Map<string, Promise<string>>;
     currentRequest?: RequestContext;
     lastAssistantMessageContent: string;
     createdAt: number;
@@ -3236,6 +3236,7 @@ export class SquadBridgeService {
             hiddenAdditionalContext,
             planDelegationGuard: options.planDelegationGuard,
             planLaunchCorrectionCount: 0,
+            planDelegationsByWorkAndAgent: new Map<string, Promise<string>>(),
             hasObservableActivity: false,
             requestTreeActivityMonitor
         };
@@ -4194,47 +4195,30 @@ export class SquadBridgeService {
                 if (!prompt)
                     throw new Error("Named-agent delegation requires a non-empty prompt.");
 
-                const attemptId = normalizeOptionalString(args.plan_execution_request?.attemptId);
-                // One plan attempt can legitimately send the same roster agent a revised candidate or a
-                // result-recovery assignment. Reuse only the exact assignment; attempt+agent alone would
-                // replay the earlier worker's completed result for the new prompt.
-                const assignmentFingerprint = createHash("sha256")
-                    .update(JSON.stringify({
-                        prompt,
-                        planId: normalizeOptionalString(args.plan_execution_request?.planId),
-                        revision: normalizeOptionalString(args.plan_execution_request?.revision),
-                        workItemId: normalizeOptionalString(args.plan_execution_request?.workItemId),
-                        phase: normalizeOptionalString(args.plan_execution_request?.phase),
-                        branch: normalizeOptionalString(args.plan_execution_request?.branch)
-                    }), "utf8")
-                    .digest("hex");
-                const planDelegationKey = attemptId
-                    ? `${attemptId}\0${normalizeAgentHandle(route.handle)}\0${assignmentFingerprint}`
+                const planRequest = args.plan_execution_request;
+                const attemptId = normalizeOptionalString(planRequest?.attemptId);
+                const planWorkIdentity = attemptId ?? [
+                    normalizeOptionalString(planRequest?.planId),
+                    normalizeOptionalString(planRequest?.revision),
+                    normalizeOptionalString(planRequest?.workItemId),
+                    normalizeOptionalString(planRequest?.phase),
+                ].filter(Boolean).join("\0");
+                const planDelegationKey = planWorkIdentity
+                    ? `${planWorkIdentity}\0${normalizeAgentHandle(route.handle)}`
                     : undefined;
                 const sessionState = this.sessions.get(invocation.sessionId);
-                if (planDelegationKey && sessionState) {
-                    const existing = sessionState.planDelegationsByAssignment.get(planDelegationKey);
+                const currentRequest = sessionState?.currentRequest;
+                if (planDelegationKey && currentRequest) {
+                    // One host-created root request authorizes at most one launch per active plan
+                    // work identity and roster agent. Prompt rewrites cannot bypass this boundary. A later
+                    // host-owned recovery request receives a fresh scope and one new launch.
+                    const existing = currentRequest.planDelegationsByWorkAndAgent.get(planDelegationKey);
                     if (existing)
                         return await existing;
 
                     const launch = this.runNamedAgentTool(route, prompt, args, invocation, options);
-                    sessionState.planDelegationsByAssignment.set(planDelegationKey, launch);
-                    while (sessionState.planDelegationsByAssignment.size > 64) {
-                        const oldest = sessionState.planDelegationsByAssignment.keys().next().value;
-                        if (oldest === undefined)
-                            break;
-                        sessionState.planDelegationsByAssignment.delete(oldest);
-                    }
-                    try {
-                        return await launch;
-                    }
-                    catch (error) {
-                        // A failed launch is not an authoritative assignment result. Remove only this
-                        // promise so a later bounded retry can actually launch the same assignment again.
-                        if (sessionState.planDelegationsByAssignment.get(planDelegationKey) === launch)
-                            sessionState.planDelegationsByAssignment.delete(planDelegationKey);
-                        throw error;
-                    }
+                    currentRequest.planDelegationsByWorkAndAgent.set(planDelegationKey, launch);
+                    return await launch;
                 }
 
                 return await this.runNamedAgentTool(route, prompt, args, invocation, options);
@@ -4955,7 +4939,6 @@ export class SquadBridgeService {
             subagentReasoningByToolCallId: new Map<string, string>(),
             subagentPendingMessageReasoningByToolCallId: new Map<string, string>(),
             subagentPendingIdentifiedReasoningByToolCallId: new Map<string, string>(),
-            planDelegationsByAssignment: new Map<string, Promise<string>>(),
             lastAssistantMessageContent: "",
             createdAt: Date.now(),
             completedPromptCount: 0,

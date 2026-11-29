@@ -130,7 +130,24 @@ internal sealed class PlanDecisionRequestTests
     [Test]
     public void Resolution_PreservesChoiceAsRemainingWorkAndReopensOnlyThatStep()
     {
-        var plan = MakePlan();
+        var source = MakePlan();
+        var originalTask = source.Tasks.Single();
+        var plan = source with
+        {
+            Tasks =
+            [
+                originalTask with
+                {
+                    Handoff = new PlanTaskHandoff(
+                        "7ea62981234567890",
+                        "Preserved implementation.",
+                        ["Feature.cs"],
+                        new DecomposeStepVerification("passed", "dotnet test", "green"),
+                        DateTimeOffset.UtcNow,
+                        CompletedWork: ["Implemented the restart boundary."]),
+                },
+            ],
+        };
         PlanDecisionRequestPolicy.TryCreate(
             plan, MakeProposal(), DateTimeOffset.UtcNow,
             out var request, out _);
@@ -139,6 +156,7 @@ internal sealed class PlanDecisionRequestTests
         var resolved = PlanStoreUpdater.ApplyDecisionResolved(
             waiting, request!.DecisionId, "allow-resume", DateTimeOffset.UtcNow);
         var task = resolved.Tasks.Single(candidate => candidate.TaskId == "PLAN-003");
+        var continuationContext = PlanExecutionContextBuilder.Build(resolved, task);
 
         Assert.Multiple(() =>
         {
@@ -148,6 +166,9 @@ internal sealed class PlanDecisionRequestTests
             Assert.That(task.ResumeInstructions, Is.EqualTo("Resume previously authorized work after restart."));
             Assert.That(task.AttemptHistory?.Last().Disposition, Is.EqualTo("human-decision"));
             Assert.That(task.AttemptHistory?.Last().Note, Does.Contain("Allow automatic resume"));
+            Assert.That(continuationContext, Does.Contain("Current saved candidate handoff"));
+            Assert.That(continuationContext, Does.Contain("Implemented the restart boundary."));
+            Assert.That(continuationContext, Does.Contain("Resume previously authorized work after restart."));
         });
     }
 
@@ -329,8 +350,42 @@ internal sealed class PlanDecisionRequestTests
 
         Assert.That(receipt, Is.EqualTo(
             "Decision recorded: Allow automatic resume." + Environment.NewLine +
-            "Continuing Step 3 from preserved commit 7ea6298. Existing implementation is preserved." + Environment.NewLine +
+            "Continuing Step 3 with saved task context from candidate commit 7ea6298. " +
+            "SquadDash will confirm it against the current repository before continuing work." + Environment.NewLine +
             "Remaining work: Resume previously authorized work after restart."));
+    }
+
+    [Test]
+    public void ContinuationReceipt_DescribesVerifiedNoOpAsSnapshotWithoutClaimingImplementation()
+    {
+        var source = MakePlan();
+        var task = source.Tasks.Single() with
+        {
+            Handoff = new PlanTaskHandoff(
+                null,
+                "The repository already satisfied this task.",
+                [],
+                new DecomposeStepVerification("passed", "dotnet test", "green"),
+                DateTimeOffset.UtcNow,
+                CompletionKind: DecomposeStepCompletionKind.VerifiedNoOp,
+                EvaluatedCommit: "8be21901234567890"),
+        };
+        var plan = source with { Tasks = [task] };
+        PlanDecisionRequestPolicy.TryCreate(
+            plan, MakeProposal(), DateTimeOffset.UtcNow,
+            out var request, out _);
+        var waiting = PlanStoreUpdater.ApplyDecisionRequested(plan, request!);
+
+        var receipt = PlanDecisionContinuationReceiptBuilder.Build(
+            waiting,
+            request!.Choices[0]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt, Does.Contain("saved task context from evaluated snapshot 8be2190"));
+            Assert.That(receipt, Does.Contain("confirm it against the current repository"));
+            Assert.That(receipt, Does.Not.Contain("Existing implementation is preserved"));
+        });
     }
 
     [Test]

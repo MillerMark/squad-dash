@@ -209,19 +209,15 @@ internal static class PlanTaskVerificationPromptBuilder
         builder.AppendLine("The independent verification turn completed, but its structured verdict was not delivered to SquadDash.");
         if (!string.IsNullOrWhiteSpace(validationError))
             builder.AppendLine($"Exact delivery error: {validationError.Trim()}");
-        builder.AppendLine("This is result recovery, not another repository review. Do not inspect files, run tests, modify the repository, or repeat verification work.");
+        builder.AppendLine("This is transport recovery, not another repository review. Do not call a delegation tool, inspect files, run tests, modify the repository, or repeat verification work.");
         builder.AppendLine($"The required current verification target is `{candidate.VerificationTargetCommit}`. " +
                            "Do not return a saved verdict for any earlier candidate. If the completed conclusion evaluated a different commit, " +
                            "it is not a recoverable result for this request and must not be relabeled as current.");
-        builder.AppendLine("Call `delegate_roster_agent` exactly once with `agent_handle` set to `fact-checker`. Ask the existing fact-checker workstream to return the conclusion already reached as the required PLAN_TASK_VERIFICATION_JSON. The delegated prompt must forbid new inspection and include the schema below.");
-        builder.AppendLine($"After the fact-checker returns, relay its complete result exactly as the only top-level result, including the literal `{PlanTaskVerificationResultParser.Marker}` line. Do not substitute a coordinator assessment.");
-        builder.AppendLine(PlanDelegationRequestContext.Build(
-            plan.PlanId,
-            plan.Revision,
-            task.TaskId,
-            "verification",
-            candidate.ExecutionAttemptId,
-            plan.Branch));
+        builder.AppendLine("Use only already-completed fact-checker or tool output present in this coordinator conversation. " +
+                           "If it contains a verdict for the exact required target, relay that complete verdict. " +
+                           "Do not reuse or relabel an earlier-candidate verdict, substitute a coordinator assessment, or fabricate a conclusion.");
+        builder.AppendLine($"Relay the matching result exactly as the only top-level result, including the literal `{PlanTaskVerificationResultParser.Marker}` line. " +
+                           "If no exact matching completed verdict is available, say so plainly without launching another agent.");
         builder.AppendLine();
         builder.AppendLine($"Return only the complete recovered payload shown below, beginning with the literal `{PlanTaskVerificationResultParser.Marker}` line. Do not omit or rename that marker. Do not add prose before or after it.");
         AppendVerdictRules(builder);

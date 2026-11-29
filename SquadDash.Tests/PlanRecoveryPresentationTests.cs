@@ -1962,15 +1962,9 @@ internal sealed class PlanRecoveryPresentationTests
                 Has.None.Matches<PlanRecoverySurfaceActionPresentation>(action =>
                     action.Kind == PlanRecoverySurfaceActionKind.ContinueWorking));
             Assert.That(snapshotMismatchPresentation.DecisionPrompt,
-                Is.EqualTo("Choose whether to continue automated review or continue without it."));
+                Is.EqualTo("Continue automated review for the preserved Step 3 candidate."));
             Assert.That(snapshotMismatchPresentation.Actions.Select(action => action.Kind),
-                Is.EqualTo(new[]
-                {
-                    PlanRecoverySurfaceActionKind.ResumeVerification,
-                    PlanRecoverySurfaceActionKind.AcceptStep,
-                }));
-            Assert.That(snapshotMismatchPresentation.Actions.Last().Hint,
-                Does.Contain("revalidate the branch, commit, ancestry, and changed paths"));
+                Is.EqualTo(new[] { PlanRecoverySurfaceActionKind.ResumeVerification }));
         });
     }
 
@@ -2060,8 +2054,11 @@ internal sealed class PlanRecoveryPresentationTests
                 "Run Automated Review Again",
                 "Continue Without Review",
             }));
-            Assert.That(reviewOnly.Actions.Select(action => action.Label),
-                Is.EqualTo(withAcceptance.Actions.Select(action => action.Label)));
+            Assert.That(reviewOnly.DecisionPrompt,
+                Is.EqualTo(
+                    "Run independent review again for the preserved Step 3 candidate; implementation will not repeat."));
+            Assert.That(reviewOnly.Actions.Single().Label,
+                Is.EqualTo("Run Automated Review Again"));
             Assert.That(beforeGitSnapshot.Actions.Select(action => action.Label),
                 Is.EqualTo(withAcceptance.Actions.Select(action => action.Label)));
             Assert.That(withAcceptance.Actions.Last().Hint,

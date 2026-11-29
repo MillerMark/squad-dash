@@ -16,16 +16,16 @@ internal static class PlanDecisionContinuationReceiptBuilder
         var stepLabel = PlanRecoveryPresentationBuilder.FormatStepLabel(
             task?.DisplayStepLabel,
             task?.Title ?? request?.TaskId);
-        var commit = ResolvePreservedCommit(plan, task, request?.TaskId);
+        var savedReference = ResolveSavedReference(plan, task, request?.TaskId);
         var lines = new List<string>
         {
             $"Decision recorded: {choice.Label}.",
         };
 
-        if (!string.IsNullOrWhiteSpace(commit))
+        if (savedReference is not null)
         {
-            lines.Add($"Continuing {stepLabel} from preserved commit {ShortSha(commit)}. " +
-                      "Existing implementation is preserved.");
+            lines.Add($"Continuing {stepLabel} with saved task context from {savedReference.Kind} " +
+                      $"{ShortSha(savedReference.Value)}. SquadDash will confirm it against the current repository before continuing work.");
         }
         else
         {
@@ -36,22 +36,29 @@ internal static class PlanDecisionContinuationReceiptBuilder
         return string.Join(Environment.NewLine, lines);
     }
 
-    private static string? ResolvePreservedCommit(Plan plan, PlanTask? task, string? taskId)
+    private static SavedReference? ResolveSavedReference(Plan plan, PlanTask? task, string? taskId)
     {
-        var handoffCommit = task?.Handoff?.Commit ?? task?.Handoff?.EvaluatedCommit;
-        if (!string.IsNullOrWhiteSpace(handoffCommit))
-            return handoffCommit;
+        var handoff = task?.Handoff;
+        if (!string.IsNullOrWhiteSpace(handoff?.Commit))
+            return new SavedReference("candidate commit", handoff.Commit);
+        if (!string.IsNullOrWhiteSpace(handoff?.EvaluatedCommit))
+            return new SavedReference("evaluated snapshot", handoff.EvaluatedCommit);
 
         var evidence = plan.InterruptionData?.TaskCommitEvidence;
         if (evidence is not null &&
             string.Equals(evidence.TaskId, taskId, StringComparison.Ordinal) &&
             !string.IsNullOrWhiteSpace(evidence.Commit))
-            return evidence.Commit;
+            return new SavedReference("recorded candidate commit", evidence.Commit);
 
-        return task?.AttemptHistory?
+        var priorCommit = task?.AttemptHistory?
             .LastOrDefault(attempt => !string.IsNullOrWhiteSpace(attempt.Commit))?
             .Commit;
+        return string.IsNullOrWhiteSpace(priorCommit)
+            ? null
+            : new SavedReference("prior-attempt commit", priorCommit);
     }
 
     private static string ShortSha(string value) => value.Length > 7 ? value[..7] : value;
+
+    private sealed record SavedReference(string Kind, string Value);
 }
