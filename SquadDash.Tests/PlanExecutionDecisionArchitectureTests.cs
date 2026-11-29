@@ -117,6 +117,46 @@ internal sealed class PlanExecutionDecisionArchitectureTests
         });
     }
 
+    [Test]
+    public void VerificationResponseClassification_IsExternalAndCarriesRetryDisposition()
+    {
+        var source = ReadSource("MainWindow.xaml.cs");
+        var region = SourceRegion(
+            source,
+            "private async Task FinalizeTaskVerificationTurnAsync(",
+            "private void PublishPlanCompletionSummary(");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(region, Does.Contain("PlanTaskVerificationResponsePolicy.Assess("));
+            Assert.That(region, Does.Contain("responseAssessment.DiscardRawResponseBeforeRetry"));
+            Assert.That(region, Does.Contain("responseAssessment.RetryKind"));
+            Assert.That(region, Does.Not.Contain("PlanTaskVerificationRetryPolicy.Resolve("));
+            Assert.That(region, Does.Not.Contain("verification.PlanId"));
+            Assert.That(region, Does.Not.Contain("verification.EvaluatedCommit"));
+        });
+    }
+
+    [Test]
+    public void VerificationRetryPromptSelection_UsesDurableExternalRepairState()
+    {
+        var source = ReadSource("MainWindow.xaml.cs");
+        var region = SourceRegion(
+            source,
+            "private async Task<string?> PrepareExecutingPlanIterationAsync()",
+            "private async Task FinalizeExecutingPlanIterationAsync()");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(region, Does.Contain("PlanTaskVerificationRepairState.Resolve("));
+            Assert.That(region, Does.Not.Contain("PlanTaskVerificationRetryPolicy.Resolve("));
+            Assert.That(region, Does.Not.Contain("VerificationEnvelopeRepairCount > 0"));
+            Assert.That(source, Does.Not.Contain("VerificationEnvelopeRepairCount ="),
+                "MainWindow must apply the external repair-state transition instead of mutating retry metadata.");
+            Assert.That(source, Does.Not.Contain("VerificationRepairKind ="));
+        });
+    }
+
     private static string ReadSource(string fileName)
     {
         var root = TestContext.CurrentContext.TestDirectory;

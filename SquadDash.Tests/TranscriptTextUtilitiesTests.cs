@@ -364,6 +364,24 @@ internal sealed class TranscriptTextUtilitiesTests {
     }
 
     [Test]
+    public void SanitizeResponseText_HidesVerificationUnavailableProtocolResponse()
+    {
+        var text = PlanTaskVerificationRetryPolicy.UnavailableResultMarker +
+                   "\n<system_notification>internal retry notice</system_notification>";
+
+        Assert.That(TranscriptTextUtilities.SanitizeResponseText(text), Is.Empty);
+    }
+
+    [Test]
+    public void SanitizeResponseText_PreservesExplanatoryMentionOfVerificationUnavailableToken()
+    {
+        var text = "Diagnostic documentation mentions `" +
+                   PlanTaskVerificationRetryPolicy.UnavailableResultMarker + "` as an example.";
+
+        Assert.That(TranscriptTextUtilities.SanitizeResponseText(text), Is.EqualTo(text));
+    }
+
+    [Test]
     public void SanitizeResponseText_HiddenVerdictSurvivesAdjacentChannelsAndLaterMarkerMention()
     {
         var text = "Review recovered.\n\n" +

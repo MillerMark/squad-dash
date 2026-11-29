@@ -38,17 +38,17 @@ internal static class PlanDecisionContinuationReceiptBuilder
 
     private static SavedReference? ResolveSavedReference(Plan plan, PlanTask? task, string? taskId)
     {
-        var handoff = task?.Handoff;
-        if (!string.IsNullOrWhiteSpace(handoff?.Commit))
-            return new SavedReference("candidate commit", handoff.Commit);
-        if (!string.IsNullOrWhiteSpace(handoff?.EvaluatedCommit))
-            return new SavedReference("evaluated snapshot", handoff.EvaluatedCommit);
-
         var evidence = plan.InterruptionData?.TaskCommitEvidence;
         if (evidence is not null &&
             string.Equals(evidence.TaskId, taskId, StringComparison.Ordinal) &&
             !string.IsNullOrWhiteSpace(evidence.Commit))
             return new SavedReference("recorded candidate commit", evidence.Commit);
+
+        var handoff = task?.Handoff;
+        if (!string.IsNullOrWhiteSpace(handoff?.Commit))
+            return new SavedReference("candidate commit", handoff.Commit);
+        if (!string.IsNullOrWhiteSpace(handoff?.EvaluatedCommit))
+            return new SavedReference("evaluated snapshot", handoff.EvaluatedCommit);
 
         var priorCommit = task?.AttemptHistory?
             .LastOrDefault(attempt => !string.IsNullOrWhiteSpace(attempt.Commit))?

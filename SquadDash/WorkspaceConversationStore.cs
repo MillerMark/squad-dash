@@ -2406,7 +2406,8 @@ internal sealed record ActiveLoopExecutionState(
     string? PendingInboxLinkRepairError = null,
     string? PendingInboxDeliveryRawResponse = null,
     DateTimeOffset? RestartCheckpointRequestedAt = null,
-    string? WorkstreamStableId = null)
+    string? WorkstreamStableId = null,
+    [property: JsonPropertyName("scrutinyRepairKind")] string? VerificationRepairKind = null)
 {
     internal bool IsExecutingPlan => !string.IsNullOrWhiteSpace(DecomposeGroupId);
 
@@ -2494,6 +2495,13 @@ internal sealed record ActiveLoopExecutionState(
             (!string.Equals(pendingVerification.PlanId, groupId, StringComparison.Ordinal) ||
              !string.Equals(pendingVerification.Revision, revision, StringComparison.Ordinal)))
             pendingVerification = null;
+        if (activeVerificationTaskId is null ||
+            pendingVerification is null ||
+            !string.Equals(
+                activeVerificationTaskId,
+                pendingVerification.TaskId,
+                StringComparison.Ordinal))
+            activeVerificationTaskId = null;
         var assessedRecovery = state.AssessedRecoveryContinuation;
         if (assessedRecovery is not null)
         {
@@ -2518,6 +2526,12 @@ internal sealed record ActiveLoopExecutionState(
             state.RecoveryContinuation,
             groupId,
             revision);
+        var verificationRepairCount = activeVerificationTaskId is null
+            ? 0
+            : Math.Max(0, state.VerificationEnvelopeRepairCount);
+        var verificationRepairKind = verificationRepairCount > 0
+            ? PlanTaskVerificationRepairState.NormalizeKind(state.VerificationRepairKind)
+            : null;
 
         return new ActiveLoopExecutionState(
             loopPath,
@@ -2544,7 +2558,7 @@ internal sealed record ActiveLoopExecutionState(
             string.IsNullOrWhiteSpace(state.VerificationReworkInstructions)
                 ? null
                 : state.VerificationReworkInstructions.Trim(),
-            Math.Max(0, state.VerificationEnvelopeRepairCount),
+            verificationRepairCount,
             assessedRecovery,
             recoveryContinuation,
             pendingRevision,
@@ -2555,7 +2569,8 @@ internal sealed record ActiveLoopExecutionState(
             string.IsNullOrWhiteSpace(state.PendingInboxDeliveryRawResponse)
                 ? null
                 : state.PendingInboxDeliveryRawResponse,
-            state.RestartCheckpointRequestedAt?.ToUniversalTime());
+            state.RestartCheckpointRequestedAt?.ToUniversalTime(),
+            VerificationRepairKind: verificationRepairKind);
     }
 }
 

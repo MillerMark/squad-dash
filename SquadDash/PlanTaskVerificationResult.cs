@@ -195,12 +195,158 @@ internal enum PlanTaskVerificationRetryKind
     EnvelopeRepair,
 }
 
+internal sealed record PlanTaskVerificationResponseAssessment(
+    PlanTaskVerificationResult? Result,
+    string? Error,
+    PlanTaskVerificationRetryKind RetryKind,
+    bool DiscardRawResponseBeforeRetry = false);
+
 internal static class PlanTaskVerificationRetryPolicy
 {
-    internal static PlanTaskVerificationRetryKind Resolve(string? priorRawResponse) =>
-        string.IsNullOrWhiteSpace(priorRawResponse)
+    internal const string UnavailableResultMarker = "PLAN_TASK_VERIFICATION_RESULT_UNAVAILABLE";
+
+    internal static PlanTaskVerificationRetryKind Resolve(string? priorRawResponse)
+    {
+        if (string.IsNullOrWhiteSpace(priorRawResponse))
+            return PlanTaskVerificationRetryKind.MissingResultRecovery;
+
+        return IsUnavailableResult(priorRawResponse)
             ? PlanTaskVerificationRetryKind.MissingResultRecovery
             : PlanTaskVerificationRetryKind.EnvelopeRepair;
+    }
+
+    internal static PlanTaskVerificationRetryKind Resolve(
+        string? persistedRuntimeRepairKind,
+        string? priorRawResponse)
+    {
+        var normalizedKind = PlanTaskVerificationRepairState.NormalizeKind(
+            persistedRuntimeRepairKind);
+        return normalizedKind switch
+        {
+            PlanRuntimeRepairKind.VerificationEnvelope =>
+                PlanTaskVerificationRetryKind.EnvelopeRepair,
+            PlanRuntimeRepairKind.VerificationNoResult =>
+                PlanTaskVerificationRetryKind.MissingResultRecovery,
+            _ => Resolve(priorRawResponse),
+        };
+    }
+
+    internal static bool IsUnavailableResult(string? rawResponse)
+    {
+        if (string.IsNullOrWhiteSpace(rawResponse))
+            return false;
+
+        var normalized = ToolTranscriptFormatter
+            .StripSystemNotifications(rawResponse)
+            .Trim();
+        return string.Equals(normalized, UnavailableResultMarker, StringComparison.Ordinal);
+    }
+}
+
+internal static class PlanTaskVerificationRepairState
+{
+    internal static ActiveLoopExecutionState Record(
+        ActiveLoopExecutionState state,
+        PlanRuntimeRecoveryState? recovery,
+        PlanTaskVerificationRetryKind retryKind)
+    {
+        var (repairCount, repairKind) = retryKind switch
+        {
+            PlanTaskVerificationRetryKind.EnvelopeRepair => (
+                recovery?.VerificationEnvelopeRepairRequests ?? 1,
+                PlanRuntimeRepairKind.VerificationEnvelope),
+            PlanTaskVerificationRetryKind.MissingResultRecovery => (
+                recovery?.VerificationResultRecoveryRequests ?? 1,
+                PlanRuntimeRepairKind.VerificationNoResult),
+            _ => throw new ArgumentOutOfRangeException(nameof(retryKind)),
+        };
+        return state with
+        {
+            VerificationEnvelopeRepairCount = Math.Max(1, repairCount),
+            VerificationRepairKind = repairKind,
+        };
+    }
+
+    internal static ActiveLoopExecutionState Clear(ActiveLoopExecutionState state) =>
+        state with
+        {
+            VerificationEnvelopeRepairCount = 0,
+            VerificationRepairKind = null,
+        };
+
+    internal static PlanTaskVerificationRetryKind? Resolve(
+        ActiveLoopExecutionState state,
+        string? priorRawResponse) =>
+        state.VerificationEnvelopeRepairCount > 0
+            ? PlanTaskVerificationRetryPolicy.Resolve(
+                state.VerificationRepairKind,
+                priorRawResponse)
+            : null;
+
+    internal static string? NormalizeKind(string? repairKind) =>
+        repairKind switch
+        {
+            PlanRuntimeRepairKind.VerificationEnvelope =>
+                PlanRuntimeRepairKind.VerificationEnvelope,
+            PlanRuntimeRepairKind.VerificationNoResult =>
+                PlanRuntimeRepairKind.VerificationNoResult,
+            _ => null,
+        };
+}
+
+internal static class PlanTaskVerificationResponsePolicy
+{
+    internal static PlanTaskVerificationResponseAssessment Assess(
+        PlanTaskVerificationResult? result,
+        string? rawResponse,
+        string expectedPlanId,
+        string expectedTaskId,
+        string expectedRevision,
+        string? expectedCommit,
+        string? parseError)
+    {
+        if (result is null)
+        {
+            var unavailable = PlanTaskVerificationRetryPolicy.IsUnavailableResult(rawResponse);
+            return new PlanTaskVerificationResponseAssessment(
+                null,
+                unavailable
+                    ? "No exact matching completed verification verdict was available."
+                    : parseError,
+                PlanTaskVerificationRetryPolicy.Resolve(rawResponse),
+                DiscardRawResponseBeforeRetry: unavailable);
+        }
+
+        var scopeMatches =
+            string.Equals(result.PlanId, expectedPlanId, StringComparison.Ordinal) &&
+            string.Equals(result.TaskId, expectedTaskId, StringComparison.Ordinal) &&
+            string.Equals(result.Revision, expectedRevision, StringComparison.Ordinal);
+        var commitMatches =
+            !string.IsNullOrWhiteSpace(expectedCommit) &&
+            RecoveryCommitValidator.CommitIdentifiersMatch(result.EvaluatedCommit, expectedCommit);
+        if (!commitMatches)
+        {
+            return new PlanTaskVerificationResponseAssessment(
+                null,
+                "The verification response did not match the active evaluated snapshot. " +
+                "SquadDash will not relabel an earlier-candidate verdict as current.",
+                PlanTaskVerificationRetryKind.MissingResultRecovery,
+                DiscardRawResponseBeforeRetry: true);
+        }
+        if (!scopeMatches)
+        {
+            return new PlanTaskVerificationResponseAssessment(
+                null,
+                "The verification response matched the current candidate commit, but its plan, task, or revision " +
+                "identity was incorrect.",
+                PlanTaskVerificationRetryKind.EnvelopeRepair);
+        }
+
+        return new PlanTaskVerificationResponseAssessment(
+            result,
+            null,
+            PlanTaskVerificationRetryPolicy.Resolve(rawResponse));
+    }
 }
 
 internal sealed record PlanTaskVerificationResult(

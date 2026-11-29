@@ -389,6 +389,51 @@ internal sealed class PlanDecisionRequestTests
     }
 
     [Test]
+    public void ContinuationReceipt_PrefersHostRecordedInterruptionCommitOverWorkerHandoff()
+    {
+        var source = MakePlan();
+        PlanDecisionRequestPolicy.TryCreate(
+            source, MakeProposal(), DateTimeOffset.UtcNow,
+            out var request, out _);
+        var task = source.Tasks.Single() with
+        {
+            Handoff = new PlanTaskHandoff(
+                "1111111111111111",
+                "Worker-reported candidate.",
+                ["Feature.cs"],
+                new DecomposeStepVerification("passed", "dotnet test", "green"),
+                DateTimeOffset.UtcNow),
+        };
+        var plan = source with
+        {
+            Tasks = [task],
+            InterruptionData = new PlanInterruptionData(
+                "Decision required.",
+                PlanRecoveryState.PendingRecovery,
+                0,
+                InterruptedTaskId: task.TaskId,
+                TaskCommitEvidence: new PlanTaskCommitEvidence(
+                    task.TaskId,
+                    "attempt-1",
+                    "0000000000000000",
+                    "2222222222222222",
+                    "Host-recorded candidate.",
+                    new DecomposeStepVerification("passed", "dotnet test", "green"))),
+        };
+        var waiting = PlanStoreUpdater.ApplyDecisionRequested(plan, request!);
+
+        var receipt = PlanDecisionContinuationReceiptBuilder.Build(
+            waiting,
+            request!.Choices[0]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt, Does.Contain("recorded candidate commit 2222222"));
+            Assert.That(receipt, Does.Not.Contain("1111111"));
+        });
+    }
+
+    [Test]
     public void DurableRoundTrip_PreservesExactAiAuthoredDecisionText()
     {
         var plan = MakePlan();

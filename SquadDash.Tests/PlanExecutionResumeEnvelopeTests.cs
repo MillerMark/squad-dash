@@ -156,8 +156,15 @@ internal sealed class PlanExecutionResumeEnvelopeTests
             "a manual resume must not let recovery from an older plan revision bypass preflight");
     }
 
-    [Test]
-    public void VerificationRecovery_ReclaimsPendingCandidateAndActiveTask()
+    [TestCase(
+        PlanRuntimeRepairKind.VerificationEnvelope,
+        PlanTaskVerificationRetryKind.EnvelopeRepair)]
+    [TestCase(
+        PlanRuntimeRepairKind.VerificationNoResult,
+        PlanTaskVerificationRetryKind.MissingResultRecovery)]
+    public void VerificationRecovery_RoundTripsAndReclaimsPendingCandidateRetryKindAndActiveTask(
+        string repairKind,
+        PlanTaskVerificationRetryKind expectedRetryKind)
     {
         var pending = new PendingTaskVerification(
             "PLAN-1",
@@ -174,15 +181,25 @@ internal sealed class PlanExecutionResumeEnvelopeTests
             "revision-1",
             TaskBaselineCommit: "abc1234",
             PendingTaskVerification: pending,
-            ActiveVerificationTaskId: "PLAN-1-007");
+            ActiveVerificationTaskId: "PLAN-1-007",
+            VerificationEnvelopeRepairCount: 1,
+            VerificationRepairKind: repairKind);
+
+        var json = System.Text.Json.JsonSerializer.Serialize(prior);
+        var reloaded = ActiveLoopExecutionState.Normalize(
+            System.Text.Json.JsonSerializer.Deserialize<ActiveLoopExecutionState>(json));
 
         var resumed = PlanExecutionResumeEnvelope.Create(
-            "new-loop.md", "PLAN-1", "revision-1", 4, prior, true);
+            "new-loop.md", "PLAN-1", "revision-1", 4, reloaded, true);
 
         Assert.Multiple(() =>
         {
-            Assert.That(resumed.PendingTaskVerification, Is.SameAs(pending));
+            Assert.That(resumed.PendingTaskVerification?.TaskId, Is.EqualTo(pending.TaskId));
             Assert.That(resumed.ActiveVerificationTaskId, Is.EqualTo("PLAN-1-007"));
+            Assert.That(resumed.VerificationEnvelopeRepairCount, Is.EqualTo(1));
+            Assert.That(resumed.VerificationRepairKind, Is.EqualTo(repairKind));
+            Assert.That(PlanTaskVerificationRepairState.Resolve(resumed, null),
+                Is.EqualTo(expectedRetryKind));
             Assert.That(resumed.TaskBaselineCommit, Is.EqualTo("abc1234"));
             Assert.That(resumed.LastCompletedIteration, Is.EqualTo(4));
         });

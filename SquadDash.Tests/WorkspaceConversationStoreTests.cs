@@ -1310,6 +1310,14 @@ internal sealed class WorkspaceConversationStoreTests {
     [Test]
     public void SaveAndLoad_RoundTripsActiveLoopExecutionIdentity()
     {
+        var pendingVerification = new PendingTaskVerification(
+            "GODCLASS-20260725",
+            "GODCLASS-20260725-004",
+            "revision-123",
+            "{}",
+            "abcdef1234567890",
+            ["src/App.cs"],
+            DateTimeOffset.UtcNow);
         _store.Save(
             _workspacePath,
             WorkspaceConversationState.Empty with {
@@ -1319,12 +1327,16 @@ internal sealed class WorkspaceConversationStoreTests {
                     "  GODCLASS-20260725  ",
                     "  revision-123  ",
                     LastCompletedIteration: 4,
+                    PendingTaskVerification: pendingVerification,
+                    ActiveVerificationTaskId: pendingVerification.TaskId,
+                    VerificationEnvelopeRepairCount: 1,
                     BranchLease: new PlanBranchLease(
                         "GODCLASS-20260725",
                         "revision-123",
                         "  feature/canonical  ",
                         "  abcdef1234567890  ",
-                        DateTimeOffset.UtcNow)),
+                        DateTimeOffset.UtcNow),
+                    VerificationRepairKind: PlanRuntimeRepairKind.VerificationEnvelope),
             });
 
         var loaded = _store.Load(_workspacePath);
@@ -1338,8 +1350,60 @@ internal sealed class WorkspaceConversationStoreTests {
             Assert.That(loaded.ActiveLoopExecution?.DecomposeGroupId, Is.EqualTo("GODCLASS-20260725"));
             Assert.That(loaded.ActiveLoopExecution?.DecomposeRevision, Is.EqualTo("revision-123"));
             Assert.That(loaded.ActiveLoopExecution?.LastCompletedIteration, Is.EqualTo(4));
+            Assert.That(loaded.ActiveLoopExecution?.VerificationEnvelopeRepairCount, Is.EqualTo(1));
+            Assert.That(loaded.ActiveLoopExecution?.VerificationRepairKind,
+                Is.EqualTo(PlanRuntimeRepairKind.VerificationEnvelope));
             Assert.That(loaded.ActiveLoopExecution?.BranchLease?.CanonicalBranch, Is.EqualTo("feature/canonical"));
             Assert.That(loaded.ActiveLoopExecution?.BranchLease?.BaselineCommit, Is.EqualTo("abcdef1234567890"));
+        });
+    }
+
+    [Test]
+    public void Normalize_ClearsOrphanedVerificationActivityAndRetryMetadata()
+    {
+        var pending = new PendingTaskVerification(
+            "PLAN-1",
+            "PLAN-1-002",
+            "revision-1",
+            "{}",
+            "abc1234",
+            ["src/App.cs"],
+            DateTimeOffset.UtcNow);
+        var states = new[]
+        {
+            new ActiveLoopExecutionState(
+                "loop.md", "PLAN-1", "PLAN-1", "revision-1",
+                ActiveVerificationTaskId: "PLAN-1-002",
+                VerificationEnvelopeRepairCount: 1,
+                VerificationRepairKind: PlanRuntimeRepairKind.VerificationEnvelope),
+            new ActiveLoopExecutionState(
+                "loop.md", "PLAN-1", "PLAN-1", "revision-1",
+                PendingTaskVerification: pending with { PlanId = "OTHER" },
+                ActiveVerificationTaskId: "PLAN-1-002",
+                VerificationEnvelopeRepairCount: 1,
+                VerificationRepairKind: PlanRuntimeRepairKind.VerificationEnvelope),
+            new ActiveLoopExecutionState(
+                "loop.md", "PLAN-1", "PLAN-1", "revision-1",
+                PendingTaskVerification: pending,
+                ActiveVerificationTaskId: "PLAN-1-003",
+                VerificationEnvelopeRepairCount: 1,
+                VerificationRepairKind: PlanRuntimeRepairKind.VerificationEnvelope),
+        };
+
+        var normalized = states.Select(ActiveLoopExecutionState.Normalize).ToArray();
+
+        Assert.Multiple(() =>
+        {
+            foreach (var state in normalized)
+            {
+                Assert.That(state, Is.Not.Null);
+                Assert.That(state!.ActiveVerificationTaskId, Is.Null);
+                Assert.That(state.VerificationEnvelopeRepairCount, Is.Zero);
+                Assert.That(state.VerificationRepairKind, Is.Null);
+            }
+            Assert.That(normalized[2]!.PendingTaskVerification?.TaskId,
+                Is.EqualTo(pending.TaskId),
+                "An inactive candidate may still be needed by terminal recovery presentation.");
         });
     }
 

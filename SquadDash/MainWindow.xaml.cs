@@ -17533,12 +17533,11 @@ public partial class MainWindow : Window
                 ?? throw new InvalidOperationException($"Plan {_activeDecomposeGroupId} is missing verification task {verificationTaskId}.");
             var candidate = JsonSerializer.Deserialize<DecomposeStepResult>(pending.CandidateResultJson)
                 ?? throw new InvalidDataException($"Task {verificationTaskId} has an unreadable candidate result.");
-            var isVerificationRetry = activeExec.VerificationEnvelopeRepairCount > 0;
-            var retryKind = PlanTaskVerificationRetryPolicy.Resolve(
+            var retryKind = PlanTaskVerificationRepairState.Resolve(
+                activeExec,
                 _capturedTaskVerificationRawResponse);
-            var isEnvelopeRepair = isVerificationRetry &&
-                retryKind == PlanTaskVerificationRetryKind.EnvelopeRepair;
-            var isMissingResultRecovery = isVerificationRetry &&
+            var isEnvelopeRepair = retryKind == PlanTaskVerificationRetryKind.EnvelopeRepair;
+            var isMissingResultRecovery =
                 retryKind == PlanTaskVerificationRetryKind.MissingResultRecovery;
             string verificationPrompt;
             if (isEnvelopeRepair)
@@ -17576,7 +17575,7 @@ public partial class MainWindow : Window
                 task.TaskId,
                 isEnvelopeRepair
                     ? "verification-envelope-repair-prompt-sent"
-                    : isVerificationRetry
+                    : isMissingResultRecovery
                         ? "verification-retry-prompt-sent"
                         : "verification-prompt-sent",
                 verificationPrompt);
@@ -18695,15 +18694,14 @@ public partial class MainWindow : Window
                     HostRecordedChangedFiles = changedFiles,
                 }));
             _conversationManager.UpdateActiveLoopExecutionState(
-                activeExecution with
+                PlanTaskVerificationRepairState.Clear(activeExecution with
                 {
                     PendingTaskVerification = pendingVerification,
                     ActiveVerificationTaskId = taskId,
                     VerificationReworkInstructions = null,
-                    VerificationEnvelopeRepairCount = 0,
                     PendingRepairResult = null,
                     AssessedRecoveryContinuation = null,
-                });
+                }));
 
             var verificationPlan = _planStore?.Load(groupId);
             if (verificationPlan is not null)
@@ -19044,12 +19042,11 @@ public partial class MainWindow : Window
         ActiveLoopExecutionState activeExecution,
         PlanTaskVerificationRetryKind retryKind)
     {
-        var recovery = plan.RuntimeState?.Recovery;
-        var repairCount = retryKind == PlanTaskVerificationRetryKind.EnvelopeRepair
-            ? recovery?.VerificationEnvelopeRepairRequests ?? 1
-            : recovery?.VerificationResultRecoveryRequests ?? 1;
         _conversationManager.UpdateActiveLoopExecutionState(
-            activeExecution with { VerificationEnvelopeRepairCount = repairCount });
+            PlanTaskVerificationRepairState.Record(
+                activeExecution,
+                plan.RuntimeState?.Recovery,
+                retryKind));
         ScheduleDecomposeSystemEntry(
             retryKind == PlanTaskVerificationRetryKind.EnvelopeRepair
                 ? "SquadDash could not read the automated review response and is requesting one corrected " +
@@ -19119,11 +19116,10 @@ public partial class MainWindow : Window
             effect.Context?.RepairKind ?? PlanRuntimeRepairKind.VerificationNoResult);
         _capturedTaskVerificationRawResponse = null;
         _conversationManager.UpdateActiveLoopExecutionState(
-            activeExecution with
+            PlanTaskVerificationRepairState.Clear(activeExecution with
             {
                 ActiveVerificationTaskId = null,
-                VerificationEnvelopeRepairCount = 0,
-            });
+            }));
         var unavailableResultReason =
             PlanAutomatedReviewInterruptionPolicy.BuildCompletedOutputSearchTechnicalReason(
                 effect.Context?.RepairKind ?? PlanRuntimeRepairKind.VerificationNoResult,
@@ -19174,17 +19170,18 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (verification is not null &&
-            (!string.Equals(verification.PlanId, groupId, StringComparison.Ordinal) ||
-             !string.Equals(verification.TaskId, taskId, StringComparison.Ordinal) ||
-             !string.Equals(verification.Revision, pending.Revision, StringComparison.Ordinal) ||
-             !RecoveryCommitValidator.CommitIdentifiersMatch(
-                 verification.EvaluatedCommit,
-                 candidate.VerificationTargetCommit)))
-        {
-            verificationError = "The verification response did not match the active plan, task, revision, and evaluated snapshot.";
-            verification = null;
-        }
+        var responseAssessment = PlanTaskVerificationResponsePolicy.Assess(
+            verification,
+            _capturedTaskVerificationRawResponse,
+            groupId,
+            taskId,
+            pending.Revision,
+            candidate.VerificationTargetCommit,
+            verificationError);
+        verification = responseAssessment.Result;
+        verificationError = responseAssessment.Error;
+        if (responseAssessment.DiscardRawResponseBeforeRetry)
+            _capturedTaskVerificationRawResponse = null;
 
         AppendPlanExecutionJournal(
             groupId,
@@ -19196,13 +19193,12 @@ public partial class MainWindow : Window
 
         if (verification is null)
         {
-            var retryKind = PlanTaskVerificationRetryPolicy.Resolve(
-                _capturedTaskVerificationRawResponse);
             var runtimeDecision = await RecordAuthoritativeVerificationRejectionAsync(
                 _planStore.Load(groupId),
                 taskId,
                 verificationError ?? "No verification result was returned.",
-                allowEnvelopeRepair: retryKind == PlanTaskVerificationRetryKind.EnvelopeRepair);
+                allowEnvelopeRepair:
+                    responseAssessment.RetryKind == PlanTaskVerificationRetryKind.EnvelopeRepair);
             if (runtimeDecision is null)
                 throw new InvalidOperationException(
                     "The authoritative plan runtime could not correlate the verification result.");
@@ -19251,14 +19247,13 @@ public partial class MainWindow : Window
 
         if (nextVerificationAction == PlanTaskVerificationNextAction.Accept)
         {
-            var cleared = activeExecution with
+            var cleared = PlanTaskVerificationRepairState.Clear(activeExecution with
             {
                 PendingTaskVerification = null,
                 ActiveVerificationTaskId = null,
                 VerificationReworkInstructions = null,
                 VerificationReworkCount = 0,
-                VerificationEnvelopeRepairCount = 0,
-            };
+            });
             _conversationManager.UpdateActiveLoopExecutionState(cleared);
             ScheduleDecomposeSystemEntry(
                 $"Work verified · \"{_CodeHealthGroupRunner.GetCurrentStepTitle() ?? taskId}\". {verification.Summary}");
@@ -19274,14 +19269,13 @@ public partial class MainWindow : Window
             var correctionNumber =
                 PlanTaskVerificationRecoveryPolicy.CountCompletedAutomaticReworks(reviewedTask);
             _conversationManager.UpdateActiveLoopExecutionState(
-                activeExecution with
+                PlanTaskVerificationRepairState.Clear(activeExecution with
                 {
                     PendingTaskVerification = null,
                     ActiveVerificationTaskId = null,
                     VerificationReworkCount = correctionNumber,
                     VerificationReworkInstructions = instructions,
-                    VerificationEnvelopeRepairCount = 0,
-                });
+                }));
             ScheduleDecomposeSystemEntry(PlanTaskVerificationRecoveryPolicy.BuildAutomaticCorrectionStartedMessage(
                 _CodeHealthGroupRunner.GetCurrentStepTitle() ?? taskId,
                 correctionNumber,
@@ -19294,13 +19288,12 @@ public partial class MainWindow : Window
         if (combinableHumanReview is not null)
         {
             _conversationManager.UpdateActiveLoopExecutionState(
-                activeExecution with
+                PlanTaskVerificationRepairState.Clear(activeExecution with
                 {
                     PendingTaskVerification = null,
                     ActiveVerificationTaskId = null,
                     VerificationReworkInstructions = null,
-                    VerificationEnvelopeRepairCount = 0,
-                });
+                }));
             RequestPlanLoopStop(PlanLoopStopReason.HumanReview);
             ScheduleDecomposeSystemEntry(
                 $"Review required · \"{_CodeHealthGroupRunner.GetCurrentStepTitle() ?? taskId}\". " +
@@ -19315,7 +19308,8 @@ public partial class MainWindow : Window
         }
 
         _conversationManager.UpdateActiveLoopExecutionState(
-            activeExecution with { ActiveVerificationTaskId = null });
+            PlanTaskVerificationRepairState.Clear(
+                activeExecution with { ActiveVerificationTaskId = null }));
         var reviewRecovery = PlanTaskVerificationBoundaryRecoveryPolicy.Resolve(reviewedPlan, taskId)
             ?? throw new InvalidOperationException(
                 $"Task '{taskId}' reached human review without a durable recovery boundary.");
@@ -26046,7 +26040,7 @@ public partial class MainWindow : Window
         if (activeExecution is not null)
         {
             _conversationManager.UpdateActiveLoopExecutionState(
-                activeExecution with
+                PlanTaskVerificationRepairState.Clear(activeExecution with
                 {
                     PlanExecutionAttempt = activeExecution.PlanExecutionAttempt is { } attempt
                         ? attempt with { Status = "accepted" }
@@ -26054,7 +26048,7 @@ public partial class MainWindow : Window
                     PendingTaskVerification = null,
                     ActiveVerificationTaskId = null,
                     PendingRepairResult = null,
-                });
+                }));
         }
         RefreshPlanProjectionBestEffort(plan, "runtime-step-accepted");
         PromotePendingPlanRevisionAtBoundary(plan.PlanId);

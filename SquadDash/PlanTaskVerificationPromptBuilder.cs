@@ -216,10 +216,11 @@ internal static class PlanTaskVerificationPromptBuilder
         builder.AppendLine("Use only already-completed fact-checker or tool output present in this coordinator conversation. " +
                            "If it contains a verdict for the exact required target, relay that complete verdict. " +
                            "Do not reuse or relabel an earlier-candidate verdict, substitute a coordinator assessment, or fabricate a conclusion.");
-        builder.AppendLine($"Relay the matching result exactly as the only top-level result, including the literal `{PlanTaskVerificationResultParser.Marker}` line. " +
-                           "If no exact matching completed verdict is available, say so plainly without launching another agent.");
+        builder.AppendLine($"If no exact matching completed verdict is available, return only the literal " +
+                           $"`{PlanTaskVerificationRetryPolicy.UnavailableResultMarker}` and nothing else. " +
+                           "Do not launch another agent.");
         builder.AppendLine();
-        builder.AppendLine($"Return only the complete recovered payload shown below, beginning with the literal `{PlanTaskVerificationResultParser.Marker}` line. Do not omit or rename that marker. Do not add prose before or after it.");
+        builder.AppendLine($"If an exact matching verdict is available, return only the complete recovered payload shown below, beginning with the literal `{PlanTaskVerificationResultParser.Marker}` line. Do not omit or rename that marker. Do not add prose before or after it.");
         AppendVerdictRules(builder);
         AppendPreviousFindingIdentities(builder, task);
         AppendSchema(builder, plan, task, candidate);

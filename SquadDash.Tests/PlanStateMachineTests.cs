@@ -1451,7 +1451,7 @@ internal sealed class PlanStateMachineTests
     }
 
     [Test]
-    public void VerificationResultReceived_RejectsStaleCandidateThenAcceptsCurrentCandidate()
+    public void VerificationResultReceived_GuardsCandidateIdentityWithoutMutatingHistory()
     {
         var source = BeginSend(MakeAutomatedReviewFailurePlan());
         var initialHistoryCount = source.Tasks.Single().VerificationHistory?.Count ?? 0;

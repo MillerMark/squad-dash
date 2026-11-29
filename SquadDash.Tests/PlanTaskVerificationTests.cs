@@ -353,15 +353,194 @@ internal sealed class PlanTaskVerificationTests
     [TestCase(null, PlanTaskVerificationRetryKind.MissingResultRecovery)]
     [TestCase("", PlanTaskVerificationRetryKind.MissingResultRecovery)]
     [TestCase("   ", PlanTaskVerificationRetryKind.MissingResultRecovery)]
+    [TestCase(PlanTaskVerificationRetryPolicy.UnavailableResultMarker,
+        PlanTaskVerificationRetryKind.MissingResultRecovery)]
+    [TestCase(PlanTaskVerificationRetryPolicy.UnavailableResultMarker +
+              "\n<system_notification>internal notice</system_notification>",
+        PlanTaskVerificationRetryKind.MissingResultRecovery)]
     [TestCase("{}", PlanTaskVerificationRetryKind.EnvelopeRepair)]
     [TestCase("PLAN_TASK_VERIFICATION_JSON: { malformed }", PlanTaskVerificationRetryKind.EnvelopeRepair)]
-    public void RetryPolicy_UsesFreshReviewOnlyWhenNoResponseWasReturned(
+    public void RetryPolicy_DistinguishesUnavailableResultsFromMalformedResponses(
         string? priorRawResponse,
         PlanTaskVerificationRetryKind expected)
     {
         Assert.That(
             PlanTaskVerificationRetryPolicy.Resolve(priorRawResponse),
             Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void RetryPolicy_PersistedKindSurvivesRestartAndOverridesVolatileRawInference()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                PlanTaskVerificationRetryPolicy.Resolve(
+                    PlanRuntimeRepairKind.VerificationEnvelope,
+                    priorRawResponse: null),
+                Is.EqualTo(PlanTaskVerificationRetryKind.EnvelopeRepair));
+            Assert.That(
+                PlanTaskVerificationRetryPolicy.Resolve(
+                    PlanRuntimeRepairKind.VerificationNoResult,
+                    priorRawResponse: "{ malformed but irrelevant }"),
+                Is.EqualTo(PlanTaskVerificationRetryKind.MissingResultRecovery));
+            Assert.That(
+                PlanTaskVerificationRetryPolicy.Resolve(
+                    persistedRuntimeRepairKind: null,
+                    priorRawResponse: "{ malformed legacy response }"),
+                Is.EqualTo(PlanTaskVerificationRetryKind.EnvelopeRepair));
+            Assert.That(
+                PlanTaskVerificationRetryPolicy.Resolve(
+                    persistedRuntimeRepairKind: "unknown-kind",
+                    priorRawResponse: null),
+                Is.EqualTo(PlanTaskVerificationRetryKind.MissingResultRecovery));
+        });
+    }
+
+    [Test]
+    public void RepairState_RecordAndClearKeepCandidateWhileOwningRetryMetadata()
+    {
+        var pending = new PendingTaskVerification(
+            "P",
+            "P-2",
+            "rev",
+            "{}",
+            "1111111",
+            ["src/App.cs"],
+            DateTimeOffset.UtcNow);
+        var state = new ActiveLoopExecutionState(
+            "loop.md",
+            "P",
+            "P",
+            "rev",
+            PendingTaskVerification: pending,
+            ActiveVerificationTaskId: "P-2");
+
+        var recorded = PlanTaskVerificationRepairState.Record(
+            state,
+            new PlanRuntimeRecoveryState(VerificationEnvelopeRepairRequests: 0),
+            PlanTaskVerificationRetryKind.EnvelopeRepair);
+        var cleared = PlanTaskVerificationRepairState.Clear(recorded);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(recorded.VerificationEnvelopeRepairCount, Is.EqualTo(1));
+            Assert.That(recorded.VerificationRepairKind,
+                Is.EqualTo(PlanRuntimeRepairKind.VerificationEnvelope));
+            Assert.That(PlanTaskVerificationRepairState.Resolve(recorded, null),
+                Is.EqualTo(PlanTaskVerificationRetryKind.EnvelopeRepair));
+            Assert.That(recorded.PendingTaskVerification, Is.SameAs(pending));
+            Assert.That(cleared.VerificationEnvelopeRepairCount, Is.Zero);
+            Assert.That(cleared.VerificationRepairKind, Is.Null);
+            Assert.That(PlanTaskVerificationRepairState.Resolve(cleared, "{}"), Is.Null);
+            Assert.That(cleared.PendingTaskVerification, Is.SameAs(pending));
+        });
+    }
+
+    [Test]
+    public void RetryPolicy_StaleCandidateUsesMissingResultRecoveryInsteadOfRelabeling()
+    {
+        var result = new PlanTaskVerificationResult(
+            "P", "P-2", "rev", "1111111",
+            PlanTaskVerificationVerdict.Accepted,
+            "Accepted the old candidate.", [], [], "Tests passed.", []);
+
+        var assessment = PlanTaskVerificationResponsePolicy.Assess(
+            result,
+            JsonSerializer.Serialize(result),
+            "P",
+            "P-2",
+            "rev",
+            "abcdef1",
+            null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(assessment.Result, Is.Null);
+            Assert.That(assessment.RetryKind,
+                Is.EqualTo(PlanTaskVerificationRetryKind.MissingResultRecovery));
+            Assert.That(assessment.Error, Does.Contain("will not relabel"));
+            Assert.That(assessment.DiscardRawResponseBeforeRetry, Is.True);
+            Assert.That(
+                PlanTaskVerificationRetryPolicy.Resolve(
+                    assessment.DiscardRawResponseBeforeRetry ? null : JsonSerializer.Serialize(result)),
+                Is.EqualTo(PlanTaskVerificationRetryKind.MissingResultRecovery),
+                "The next iteration must not reclassify the stale JSON as an envelope repair.");
+        });
+    }
+
+    [Test]
+    public void ResponsePolicy_CurrentCommitWithWrongScopeUsesBoundedEnvelopeRepair()
+    {
+        var result = new PlanTaskVerificationResult(
+            "wrong-plan", "P-2", "rev", "abcdef1",
+            PlanTaskVerificationVerdict.Accepted,
+            "Accepted the current candidate.", [], [], "Tests passed.", []);
+
+        var assessment = PlanTaskVerificationResponsePolicy.Assess(
+            result,
+            JsonSerializer.Serialize(result),
+            "P",
+            "P-2",
+            "rev",
+            "abcdef1",
+            null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(assessment.Result, Is.Null);
+            Assert.That(assessment.RetryKind,
+                Is.EqualTo(PlanTaskVerificationRetryKind.EnvelopeRepair));
+            Assert.That(assessment.DiscardRawResponseBeforeRetry, Is.False);
+            Assert.That(assessment.Error, Does.Contain("identity was incorrect"));
+        });
+    }
+
+    [Test]
+    public void RetryPolicy_CurrentCandidatePreservesAcceptedResult()
+    {
+        var result = new PlanTaskVerificationResult(
+            "P", "P-2", "rev", "abcdef1",
+            PlanTaskVerificationVerdict.Accepted,
+            "Accepted the current candidate.", [], [], "Tests passed.", []);
+
+        var assessment = PlanTaskVerificationResponsePolicy.Assess(
+            result,
+            JsonSerializer.Serialize(result),
+            "P",
+            "P-2",
+            "rev",
+            "abcdef1",
+            null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(assessment.Result, Is.SameAs(result));
+            Assert.That(assessment.Error, Is.Null);
+            Assert.That(assessment.DiscardRawResponseBeforeRetry, Is.False);
+        });
+    }
+
+    [Test]
+    public void ResponsePolicy_UnavailableMarkerProducesClearMissingVerdictReason()
+    {
+        var assessment = PlanTaskVerificationResponsePolicy.Assess(
+            null,
+            PlanTaskVerificationRetryPolicy.UnavailableResultMarker,
+            "P",
+            "P-2",
+            "rev",
+            "abcdef1",
+            "The response did not contain a verification payload.");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(assessment.RetryKind,
+                Is.EqualTo(PlanTaskVerificationRetryKind.MissingResultRecovery));
+            Assert.That(assessment.Error,
+                Is.EqualTo("No exact matching completed verification verdict was available."));
+            Assert.That(assessment.DiscardRawResponseBeforeRetry, Is.True);
+        });
     }
 
     private static Plan MakePlan()
@@ -537,6 +716,7 @@ internal sealed class PlanTaskVerificationTests
             Assert.That(text, Does.Contain("Preserve confirmed results, correct unsupported worker claims"));
             Assert.That(text, Does.Contain("8044fddc837ae180ad4af6e0969e6d0c5264a3ce"));
             Assert.That(text, Does.Contain("Preserved both supplied glyphs without substituting geometry or fills."));
+            Assert.That(text, Does.Contain("Reported completed work to preserve when repository evidence confirms it"));
             Assert.That(text, Does.Contain("Complete navigation and panel integration."));
             Assert.That(
                 text.IndexOf("ask the user to reattach them", StringComparison.Ordinal),
@@ -784,7 +964,7 @@ internal sealed class PlanTaskVerificationTests
         {
             Assert.That(prompt, Does.Contain("Do not call a delegation tool"));
             Assert.That(prompt, Does.Contain("already-completed fact-checker or tool output"));
-            Assert.That(prompt, Does.Contain("without launching another agent"));
+            Assert.That(prompt, Does.Contain("Do not launch another agent"));
             Assert.That(prompt, Does.Not.Contain("delegate_roster_agent"));
             Assert.That(prompt, Does.Contain(PlanTaskVerificationResultParser.Marker + "\r\n```json").Or.Contain(PlanTaskVerificationResultParser.Marker + "\n```json"));
             Assert.That(prompt, Does.Contain("Do not omit or rename that marker"));
@@ -792,6 +972,9 @@ internal sealed class PlanTaskVerificationTests
             Assert.That(prompt, Does.Contain("Do not return a saved verdict for any earlier candidate"));
             Assert.That(prompt, Does.Contain("fabricate a conclusion"));
             Assert.That(prompt, Does.Not.Contain("fact-checker workstream"));
+            Assert.That(prompt, Does.Contain(PlanTaskVerificationRetryPolicy.UnavailableResultMarker));
+            Assert.That(prompt, Does.Contain("If an exact matching verdict is available"));
+            Assert.That(prompt, Does.Not.Contain("say so plainly"));
         });
     }
 

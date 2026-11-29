@@ -726,6 +726,7 @@ test("one host request deduplicates prompt rewrites while a later request can la
                         return { content: `Authoritative worker result ${createdSessionNumber - 1}` };
 
                     rootTurn++;
+                    const validationWithoutAttempt = rootTurn === 3;
                     const tool = config.tools.find(candidate => candidate.name === "delegate_roster_agent");
                     const args = {
                         agent_handle: "arjun-sen",
@@ -736,9 +737,9 @@ test("one host request deduplicates prompt rewrites while a later request can la
                             planId: "PLAN-1",
                             revision: "revision-1",
                             workItemId: "PLAN-1-001",
-                            phase: "implementation",
-                            attemptId: "attempt-1",
-                            branch: "feature/plan"
+                            phase: validationWithoutAttempt ? "validation" : "implementation",
+                            branch: "feature/plan",
+                            ...(validationWithoutAttempt ? {} : { attemptId: "attempt-1" })
                         }
                     };
                     const rewrittenArgs = {
@@ -751,6 +752,10 @@ test("one host request deduplicates prompt rewrites while a later request can la
                     ]);
                     assert.equal(first, `Authoritative worker result ${rootTurn}`);
                     assert.equal(rewrittenDuplicate, first);
+                    const sequentialDuplicate = await tool.handler(
+                        args,
+                        { sessionId, toolCallId: `plan-primary-sequential-${rootTurn}` });
+                    assert.equal(sequentialDuplicate, first);
                     return { content: "Coordinator done" };
                 }
             };
@@ -794,11 +799,29 @@ test("one host request deduplicates prompt rewrites while a later request can la
             }
         }
     });
+    await service.runPrompt("Execute validation without an attempt identity", {}, {
+        cwd,
+        sessionId: "idempotent-plan-session-1",
+        namedAgentRoutes: [{ handle: "arjun-sen", displayName: "Arjun Sen" }],
+        planDelegationGuard: {
+            knownPlans: [{ planId: "PLAN-1", workItemIds: ["PLAN-1-001"] }],
+            active: {
+                planId: "PLAN-1",
+                revision: "revision-1",
+                workItemId: "PLAN-1-001",
+                phase: "validation",
+                branch: "feature/plan",
+                currentBranch: "feature/plan",
+                workspacePath: cwd,
+                agentHandles: ["arjun-sen"]
+            }
+        }
+    });
 
-    assert.equal(configs.length, 3,
-        "prompt rewrites share one worker per host request, while the next request launches once");
-    assert.equal(started.length, 2,
-        "each host-owned request must start exactly one worker lifecycle");
+    assert.equal(configs.length, 4,
+        "prompt rewrites and sequential duplicates share one worker, while later requests launch once");
+    assert.equal(started.length, 3,
+        "attempt-based and validation requests must each start exactly one worker lifecycle");
 });
 
 test("a failed plan delegation is retained for its host request and can launch next request", async () => {

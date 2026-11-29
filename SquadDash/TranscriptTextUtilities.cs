@@ -47,7 +47,7 @@ internal static class TranscriptTextUtilities
     private static readonly Regex SpaceAfterOpenRegex = new(
         @"([\(\[\{])\s+", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     internal static string SanitizeResponseText(string? text) =>
-        RepairFusedProseBoundaries(StripLikelyUnmarkedStepResult(StripHostOwnedJsonBlocks(StripTaskPlanResponse(StripInboxMessageBlock(StripInboxMessageFileBlock(StripHostCommandBlock(StripApprovalGroupBlock(StripAwaitInputSentinel(ToolTranscriptFormatter.StripSystemNotifications(text)))))))))).TrimEnd();
+        RepairFusedProseBoundaries(StripLikelyUnmarkedStepResult(StripHostOwnedJsonBlocks(StripTaskPlanResponse(StripInboxMessageBlock(StripInboxMessageFileBlock(StripHostCommandBlock(StripApprovalGroupBlock(StripAwaitInputSentinel(StripVerificationUnavailableSentinel(ToolTranscriptFormatter.StripSystemNotifications(text))))))))))).TrimEnd();
 
     internal static string? SanitizeResponseTextOrNull(string? text)
     {
@@ -758,6 +758,11 @@ internal static class TranscriptTextUtilities
     private static string StripAwaitInputSentinel(string text) =>
         text.Replace(PromptExecutionController.QueueAwaitInputSentinel, string.Empty,
                      StringComparison.Ordinal);
+
+    private static string StripVerificationUnavailableSentinel(string text) =>
+        PlanTaskVerificationRetryPolicy.IsUnavailableResult(text)
+            ? string.Empty
+            : text;
 
     private static string RemoveQuickReplySuffix(string text) =>
         QuickReplyOptionParser.TryExtract(text, out var body, out _) ? body : text;

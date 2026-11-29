@@ -158,7 +158,7 @@ internal static class PlanExecutionContextBuilder
                     builder.AppendLine($"  - Recorded result: {attempt.Summary}");
                 if (attempt.CompletedWork is { Count: > 0 })
                 {
-                    builder.AppendLine("  - Completed work that must not be repeated:");
+                    builder.AppendLine("  - Reported completed work to preserve when repository evidence confirms it:");
                     foreach (var item in attempt.CompletedWork)
                         builder.AppendLine($"    - {item}");
                 }
