@@ -154,10 +154,14 @@ use targeted pre-tool enforcement and a matching permission backstop, not a tool
 allowlist. They deny direct edits and recognizable shell mutations of the resolved
 team root's `team.md`, `routing.md`, casting `registry.json`, `history.json`,
 `policy.json`, agent membership directories/charters, and explicit host-provided
-protected paths. Literal PowerShell arrays/lists retain their command context;
-`New-Item` checks the effective `Path` plus `Name` destination, not merely a parent
-directory containing protected files. Destructive directory operations remain
-protected. AI-tool `squad cast --name/--role/--force`, `hire`, and `roster add/remove`
+protected paths. Literal PowerShell arrays/lists retain their command context
+across comma, semicolon and newline separators; direct backtick continuations/
+escapes and bracket-class path wildcards are recognized. `New-Item` checks the
+effective `Path` plus `Name` destination. Copies/moves into existing or
+directory-like targets check the destination plus source leaf name, so ordinary
+files can be copied/moved into `.` or `.squad`. Protected move sources and
+destructive directory operations remain protected. AI-tool
+`squad cast --name/--role/--force`, `hire`, and `roster add/remove`
 are rejected with guidance to request a confirmed, verified host CLI operation.
 Reads, bare `squad cast`, quoted mentions, ordinary edits, shells, builds and git
 remain available, including under unknown/null assessments.

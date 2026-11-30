@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { SquadClient } from "@bradygaster/squad-sdk/client";
 import type { SquadSessionConfig } from "@bradygaster/squad-sdk/client";
+import { minimatch } from "minimatch";
 
 const RequestTreeInactivityTimeoutMs = 60 * 60 * 1000;
 // The Copilot SDK interprets sendAndWait's timeout as a fixed wall-clock deadline.
@@ -658,17 +659,34 @@ function isProtectedCastingPath(value: string, cwd: string, state: CastingProtec
         if (candidate === `${root}/agents`)
             return true;
     }
-    if (/[*?]/.test(candidate)) {
-        const glob = (value: string) => value.replace(/[.+^${}()|[\]\\]/g, "\\$&")
-            .replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]");
-        const pattern = new RegExp("^" + glob(candidate) + (includeAncestors ? "(?:/.*)?$" : "$"));
+    if (/[*?[]/.test(candidate)) {
+        const matches = (target: string, pattern: string) => {
+            const options = { dot: true, nobrace: true, noext: true, nonegate: true, nocomment: true };
+            // Shell permission requests do not identify the shell. Recognize both POSIX
+            // negation and PowerShell's literal !/^ bracket members.
+            if (minimatch(target, pattern, options))
+                return true;
+            const powerShellPattern = pattern.replace(/\[([^\]/]+)\]|[.*+?^${}()|[\]\\]/g,
+                (token, members: string | undefined) => {
+                    if (members !== undefined) {
+                        const invalidRange = [...members.matchAll(/(.)-(.)/g)]
+                            .some(match => match[1].charCodeAt(0) > match[2].charCodeAt(0));
+                        return invalidRange ? token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+                            : `[${members.replace(/[\\^[]/g, "\\$&")}]`;
+                    }
+                    return token === "*" ? "[^/]*" : token === "?" ? "[^/]" : "\\" + token;
+                });
+            return new RegExp(`^${powerShellPattern}$`).test(target);
+        };
         const segments = candidate.split("/");
-        return paths.some(target => pattern.test(target)) ||
+        return paths.some(target => matches(target, candidate) ||
+            (includeAncestors && target.split("/").some((_, index, parts) =>
+                matches(parts.slice(0, index).join("/"), candidate)))) ||
             (state.teamRoots ?? []).some(root => {
                 const charter = [...root.split("/"), "agents", null, "charter.md"];
                 return (includeAncestors ? segments.length <= charter.length : segments.length === charter.length) &&
                     segments.every((segment, index) =>
-                        charter[index] === null || new RegExp(`^${glob(segment)}$`).test(charter[index]!));
+                        charter[index] === null || matches(charter[index]!, segment));
             });
     }
     return false;
@@ -698,12 +716,27 @@ function castingToolPaths(args: unknown): string[] {
 // Targeted recognition, not a sandbox: indirect writes via scripts, aliases, symlinks,
 // build steps, or delegated shells are accepted residual risk. Do not disable ordinary tools.
 function isCastingShellMutation(command: string, cwd: string, state: CastingProtection): boolean {
+    command = command.replace(/'[^']*'|"(?:`[\s\S]|[^"`])*"|`(?:\r\n|[\s\S])/g,
+        token => /^`\r?\n$/.test(token) ? "" : token);
     // Keep direct literal PowerShell arrays/lists attached to their command, not as subshell boundaries.
-    const tokens = command.match(/(?:-[\w]+:)?@?\(\s*(?:"[^"]*"|'[^']*')(?:\s*,\s*(?:"[^"]*"|'[^']*'))*\s*\)|(?:[^\s"';&|<>()]+|"[^"]*"|'[^']*')+|&&|\|\||>>?|[;&|()<]|\n/g) ?? [];
-    const unquote = (token: string) => token.replace(/["']/g, "");
+    const tokens = command.match(/(?:-[\w]+:)?@?\(\s*(?:;\s*)*(?:"(?:`[\s\S]|[^"`])*"|'[^']*')(?:(?:[^\S\r\n]*[,;\r\n])+[^\S\r\n]*(?:"(?:`[\s\S]|[^"`])*"|'[^']*'))*\s*(?:;\s*)*\)|(?:`[\s\S]|[^\s"'`;&|<>()]+|"(?:`[\s\S]|[^"`])*"|'[^']*')+|&&|\|\||>>?|[;&|()<]|\n/g) ?? [];
+    const escapes: Record<string, string> = {
+        "0": "\0", a: "\x07", b: "\b", e: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v",
+        "\n": "", "\r\n": ""
+    };
+    const decode = (value: string) => value.replace(/`(u\{[0-9a-fA-F]{1,6}\}|\r\n|[\s\S])/g, (literal, escaped: string) => {
+        if (escaped.startsWith("u{")) {
+            const codePoint = Number.parseInt(escaped.slice(2, -1), 16);
+            return codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : literal;
+        }
+        return escapes[escaped] ?? escaped;
+    });
+    const unquote = (token: string) => token.replace(/'([^']*)'|"((?:`[\s\S]|[^"`])*)"|`(u\{[0-9a-fA-F]{1,6}\}|\r\n|[\s\S])/g,
+        (_, single: string | undefined, double: string | undefined, escaped: string | undefined) =>
+            single ?? decode(double ?? "`" + escaped));
     const executable = (token: string) => unquote(token).replace(/\\/g, "/").split("/").at(-1)!
         .toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/, "");
-    const protectedPath = (token: string) => isProtectedCastingPath(unquote(token), cwd, state);
+    const protectedPath = (token: string) => isProtectedCastingPath(token, cwd, state);
     let segment: string[] = [];
     const check = (): boolean => {
         if (!segment.length)
@@ -769,8 +802,8 @@ function isCastingShellMutation(command: string, cwd: string, state: CastingProt
         let newName: string | undefined;
         let itemName: string | undefined;
         const pathValues = (value: string) =>
-            (value.replace(/^@?\(\s*|\s*\)$/g, "").match(/(?:[^,"']+|"[^"]*"|'[^']*')+/g) ?? [])
-                .map(value => unquote(value.trim()));
+            (value.replace(/^@?\(\s*|\s*\)$/g, "").match(/(?:`[\s\S]|[^,;\r\n"'`]+|"(?:`[\s\S]|[^"`])*"|'[^']*')+/g) ?? [])
+                .map(value => value.trim()).filter(value => value.length > 0).map(unquote);
         for (let i = 0; i < rawArgs.length; i++) {
             if (/^-(?:literalpath|path|filepath|destination|target|newname|name)(?::|$)/i.test(args[i])) {
                 const option = args[i].split(":")[0].toLowerCase();
@@ -809,13 +842,29 @@ function isCastingShellMutation(command: string, cwd: string, state: CastingProt
         }
         if (/^(?:set-content|add-content|sc|ac|out-file)$/i.test(name))
             return (targets.length ? targets : operandGroups[0] ?? []).some(protectedPath);
-        if (/^(?:copy-item|copy|cp|cpi)$/i.test(name))
-            return (destinations.length ? destinations : operands.slice(-1)).some(protectedPath);
+        if (/^(?:copy-item|copy|cp|cpi|move-item|mi|mv|move)$/i.test(name)) {
+            const sources = [...targets, ...(destinations.length ? operands : operands.slice(0, -1))];
+            if (/^(?:move-item|mi|mv|move)$/i.test(name) && sources.some(protectedPath))
+                return true;
+            const directoryPaths = [
+                ...(state.teamRoots ?? []).flatMap(root => [root, `${root}/casting`, `${root}/agents`]),
+                ...(state.protectedPaths ?? []).map(target => path.posix.dirname(target))
+            ];
+            return (destinations.length ? destinations : operands.slice(-1)).some(destination => {
+                const resolved = resolveCastingPath(destination, cwd);
+                const isDirectory = /[\\/]$/.test(destination) ||
+                    directoryPaths.some(directory => directory === resolved || directory.startsWith(`${resolved}/`)) ||
+                    (!/[*?[]/.test(resolved) && statSync(resolved, { throwIfNoEntry: false })?.isDirectory());
+                return isDirectory
+                    ? sources.some(source => protectedPath(`${resolved}/${path.posix.basename(resolveCastingPath(source, cwd))}`))
+                    : protectedPath(destination);
+            });
+        }
         return [...targets, ...destinations, ...operands].some(protectedPath);
     };
     for (let i = 0; i < tokens.length; i++) {
         if (/^>>?$/.test(tokens[i])) {
-            if (tokens[i + 1] && protectedPath(tokens[++i]))
+            if (tokens[i + 1] && protectedPath(unquote(tokens[++i])))
                 return true;
         } else if (/^(?:;|&&|\|\||\||&|\n|\(|\))$/.test(tokens[i])) {
             if (check())

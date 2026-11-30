@@ -803,6 +803,120 @@ for (const [label, denied, allowed] of [
 
 for (const protectCasting of [true, null, undefined]) {
     for (const [label, denied, allowed] of [
+        ["semicolon and newline literal arrays", [
+            "Set-Content -LiteralPath @('.squad\\casting\\registry.json'; '.squad\\team.md') -Value '{}'",
+            "Set-Content -LiteralPath @('.squad\\casting\\registry.json'\n '.squad\\team.md') -Value '{}'",
+            "Set-Content -LiteralPath @('src\\Foo.cs';\r\n '.squad\\casting\\policy.json') -Value '{}'",
+            "Set-Content -LiteralPath @('src\\Foo.cs'; '.squad\\team.md';) -Value '{}'",
+            "Set-Content -LiteralPath @('src\\Foo.cs'; `\r\n '.squad\\team.md';) -Value '{}'",
+            "Set-Content -LiteralPath @('src\\Foo.cs';; '.squad\\team.md';) -Value '{}'",
+            "Set-Content -LiteralPath @(; ; 'src\\Foo.cs';; '.squad\\team.md'; ;) -Value '{}'",
+            "Set-Content -LiteralPath:('src\\Foo.cs'; '.squad\\routing.md') -Value '{}'",
+            "Remove-Item ('src\\Foo.cs'\n '.squad\\casting\\history.json')"
+        ], [
+            "Set-Content -LiteralPath @('src\\Foo.cs'; 'src\\Bar.cs') -Value '{}'",
+            "Set-Content -LiteralPath @('src\\Foo.cs'\n 'src\\Bar.cs') -Value '{}'",
+            "Set-Content -LiteralPath @('src\\Foo.cs'; 'src\\Bar.cs';) -Value '{}'",
+            "Set-Content -LiteralPath @('src\\Foo.cs'; `\r\n 'src\\Bar.cs';) -Value '{}'",
+            "Set-Content -LiteralPath @('src\\Foo.cs';; 'src\\Bar.cs';) -Value '{}'",
+            "Set-Content -LiteralPath @('src\\Foo.cs'; ;) -Value '{}'",
+            "Set-Content -LiteralPath @(; ; 'src\\Foo.cs'; ;) -Value '{}'",
+            "Set-Content -LiteralPath:('src\\Foo.cs'; 'src\\Bar.cs') -Value '{}'",
+            "Remove-Item ('src\\Foo.cs'\n 'src\\Bar.cs')",
+            "Get-Content -LiteralPath @('.squad\\casting\\registry.json'; '.squad\\team.md')",
+            "Get-Content -LiteralPath @('.squad\\casting\\registry.json'\n '.squad\\team.md')",
+            "Get-Content -LiteralPath @('.squad\\casting\\registry.json'; `\r\n '.squad\\team.md';)",
+            "Get-Content -LiteralPath @(; '.squad\\casting\\registry.json';; '.squad\\team.md'; ;)",
+            "Get-Content ('.squad\\team.md'; '.squad\\routing.md')",
+            "Set-Content src\\Foo.cs -Value @('.squad\\team.md'; '.squad\\routing.md')",
+            "Write-Output \"Set-Content -LiteralPath @('.squad\\team.md'; '.squad\\routing.md')\""
+        ]],
+        ["direct backtick escapes and continuations", [
+            "Set-Content `\n -LiteralPath '.squad\\casting\\registry.json' -Value '{}'",
+            "Set-Content `\r\n -LiteralPath '.squad\\casting\\registry.json' -Value '{}'",
+            "Set-C`ontent -LiteralPath .squa`d\\casting\\reg`istry.json -Value '{}'",
+            "Set-Content -LiteralPath \".squa`d\\casting\\reg`istry.json\" -Value '{}'",
+            "Set-Content -LiteralPath @(\".squa`d\\team.md\"; 'src\\Foo.cs') -Value '{}'",
+            "Set-Content -LiteralPath \".squad\\`u{74}eam.md\" -Value '{}'",
+            "Set-Content -LiteralPath .squad\\`u{74}eam.md -Value '{}'",
+            "Set-Content -LiteralPath .squad\\tea`m.md -Value '{}'"
+        ], [
+            "Set-Content `\n -LiteralPath 'src\\Foo.cs' -Value '{}'",
+            "Set-Content `\r\n -LiteralPath 'src\\Foo.cs' -Value '{}'",
+            "Set-C`ontent -LiteralPath sr`c\\Foo.cs -Value '{}'",
+            "Set-Content -LiteralPath \"sr`c\\Foo.cs\" -Value '{}'",
+            "Set-Content -LiteralPath @(\"sr`c\\Foo.cs\"; 'src\\Bar.cs') -Value '{}'",
+            "Set-Content -LiteralPath \"src\\`u{46}oo.cs\" -Value '{}'",
+            "Set-Content -LiteralPath src\\`u{46}oo.cs -Value '{}'",
+            "Set-Content -LiteralPath '.squa`d\\team.md' -Value '{}'",
+            "Set-Content -LiteralPath \".squa``d\\team.md\" -Value '{}'",
+            "Get-Content `\n -LiteralPath '.squad\\casting\\registry.json'",
+            "Get-Content `\r\n -LiteralPath '.squad\\casting\\registry.json'",
+            "Get-Content -LiteralPath \".squa`d\\casting\\reg`istry.json\"",
+            "Get-Content -LiteralPath \".squad\\`u{74}eam.md\"",
+            "Get-Content -LiteralPath .squad\\tea`m.md"
+        ]],
+        ["bracket class wildcards", [
+            "Remove-Item -Path '.squad\\casting\\[rp]*.json'",
+            "Remove-Item -Path '.squad\\casting\\[h-r]*.json'",
+            "Remove-Item -Path '.squad\\casting\\[!r]egistry.json'",
+            "Remove-Item -Path '.squad\\casting\\[^r]egistry.json'",
+            "Remove-Item -Path '.squad\\[tr]*.md'",
+            "Remove-Item -Path '.squad\\casting\\[r]egistry.json'",
+            "Remove-Item -Path '.squad\\agents\\[rs]*\\[c]harter.md'"
+        ], [
+            "Remove-Item -Path 'src\\[FB]*.cs'",
+            "Remove-Item -Path 'src\\[F-Z]*.cs'",
+            "Remove-Item -Path 'src\\[!F]oo.cs'",
+            "Remove-Item -Path 'src\\[^F]oo.cs'",
+            "Remove-Item -Path '.squad\\casting\\[nx]*.json'",
+            "Remove-Item -Path '.squad\\agents\\rai\\[hn]*.md'",
+            "Get-Content -Path '.squad\\casting\\[rp]*.json'",
+            "Get-Content -Path '.squad\\casting\\[h-r]*.json'",
+            "Get-Content -Path '.squad\\casting\\[!r]egistry.json'",
+            "Get-Content -Path '.squad\\casting\\[^r]egistry.json'",
+            "Get-Content -Path '.squad\\agents\\[rs]*\\[c]harter.md'"
+        ]],
+        ["effective copy and move destinations", [
+            ...["Copy-Item", "Move-Item"].flatMap(verb => [
+                `${verb} -Path x -Destination .squad\\team.md`,
+                `${verb} -Path src\\team.md -Destination .squad`,
+                `${verb} -Path src\\routing.md -Destination .squad\\`,
+                `${verb} -Path src\\registry.json -Destination .squad\\casting`,
+                `${verb} -Path src\\policy.json -Destination .squad\\casting\\`,
+                `${verb} -Path @('src\\Foo.cs'; 'src\\history.json') -Destination .squad\\casting`,
+                `${verb} src\\team.md .squad`
+            ]),
+            "Copy-Item -Path src\\charter.md -Destination .squad\\agents\\rai",
+            "Copy-Item src\\t*.md .squad",
+            "cp src\\team.md .squad",
+            "mv src\\registry.json .squad\\casting",
+            "Move-Item -LiteralPath .squad\\team.md -Destination archive",
+            "Move-Item .squad\\casting archive",
+            "mv .squad archive",
+            "mv .squad\\agents\\rai archive",
+            "ren .squad\\team.md backup.md",
+            "ren .squad archive",
+            "Remove-Item .squad -Recurse",
+            "Remove-Item .squad\\casting -Recurse"
+        ], [
+            ...["Copy-Item", "Move-Item", "cp", "mv"].flatMap(verb => [
+                `${verb} src\\Foo.cs .`,
+                `${verb} src\\Foo.cs .squad`
+            ]),
+            ...["Copy-Item", "Move-Item"].flatMap(verb => [
+                `${verb} -Path src\\Foo.cs -Destination .`,
+                `${verb} -LiteralPath src\\Foo.cs -Destination .squad`,
+                `${verb} -Destination .squad\\ -Path src\\Foo.cs`,
+                `${verb} -Path src\\Foo.cs .squad`,
+                `${verb} -Path @('src\\Foo.cs'; 'src\\Bar.cs') -Destination .squad\\casting`
+            ]),
+            "Copy-Item .squad\\team.md .",
+            "Copy-Item .squad\\casting\\registry.json .squad",
+            "Move-Item .squad\\notes.md .",
+            "Copy-Item src\\[FB]*.cs .squad",
+            "Get-Content .squad\\team.md"
+        ]],
         ["literal path arrays and lists", [
             "Set-Content -LiteralPath @('.squad\\casting\\registry.json') -Value '{}'",
             "Remove-Item -LiteralPath @('.squad\\team.md', '.squad\\routing.md')",
@@ -903,6 +1017,56 @@ for (const protectCasting of [true, null, undefined]) {
 }
 
 for (const protectCasting of [true, null, undefined]) {
+    test(`production casting hooks resolve relocated directory destinations (${protectCasting})`, async () => {
+        const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "casting-destinations-"));
+        try {
+            const castingTeamRoot = path.join(cwd, "Shared Team");
+            const metadata = path.join(cwd, "Metadata.v2");
+            for (const directory of [path.join(castingTeamRoot, "casting"),
+                path.join(castingTeamRoot, "agents", "rai"), metadata])
+                fs.mkdirSync(directory, { recursive: true });
+            const castingProtectedPaths = [path.join(metadata, "membership.json")];
+            const { service, configs } = createCastingGuardHarness(cwd);
+            await service.prepareSession({ cwd, protectCasting, castingTeamRoot, castingProtectedPaths }, {});
+            const denied = [
+                "Set-Content -LiteralPath @('src\\Foo.cs'; 'Shared Team\\team.md') -Value '{}'",
+                "Set-Content `\r\n -LiteralPath 'Metadata.v2\\membership.json' -Value '{}'",
+                "Remove-Item 'Shared Team\\casting\\[rp]*.json'",
+                "Copy-Item src\\team.md -Destination 'Shared Team'",
+                "Move-Item src\\registry.json -Destination 'Shared Team\\casting'",
+                "Copy-Item src\\charter.md -Destination 'Shared Team\\agents\\rai'",
+                "Copy-Item src\\membership.json -Destination Metadata.v2",
+                "Move-Item Metadata.v2\\membership.json -Destination .",
+                "Remove-Item Metadata.v2 -Recurse"
+            ];
+            const allowed = [
+                "Copy-Item src\\Foo.cs -Destination 'Shared Team'",
+                "Move-Item src\\Foo.cs -Destination 'Shared Team\\casting'",
+                "Copy-Item src\\notes.md -Destination 'Shared Team\\agents\\rai'",
+                "Move-Item src\\Foo.cs -Destination Metadata.v2",
+                "Copy-Item Metadata.v2\\membership.json -Destination .",
+                "Get-Content @('Shared Team\\team.md'; 'Metadata.v2\\membership.json')",
+                "Get-Content 'Shared Team\\casting\\[rp]*.json'"
+            ];
+            for (const command of denied) {
+                assert.equal(configs[0].hooks.onPreToolUse({
+                    toolName: "powershell", toolArgs: { command }
+                })?.permissionDecision, "deny", command);
+                await assert.rejects(configs[0].onPermissionRequest({ kind: "shell", fullCommandText: command }),
+                    /casting protection/, command);
+            }
+            for (const command of allowed) {
+                assert.notEqual(configs[0].hooks.onPreToolUse({
+                    toolName: "powershell", toolArgs: { command }
+                })?.permissionDecision, "deny", command);
+                assert.deepEqual(await configs[0].onPermissionRequest({ kind: "shell", fullCommandText: command }),
+                    approvePermissionRequest(), command);
+            }
+        } finally {
+            fs.rmSync(cwd, { recursive: true, force: true });
+        }
+    });
+
     for (const profile of ["inherited", "same", "separate"]) {
         test(`production native launch boundary and guarded descendants (${protectCasting}, ${profile})`, async () => {
             const { service, configs, cwd } = createCastingGuardHarness();
