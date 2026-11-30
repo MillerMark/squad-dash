@@ -1309,7 +1309,7 @@ internal sealed class PromptExecutionControllerTests {
             showLiveTraceWindow: () => { },
             showScreenshotHealthWindow: () => { },
             runDoctor: () => { },
-            showCastAgentWindow: showCastAgentWindow,
+            showCastAgentWindow: _ => showCastAgentWindow(),
             enqueuePrompt: enqueuePrompt ?? ((_, _) => { }),
             showScreenshotOverlay: () => { },
             triggerCodeHealthCycle: () => { },

@@ -1948,7 +1948,7 @@ public partial class MainWindow : Window
             showLiveTraceWindow: () => ShowTraceWindow(),
             showScreenshotHealthWindow: () => ShowScreenshotHealthWindow(),
             runDoctor: () => RunDoctorButton_Click(null!, null!),
-            showCastAgentWindow: () => ShowCastAgentWindow(),
+            showCastAgentWindow: ShowCastAgentWindow,
             enqueuePrompt: (text, isSystemInjected) => EnqueuePrompt(text, isSystemInjected),
             showScreenshotOverlay: () => ShowScreenshotOverlay(),
             triggerCodeHealthCycle: () => {
@@ -57650,9 +57650,9 @@ public partial class MainWindow : Window
             Header = "👤 _Cast New Agent",
             Style = (Style)FindResource("ThemedMenuItemStyle")
         };
-        castMenuItem.Click += (_, _) =>
+        castMenuItem.Click += async (_, _) =>
         {
-            _pec.TryHandleLocalCommand("/cast", addToHistory: false, clearPromptBox: false);
+            await _pec.ExecutePromptAsync("/cast", addToHistory: false, clearPromptBox: false);
         };
         WorkspaceMenuItem.Items.Add(castMenuItem);
 
@@ -61451,14 +61451,14 @@ public partial class MainWindow : Window
         window.Show();
     }
 
-    private CastAgentWindow.CastAgentSubmission? ShowCastAgentWindow()
+    private CastAgentWindow.CastAgentSubmission? ShowCastAgentWindow(Action<string, Brush?> appendLine)
     {
         if (_currentWorkspace is null || !CanShowOwnedWindow())
             return null;
         var runtime = _squadCliAdapter.RuntimeBinding;
         if (runtime is null || !runtime.IsCurrent())
         {
-            AppendLine(runtime?.CastingInstruction ?? "Casting is blocked until the selected CLI assessment has refreshed.");
+            appendLine(runtime?.CastingInstruction ?? "Casting is blocked until the selected CLI assessment has refreshed.", null);
             return null;
         }
 
@@ -61479,7 +61479,7 @@ public partial class MainWindow : Window
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException
             or InvalidOperationException or ArgumentException or NotSupportedException or System.Security.SecurityException)
         {
-            AppendLine("Casting is blocked because existing identities could not be verified. " + ex.Message);
+            appendLine("Casting is blocked because existing identities could not be verified. " + ex.Message, null);
             return null;
         }
         var activeUniverse = CastAgentWindow.ResolveActiveUniverseName(_currentWorkspace.FolderPath);

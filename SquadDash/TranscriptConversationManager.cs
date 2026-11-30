@@ -116,6 +116,7 @@ internal sealed class TranscriptConversationManager {
     }
 
     internal WorkspaceConversationStore ConversationStore => _conversationStore;
+    internal int ConversationGeneration => _conversationLoadGeneration;
 
     internal string? CurrentSessionId {
         get => _currentSessionId;
@@ -3249,6 +3250,7 @@ internal sealed class TranscriptConversationManager {
                 normalizedPreparedSessionId,
                 clearedState.ContextBoundaryId,
                 clearedState.ContextBoundaryOriginAt);
+            InvalidateConversationMaterialization();
             _conversationState = saved;
             _currentSessionId = _conversationState.SessionId;
             return _conversationState;

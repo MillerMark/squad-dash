@@ -52,6 +52,7 @@ internal sealed class PromptExecutionController {
     private sealed class LocalCommandDispatch {
         public Task? Completion { get; set; }
         public bool StartsProvider { get; set; }
+        public string? Error { get; set; }
     }
 
     private void StartLocalCommandOperation(Func<Task> operation, bool startsProvider = false) {
@@ -275,7 +276,7 @@ internal sealed class PromptExecutionController {
     private readonly Action                     _showLiveTraceWindow;
     private readonly Action                     _showScreenshotHealthWindow;
     private readonly Action                     _runDoctor;
-    private readonly Func<CastAgentWindow.CastAgentSubmission?> _showCastAgentWindow;
+    private readonly Func<Action<string, Brush?>, CastAgentWindow.CastAgentSubmission?> _showCastAgentWindow;
     private readonly Action<string, bool>       _enqueuePrompt;
     private readonly Action                     _showScreenshotOverlay;
     private readonly Action                     _triggerCodeHealthCycle;
@@ -488,7 +489,7 @@ internal sealed class PromptExecutionController {
         Action showLiveTraceWindow,
         Action showScreenshotHealthWindow,
         Action runDoctor,
-        Func<CastAgentWindow.CastAgentSubmission?> showCastAgentWindow,
+        Func<Action<string, Brush?>, CastAgentWindow.CastAgentSubmission?> showCastAgentWindow,
         Action<string, bool> enqueuePrompt,
         Action showScreenshotOverlay,
         Action triggerCodeHealthCycle,
@@ -1244,21 +1245,18 @@ internal sealed class PromptExecutionController {
     }
 
     private bool HandleLocalCastCommandCore(string prompt, bool addToHistory, bool clearPromptBox, bool invokedViaHireAlias) {
-        if (addToHistory)
-            _conversationManager.AddPromptToHistory(prompt);
+        StartLocalCommandOperation(() => ExecuteLocalCoordinatorCommandAsync(prompt, addToHistory, clearPromptBox,
+            async appendLine => {
+                if (invokedViaHireAlias)
+                    appendLine("💡 `/hire` is an alias — use `/cast` going forward.", null);
 
-        MaybeClearPromptAfterLocalCommand(prompt, clearPromptBox);
-        if (invokedViaHireAlias)
-            _transcriptSink.AppendLine("💡 `/hire` is an alias — use `/cast` going forward.", null);
+                var submission = _showCastAgentWindow(appendLine);
+                if (submission is not null)
+                    await SubmitCastAgentAsync(submission, appendLine);
 
-        var submission = _showCastAgentWindow();
-        if (submission is null) {
-            if (!_getIsClosing() && _promptBoxState.IsPromptTextBoxEnabled)
-                _promptBoxState.FocusPromptTextBox();
-            return true;
-        }
-
-        StartLocalCommandOperation(() => SubmitCastAgentAsync(submission));
+                if (!_getIsClosing() && _promptBoxState.IsPromptTextBoxEnabled)
+                    _promptBoxState.FocusPromptTextBox();
+            }));
         return true;
     }
 
@@ -1271,24 +1269,29 @@ internal sealed class PromptExecutionController {
     private bool CanUseLegacyCasting() =>
         CanUseLegacyCasting(_squadCliAdapter.RuntimeBinding, _workspaceContext.GetCurrentWorkspace()?.FolderPath);
 
-    internal async Task SubmitCastAgentAsync(CastAgentWindow.CastAgentSubmission submission) {
+    internal Task SubmitCastAgentAsync(CastAgentWindow.CastAgentSubmission submission) =>
+        ExecuteLocalCoordinatorCommandAsync("/cast", addToHistory: false, clearPromptBox: false,
+            appendLine => SubmitCastAgentAsync(submission, appendLine));
+
+    private async Task SubmitCastAgentAsync(
+        CastAgentWindow.CastAgentSubmission submission, Action<string, Brush?> appendLine) {
         var runtime = _squadCliAdapter.RuntimeBinding;
         if (submission.RuntimeBinding is not null && !ReferenceEquals(submission.RuntimeBinding, runtime)) {
-            _transcriptSink.AppendLine(SquadRuntimeBinding.StaleMessage, null);
+            appendLine(SquadRuntimeBinding.StaleMessage, null);
             return;
         }
         var workspace = _workspaceContext.GetCurrentWorkspace()?.FolderPath;
         var conflict = CastAgentWindow.GetExistingIdentityBlockReason(workspace, submission.AgentName);
         if (conflict is not null) {
-            _transcriptSink.AppendLine(conflict, null);
+            appendLine(conflict, null);
             return;
         }
         if (submission.CastingRequest is { } request) {
-            await ExecuteCastingRequestAsync(request);
+            await ExecuteCastingRequestAsync(request, appendLine);
             return;
         }
         if (!CanUseLegacyCasting()) {
-            _transcriptSink.AppendLine("Legacy casting is blocked. Use the explicit /cast form with a verified selected CLI; no AI edits were queued.", null);
+            appendLine("Legacy casting is blocked. Use the explicit /cast form with a verified selected CLI; no AI edits were queued.", null);
             return;
         }
         _enqueuePrompt(submission.PromptText, false);
@@ -1298,6 +1301,7 @@ internal sealed class PromptExecutionController {
         ExecuteCastingRequestAsync(request, _transcriptSink.AppendLine);
 
     private async Task ExecuteCastingRequestAsync(SquadCastingRequest request, Action<string, Brush?> appendLine) {
+        var dispatch = _localCommandDispatch;
         if (_castingInProgress || _getIsPromptRunning() || !IsWorkspaceFullyIdle()) {
             appendLine("Finish the current operation before changing the roster.", null);
             return;
@@ -1321,10 +1325,17 @@ internal sealed class PromptExecutionController {
             return;
         }
         var mutates = request.Action != SquadCastingAction.List && !request.DryRun;
-        if (mutates && !request.Confirmed) {
-            if (!_confirmCasting($"{request.Action}: {request.Name}\n\n{SquadCastingService.MutationDisclosure}"))
-                return;
-            request = request with { Confirmed = true };
+        if (mutates) {
+            var disclosure = $"{request.Action}: {request.Name}\n\n{SquadCastingService.MutationDisclosure}";
+            appendLine(disclosure, null);
+            if (!request.Confirmed) {
+                if (!_confirmCasting(disclosure)) {
+                    appendLine("Casting cancelled; no mutation was requested.", null);
+                    return;
+                }
+                request = request with { Confirmed = true };
+            }
+            appendLine("Casting mutation confirmed.", null);
         }
         reason = SquadCastingService.GetBlockReason(runtime, request);
         if (reason is not null || !ReferenceEquals(runtime, _squadCliAdapter.RuntimeBinding) ||
@@ -1335,10 +1346,16 @@ internal sealed class PromptExecutionController {
         _castingInProgress = true;
         try {
             var result = await _executeCastingAsync(runtime, request);
-            appendLine(result.ToDisplayText(), result.Success ? null : Brushes.Red);
+            var text = result.ToDisplayText();
+            if (!result.Success && dispatch is not null)
+                dispatch.Error = text;
+            appendLine(text, result.Success ? null : Brushes.Red);
         }
         catch (Exception ex) {
-            appendLine("Casting failed; no legacy fallback was attempted. " + ex.Message, Brushes.Red);
+            var message = "Casting failed; no legacy fallback was attempted. " + ex.Message;
+            if (dispatch is not null)
+                dispatch.Error = message;
+            appendLine(message, Brushes.Red);
         }
         finally {
             try {
@@ -1349,7 +1366,10 @@ internal sealed class PromptExecutionController {
                 }
             }
             catch (Exception ex) {
-                appendLine("Refresh the runtime and roster before retrying. " + ex.Message, Brushes.Red);
+                var message = "Refresh the runtime and roster before retrying. " + ex.Message;
+                if (dispatch is not null)
+                    dispatch.Error ??= message;
+                appendLine(message, Brushes.Red);
             }
             finally {
                 _castingInProgress = false;
@@ -2076,6 +2096,17 @@ internal sealed class PromptExecutionController {
         bool addToHistory,
         bool clearPromptBox,
         Func<Action<string, Brush?>, Task> renderResponseAsync) {
+        var workspace = _workspaceContext.GetCurrentWorkspace();
+        var generation = _conversationManager.ConversationGeneration;
+        var workstreamId = _conversationManager.ConversationState.WorkstreamStableId;
+        var sessionId = _conversationManager.CurrentSessionId;
+        var dispatch = _localCommandDispatch;
+        bool IsOriginCurrent() =>
+            ReferenceEquals(workspace, _workspaceContext.GetCurrentWorkspace()) &&
+            generation == _conversationManager.ConversationGeneration &&
+            workstreamId == _conversationManager.ConversationState.WorkstreamStableId &&
+            sessionId == _conversationManager.CurrentSessionId;
+
         if (addToHistory)
             _conversationManager.AddPromptToHistory(prompt);
 
@@ -2083,10 +2114,15 @@ internal sealed class PromptExecutionController {
         var executionPlan = LocalCommandTurnExecutionPolicy.Create(_getIsPromptRunning(), thread.CurrentTurn);
         _transcriptSink.SelectTranscriptThread(thread);
         var localTurn = _transcriptSink.BeginTranscriptTurn(prompt);
+        thread.CurrentTurn = executionPlan.SuspendedTurn;
+        if (executionPlan.ShouldRestoreSuspendedTurn && thread.CurrentTurn is { } suspendedTurn)
+            MoveTranscriptTurnToDocumentEnd(suspendedTurn);
 
         // The sink's synchronous rendering API addresses CurrentTurn. Bind it only while
         // rendering, never across an await where another command can install a later turn.
         void InLocalTurn(Action action) {
+            if (!IsOriginCurrent())
+                return;
             var currentTurn = thread.CurrentTurn;
             thread.CurrentTurn = localTurn;
             try {
@@ -2102,16 +2138,16 @@ internal sealed class PromptExecutionController {
             await renderResponseAsync((text, color) => InLocalTurn(() => _transcriptSink.AppendLine(text, color)));
         }
         finally {
-            try {
+            if (IsOriginCurrent()) {
                 InLocalTurn(_transcriptSink.FinalizeCurrentTurnResponse);
                 _conversationManager.SaveTranscriptTurnToConversation(localTurn, DateTimeOffset.Now, "local-command-execute");
+                await _conversationManager.WaitForPendingSavesAsync();
             }
-            finally {
-                if (ReferenceEquals(thread.CurrentTurn, localTurn)) {
-                    thread.CurrentTurn = executionPlan.ShouldRestoreSuspendedTurn ? executionPlan.SuspendedTurn : null;
-                    if (thread.CurrentTurn is { } suspendedTurn)
-                        MoveTranscriptTurnToDocumentEnd(suspendedTurn);
-                }
+            else {
+                const string message = "Casting completion discarded because the originating conversation changed.";
+                SquadDashTrace.Write("Persistence", message);
+                if (dispatch is not null)
+                    dispatch.Error ??= message;
             }
         }
     }
@@ -2718,8 +2754,11 @@ internal sealed class PromptExecutionController {
                 if (dispatch.Completion is not null)
                     await dispatch.Completion;
                 if (!dispatch.StartsProvider) {
-                    LastDispatchSucceeded = true;
-                    dispatchCapture.MarkSucceeded();
+                    LastDispatchSucceeded = dispatch.Error is null;
+                    if (dispatch.Error is { } error)
+                        dispatchCapture.MarkFailed(error, PromptDispatchFailureKind.ProviderFailure);
+                    else
+                        dispatchCapture.MarkSucceeded();
                 }
             }
             finally {

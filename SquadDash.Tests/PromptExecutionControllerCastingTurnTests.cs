@@ -51,9 +51,15 @@ internal sealed class PromptExecutionControllerCastingTurnTests {
     [TestCase("/roster add rai", "success")]
     [TestCase("/roster add rai", "failure")]
     [TestCase("/roster add rai", "exception")]
+    [TestCase("/cast", "success")]
+    [TestCase("/cast", "failure")]
+    [TestCase("/cast", "exception")]
+    [TestCase("/hire", "success")]
+    [TestCase("/hire", "failure")]
+    [TestCase("/hire", "exception")]
     public void DelayedCastingResultStaysWithOriginAndPersists(string command, string outcome) => RunOnDispatcher(async () => {
         var runner = new TaskCompletionSource<SquadCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var controller = CreateController(() => runner.Task);
+        var controller = CreateController(() => runner.Task, submission: VerifiedSubmission());
         var execution = controller.ExecutePromptAsync(command, false, false);
         var origin = _turns.Single();
         Assert.Multiple(() => {
@@ -61,6 +67,7 @@ internal sealed class PromptExecutionControllerCastingTurnTests {
             Assert.That(execution.IsCompleted, Is.False);
             Assert.That(_finalized, Is.Empty);
             Assert.That(origin.PersistedRecord, Is.Null);
+            Assert.That(controller.LastDispatchSucceeded, Is.False);
         });
 
         // A synchronous local command must still complete immediately, without completing
@@ -75,7 +82,7 @@ internal sealed class PromptExecutionControllerCastingTurnTests {
             runner.SetException(new IOException(resultText));
         else
             runner.SetResult(new SquadCommandResult(outcome == "success", outcome == "success" ? 0 : 1, "", "", resultText));
-        await execution;
+        var dispatchOutcome = await execution;
         await _conversation.WaitForPendingSavesAsync();
 
         Assert.Multiple(() => {
@@ -85,7 +92,17 @@ internal sealed class PromptExecutionControllerCastingTurnTests {
             Assert.That(_thread.CurrentTurn, Is.SameAs(later));
             Assert.That(later.ResponseTextBuilder.ToString(), Is.EqualTo("later response"));
             Assert.That(version.ResponseTextBuilder.ToString(), Does.Not.Contain(resultText));
+            Assert.That(dispatchOutcome.Status, Is.EqualTo(outcome == "success" ? PromptDispatchStatus.Succeeded : PromptDispatchStatus.Failed));
+            Assert.That(dispatchOutcome.FailureKind, Is.EqualTo(outcome == "success" ? PromptDispatchFailureKind.None : PromptDispatchFailureKind.ProviderFailure));
+            Assert.That(controller.LastDispatchSucceeded, Is.EqualTo(outcome == "success"));
         });
+        if (outcome != "success")
+            Assert.That(dispatchOutcome.Error, Does.Contain(resultText));
+        if (command is "/cast" or "/hire")
+            Assert.That(origin.ResponseTextBuilder.ToString(),
+                Does.Contain(SquadCastingService.MutationDisclosure).And.Contain("Casting mutation confirmed."));
+        if (command == "/hire")
+            Assert.That(origin.ResponseTextBuilder.ToString(), Does.Contain("`/hire` is an alias"));
         var reopenedOrigin = Reopen().Turns.Single(turn => turn.Prompt == command);
         Assert.That(reopenedOrigin.ResponseText, Does.Contain(resultText));
         Assert.That(reopenedOrigin.CompletedAt, Is.Not.Null);
@@ -102,12 +119,14 @@ internal sealed class PromptExecutionControllerCastingTurnTests {
 
     [TestCase("/cast list")]
     [TestCase("/roster add rai")]
+    [TestCase("/cast")]
+    [TestCase("/hire")]
     public void DelayedCastingCompletionClearsOriginWithoutLaterTurn(string command) => RunOnDispatcher(async () => {
         var runner = new TaskCompletionSource<SquadCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var controller = CreateController(() => runner.Task);
+        var controller = CreateController(() => runner.Task, submission: VerifiedSubmission());
         var execution = controller.ExecutePromptAsync(command, false, false);
         var origin = _turns.Single();
-        Assert.That(_thread.CurrentTurn, Is.SameAs(origin));
+        Assert.That(_thread.CurrentTurn, Is.Null, "Pending casting must not own ambient provider output.");
         Assert.That(_finalized, Is.Empty);
         runner.SetResult(new SquadCommandResult(true, 0, "", "", "delayed result"));
         await execution;
@@ -120,28 +139,34 @@ internal sealed class PromptExecutionControllerCastingTurnTests {
         });
     });
 
-    [Test]
-    public void DelayedRosterRefreshFailureStaysWithOriginAndPersists() => RunOnDispatcher(async () => {
+    [TestCase("/roster add rai")]
+    [TestCase("/cast")]
+    [TestCase("/hire")]
+    public void DelayedCastingRefreshFailureStaysWithOriginAndPersists(string command) => RunOnDispatcher(async () => {
         var refresh = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var controller = CreateController(
             () => Task.FromResult(new SquadCommandResult(true, 0, "", "", "roster updated")),
-            refresh: () => refresh.Task);
-        var execution = controller.ExecutePromptAsync("/roster add rai", false, false);
+            refresh: () => refresh.Task, submission: VerifiedSubmission());
+        var execution = controller.ExecutePromptAsync(command, false, false);
         var origin = _turns.Single();
         Assert.That(execution.IsCompleted, Is.False);
         Assert.That(_finalized, Is.Empty);
         var later = BeginTurn("later prompt during refresh");
         AppendLine("later response", null);
         refresh.SetException(new IOException("delayed refresh failure"));
-        await execution;
+        var outcome = await execution;
         await _conversation.WaitForPendingSavesAsync();
-        var persisted = Reopen().Turns.Single(turn => turn.Prompt == "/roster add rai");
+        var persisted = Reopen().Turns.Single(turn => turn.Prompt == command);
         Assert.Multiple(() => {
             Assert.That(_finalized, Is.EqualTo(new[] { origin }));
             Assert.That(_thread.CurrentTurn, Is.SameAs(later));
             Assert.That(later.ResponseTextBuilder.ToString(), Is.EqualTo("later response"));
             Assert.That(persisted.ResponseText, Does.Contain("roster updated").And.Contain("delayed refresh failure"));
             Assert.That(persisted.CompletedAt, Is.Not.Null);
+            Assert.That(outcome.Status, Is.EqualTo(PromptDispatchStatus.Failed));
+            Assert.That(outcome.FailureKind, Is.EqualTo(PromptDispatchFailureKind.ProviderFailure));
+            Assert.That(outcome.Error, Does.Contain("delayed refresh failure"));
+            Assert.That(controller.LastDispatchSucceeded, Is.False);
         });
     });
 
@@ -150,7 +175,7 @@ internal sealed class PromptExecutionControllerCastingTurnTests {
     public void RejectedCastingTurnIsFinalizedAndPersisted(string command) => RunOnDispatcher(async () => {
         var controller = CreateController(() => throw new AssertionException("Rejected command reached runner."));
         _adapter.BeginRuntimeRefresh(_workspace.FolderPath);
-        await controller.ExecutePromptAsync(command, false, false);
+        var outcome = await controller.ExecutePromptAsync(command, false, false);
         await _conversation.WaitForPendingSavesAsync();
         Assert.Multiple(() => {
             Assert.That(_runnerCalls, Is.Zero);
@@ -158,21 +183,284 @@ internal sealed class PromptExecutionControllerCastingTurnTests {
             Assert.That(_thread.CurrentTurn, Is.Null);
             Assert.That(Reopen().Turns.Single().ResponseText, Is.EqualTo(SquadRuntimeBinding.StaleMessage));
             Assert.That(Reopen().Turns.Single().CompletedAt, Is.Not.Null);
+            // Like other local-command admission rejections, rendered guidance is handled,
+            // not an attempted execution failure.
+            Assert.That(outcome.Status, Is.EqualTo(PromptDispatchStatus.Succeeded));
+            Assert.That(outcome.FailureKind, Is.EqualTo(PromptDispatchFailureKind.None));
+            Assert.That(controller.LastDispatchSucceeded, Is.True);
         });
     });
 
-    [Test]
-    public void DeclinedRosterConfirmationStillFinalizesAndPersistsTurn() => RunOnDispatcher(async () => {
-        var controller = CreateController(() => throw new AssertionException("Declined command reached runner."), confirm: false);
-        await controller.ExecutePromptAsync("/roster add rai", false, false);
+    [TestCase("/roster add rai")]
+    [TestCase("/cast")]
+    [TestCase("/hire")]
+    public void DeclinedCastingConfirmationStillFinalizesAndPersistsTurn(string command) => RunOnDispatcher(async () => {
+        var controller = CreateController(() => throw new AssertionException("Declined command reached runner."),
+            confirm: false, submission: VerifiedSubmission());
+        var outcome = await controller.ExecutePromptAsync(command, false, false);
         await _conversation.WaitForPendingSavesAsync();
         Assert.Multiple(() => {
             Assert.That(_runnerCalls, Is.Zero);
             Assert.That(_finalized, Is.EqualTo(_turns));
             Assert.That(_thread.CurrentTurn, Is.Null);
-            Assert.That(Reopen().Turns.Single().Prompt, Is.EqualTo("/roster add rai"));
+            Assert.That(Reopen().Turns.Single().Prompt, Is.EqualTo(command));
             Assert.That(Reopen().Turns.Single().CompletedAt, Is.Not.Null);
+            Assert.That(Reopen().Turns.Single().ResponseText,
+                Does.Contain(SquadCastingService.MutationDisclosure).And.Contain("Casting cancelled"));
+            Assert.That(outcome.Status, Is.EqualTo(PromptDispatchStatus.Succeeded));
+            Assert.That(controller.LastDispatchSucceeded, Is.True);
         });
+    });
+
+    [Test]
+    public void CastMenuAwaitsDialogDispatchAndPersistsDelayedCompletion() => RunOnDispatcher(async () => {
+        var directory = new DirectoryInfo(TestContext.CurrentContext.TestDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "squad-dash.slnx")))
+            directory = directory.Parent;
+        Assert.That(directory, Is.Not.Null);
+        var source = File.ReadAllText(Path.Combine(directory!.FullName, "SquadDash", "MainWindow.xaml.cs"));
+        var start = source.IndexOf("castMenuItem.Click +=", StringComparison.Ordinal);
+        var end = source.IndexOf("WorkspaceMenuItem.Items.Add(castMenuItem)", start, StringComparison.Ordinal);
+        Assert.That(source[start..end],
+            Does.Contain("async (_, _)").And.Contain("await _pec.ExecutePromptAsync(\"/cast\", addToHistory: false, clearPromptBox: false)"));
+
+        var runner = new TaskCompletionSource<SquadCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var controller = CreateController(() => runner.Task, submission: VerifiedSubmission());
+        var execution = controller.ExecutePromptAsync("/cast", addToHistory: false, clearPromptBox: false);
+        var origin = _turns.Single();
+        var later = BeginTurn("later menu turn");
+        AppendLine("later response", null);
+        Assert.That(execution.IsCompleted, Is.False);
+        runner.SetResult(new SquadCommandResult(true, 0, "", "", "menu result"));
+        Assert.That((await execution).Succeeded, Is.True);
+        Assert.Multiple(() => {
+            Assert.That(_finalized, Is.EqualTo(new[] { origin }));
+            Assert.That(_thread.CurrentTurn, Is.SameAs(later));
+            Assert.That(later.ResponseTextBuilder.ToString(), Is.EqualTo("later response"));
+            Assert.That(Reopen().Turns.Single(turn => turn.Prompt == "/cast").ResponseText, Does.Contain("menu result"));
+        });
+    });
+
+    [Test]
+    public void DirectDialogSubmissionPersistsDelayedResultWithoutAmbientTurn() => RunOnDispatcher(async () => {
+        var runner = new TaskCompletionSource<SquadCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var controller = CreateController(() => runner.Task);
+        var execution = controller.SubmitCastAgentAsync(VerifiedSubmission());
+        Assert.That(_thread.CurrentTurn, Is.Null);
+        Assert.That(execution.IsCompleted, Is.False);
+        var later = BeginTurn("later direct-submission turn");
+        AppendLine("later response", null);
+        runner.SetResult(new SquadCommandResult(false, 1, "", "", "direct submission diagnostic"));
+        await execution;
+        Assert.Multiple(() => {
+            Assert.That(_thread.CurrentTurn, Is.SameAs(later));
+            Assert.That(later.ResponseTextBuilder.ToString(), Is.EqualTo("later response"));
+            Assert.That(Reopen().Turns.Single(turn => turn.Prompt == "/cast").ResponseText,
+                Does.Contain("direct submission diagnostic").And.Contain(SquadCastingService.MutationDisclosure));
+            Assert.That(Reopen().Turns.Single(turn => turn.Prompt == "/cast").CompletedAt, Is.Not.Null);
+        });
+    });
+
+    [TestCase("/cast")]
+    [TestCase("/hire")]
+    public void StaleDialogAdmissionIsOwnedAndPersisted(string command) => RunOnDispatcher(async () => {
+        var submission = VerifiedSubmission();
+        var controller = CreateController(() => throw new AssertionException("Stale dialog reached runner."),
+            submission: submission);
+        _adapter.BeginRuntimeRefresh(_workspace.FolderPath);
+        var later = BeginTurn("unrelated existing prompt");
+        AppendLine("existing response", null);
+        _running = true;
+        var outcome = await controller.ExecutePromptAsync(command, false, false);
+        Assert.Multiple(() => {
+            Assert.That(_runnerCalls, Is.Zero);
+            Assert.That(outcome.Succeeded, Is.True);
+            Assert.That(_thread.CurrentTurn, Is.SameAs(later));
+            Assert.That(later.ResponseTextBuilder.ToString(), Is.EqualTo("existing response"));
+            Assert.That(Reopen().Turns.Single(turn => turn.Prompt == command).ResponseText, Does.Contain(SquadRuntimeBinding.StaleMessage));
+        });
+    });
+
+    [TestCase("/cast")]
+    [TestCase("/hire")]
+    public void DialogAndPersistenceWaitNeverRedirectLiveProviderOutput(string command) => RunOnDispatcher(async () => {
+        TranscriptTurnView? provider = null;
+        var submission = VerifiedSubmission();
+        var controller = CreateController(() => throw new AssertionException("Busy dialog reached runner."),
+            showDialog: appendLine => {
+                Assert.That(_thread.CurrentTurn, Is.SameAs(provider));
+                AppendLine("provider output during dialog", null);
+                appendLine("dialog admission message", null);
+                Assert.That(_thread.CurrentTurn, Is.SameAs(provider));
+                return submission;
+            });
+        provider = BeginTurn("provider prompt");
+        _running = true;
+        var saveGate = typeof(TranscriptConversationManager).GetField("_conversationStoreSaveGate",
+            BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_conversation)!;
+        Task<PromptDispatchOutcome> execution;
+        lock (saveGate) {
+            execution = controller.ExecutePromptAsync(command, false, false);
+            Assert.That(execution.IsCompleted, Is.False, "The real store write is waiting on the save gate.");
+            Assert.That(_thread.CurrentTurn, Is.SameAs(provider));
+            AppendLine("provider output during persistence", null);
+        }
+        Assert.That((await execution).Succeeded, Is.True);
+        var response = Reopen().Turns.Single(turn => turn.Prompt == command).ResponseText;
+        Assert.Multiple(() => {
+            Assert.That(_thread.CurrentTurn, Is.SameAs(provider));
+            Assert.That(response, Does.Contain("dialog admission message").And.Contain("Finish the current operation"));
+            Assert.That(response, Does.Not.Contain("provider output"));
+            Assert.That(provider.ResponseTextBuilder.ToString(),
+                Does.Contain("provider output during dialog").And.Contain("provider output during persistence"));
+            Assert.That(provider.ResponseTextBuilder.ToString(), Does.Not.Contain("dialog admission message"));
+        });
+    });
+
+    [TestCase("/cast list", false)]
+    [TestCase("/cast list", true)]
+    [TestCase("/cast", false)]
+    [TestCase("/hire", true)]
+    [TestCase("/roster add rai", true)]
+    public void ConfirmedClearInvalidatesDelayedCastingWithoutResurrectingTurns(
+        string command, bool replacementTurn) => RunOnDispatcher(async () => {
+        var runner = new TaskCompletionSource<SquadCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var controller = CreateController(() => runner.Task, submission: VerifiedSubmission());
+        var execution = controller.ExecutePromptAsync(command, false, false);
+        var origin = _turns.Single();
+        var clear = typeof(PromptExecutionController).GetMethod("HandleClearConfirmed",
+            BindingFlags.Instance | BindingFlags.NonPublic)!;
+        Assert.That(clear.Invoke(controller, ["/clear", false]), Is.True);
+        await _conversation.WaitForPendingSavesAsync();
+        var cleared = Reopen();
+        Assert.That(cleared.Turns, Is.Empty);
+        Assert.That(cleared.ClearedAt, Is.Not.Null);
+        Assert.That(cleared.SessionId, Is.EqualTo("prepared-after-clear"));
+        TranscriptTurnView? later = null;
+        if (replacementTurn) {
+            later = BeginTurn("replacement conversation prompt");
+            AppendLine("replacement response", null);
+            _conversation.SaveTranscriptTurnToConversation(later, DateTimeOffset.Now, "local-command-execute");
+            await _conversation.WaitForPendingSavesAsync();
+        }
+        runner.SetResult(new SquadCommandResult(true, 0, "", "", "obsolete casting result"));
+        var outcome = await execution;
+        var reopened = Reopen();
+        Assert.Multiple(() => {
+            Assert.That(outcome.Succeeded, Is.False);
+            Assert.That(outcome.Error, Does.Contain("originating conversation changed"));
+            Assert.That(controller.LastDispatchSucceeded, Is.False);
+            Assert.That(_finalized, Does.Not.Contain(origin));
+            Assert.That(origin.PersistedRecord, Is.Null);
+            Assert.That(_thread.CurrentTurn, Is.SameAs(later));
+            Assert.That(reopened.Turns.Any(turn => turn.Prompt == command), Is.False);
+            Assert.That(reopened.SessionId, Is.EqualTo(cleared.SessionId));
+        });
+        if (later is null) {
+            Assert.That(reopened.Turns, Is.Empty);
+            Assert.That(reopened.ClearedAt, Is.EqualTo(cleared.ClearedAt));
+        }
+        else {
+            Assert.That(reopened.Turns.Single().ResponseText, Is.EqualTo("replacement response"));
+            Assert.That(later.ResponseTextBuilder.ToString(), Is.EqualTo("replacement response"));
+        }
+    });
+
+    [Test]
+    public void ClearWithUnchangedSessionInvalidatesCastingGenerationBeforeViewReset() => RunOnDispatcher(async () => {
+        var runner = new TaskCompletionSource<SquadCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var controller = CreateController(() => runner.Task);
+        var sessionId = _conversation.CurrentSessionId;
+        var workstreamId = _conversation.ConversationState.WorkstreamStableId;
+        var generation = _conversation.ConversationGeneration;
+        var execution = controller.ExecutePromptAsync("/cast list", false, false);
+        _conversation.ClearAndPersist(_workspace.FolderPath, sessionId);
+        Assert.Multiple(() => {
+            Assert.That(_conversation.CurrentSessionId, Is.EqualTo(sessionId));
+            Assert.That(_conversation.ConversationState.WorkstreamStableId, Is.EqualTo(workstreamId));
+            Assert.That(_conversation.ConversationGeneration, Is.Not.EqualTo(generation));
+        });
+        runner.SetResult(new SquadCommandResult(true, 0, "", "", "obsolete same-session result"));
+        Assert.That((await execution).Succeeded, Is.False);
+        Assert.Multiple(() => {
+            Assert.That(_finalized, Is.Empty);
+            Assert.That(Reopen().Turns, Is.Empty);
+            Assert.That(Reopen().ClearedAt, Is.Not.Null);
+            Assert.That(_thread.CurrentTurn, Is.Null);
+        });
+    });
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void ConversationReloadInvalidatesCastingEvenWhenReturningToOrigin(bool switchWorkstream) => RunOnDispatcher(async () => {
+        var runner = new TaskCompletionSource<SquadCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var controller = CreateController(() => runner.Task);
+        var store = _conversation.ConversationStore;
+        var originalId = _conversation.ConversationState.WorkstreamStableId!;
+        var execution = controller.ExecutePromptAsync("/cast list", false, false);
+        if (switchWorkstream) {
+            var other = store.CreateWorkstream(_workspace.FolderPath, "Replacement");
+            await _conversation.LoadWorkstreamForExecutionAsync(other.StableId);
+        }
+        await _conversation.LoadWorkstreamForExecutionAsync(originalId);
+        var later = BeginTurn("after conversation reload");
+        AppendLine("reloaded response", null);
+        runner.SetResult(new SquadCommandResult(true, 0, "", "", "obsolete reloaded result"));
+        Assert.That((await execution).Succeeded, Is.False);
+        _conversation.SaveTranscriptTurnToConversation(later, DateTimeOffset.Now, "local-command-execute");
+        await _conversation.WaitForPendingSavesAsync();
+        var reopened = new WorkspaceConversationStore(_storeRoot).LoadWorkstream(_workspace.FolderPath, originalId, markViewed: false);
+        Assert.Multiple(() => {
+            Assert.That(_finalized, Is.Empty);
+            Assert.That(_thread.CurrentTurn, Is.SameAs(later));
+            Assert.That(later.ResponseTextBuilder.ToString(), Is.EqualTo("reloaded response"));
+            Assert.That(reopened.Turns.Single().ResponseText, Is.EqualTo("reloaded response"));
+        });
+    });
+
+    [TestCase("success")]
+    [TestCase("failure")]
+    [TestCase("exception")]
+    public void DelayedCastingDispatchOutcomeControlsWorkstreamCompletion(string result) => RunOnDispatcher(async () => {
+        var runner = new TaskCompletionSource<SquadCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var controller = CreateController(() => runner.Task);
+        var host = new PromptQueueCoordinator(new PromptQueue());
+        host.ConfigureWorkstreams(_conversation.ConversationStore, _workspace.FolderPath, () => true);
+        controller.WorkstreamCoordinator = host;
+        host.Queue.Enqueue("/cast list", 1);
+        var item = host.Queue.Items.Single();
+        controller.CurrentDispatchedItem = item;
+        await controller.BeginContinuousExecutionAsync();
+        var execution = controller.ExecutePromptAsync("/cast list", false, false);
+        Assert.Multiple(() => {
+            Assert.That(_runnerCalls, Is.EqualTo(1));
+            Assert.That(execution.IsCompleted, Is.False);
+            Assert.That(controller.LastDispatchSucceeded, Is.False);
+            Assert.That(host.RunningWorkstreamId, Is.Not.Null);
+            Assert.That(item.IsClaimed, Is.True);
+        });
+        if (result == "exception")
+            runner.SetException(new IOException("delayed execution exception"));
+        else
+            runner.SetResult(new SquadCommandResult(result == "success", result == "success" ? 0 : 1, "", "", "delayed " + result));
+        var outcome = await execution;
+        await controller.EndContinuousExecutionAsync(outcome.Succeeded);
+        Assert.Multiple(() => {
+            Assert.That(outcome.Succeeded, Is.EqualTo(result == "success"));
+            Assert.That(outcome.FailureKind, Is.EqualTo(result == "success" ? PromptDispatchFailureKind.None : PromptDispatchFailureKind.ProviderFailure));
+            Assert.That(controller.LastDispatchSucceeded, Is.EqualTo(result == "success"));
+            Assert.That(host.RunningWorkstreamId, Is.Null);
+            Assert.That(item.IsClaimed, Is.False);
+            Assert.That(Reopen().Turns.Single().CompletedAt, Is.Not.Null);
+            Assert.That(Reopen().Turns.Single().ResponseText, Does.Contain("delayed"));
+        });
+        if (result == "success")
+            Assert.That(host.Queue.Items, Is.Empty);
+        else {
+            Assert.That(host.Queue.Items, Is.EqualTo(new[] { item }));
+            Assert.That(item.DispatchError, Is.Not.Empty);
+            Assert.That(host.Queue.GetAutoDispatchCandidate(null, false), Is.Null);
+        }
     });
 
     [Test]
@@ -197,6 +485,9 @@ internal sealed class PromptExecutionControllerCastingTurnTests {
 
     private WorkspaceConversationState Reopen() => new WorkspaceConversationStore(_storeRoot).Load(_workspace.FolderPath);
 
+    private CastAgentWindow.CastAgentSubmission VerifiedSubmission() =>
+        CastAgentWindow.CreateVerifiedSubmission("Test", "Bob", "Engineer", null, _adapter.RuntimeBinding!);
+
     private TranscriptTurnView BeginTurn(string prompt) {
         var section = new Section();
         _thread.Document.Blocks.Add(section);
@@ -218,7 +509,9 @@ internal sealed class PromptExecutionControllerCastingTurnTests {
     }
 
     private PromptExecutionController CreateController(
-        Func<Task<SquadCommandResult>> runner, bool confirm = true, Func<Task>? refresh = null) {
+        Func<Task<SquadCommandResult>> runner, bool confirm = true, Func<Task>? refresh = null,
+        CastAgentWindow.CastAgentSubmission? submission = null,
+        Func<Action<string, Brush?>, CastAgentWindow.CastAgentSubmission?>? showDialog = null) {
         var registry = new AgentThreadRegistry(
             beginTranscriptTurn: (_, _) => { }, finalizeCurrentTurnResponse: _ => { },
             collapseCurrentTurnThinking: _ => { }, renderToolEntry: _ => { },
@@ -278,15 +571,20 @@ internal sealed class PromptExecutionControllerCastingTurnTests {
             updateInteractiveControlState: () => { }, updateLeadAgent: (_, _, _) => { },
             updateSessionState: _ => { }, refreshAgentCards: () => { }, refreshSidebar: () => { },
             setInstallStatus: _ => { }, canShowOwnedWindow: () => false, showTextWindow: (_, _) => { },
-            clearSessionView: () => { }, showTasksStatusWindow: () => { }, hideTasksStatusWindow: () => { },
+            clearSessionView: () => {
+                _conversation.ResetVirtualWindow();
+                _thread.CurrentTurn = null;
+                _thread.Document.Blocks.Clear();
+            }, showTasksStatusWindow: () => { }, hideTasksStatusWindow: () => { },
             showApprovalWindow: () => { }, showLiveTraceWindow: () => { }, showScreenshotHealthWindow: () => { },
-            runDoctor: () => { }, showCastAgentWindow: () => null,
+            runDoctor: () => { }, showCastAgentWindow: showDialog ?? (_ => submission),
             enqueuePrompt: (_, _) => throw new AssertionException("Unexpected legacy fallback."),
             showScreenshotOverlay: () => { }, triggerCodeHealthCycle: () => { },
             showRuntimeIssue: _ => new WorkspaceIssuePresentation("test", "test"), clearRuntimeIssue: () => { },
             waitForRoutingRepairSettleAsync: () => Task.CompletedTask, maybePublishRoutingIssue: (_, _) => { },
             promptHealthTimer: new DispatcherTimer(), waitForBridgeUiEventsAppliedAsync: () => Task.CompletedTask,
             getModelObservedThisSession: () => false, workspacePaths: new WorkspacePathsProvider(_workspace.FolderPath),
+            prepareSessionAsync: (_, _, _) => Task.FromResult("prepared-after-clear"),
             executeCastingAsync: (_, _) => { _runnerCalls++; return runner(); },
             confirmCasting: _ => confirm, refreshCastingAsync: _ => refresh?.Invoke() ?? Task.CompletedTask);
     }
