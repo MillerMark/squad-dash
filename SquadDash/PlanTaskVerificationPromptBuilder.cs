@@ -234,6 +234,35 @@ internal static class PlanTaskVerificationPromptBuilder
         if (level == PlanTaskVerificationLevel.Enhanced)
         {
             builder.AppendLine(PlanTaskVerificationInstructions.EnhancedIndependentReview);
+            var exampleIds = (task.ContractExamples ?? [])
+                .Select(example => example.ExampleId)
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .ToArray();
+            var proofIds = (task.ProofRequirements ?? [])
+                .Select(requirement => requirement.RequirementId)
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .ToArray();
+            builder.AppendLine("Enhanced verification has a finite boundary. Its structured boundary is the approved task requirements plus only " +
+                               "the proof-requirement and contract-example IDs listed below. On the first enhanced review, exercise representative " +
+                               "counterexamples inside those named behaviors. Later reviews must reuse the same boundary; do not turn one literal " +
+                               "input into an unlimited grammar, syntax, encoding, quoting, or indirection search unless that variation dimension is " +
+                               "explicitly named by the approved task. A potentially useful weakness outside this boundary belongs in " +
+                               "`outOfScopeObservations`; it must not produce `missingOrOverstatedWork`, a rework instruction, or a rework verdict.");
+            builder.AppendLine("Finite proof-requirement IDs: " +
+                               (proofIds.Length == 0 ? "(none)" : string.Join(", ", proofIds.Select(id => $"`{id}`"))));
+            builder.AppendLine("Finite contract-example IDs: " +
+                               (exampleIds.Length == 0 ? "(none)" : string.Join(", ", exampleIds.Select(id => $"`{id}`"))));
+            var priorObservations = task.VerificationHistory?
+                .SelectMany(report => report.OutOfScopeObservations ?? [])
+                .Where(item => !string.IsNullOrWhiteSpace(item))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray() ?? [];
+            if (priorObservations.Length > 0)
+            {
+                builder.AppendLine("Previously retained out-of-scope observations (preserve for completion reporting; do not reopen as defects):");
+                foreach (var observation in priorObservations)
+                    builder.AppendLine("- " + observation);
+            }
         }
         else
         {
@@ -250,6 +279,7 @@ internal static class PlanTaskVerificationPromptBuilder
         builder.AppendLine("- `accepted`: every claim finding is `supported`, `missingOrOverstatedWork` is `[]`, and `reworkInstructions` is `[]`.");
         builder.AppendLine("- `rework-required`: a definite, task-owned, bounded defect is supported by repository evidence and `reworkInstructions` contains the concrete correction.");
         builder.AppendLine("- `human-review-required`: a discrepancy is suspected, evidence is incomplete, ownership is uncertain, or product intent is ambiguous. Preserve it as a warning for human judgment; do not reject the result or invent rework instructions.");
+        builder.AppendLine("- `outOfScopeObservations`: useful concerns outside the approved finite verification boundary. Preserve them for completion reporting; they never justify rework in the current step.");
         builder.AppendLine("When definite bounded defects and concrete corrections exist, return `rework-required` even if separate findings remain `unclear`. Preserve those unclear findings for the next verification or human approval boundary; do not let them discard actionable rework.");
         builder.AppendLine("For `human-review-required`, `humanReview` is mandatory. Explain the situation, practical impact, and one recommended next action without reviewer jargon. " +
                            "Choose `recommendedAction` from `accept-step`, `continue-working`, `revise-plan`, or `retry-verification`. " +
@@ -286,7 +316,8 @@ internal static class PlanTaskVerificationPromptBuilder
         builder.AppendLine("    \"recommendedAction\": \"accept-step|continue-working|revise-plan|retry-verification\",");
         builder.AppendLine("    \"recommendation\": \"<recommended next action and why>\",");
         builder.AppendLine("    \"alternativeGuidance\": \"<optional guidance for another action>\"");
-        builder.AppendLine("  }");
+        builder.AppendLine("  },");
+        builder.AppendLine("  \"outOfScopeObservations\": [\"<useful observation outside the finite approved boundary; use [] when none>\"]");
         builder.AppendLine("}");
         builder.AppendLine("```");
     }

@@ -168,7 +168,7 @@ internal static class DecomposePlanningInstructions
                         var group = parsed.DecomposeGroups[item.DecomposeGroupId!];
                         var revision = group.HostRevision ?? PendingDecomposePlanStore.ComputeRevision(group);
                         return $"- groupId={group.GroupId}; revision={revision}; blockedTask={item.TaskId}; " +
-                               "actions=accept-step-complete|continue-working|request-corrections|replan-failed-task";
+                                "actions=accept-step-complete|accept-step-follow-up|continue-working|request-corrections|replan-failed-task";
                     })
                     .Distinct(StringComparer.Ordinal)
                     .ToArray();
@@ -246,7 +246,8 @@ internal static class DecomposePlanningInstructions
                     "request-corrections instead; SquadDash will open an editable correction draft and will not rerun the task. " +
                     "If the user explicitly says the interrupted step is already complete or asks to mark it complete, emit " +
                     "DECOMPOSE_RECOVERY_JSON with action accept-step-complete. SquadDash will perform host-controlled commit-range " +
-                    "review; do not emit DECOMPOSE_STEP_RESULT_JSON from an ordinary recovery conversation.");
+                    "review. If the user explicitly asks to preserve the remaining concern for later follow-up while accepting the " +
+                    "current step, emit action accept-step-follow-up. Do not emit DECOMPOSE_STEP_RESULT_JSON from an ordinary recovery conversation.");
             }
 
             var decisionCandidates = durablePlans

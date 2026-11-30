@@ -14787,10 +14787,14 @@ public partial class MainWindow : Window
             await AssessPlanRecoveryAsync(plan, recoveryTaskId, advisoryOnly: true);
             return true;
         }
-        if (decision.Action is "accept-step-complete" or "review-completed-work")
+        if (decision.Action is "accept-step-complete" or "accept-step-follow-up" or "review-completed-work")
         {
             return durablePlan?.LifecycleStatus == PlanLifecycleStatus.Interrupted &&
-                   await AcceptInterruptedStepAfterReviewAsync(durablePlan);
+                   await AcceptInterruptedStepAfterReviewAsync(
+                       durablePlan,
+                       decision.Action == "accept-step-follow-up"
+                           ? PlanTaskReviewNoteDisposition.FollowUp
+                           : PlanTaskReviewNoteDisposition.AcceptedRisk);
         }
         if (decision.Action == "replan-failed-task")
         {
@@ -14894,7 +14898,8 @@ public partial class MainWindow : Window
     private void QueueDecomposeReplan(
         PendingDecomposePlan plan,
         string taskId,
-        string? repositoryContext = null)
+        string? repositoryContext = null,
+        string? userNote = null)
     {
         var failedTask = plan.Group.Tasks.FirstOrDefault(task =>
             string.Equals(task.Id, taskId, StringComparison.Ordinal));
@@ -14911,6 +14916,9 @@ public partial class MainWindow : Window
             (string.IsNullOrWhiteSpace(repositoryContext)
                 ? string.Empty
                 : "Repository context:\n" + repositoryContext.Trim() + "\n\n") +
+            (PlanTaskReviewNotes.Normalize(userNote) is { } revisionNote
+                ? "User guidance for this revision:\n" + revisionNote + "\n\n"
+                : string.Empty) +
             "Blocked task JSON:\n" + System.Text.Json.JsonSerializer.Serialize(failedTask) + "\n\n" +
             DecomposePlanningInstructions.LoadSpecification();
         var attachments = new List<FollowUpAttachment>();
@@ -14953,7 +14961,7 @@ public partial class MainWindow : Window
         QueueEditablePlanPrompt(
             "Revise the remaining plan based on the requested changes below.\r\n\r\n" +
             "What should be different?\r\n\r\n" +
-            "[Describe the change you want]\r\n",
+            (PlanTaskReviewNotes.Normalize(userNote) ?? "[Describe the change you want]") + "\r\n",
             "[Describe the change you want]",
             "Revise remaining plan",
             "decompose-replan-draft",
@@ -15230,7 +15238,10 @@ public partial class MainWindow : Window
         QueueAddressUncheckedItems(plan, reviewedTaskId, unapprovedItems, firstGate!.GateId);
     }
 
-    private async Task QueuePlanRecoveryCorrectionAsync(PendingDecomposePlan plan, string taskId)
+    private async Task QueuePlanRecoveryCorrectionAsync(
+        PendingDecomposePlan plan,
+        string taskId,
+        string? userNote = null)
     {
         if (IsPlanRecoveryActionBusy(plan.Group.GroupId))
             throw new InvalidOperationException(
@@ -15334,7 +15345,7 @@ public partial class MainWindow : Window
                 ? $"Continue working on {stepLabel} without repeating its completed work.\r\n\r\n"
                 : $"Continue the existing repair for {stepLabel} without repeating completed work.\r\n\r\n") +
             "What is incomplete or needs correction?\r\n\r\n" +
-            "[Describe the bounded correction]\r\n",
+            (PlanTaskReviewNotes.Normalize(userNote) ?? "[Describe the bounded correction]") + "\r\n",
             "[Describe the bounded correction]",
             $"Correct {stepLabel}",
             "plan-recovery-correction-draft",
@@ -24266,6 +24277,7 @@ public partial class MainWindow : Window
                 humanChecklistItems.Length > 0);
         Action refreshHumanReviewActions = () => { };
         var panel = new WrapPanel { Orientation = Orientation.Horizontal };
+        TextBox? exhaustedReviewNoteBox = null;
         var cardDocument = new FlowDocument
         {
             PagePadding = new Thickness(0),
@@ -24786,6 +24798,8 @@ public partial class MainWindow : Window
                 recoveryHead,
                 (ancestor, descendant) => IsCachedRecoveryAncestor(ancestor, descendant),
                 correctionActivity);
+        var isExhaustedReviewDecision = recoveryActionSet?.Actions.Any(action =>
+            string.Equals(action.ProtocolAction, "accept-step-follow-up", StringComparison.Ordinal)) == true;
         var decisionPrompt = PlanRecoveryDecisionPromptResolver.Resolve(
             attentionCard,
             recoveryActionSet);
@@ -24882,7 +24896,14 @@ public partial class MainWindow : Window
                         action.Label,
                         action.Hint,
                         async () => await AcceptInterruptedStepAfterReviewAsync(
-                            _planStore?.Load(durablePlan.PlanId) ?? durablePlan));
+                            _planStore?.Load(durablePlan.PlanId) ?? durablePlan,
+                            string.Equals(
+                                action.ProtocolAction,
+                                "accept-step-follow-up",
+                                StringComparison.Ordinal)
+                                ? PlanTaskReviewNoteDisposition.FollowUp
+                                : PlanTaskReviewNoteDisposition.AcceptedRisk,
+                            exhaustedReviewNoteBox?.Text));
                     break;
                 case PlanRecoverySurfaceActionKind.ResumePlan when durablePlan is not null:
                     AddAsyncAction(
@@ -24902,7 +24923,10 @@ public partial class MainWindow : Window
                         AddAsyncAction(
                             action.Label,
                             action.Hint,
-                            async () => await QueuePlanRecoveryCorrectionAsync(plan, taskId));
+                            async () => await QueuePlanRecoveryCorrectionAsync(
+                                plan,
+                                taskId,
+                                exhaustedReviewNoteBox?.Text));
                     }
                     else
                     {
@@ -24916,7 +24940,10 @@ public partial class MainWindow : Window
                     AddAction(
                         action.Label,
                         action.Hint,
-                        () => QueueDecomposeReplan(plan, taskId),
+                        () => QueueDecomposeReplan(
+                            plan,
+                            taskId,
+                            userNote: exhaustedReviewNoteBox?.Text),
                         removeAfterAction: false,
                         tone: action.Tone);
                     break;
@@ -24992,6 +25019,8 @@ public partial class MainWindow : Window
                     completedWorkReview.ComparisonHint,
                     () => _ = OpenInterruptedTaskReviewAsync(durablePlan.PlanId, durablePlan.Revision));
             }
+            if (isExhaustedReviewDecision)
+                AddExhaustedReviewNoteEditor();
             foreach (var action in recoveryActionSet?.Actions ?? [])
                 AddCanonicalRecoveryAction(action);
             blocks.Add(TranscriptQuickReplyFactory.CreateContainer(panel, recoveryTag));
@@ -25307,6 +25336,43 @@ public partial class MainWindow : Window
             link.Click += (_, _) => action();
             paragraph.Inlines.Add(link);
             blocks.Add(paragraph);
+        }
+
+        void AddExhaustedReviewNoteEditor()
+        {
+            if (exhaustedReviewNoteBox is not null)
+                return;
+
+            var stack = new StackPanel { Margin = new Thickness(0, 2, 0, 10) };
+            var label = new TextBlock
+            {
+                Text = "Notes (optional unless saving for follow-up)",
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 4),
+            };
+            label.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
+            label.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeSmall");
+            stack.Children.Add(label);
+
+            exhaustedReviewNoteBox = new TextBox
+            {
+                AcceptsReturn = true,
+                TextWrapping = TextWrapping.Wrap,
+                MinHeight = 72,
+                MaxHeight = 150,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Padding = new Thickness(7, 5, 7, 5),
+            };
+            TranscriptApprovalCardBuilder.ConfigureNoteEditor(exhaustedReviewNoteBox);
+            exhaustedReviewNoteBox.SetResourceReference(TextBox.BackgroundProperty, "ApprovalFieldSurface");
+            exhaustedReviewNoteBox.SetResourceReference(TextBox.ForegroundProperty, "LabelText");
+            exhaustedReviewNoteBox.SetResourceReference(TextBox.BorderBrushProperty, "InputBorder");
+            System.Windows.Automation.AutomationProperties.SetName(
+                exhaustedReviewNoteBox,
+                "Exhausted review notes");
+            stack.Children.Add(exhaustedReviewNoteBox);
+            blocks.Add(new BlockUIContainer(stack) { Margin = new Thickness(0) });
+            copyParts.Add("Notes can guide another correction or be retained for the plan-completion report.");
         }
 
         void AddRecoveryRecommendationText(InlineCollection inlines, string text)
@@ -27443,7 +27509,10 @@ public partial class MainWindow : Window
             entry.Window.SetActionStatus(title, message);
     }
 
-    private async Task<bool> AcceptInterruptedStepAfterReviewAsync(Plan displayedPlan)
+    private async Task<bool> AcceptInterruptedStepAfterReviewAsync(
+        Plan displayedPlan,
+        string reviewNoteDisposition = PlanTaskReviewNoteDisposition.AcceptedRisk,
+        string? reviewNote = null)
     {
         if (_currentWorkspace is null || _planStore is null) return false;
         if (IsPlanRecoveryActionBusy(displayedPlan.PlanId))
@@ -27720,6 +27789,39 @@ public partial class MainWindow : Window
         // Consume the recovery surface only after validation succeeds. A rejected or stale
         // action remains in place instead of disappearing and being regenerated as an apparently
         // endless prompt loop. The completion button itself is the explicit user decision.
+        var normalizedReviewNote = PlanTaskReviewNotes.Normalize(reviewNote);
+        if (normalizedReviewNote is null &&
+            string.Equals(
+                reviewNoteDisposition,
+                PlanTaskReviewNoteDisposition.FollowUp,
+                StringComparison.Ordinal))
+        {
+            var latestReview = pendingTask.VerificationHistory?.LastOrDefault();
+            normalizedReviewNote = latestReview?.MissingOrOverstatedWork is { Count: > 0 } remaining
+                ? string.Join(Environment.NewLine, remaining.Select(item => "- " + item.Trim()))
+                : latestReview?.Summary;
+        }
+        if (normalizedReviewNote is not null)
+        {
+            var notedPlan = PlanTaskReviewNotes.Add(
+                storedPlan,
+                taskId,
+                reviewNoteDisposition,
+                normalizedReviewNote,
+                DateTimeOffset.UtcNow);
+            if (!ReferenceEquals(notedPlan, storedPlan))
+            {
+                if (!TryPublishPlanProgress(notedPlan, out var noteSaveError))
+                {
+                    ReportPlanActionIssue(
+                        storedPlan.PlanId,
+                        "Review note not saved",
+                        noteSaveError ?? "SquadDash could not preserve the review note before accepting this step.");
+                    return false;
+                }
+                storedPlan = notedPlan;
+            }
+        }
         PrepareForHostRecoveryAction();
 
         if (_planRuntimeCoordinator is null)

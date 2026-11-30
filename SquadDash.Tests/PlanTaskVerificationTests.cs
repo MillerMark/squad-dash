@@ -1215,7 +1215,12 @@ internal sealed class PlanTaskVerificationTests
     public void EnhancedVerificationPrompt_IsHostDirectedAndRequiresRiskDerivedCrossExamination()
     {
         var plan = MakePlan();
-        var task = plan.Tasks[1] with { VerificationLevel = PlanTaskVerificationLevel.Enhanced };
+        var task = plan.Tasks[1] with
+        {
+            VerificationLevel = PlanTaskVerificationLevel.Enhanced,
+            ProofRequirements = [new PlanTaskProofRequirement("protected-write", "automated-test", "Deny the approved direct write case.")],
+            ContractExamples = [new PlanTaskContractExample("literal-write", "Direct literal write", "Set-Content protected.json", "The write is denied.")],
+        };
         plan = plan with { Tasks = [plan.Tasks[0], task] };
         var candidate = new DecomposeStepResult(
             "P", "P-2", "rev", "complete", "abcdef1", "Wired consumer", null,
@@ -1231,7 +1236,37 @@ internal sealed class PlanTaskVerificationTests
             Assert.That(prompt, Does.Contain("enhanced independent review"));
             Assert.That(prompt, Does.Contain("plausible alternative explanations and negative cases"));
             Assert.That(prompt, Does.Contain("whether the tests would fail when the behavior is broken"));
+            Assert.That(prompt, Does.Contain("finite approved verification boundary"));
+            Assert.That(prompt, Does.Contain("`protected-write`"));
+            Assert.That(prompt, Does.Contain("`literal-write`"));
+            Assert.That(prompt, Does.Contain("unlimited grammar, syntax, encoding, quoting, or indirection search"));
+            Assert.That(prompt, Does.Contain("outOfScopeObservations"));
             Assert.That(prompt, Does.Not.Contain("cross-examination"));
+        });
+    }
+
+    [Test]
+    public void Parser_PreservesOutOfScopeObservationsWithoutTurningThemIntoRework()
+    {
+        var json = """
+            PLAN_TASK_VERIFICATION_JSON:
+            {"planId":"P","taskId":"P-2","revision":"rev","evaluatedCommit":"abcdef1",
+             "verdict":"accepted","summary":"approved boundary passes","claimFindings":[],
+             "missingOrOverstatedWork":[],"testAssessment":"focused checks pass",
+             "reworkInstructions":[],"humanReview":null,
+             "outOfScopeObservations":["A different indirection class may deserve later study."]}
+            """;
+
+        var parsed = PlanTaskVerificationResultParser.TryParse(json, out var result, out var error);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(parsed, Is.True, error);
+            Assert.That(result!.Verdict, Is.EqualTo(PlanTaskVerificationVerdict.Accepted));
+            Assert.That(result.OutOfScopeObservations,
+                Is.EqualTo(new[] { "A different indirection class may deserve later study." }));
+            Assert.That(result.MissingOrOverstatedWork, Is.Empty);
+            Assert.That(result.ReworkInstructions, Is.Empty);
         });
     }
 

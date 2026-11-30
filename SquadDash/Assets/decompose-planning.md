@@ -93,6 +93,15 @@ sufficiently cover. Select enhanced only for a named high-risk failure mode requ
 counterexample and negative-case scrutiny. Do not use enhanced verification to compensate for an
 overly broad task; split independent outcomes first.
 
+Enhanced verification must have a finite, structured boundary. Define that boundary with named
+`proofRequirements` and a minimal set of `contractExamples`, and state material exclusions or
+accepted residual risks in the task description. Each example represents the behavior and only the
+variation dimensions explicitly named by its input and expected behavior; it is not permission for
+an unlimited grammar, quoting, encoding, syntax, or indirection search. The first enhanced review
+exercises representative counterexamples inside this approved boundary. Every later review reuses
+the same boundary unless the user approves a plan revision. Useful weaknesses discovered outside
+the boundary are retained as completion-report observations, not converted into automatic rework.
+
 Before submission, apply this proportionality check:
 - Does the selected design deliver the complete request rather than a reduced interpretation?
 - Could an existing host or product path provide the same functionality with fewer runtime actors or failure modes?

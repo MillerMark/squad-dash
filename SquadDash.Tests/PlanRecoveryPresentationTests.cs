@@ -338,6 +338,65 @@ internal sealed class PlanRecoveryPresentationTests
     }
 
     [Test]
+    public void ExhaustedAutomatedReview_OffersAcceptanceFollowUpCorrectionAndPlanRevision()
+    {
+        var report = new PlanTaskVerificationReport(
+            PlanTaskVerificationVerdict.ReworkRequired,
+            "One residual issue remains.",
+            [new PlanTaskVerificationFinding("Direct mutation is denied", "overstated", "One literal form remains.")],
+            ["One literal form remains."],
+            "Focused tests otherwise pass.",
+            ["Handle the remaining literal form."],
+            "2222222",
+            DateTimeOffset.UtcNow,
+            AutomaticCorrectionsUsed: 2,
+            AutomaticCorrectionLimit: 2,
+            AutomaticCorrectionScheduled: false);
+        var task = new PlanTask(
+            "PLAN-001",
+            "Protect files",
+            "Keep ordinary coding available.",
+            [],
+            "high",
+            PlanTaskStatus.HumanReviewRequired,
+            VerificationHistory: [report with { CompletedAt = DateTimeOffset.UtcNow.AddMinutes(-1) }, report],
+            DisplayStepLabel: "6",
+            Commits:
+            [
+                new PlanEvidenceCommit("1111111", PlanRecoveryCommitRelation.Task, "Initial implementation"),
+                new PlanEvidenceCommit("2222222", PlanRecoveryCommitRelation.Task, "Correction"),
+            ]);
+        var evidence = new PlanTaskCommitEvidence(
+            task.TaskId,
+            "attempt-1",
+            "0000000",
+            "2222222",
+            "Implemented targeted protection.",
+            new DecomposeStepVerification("passed", "dotnet test", "green"),
+            ChangedFiles: ["Squad.SDK/squadService.ts"]);
+        var plan = TestPlan(evidence) with { Tasks = [task] };
+
+        var presentation = PlanRecoveryActionSetBuilder.Build(plan, task.TaskId);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(presentation.DecisionPrompt, Does.Contain("2 verification rounds"));
+            Assert.That(presentation.DecisionPrompt, Does.Contain("2/2"));
+            Assert.That(presentation.DecisionPrompt, Does.Contain("Preserved task commits: 2"));
+            Assert.That(presentation.Actions.Select(action => action.Label), Is.EqualTo(new[]
+            {
+                "Accept Current Work & Continue",
+                "Save for Follow-up & Continue",
+                "Try Another Correction…",
+                "Revise the Plan…",
+            }));
+            Assert.That(presentation.Actions.Select(action => action.ProtocolAction), Does.Contain("accept-step-follow-up"));
+            Assert.That(presentation.Actions.Single(action => action.Label == "Try Another Correction…").Hint,
+                Does.Contain("usage or cost"));
+        });
+    }
+
+    [Test]
     public void HumanReviewGatePolicy_CombinesSingleDirectHumanProofGate()
     {
         var reviewed = new PlanTask(
@@ -585,7 +644,7 @@ internal sealed class PlanRecoveryPresentationTests
     }
 
     [Test]
-    public void RecoveryAction_DefinitiveReworkDoesNotOfferCompletionOverride()
+    public void RecoveryAction_DefinitiveReworkAtExhaustionOffersExplicitProductDecision()
     {
         const string baseline = "300baebabd377af8f47d10fa02c35512323b53ca";
         const string commit = "ba178610112bf6d7cbc8237eabbaad21465bdfd3";
@@ -625,9 +684,15 @@ internal sealed class PlanRecoveryPresentationTests
             Assert.That(primary.Kind, Is.EqualTo(PlanRecoveryPrimaryActionKind.ContinueWorking));
             Assert.That(primary.Label, Is.EqualTo("Continue Working on Step 2"));
             Assert.That(actions.Actions.Select(action => action.Kind),
-                Is.EqualTo(new[] { PlanRecoverySurfaceActionKind.ContinueWorking }));
+                Is.EqualTo(new[]
+                {
+                    PlanRecoverySurfaceActionKind.AcceptStep,
+                    PlanRecoverySurfaceActionKind.AcceptStep,
+                    PlanRecoverySurfaceActionKind.ContinueWorking,
+                    PlanRecoverySurfaceActionKind.RepairReviewInstructions,
+                }));
             Assert.That(actions.Actions.Select(action => action.ProtocolAction),
-                Does.Not.Contain("accept-step-complete"));
+                Does.Contain("accept-step-complete").And.Contain("accept-step-follow-up"));
         });
     }
 

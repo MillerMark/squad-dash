@@ -86,6 +86,52 @@ internal sealed class PlanApprovedReviewNotesFollowUpTests
         });
     }
 
+    [Test]
+    public void AcceptedStepNotesAndDeferredObservationsReachCompletionSummaryAndFollowUp()
+    {
+        var completed = MakeCompletedPlan();
+        var task = completed.Tasks[0] with
+        {
+            ReviewNotes =
+            [
+                new PlanTaskReviewNote(
+                    "note-1",
+                    PlanTaskReviewNoteDisposition.FollowUp,
+                    "Revisit the remaining parser hardening later.",
+                    DateTimeOffset.UtcNow),
+            ],
+            VerificationHistory =
+            [
+                new PlanTaskVerificationReport(
+                    PlanTaskVerificationVerdict.Accepted,
+                    "Approved finite boundary passes.",
+                    [],
+                    [],
+                    "Focused checks pass.",
+                    [],
+                    "abc1234",
+                    DateTimeOffset.UtcNow,
+                    OutOfScopeObservations: ["Alias indirection was outside the approved boundary."]),
+            ],
+        };
+        completed = completed with { Tasks = [task] };
+
+        var summary = PlanCompletionSummaryBuilder.Build(completed);
+        var prompt = PlanApprovedReviewNotesFollowUp.BuildPrompt(completed);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(summary.Subject, Is.EqualTo("Plan completed: Test Plan"));
+            Assert.That(summary.Body, Does.Contain("## Executive summary"));
+            Assert.That(summary.Body, Does.Contain(":::detail Technical details"));
+            Assert.That(summary.Body, Does.Contain("Revisit the remaining parser hardening later."));
+            Assert.That(summary.Body, Does.Contain("Alias indirection was outside the approved boundary."));
+            Assert.That(prompt, Does.Contain("Revisit the remaining parser hardening later."));
+            Assert.That(prompt, Does.Contain("Alias indirection was outside the approved boundary."));
+            Assert.That(PlanApprovedReviewNotesFollowUp.CountNotedItems(completed), Is.EqualTo(2));
+        });
+    }
+
     private static Plan MakeCompletedPlan()
     {
         var plan = MakeReviewPlan();

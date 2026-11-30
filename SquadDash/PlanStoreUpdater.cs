@@ -352,7 +352,8 @@ internal static class PlanStoreUpdater
                 string.Equals(task.TaskId, taskId, StringComparison.Ordinal))?.Handoff?.ExecutionAttemptId,
             automaticCorrectionsUsed,
             automaticCorrectionLimit,
-            AutomaticCorrectionScheduled: automaticReworkAvailable);
+            AutomaticCorrectionScheduled: automaticReworkAvailable,
+            OutOfScopeObservations: result.OutOfScopeObservations);
         var targetStatus = result.Verdict switch
         {
             PlanTaskVerificationVerdict.Accepted => PlanTaskStatus.Executing,

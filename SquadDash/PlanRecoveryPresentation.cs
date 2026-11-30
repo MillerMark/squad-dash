@@ -724,6 +724,62 @@ internal static class PlanRecoveryActionSetBuilder
                 actions);
         }
 
+        var latestReview = task?.VerificationHistory?.LastOrDefault();
+        var correctionsUsed = latestReview?.AutomaticCorrectionsUsed ?? 0;
+        var correctionLimit = latestReview?.AutomaticCorrectionLimit ?? 0;
+        var exhaustedReview = task?.Status == PlanTaskStatus.HumanReviewRequired &&
+                              string.Equals(
+                                  latestReview?.Verdict,
+                                  PlanTaskVerificationVerdict.ReworkRequired,
+                                  StringComparison.Ordinal) &&
+                              latestReview?.AutomaticCorrectionsUsed.HasValue == true &&
+                              latestReview.AutomaticCorrectionLimit.HasValue &&
+                              correctionsUsed >= correctionLimit;
+        if (exhaustedReview &&
+            PlanRecoveryActionPresentationBuilder.HasDurableTaskCommitEvidence(plan, taskId))
+        {
+            var reviewCount = task!.VerificationHistory?.Count ?? 0;
+            var preservedCommitCount = (task.Commits ?? [])
+                .Where(commit => !string.IsNullOrWhiteSpace(commit.Commit))
+                .Select(commit => commit.Commit)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Count();
+            actions.Add(new PlanRecoverySurfaceActionPresentation(
+                PlanRecoverySurfaceActionKind.AcceptStep,
+                "Accept Current Work & Continue",
+                $"Accept the preserved {stepLabel} result with the remaining review findings recorded as residual risk. " +
+                "SquadDash will revalidate the commit range before continuing.",
+                "accept-step-complete",
+                PrimaryKind: PlanRecoveryPrimaryActionKind.AcceptStep));
+            actions.Add(new PlanRecoverySurfaceActionPresentation(
+                PlanRecoverySurfaceActionKind.AcceptStep,
+                "Save for Follow-up & Continue",
+                $"Accept the preserved {stepLabel} result now and retain your note for the plan-completion report and post-completion follow-up review.",
+                "accept-step-follow-up",
+                PrimaryKind: PlanRecoveryPrimaryActionKind.AcceptStep));
+            actions.Add(new PlanRecoverySurfaceActionPresentation(
+                PlanRecoverySurfaceActionKind.ContinueWorking,
+                "Try Another Correction…",
+                "Prepare one more bounded correction using your note. This starts additional AI work and may incur additional usage or cost.",
+                "request-corrections",
+                QuickReplyTone.Warning,
+                PlanRecoveryPrimaryActionKind.ContinueWorking));
+            actions.Add(new PlanRecoverySurfaceActionPresentation(
+                PlanRecoverySurfaceActionKind.RepairReviewInstructions,
+                "Revise the Plan…",
+                "Change this step's requirements or verification boundary while preserving completed work.",
+                "replan-failed-task"));
+            return new PlanRecoveryActionSetPresentation(
+                $"Automated review is exhausted after {reviewCount} verification round" +
+                (reviewCount == 1 ? string.Empty : "s") +
+                $". The automatic correction budget is {correctionsUsed}/{correctionLimit}. " +
+                (preservedCommitCount > 0
+                    ? $"Preserved task commits: {preservedCommitCount}. "
+                    : string.Empty) +
+                "Review the remaining risk, add an optional note, then choose how to proceed.",
+                actions);
+        }
+
         var primary = PlanRecoveryActionPresentationBuilder.Build(
             plan, taskId, currentHead, isAncestor);
         var hasAcceptedReview = PlanRecoveryPresentationBuilder.HasCurrentAcceptedReview(plan, taskId);

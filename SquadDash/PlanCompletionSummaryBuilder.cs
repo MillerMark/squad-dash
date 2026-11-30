@@ -36,6 +36,42 @@ internal static class PlanCompletionSummaryBuilder
         builder.AppendLine();
         builder.AppendLine("The plan completed successfully. This summary is assembled from durable task handoffs, " +
                            "independent verification reports, validation evidence, rework history, and human approvals.");
+        var reviewNotes = PlanTaskReviewNotes.Resolve(plan);
+        var deferredObservations = plan.Tasks
+            .SelectMany(task => (task.VerificationHistory ?? [])
+                .SelectMany(report => (report.OutOfScopeObservations ?? [])
+                    .Select(observation => (Task: task, Observation: observation))))
+            .Where(item => !string.IsNullOrWhiteSpace(item.Observation))
+            .DistinctBy(item => (item.Task.TaskId, item.Observation), EqualityComparer<(string, string)>.Default)
+            .ToArray();
+        var verificationRounds = plan.Tasks.Sum(task => task.VerificationHistory?.Count ?? 0);
+        builder.AppendLine();
+        builder.AppendLine("## Executive summary");
+        builder.AppendLine($"- Completed tasks: **{plan.Tasks.Count(task => task.Status == PlanTaskStatus.Complete)} of {plan.Tasks.Count}**");
+        builder.AppendLine($"- Independent verification rounds: **{verificationRounds}**");
+        builder.AppendLine($"- Execution warnings: **{plan.Tasks.Sum(task => task.ExecutionAnomalies?.Count ?? 0)}**");
+        builder.AppendLine($"- Notes and deferred observations retained for follow-up: **{reviewNotes.Count + deferredObservations.Length}**");
+
+        if (reviewNotes.Count > 0)
+        {
+            builder.AppendLine();
+            builder.AppendLine("## Follow-up notes");
+            foreach (var (task, note) in reviewNotes)
+            {
+                builder.AppendLine($"- **{task.Title ?? task.TaskId}** — {PlanTaskReviewNoteDisposition.DisplayName(note.Disposition)}");
+                builder.AppendLine($"  - {note.Text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\n", "\n  - ", StringComparison.Ordinal)}");
+            }
+        }
+        if (deferredObservations.Length > 0)
+        {
+            builder.AppendLine();
+            builder.AppendLine("## Deferred verification observations");
+            foreach (var (task, observation) in deferredObservations)
+                builder.AppendLine($"- **{task.Title ?? task.TaskId}** — {observation}");
+        }
+
+        builder.AppendLine();
+        builder.AppendLine(":::detail Technical details");
         builder.AppendLine();
         builder.AppendLine("## Timeline");
         AddTime(builder, "Created", plan.Timestamps.CreatedAt);
@@ -103,6 +139,8 @@ internal static class PlanCompletionSummaryBuilder
                     builder.AppendLine($"  - **{report.Verdict}** — {report.Summary}");
                     foreach (var discrepancy in report.MissingOrOverstatedWork)
                         builder.AppendLine($"    - Missing or overstated: {discrepancy}");
+                    foreach (var observation in report.OutOfScopeObservations ?? [])
+                        builder.AppendLine($"    - Deferred observation: {observation}");
                 }
             }
             var requestedReworks = task.AttemptHistory?.Count(attempt =>
@@ -142,6 +180,8 @@ internal static class PlanCompletionSummaryBuilder
                 }
             }
         }
+
+        builder.AppendLine(":::");
 
         return builder.ToString().TrimEnd();
     }

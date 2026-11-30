@@ -366,7 +366,10 @@ internal sealed record PlanTaskVerificationResult(
     IReadOnlyList<string> ReworkInstructions,
     [property: JsonPropertyName("humanReview")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    PlanTaskHumanReviewBrief? HumanReview = null);
+    PlanTaskHumanReviewBrief? HumanReview = null,
+    [property: JsonPropertyName("outOfScopeObservations")]
+    [property: JsonConverter(typeof(VerificationNarrativeListJsonConverter))]
+    IReadOnlyList<string>? OutOfScopeObservations = null);
 
 internal sealed class VerificationNarrativeListJsonConverter : JsonConverter<IReadOnlyList<string>>
 {
@@ -553,6 +556,11 @@ internal static class PlanTaskVerificationResultParser
             ReworkInstructions = (parsed.ReworkInstructions ?? [])
                 .Where(item => !string.IsNullOrWhiteSpace(item))
                 .Select(item => item.Trim())
+                .ToArray(),
+            OutOfScopeObservations = (parsed.OutOfScopeObservations ?? [])
+                .Where(item => !string.IsNullOrWhiteSpace(item))
+                .Select(item => item.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray(),
             HumanReview = parsed.HumanReview is null
                 ? null

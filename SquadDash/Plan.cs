@@ -275,6 +275,17 @@ internal sealed record PlanTaskVerificationFinding(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
                                                 string? FindingId = null);
 
+/// <summary>
+/// A user-authored note captured at an exhausted automated-review boundary. Notes that request
+/// more work are supplied to that work immediately; notes recorded while accepting the current
+/// result remain durable so the completion summary and post-completion review can revisit them.
+/// </summary>
+internal sealed record PlanTaskReviewNote(
+    [property: JsonPropertyName("noteId")] string NoteId,
+    [property: JsonPropertyName("disposition")] string Disposition,
+    [property: JsonPropertyName("text")] string Text,
+    [property: JsonPropertyName("recordedAt")] DateTimeOffset RecordedAt);
+
 /// <summary>An immutable independent review of one candidate task handoff.</summary>
 internal sealed record PlanTaskVerificationReport(
     [property: JsonPropertyName("verdict")] string Verdict,
@@ -308,7 +319,10 @@ internal sealed record PlanTaskVerificationReport(
                                                 int? AutomaticCorrectionLimit = null,
     [property: JsonPropertyName("automaticCorrectionScheduled")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-                                                bool? AutomaticCorrectionScheduled = null);
+                                                bool? AutomaticCorrectionScheduled = null,
+    [property: JsonPropertyName("outOfScopeObservations")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+                                                IReadOnlyList<string>? OutOfScopeObservations = null);
 
 internal sealed record PlanTaskExecutionOrigin(
     [property: JsonPropertyName("originTaskId")] string OriginTaskId,
@@ -422,7 +436,10 @@ internal sealed record PlanTask(
                                                 string? ResumeInstructions = null,
     [property: JsonPropertyName("automaticContinuationCount")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-                                                int AutomaticContinuationCount = 0);
+                                                int AutomaticContinuationCount = 0,
+    [property: JsonPropertyName("reviewNotes")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+                                                IReadOnlyList<PlanTaskReviewNote>? ReviewNotes = null);
 
 /// <summary>
 /// A first-class human approval gate — a dependency barrier between task groups.
