@@ -25009,7 +25009,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (attentionCard.Category is PlanAttentionCategory.AutomaticWorkExhausted or
+        if (isExhaustedReviewDecision ||
+            attentionCard.Category is PlanAttentionCategory.AutomaticWorkExhausted or
                 PlanAttentionCategory.AutomatedReviewIncomplete)
         {
             if (completedWorkReview is not null && durablePlan is not null)
