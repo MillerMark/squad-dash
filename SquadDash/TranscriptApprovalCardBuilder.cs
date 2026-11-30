@@ -1349,7 +1349,7 @@ internal static class TranscriptApprovalCardBuilder
         return new ControlTemplate(typeof(CheckBox)) { VisualTree = presenter };
     }
 
-    private static void AttachNoteEditorMouseFocusHandlers(TextBox noteBox)
+    internal static void AttachNoteEditorMouseFocusHandlers(TextBox noteBox)
     {
         var noteSelectionAnchor = 0;
         noteBox.PreviewMouseLeftButtonDown += (_, e) =>

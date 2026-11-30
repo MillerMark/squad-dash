@@ -25357,14 +25357,24 @@ public partial class MainWindow : Window
 
             exhaustedReviewNoteBox = new TextBox
             {
-                AcceptsReturn = true,
-                TextWrapping = TextWrapping.Wrap,
-                MinHeight = 72,
-                MaxHeight = 150,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                Padding = new Thickness(7, 5, 7, 5),
+                AcceptsReturn = false,
+                Focusable = true,
+                IsReadOnly = false,
+                IsTabStop = true,
+                TextWrapping = TextWrapping.NoWrap,
+                VerticalContentAlignment = VerticalAlignment.Center,
+                FontSize = _transcriptFontSize - 1,
+                Padding = new Thickness(6, 2, 6, 2),
+                BorderThickness = new Thickness(1),
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
             };
+            TranscriptApprovalCardBuilder.ConfigureReviewItemNoteBoxMetrics(
+                exhaustedReviewNoteBox,
+                exhaustedReviewNoteBox.FontSize,
+                lockToSingleLine: true);
             TranscriptApprovalCardBuilder.ConfigureNoteEditor(exhaustedReviewNoteBox);
+            TranscriptApprovalCardBuilder.AttachNoteEditorMouseFocusHandlers(exhaustedReviewNoteBox);
             exhaustedReviewNoteBox.SetResourceReference(TextBox.BackgroundProperty, "ApprovalFieldSurface");
             exhaustedReviewNoteBox.SetResourceReference(TextBox.ForegroundProperty, "LabelText");
             exhaustedReviewNoteBox.SetResourceReference(TextBox.BorderBrushProperty, "InputBorder");
