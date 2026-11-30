@@ -286,9 +286,10 @@ internal static class TranscriptApprovalCardBuilder
         if (checklistItems.Count > 0)
         {
             var questionStack = new StackPanel();
-            var questionLabel = CreateStyledTextBlock("Verify the Following:", fontSize - 1, "SubtleText");
-            questionLabel.FontWeight = FontWeights.SemiBold;
-            questionLabel.Margin = new Thickness(0, 0, 0, 3);
+            var questionLabel = TranscriptCardSectionHeadingStyle.Create(
+                "Verify the Following:",
+                fontSize,
+                includeTopSpacing: false);
             questionStack.Children.Add(questionLabel);
 
             foreach (var item in checklistItems)

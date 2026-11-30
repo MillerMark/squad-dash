@@ -1694,6 +1694,9 @@ internal sealed class PlanViewerWindow : ChromedWindow
         if (durablePlan?.InterruptionData is { } interruptionData && reviewAttention is null)
         {
             var interruptionStack = new StackPanel();
+            var cardBodyFontSize = TryFindResource("FontSizeSmall") is double fontSize
+                ? fontSize
+                : 12d;
             var attentionTaskId = interruptionData.InterruptedTaskId ?? string.Empty;
             var humanReview = PlanRecoveryPresentationBuilder.BuildHumanReviewCard(
                 durablePlan,
@@ -1724,12 +1727,15 @@ internal sealed class PlanViewerWindow : ChromedWindow
             explanationRow.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeSmall");
             interruptionStack.Children.Add(explanationRow);
 
+            interruptionStack.Children.Add(
+                TranscriptCardSectionHeadingStyle.CreateForBodyFontSize(
+                    decisionPresentation is null
+                        ? "What happened"
+                        : "Why your decision is needed",
+                    cardBodyFontSize));
             var reasonRow = new TextBlock
             {
-                Text = (decisionPresentation is null
-                           ? "What happened: "
-                           : "Why your decision is needed: ") +
-                       (decisionPresentation?.Reason ?? attentionCard.RecordedReason),
+                Text = decisionPresentation?.Reason ?? attentionCard.RecordedReason,
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 0, 0, 5),
             };
@@ -1753,7 +1759,9 @@ internal sealed class PlanViewerWindow : ChromedWindow
                 decisionDetailText.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeSmall");
                 var decisionDetails = new Expander
                 {
-                    Header = "Why this decision matters",
+                    Header = TranscriptCardSectionHeadingStyle.CreateForBodyFontSize(
+                        "Why this decision matters",
+                        cardBodyFontSize),
                     Content = decisionDetailText,
                     IsExpanded = false,
                     Margin = new Thickness(0, 3, 0, 5),
@@ -1803,7 +1811,9 @@ internal sealed class PlanViewerWindow : ChromedWindow
                 technicalText.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeSmall");
                 var technical = new Expander
                 {
-                    Header = "Technical details",
+                    Header = TranscriptCardSectionHeadingStyle.CreateForBodyFontSize(
+                        "Technical details",
+                        cardBodyFontSize),
                     Content = technicalText,
                     IsExpanded = false,
                     Margin = new Thickness(0, 3, 0, 0),
@@ -4738,9 +4748,15 @@ internal sealed class PlanViewerWindow : ChromedWindow
             Margin = new Thickness(8, 4, 0, 6),
         };
         detailText.SetResourceReference(TextBlock.ForegroundProperty, "PlanPreflightWarningText");
+        var preflightBodyFontSize = TryFindResource("FontSizeBody") is double preflightFontSize
+            ? preflightFontSize
+            : 13d;
         var details = new Expander
         {
-            Header = "Technical details",
+            Header = TranscriptCardSectionHeadingStyle.CreateForBodyFontSize(
+                "Technical details",
+                preflightBodyFontSize,
+                "PlanPreflightWarningText"),
             Content = detailText,
             Margin = new Thickness(0, 0, 0, 6),
         };

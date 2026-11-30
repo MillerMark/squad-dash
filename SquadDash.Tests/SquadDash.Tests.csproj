@@ -525,6 +525,7 @@
     <Compile Include="..\SquadDash\TranscriptMaterializationState.cs" Link="Source\TranscriptMaterializationState.cs" />
     <Compile Include="..\SquadDash\MarkdownDocumentRenderer.cs" Link="Source\MarkdownDocumentRenderer.cs" />
     <Compile Include="..\SquadDash\TranscriptQuickReplyFactory.cs" Link="Source\TranscriptQuickReplyFactory.cs" />
+    <Compile Include="..\SquadDash\TranscriptCardSectionHeadingStyle.cs" Link="Source\TranscriptCardSectionHeadingStyle.cs" />
     <Compile Include="..\SquadDash\MarkdownDocumentTabState.cs" Link="Source\MarkdownDocumentTabState.cs" />
     <Compile Include="..\SquadDash\NoteImagePaste.cs" Link="Source\NoteImagePaste.cs" />
     <Compile Include="..\SquadDash\MarkdownEditorCommands.cs" Link="Source\MarkdownEditorCommands.cs" />

@@ -108,11 +108,10 @@ internal static class ProviderFailureTranscriptBlockFactory
             panel.Children.Add(context);
         }
 
-        panel.Children.Add(CreateTextBlock(
+        panel.Children.Add(TranscriptCardSectionHeadingStyle.Create(
             "Provider error",
-            FontWeights.SemiBold,
-            new Thickness(0, 0, 0, 3),
-            baseFontSize));
+            baseFontSize,
+            ForegroundResourceKey));
 
         var codeBlock = new TextBox
         {
@@ -142,9 +141,12 @@ internal static class ProviderFailureTranscriptBlockFactory
             Margin = new Thickness(0),
             FontSize = baseFontSize
         };
-        guidance.Inlines.Add(new Run("How to fix: ") { FontWeight = FontWeights.SemiBold });
         guidance.Inlines.Add(new Run(failure.Guidance));
         guidance.SetResourceReference(TextBlock.ForegroundProperty, ForegroundResourceKey);
+        panel.Children.Add(TranscriptCardSectionHeadingStyle.Create(
+            "How to fix",
+            baseFontSize,
+            ForegroundResourceKey));
         panel.Children.Add(guidance);
 
         var border = new Border
@@ -230,11 +232,10 @@ internal static class ProviderFailureTranscriptBlockFactory
             FontWeights.Normal,
             new Thickness(0, 0, 0, 7),
             transcriptFontSize);
-        var providerErrorLabel = CreateTextBlock(
+        var providerErrorLabel = TranscriptCardSectionHeadingStyle.Create(
             "Provider error",
-            FontWeights.SemiBold,
-            new Thickness(0, 0, 0, 3),
-            transcriptFontSize);
+            transcriptFontSize,
+            ForegroundResourceKey);
         var codeBlock = new TextBox
         {
             IsReadOnly = true,
@@ -269,6 +270,10 @@ internal static class ProviderFailureTranscriptBlockFactory
         panel.Children.Add(context);
         panel.Children.Add(providerErrorLabel);
         panel.Children.Add(codeBlock);
+        panel.Children.Add(TranscriptCardSectionHeadingStyle.Create(
+            "How to fix",
+            transcriptFontSize,
+            ForegroundResourceKey));
         panel.Children.Add(guidance);
 
         var border = new Border
@@ -424,7 +429,7 @@ internal static class ProviderFailureTranscriptBlockFactory
                 ? Visibility.Collapsed
                 : Visibility.Visible;
             _codeBlock!.Text = failure.RawError;
-            _guidance!.Text = "How to fix: " + failure.Guidance;
+            _guidance!.Text = failure.Guidance;
             _previous!.IsEnabled = _selectedIndex > 0;
             _next!.IsEnabled = _selectedIndex < _occurrences.Count - 1;
             AutomationProperties.SetName(_previous, $"Previous provider error, showing {_selectedIndex + 1} of {_occurrences.Count}");

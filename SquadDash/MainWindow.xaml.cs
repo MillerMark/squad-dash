@@ -13128,15 +13128,9 @@ public partial class MainWindow : Window
         heading.SetResourceReference(TextBlock.ForegroundProperty,
             presentation.CanRetry ? "ImportantText" : "PriorityCritical");
         content.Children.Add(heading);
-        var summaryLabel = new TextBlock
-        {
-            Text = "Saved proposal",
-            FontWeight = FontWeights.SemiBold,
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 7, 0, 0),
-        };
-        summaryLabel.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
-        content.Children.Add(summaryLabel);
+        content.Children.Add(TranscriptCardSectionHeadingStyle.Create(
+            "Saved proposal",
+            _transcriptFontSize));
         var summary = new TextBlock
         {
             Text = presentation.Summary,
@@ -13641,17 +13635,7 @@ public partial class MainWindow : Window
 
         void AddLabel(string text)
         {
-            var typography = PlanRevisionSectionHeadingTypography.FromBodyFontSize(_transcriptFontSize);
-            var label = new TextBlock
-            {
-                Text = text,
-                FontSize = typography.FontSize,
-                FontWeight = FontWeights.SemiBold,
-                Opacity = typography.Opacity,
-                Margin = new Thickness(0, typography.TopSpacing, 0, typography.BottomSpacing),
-            };
-            label.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
-            stack.Children.Add(label);
+            stack.Children.Add(TranscriptCardSectionHeadingStyle.Create(text, _transcriptFontSize));
         }
 
         void AddBody(string text, double bottom)
@@ -16170,12 +16154,10 @@ public partial class MainWindow : Window
             FontSize = _transcriptFontSize,
         };
         detailsText.SetResourceReference(TextBlock.ForegroundProperty, "PlanPreflightWarningText");
-        var detailsHeader = new TextBlock
-        {
-            Text = "Technical details",
-            FontSize = _transcriptFontSize,
-        };
-        detailsHeader.SetResourceReference(TextBlock.ForegroundProperty, "PlanPreflightWarningText");
+        var detailsHeader = TranscriptCardSectionHeadingStyle.Create(
+            "Technical details",
+            _transcriptFontSize,
+            "PlanPreflightWarningText");
         var details = new Expander
         {
             Header = detailsHeader,
@@ -24422,16 +24404,16 @@ public partial class MainWindow : Window
         copyParts.Add(string.Empty);
         copyParts.Add(cardExplanation);
 
-        var reasonParagraph = CreateTranscriptParagraph(bottomMargin: 11);
         var reasonLabelText = decisionPresentation is not null
             ? "Why your decision is needed: "
             : attentionCard.Category is PlanAttentionCategory.HumanVerificationRequired or
                 PlanAttentionCategory.HumanInputRequired
                 ? "Human check: "
                 : "What happened: ";
-        var reasonLabel = new Run(reasonLabelText);
-        reasonLabel.SetResourceReference(TextElement.ForegroundProperty, "SubtleText");
-        reasonParagraph.Inlines.Add(reasonLabel);
+        blocks.Add(TranscriptCardSectionHeadingStyle.CreateFlowDocumentBlock(
+            reasonLabelText.Trim().TrimEnd(':'),
+            _transcriptFontSize));
+        var reasonParagraph = CreateTranscriptParagraph(bottomMargin: 11);
         var reasonText = new Span();
         reasonText.SetResourceReference(TextElement.ForegroundProperty, "ImportantText");
         AddRecoveryCommitLinkedText(reasonText.Inlines, cardReason);
@@ -24456,7 +24438,9 @@ public partial class MainWindow : Window
             decisionDetailsText.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
             var decisionDetails = new Expander
             {
-                Header = "Why this decision matters",
+                Header = TranscriptCardSectionHeadingStyle.Create(
+                    "Why this decision matters",
+                    _transcriptFontSize),
                 Content = decisionDetailsText,
                 IsExpanded = false,
                 Margin = new Thickness(0, 0, 0, 7),
@@ -24506,14 +24490,10 @@ public partial class MainWindow : Window
         if (humanChecklistItems.Length > 0)
         {
             var checklistStack = new StackPanel { Margin = new Thickness(0, 0, 0, 7) };
-            var checklistLabel = new TextBlock
-            {
-                Text = "Verify the Following:",
-                FontSize = _transcriptFontSize - 1,
-                FontWeight = FontWeights.SemiBold,
-                Margin = new Thickness(0, 0, 0, 3),
-            };
-            checklistLabel.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
+            var checklistLabel = TranscriptCardSectionHeadingStyle.Create(
+                "Verify the Following:",
+                _transcriptFontSize,
+                includeTopSpacing: false);
             checklistStack.Children.Add(checklistLabel);
             var setAllSelections = new List<Action>();
             foreach (var item in humanChecklistItems)
@@ -24672,11 +24652,9 @@ public partial class MainWindow : Window
             : PlanHumanReviewEvidenceGroupBuilder.Build(durablePlan, taskId, humanReview);
         if (reviewEvidenceGroups is { NeedsAttention.Count: > 0 })
         {
-            var analysisLabel = CreateTranscriptParagraph(bottomMargin: 2);
-            var analysisLabelRun = new Run("Needs attention:");
-            analysisLabelRun.SetResourceReference(TextElement.ForegroundProperty, "SubtleText");
-            analysisLabel.Inlines.Add(analysisLabelRun);
-            blocks.Add(analysisLabel);
+            blocks.Add(TranscriptCardSectionHeadingStyle.CreateFlowDocumentBlock(
+                "Needs attention",
+                _transcriptFontSize));
 
             var analysisList = new System.Windows.Documents.List
             {
@@ -24734,7 +24712,9 @@ public partial class MainWindow : Window
                 : previousReview.EvaluatedCommit;
             var previousExpander = new Expander
             {
-                Header = $"Previous review ({previousHeaderCommit})",
+                Header = TranscriptCardSectionHeadingStyle.Create(
+                    $"Previous review ({previousHeaderCommit})",
+                    _transcriptFontSize),
                 Content = previousStack,
                 IsExpanded = false,
                 Margin = new Thickness(0, 0, 0, 6),
@@ -24777,7 +24757,9 @@ public partial class MainWindow : Window
             }
             var expander = new Expander
             {
-                Header = $"{heading} ({items.Count})",
+                Header = TranscriptCardSectionHeadingStyle.Create(
+                    $"{heading} ({items.Count})",
+                    _transcriptFontSize),
                 Content = content,
                 IsExpanded = false,
                 Margin = new Thickness(0, 0, 0, 6),
@@ -24842,7 +24824,9 @@ public partial class MainWindow : Window
             technicalText.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
             var technicalDetails = new Expander
             {
-                Header = "Technical details",
+                Header = TranscriptCardSectionHeadingStyle.Create(
+                    "Technical details",
+                    _transcriptFontSize),
                 Content = technicalText,
                 IsExpanded = false,
                 Margin = new Thickness(0, 0, 0, 6),
@@ -25061,9 +25045,9 @@ public partial class MainWindow : Window
 
             if (assessmentEvidence.NoOpEvidence is { Count: > 0 })
             {
-                var evidenceHeader = CreateTranscriptParagraph(bottomMargin: 2);
-                evidenceHeader.Inlines.Add(new Run("Already-satisfied evidence:") { FontWeight = FontWeights.SemiBold });
-                blocks.Add(evidenceHeader);
+                blocks.Add(TranscriptCardSectionHeadingStyle.CreateFlowDocumentBlock(
+                    "Already-satisfied evidence",
+                    _transcriptFontSize));
                 foreach (var evidenceItem in assessmentEvidence.NoOpEvidence)
                 {
                     var evidenceParagraph = CreateTranscriptParagraph(bottomMargin: 2);
@@ -25077,9 +25061,9 @@ public partial class MainWindow : Window
 
             if (assessmentEvidence.RemainingWork is { Count: > 0 })
             {
-                var remainingHeader = CreateTranscriptParagraph(bottomMargin: 2);
-                remainingHeader.Inlines.Add(new Run("Remaining work:") { FontWeight = FontWeights.SemiBold });
-                blocks.Add(remainingHeader);
+                blocks.Add(TranscriptCardSectionHeadingStyle.CreateFlowDocumentBlock(
+                    "Remaining work",
+                    _transcriptFontSize));
                 foreach (var remainingItem in assessmentEvidence.RemainingWork)
                 {
                     var remainingParagraph = CreateTranscriptParagraph(bottomMargin: 2);
@@ -30686,6 +30670,9 @@ public partial class MainWindow : Window
 
     private void ApplyTranscriptFontSize()
     {
+        TranscriptCardSectionHeadingStyle.UpdateTranscriptScaledResources(
+            Application.Current.Resources,
+            _transcriptFontSize);
         OutputTextBox.FontSize = _transcriptFontSize;
         foreach (var entry in _primaryAgentTranscriptHosts.Values)
             entry.TranscriptBox.FontSize = _transcriptFontSize;
