@@ -568,7 +568,8 @@ internal sealed record PlanRecoverySurfaceActionPresentation(
 
 internal sealed record PlanRecoveryActionSetPresentation(
     string DecisionPrompt,
-    IReadOnlyList<PlanRecoverySurfaceActionPresentation> Actions)
+    IReadOnlyList<PlanRecoverySurfaceActionPresentation> Actions,
+    bool IsExhaustedReviewDecision = false)
 {
     internal PlanRecoverySurfaceActionPresentation? Primary => Actions.FirstOrDefault(action =>
         action.Kind is PlanRecoverySurfaceActionKind.ResolveDecision or
@@ -746,27 +747,21 @@ internal static class PlanRecoveryActionSetBuilder
                 .Count();
             actions.Add(new PlanRecoverySurfaceActionPresentation(
                 PlanRecoverySurfaceActionKind.AcceptStep,
-                "Accept Current Work & Continue",
+                "Accept Current Work",
                 $"Accept the preserved {stepLabel} result with the remaining review findings recorded as residual risk. " +
-                "SquadDash will revalidate the commit range before continuing.",
+                "Any note you entered is retained for the plan-completion report. SquadDash will revalidate the commit range before continuing.",
                 "accept-step-complete",
                 PrimaryKind: PlanRecoveryPrimaryActionKind.AcceptStep));
             actions.Add(new PlanRecoverySurfaceActionPresentation(
-                PlanRecoverySurfaceActionKind.AcceptStep,
-                "Save for Follow-up & Continue",
-                $"Accept the preserved {stepLabel} result now and retain your note for the plan-completion report and post-completion follow-up review.",
-                "accept-step-follow-up",
-                PrimaryKind: PlanRecoveryPrimaryActionKind.AcceptStep));
-            actions.Add(new PlanRecoverySurfaceActionPresentation(
                 PlanRecoverySurfaceActionKind.ContinueWorking,
-                "Try Another Correction…",
+                "✎ Try Another Correction…",
                 "Prepare one more bounded correction using your note. This starts additional AI work and may incur additional usage or cost.",
                 "request-corrections",
                 QuickReplyTone.Warning,
                 PlanRecoveryPrimaryActionKind.ContinueWorking));
             actions.Add(new PlanRecoverySurfaceActionPresentation(
                 PlanRecoverySurfaceActionKind.RepairReviewInstructions,
-                "Revise the Plan…",
+                "✎ Revise the Plan…",
                 "Change this step's requirements or verification boundary while preserving completed work.",
                 "replan-failed-task"));
             return new PlanRecoveryActionSetPresentation(
@@ -777,7 +772,8 @@ internal static class PlanRecoveryActionSetBuilder
                     ? $"Preserved task commits: {preservedCommitCount}. "
                     : string.Empty) +
                 "Review the remaining risk, add an optional note, then choose how to proceed.",
-                actions);
+                actions,
+                IsExhaustedReviewDecision: true);
         }
 
         var primary = PlanRecoveryActionPresentationBuilder.Build(

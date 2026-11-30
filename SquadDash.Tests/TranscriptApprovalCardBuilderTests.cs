@@ -873,6 +873,16 @@ public class TranscriptApprovalCardBuilderTests
     }
 
     [Test, Apartment(ApartmentState.STA)]
+    public void ConfigureNoteEditor_StopsCaretBringIntoViewBeforeItScrollsTranscript()
+    {
+        var args = new RoutedEventArgs(FrameworkElement.RequestBringIntoViewEvent);
+
+        TranscriptApprovalCardBuilder.SuppressNoteEditorAncestorBringIntoView(args);
+
+        Assert.That(args.Handled, Is.True);
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
     public void HandleNoteEditorPreviewTextInput_WhenAlreadyHandled_StillInsertsText()
     {
         var noteBox = new TextBox();

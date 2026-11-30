@@ -1443,6 +1443,16 @@ internal static class TranscriptApprovalCardBuilder
 
     internal static void ConfigureNoteEditor(TextBox noteBox)
     {
+        // A caret change inside a partially visible transcript card can raise a bubbling
+        // RequestBringIntoView that scrolls the card's top into view and hides the editor.
+        // The TextBox's internal viewer has already handled its own caret scrolling by the
+        // time the event reaches the TextBox, so stop it here before the transcript handles it.
+        noteBox.AddHandler(
+            FrameworkElement.RequestBringIntoViewEvent,
+            new RequestBringIntoViewEventHandler((_, e) =>
+                SuppressNoteEditorAncestorBringIntoView(e)),
+            handledEventsToo: true);
+
         noteBox.AddHandler(
             TextCompositionManager.PreviewTextInputEvent,
             new TextCompositionEventHandler((_, e) => HandleNoteEditorPreviewTextInput(noteBox, e)),
@@ -1468,6 +1478,12 @@ internal static class TranscriptApprovalCardBuilder
                 e.CanExecute = CanEditNoteBox(noteBox) && Clipboard.ContainsText();
                 e.Handled = true;
             }));
+    }
+
+    internal static void SuppressNoteEditorAncestorBringIntoView(RoutedEventArgs e)
+    {
+        ArgumentNullException.ThrowIfNull(e);
+        e.Handled = true;
     }
 
     internal static void HandleNoteEditorPreviewTextInput(TextBox noteBox, TextCompositionEventArgs e)

@@ -24798,8 +24798,7 @@ public partial class MainWindow : Window
                 recoveryHead,
                 (ancestor, descendant) => IsCachedRecoveryAncestor(ancestor, descendant),
                 correctionActivity);
-        var isExhaustedReviewDecision = recoveryActionSet?.Actions.Any(action =>
-            string.Equals(action.ProtocolAction, "accept-step-follow-up", StringComparison.Ordinal)) == true;
+        var isExhaustedReviewDecision = recoveryActionSet?.IsExhaustedReviewDecision == true;
         var decisionPrompt = PlanRecoveryDecisionPromptResolver.Resolve(
             attentionCard,
             recoveryActionSet);
@@ -24897,12 +24896,7 @@ public partial class MainWindow : Window
                         action.Hint,
                         async () => await AcceptInterruptedStepAfterReviewAsync(
                             _planStore?.Load(durablePlan.PlanId) ?? durablePlan,
-                            string.Equals(
-                                action.ProtocolAction,
-                                "accept-step-follow-up",
-                                StringComparison.Ordinal)
-                                ? PlanTaskReviewNoteDisposition.FollowUp
-                                : PlanTaskReviewNoteDisposition.AcceptedRisk,
+                            PlanTaskReviewNoteDisposition.AcceptedRisk,
                             exhaustedReviewNoteBox?.Text));
                     break;
                 case PlanRecoverySurfaceActionKind.ResumePlan when durablePlan is not null:
@@ -25347,7 +25341,7 @@ public partial class MainWindow : Window
             var stack = new StackPanel { Margin = new Thickness(0, 2, 0, 10) };
             var label = new TextBlock
             {
-                Text = "Notes (optional unless saving for follow-up)",
+                Text = "Notes (optional)",
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 0, 0, 4),
             };
@@ -25383,7 +25377,7 @@ public partial class MainWindow : Window
                 "Exhausted review notes");
             stack.Children.Add(exhaustedReviewNoteBox);
             blocks.Add(new BlockUIContainer(stack) { Margin = new Thickness(0) });
-            copyParts.Add("Notes can guide another correction or be retained for the plan-completion report.");
+            copyParts.Add("Notes guide a drafted correction or plan revision; accepting retains them for the plan-completion report.");
         }
 
         void AddRecoveryRecommendationText(InlineCollection inlines, string text)

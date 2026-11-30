@@ -338,7 +338,7 @@ internal sealed class PlanRecoveryPresentationTests
     }
 
     [Test]
-    public void ExhaustedAutomatedReview_OffersAcceptanceFollowUpCorrectionAndPlanRevision()
+    public void ExhaustedAutomatedReview_OffersAcceptanceCorrectionAndPlanRevision()
     {
         var report = new PlanTaskVerificationReport(
             PlanTaskVerificationVerdict.ReworkRequired,
@@ -385,13 +385,12 @@ internal sealed class PlanRecoveryPresentationTests
             Assert.That(presentation.DecisionPrompt, Does.Contain("Preserved task commits: 2"));
             Assert.That(presentation.Actions.Select(action => action.Label), Is.EqualTo(new[]
             {
-                "Accept Current Work & Continue",
-                "Save for Follow-up & Continue",
-                "Try Another Correction…",
-                "Revise the Plan…",
+                "Accept Current Work",
+                "✎ Try Another Correction…",
+                "✎ Revise the Plan…",
             }));
-            Assert.That(presentation.Actions.Select(action => action.ProtocolAction), Does.Contain("accept-step-follow-up"));
-            Assert.That(presentation.Actions.Single(action => action.Label == "Try Another Correction…").Hint,
+            Assert.That(presentation.IsExhaustedReviewDecision, Is.True);
+            Assert.That(presentation.Actions.Single(action => action.Label == "✎ Try Another Correction…").Hint,
                 Does.Contain("usage or cost"));
         });
     }
@@ -687,12 +686,12 @@ internal sealed class PlanRecoveryPresentationTests
                 Is.EqualTo(new[]
                 {
                     PlanRecoverySurfaceActionKind.AcceptStep,
-                    PlanRecoverySurfaceActionKind.AcceptStep,
                     PlanRecoverySurfaceActionKind.ContinueWorking,
                     PlanRecoverySurfaceActionKind.RepairReviewInstructions,
                 }));
             Assert.That(actions.Actions.Select(action => action.ProtocolAction),
-                Does.Contain("accept-step-complete").And.Contain("accept-step-follow-up"));
+                Does.Contain("accept-step-complete"));
+            Assert.That(actions.IsExhaustedReviewDecision, Is.True);
         });
     }
 
