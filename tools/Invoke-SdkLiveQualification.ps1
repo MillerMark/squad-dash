@@ -8,9 +8,9 @@ param(
     [string]$Scenario = 'startup-health',
     [ValidateSet('unexecuted', 'blocked', 'failed', 'passed')]
     [string]$Status = 'blocked',
-    [ValidateSet('host-isolation', 'artifact-missing', 'producer-capture', 'consent-missing', 'auth-missing', 'telemetry-startup', 'native-continuation', 'observed-failure', 'not-run')]
+    [ValidateSet('host-isolation', 'artifact-missing', 'producer-capture', 'consent-missing', 'auth-missing', 'telemetry-startup', 'native-continuation', 'observed-failure', 'not-run', 'cli-identity')]
     [string]$Reason = 'host-isolation',
-    [ValidateSet('bridge-health', 'models-listed', 'session-start', 'delta', 'tool-start', 'tool-end', 'delegation', 'steer-accepted', 'abort', 'shutdown', 'resume', 'remote', 'native-write-agent')]
+    [ValidateSet('bridge-health', 'models-listed', 'session-start', 'delta', 'tool-start', 'tool-end', 'delegation', 'steer-accepted', 'abort', 'shutdown', 'resume', 'remote', 'native-write-agent', 'cli-identity-selected', 'cli-identity-reopened', 'cli-identity-lane-changed')]
     [string]$Event = 'session-start',
     [ValidateRange(0, 1000000)][int]$Correlation = 0,
     [switch]$BillableOptIn,
@@ -30,6 +30,7 @@ $utf8 = [Text.UTF8Encoding]::new($false)
 $scenarioIds = @('startup-health', 'passive-open', 'models', 'coordinator-stream', 'tool-lifecycle',
     'named-delegation', 'steering', 'abort-shutdown', 'reopen-resume', 'personal-casting',
     'remote-control', 'native-write-agent')
+$identityScenario = 'cli-identity'
 $laneIds = @('legacy-012', 'legacy-013', 'one-x-npm', 'one-x-native', 'two-managed', 'two-reading-legacy')
 $layoutSource = Join-Path $repo 'SquadDash.Tests\Fixtures\SquadCompatibility\layouts.v1.json'
 $contractSource = Join-Path $repo 'SquadDash.Tests\Fixtures\SquadCompatibility\compatibility-fixture-contract.v1.json'
@@ -168,7 +169,7 @@ function Assert-CleanupTarget([string]$Target, [string]$Id) {
 }
 function Get-Row {
     Assert-True ($Lane -cin $laneIds) 'Unknown lane.'
-    Assert-True ($Scenario -cin $scenarioIds) 'Unknown scenario.'
+    Assert-True ($Scenario -cin ($scenarioIds + $identityScenario)) 'Unknown scenario.'
     $manifest = Read-Json (Join-Path $kit 'manifest.json')
     Assert-True ($Layout -cin @($manifest.layoutIds)) 'Unknown layout.'
     [ordered]@{ lane = $Lane; layout = $Layout; scenario = $Scenario }
@@ -179,6 +180,8 @@ function Assert-ManualProcedure([string]$Body) {
         build = 'dotnet build squad-dash.slnx -p:EnableRunSlotDeployment=false --no-restore'
         health = '$health.StandardInput.WriteLine(''{"type":"health_check","requestId":"sdk-live-health-1"}'')'
         launch = '$app = [Diagnostics.Process]::Start($appStart)'
+        cliSelection = 'CLI selection gate (before lane observations):'
+        laneObservations = 'Only after this gate passes, record lane startup observations'
         shutdown = '$app.WaitForExit(30000)'
         reopen = '13. Reopen/resume'
     }
@@ -192,6 +195,28 @@ function Assert-ManualProcedure([string]$Body) {
     Assert-True ($reopen.Contains($required.launch) -and $reopen.Contains('$app.WaitForInputIdle(30000)')) 'Reopen must include the actual launch command.'
     Assert-True ($Body.Contains('$health.StandardInput.WriteLine(''{"type":"shutdown"}'')') -and
         $Body.Contains("'bridge_health'") -and $Body.Contains("'sdk-live-health-1'")) 'Health must verify the actual response and shut down.'
+    $identityGates = @(
+        @{ name = 'CLI selection gate'; after = $required.launch; before = $required.laneObservations; action = 'Set Selection mode to Custom path, not Auto (recommended).' },
+        @{ name = 'CLI reopen identity gate'; after = 'Write-Host "Reopened owned app PID: $($app.Id)"'; before = 'Confirm the same disposable project and persisted history'; action = 'persisted Selection mode must be Custom path' },
+        @{ name = 'CLI lane-change identity gate'; after = '16. Record the disposition'; before = 'Repeat conditional steps 7-15 independently'; action = "explicitly select the new lane's exact executable using Selection mode Custom path" }
+    )
+    foreach ($gate in $identityGates) {
+        $match = [regex]::Match($Body, '(?m)^' + [regex]::Escape($gate.name) + ' \([^\r\n]+')
+        $after = $Body.IndexOf($gate.after, [StringComparison]::Ordinal)
+        $before = $Body.IndexOf($gate.before, [StringComparison]::Ordinal)
+        Assert-True ($match.Success -and $after -ge 0 -and $before -gt $after -and
+            $match.Index -gt $after -and $match.Index + $match.Length -lt $before) "Manual procedure missing or out of order: $($gate.name)"
+        Assert-True ($match.Value.Contains($gate.action)) "Manual procedure selection action missing in $($gate.name)"
+        foreach ($field in @('Preferences > General > Squad CLI Selection', 'Selection mode', 'Custom path',
+                'Installed version', 'Detected source', 'full Custom path', 'npm/native', 'SHA-256', 'pinned artifact identity',
+                'selection is unavailable', 'STOP this lane and record cli-identity as blocked, never pass',
+                'embedded SDK stays independently pinned at 0.9.5-insider.1')) {
+            Assert-True ($match.Value.Contains($field)) "Manual procedure identity gate missing $field in $($gate.name)"
+        }
+    }
+    Assert-True ($Body.Contains('This UI does NOT show npm/native distribution in Custom path mode') -and
+        $Body.Contains('cli-identity-selected') -and $Body.Contains('cli-identity-reopened') -and
+        $Body.Contains('cli-identity-lane-changed')) 'Manual procedure must explain distribution provenance and record each identity stage.'
     $eventCommands = [regex]::Matches($Body, '(?m)^\.\\tools\\Invoke-SdkLiveQualification\.ps1 -Mode RecordEvent .+$')
     Assert-True ($eventCommands.Count -gt 0 -and $Body.Contains('$workspace = Join-Path $kit $fixture[0].workspace')) 'Manual procedure must select a manifest fixture.'
     foreach ($command in $eventCommands) {
@@ -206,7 +231,7 @@ function Assert-ManualProcedure([string]$Body) {
         $null = [Management.Automation.Language.Parser]::ParseInput($block.Groups[1].Value, [ref]$tokens, [ref]$parseErrors)
         Assert-True ($parseErrors.Count -eq 0) 'An inline PowerShell command is not syntactically copy-ready.'
     }
-    [ordered]@{ requiredStages = $required.Count; powershellBlocks = $blocks.Count; result = 'passed' }
+    [ordered]@{ requiredStages = $required.Count; cliIdentityGates = $identityGates.Count; powershellBlocks = $blocks.Count; result = 'passed' }
 }
 function Assert-Kit {
     $owned = Get-Owner
@@ -223,11 +248,19 @@ function Assert-Kit {
     }
     $outcomes = Read-Json (Join-Path $kit 'outcomes.json')
     Assert-True ($outcomes.ownershipId -ceq $owned.ownershipId) 'Outcome owner mismatch.'
-    $expected = $laneIds.Count * @($manifest.layoutIds).Count * $scenarioIds.Count
-    Assert-True (@($outcomes.rows).Count -eq $expected) 'Outcome matrix is incomplete.'
+    $baseExpected = $laneIds.Count * @($manifest.layoutIds).Count * $scenarioIds.Count
+    Assert-True (@($outcomes.rows).Count -eq $baseExpected) 'Outcome matrix is incomplete.'
+    $identityOutcomes = Read-Json (Join-Path $kit 'cli-identity-outcomes.json')
+    $identityExpected = $laneIds.Count * @($manifest.layoutIds).Count
+    Assert-True ($identityOutcomes.ownershipId -ceq $owned.ownershipId -and
+        @($identityOutcomes.rows).Count -eq $identityExpected) 'CLI identity outcome matrix is incomplete or has another owner.'
+    foreach ($row in $identityOutcomes.rows) {
+        Assert-True ($row.scenario -ceq $identityScenario) 'Invalid CLI identity outcome scenario.'
+    }
+    $expected = $baseExpected + $identityExpected
     $keys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($row in $outcomes.rows) {
-        Assert-True ($row.lane -cin $laneIds -and $row.layout -cin @($manifest.layoutIds) -and $row.scenario -cin $scenarioIds) 'Invalid outcome row.'
+    foreach ($row in (@($outcomes.rows) + @($identityOutcomes.rows))) {
+        Assert-True ($row.lane -cin $laneIds -and $row.layout -cin @($manifest.layoutIds) -and $row.scenario -cin ($scenarioIds + $identityScenario)) 'Invalid outcome row.'
         Assert-True ($row.status -cin @('blocked', 'unexecuted', 'failed', 'passed')) 'Invalid outcome status.'
         Assert-True ($keys.Add("$($row.lane)/$($row.layout)/$($row.scenario)")) 'Duplicate outcome row.'
         Assert-True ($row.status -cne 'passed') 'Qualification cannot pass while the live host gate is blocked.'
@@ -380,7 +413,7 @@ if ($Mode -eq 'Prepare') {
         snapshotPolicy = 'Whole state tree metadata, empty directories, watched absences; no operator contents. Generator-authored baseline bytes separately hashed.'
         build = 'Identity-only copy of four build files; not a runnable isolated deployment. Never double-click.'
         installedCli = $inventory; lanes = $lanes; fixtures = @($fixtures)
-        layoutIds = @($layouts.layouts.id); scenarios = $scenarioIds; watchedPaths = @($watched)
+        layoutIds = @($layouts.layouts.id); scenarios = $scenarioIds + $identityScenario; watchedPaths = @($watched)
         pinnedInputs = $pinnedInputs; copiedFiles = @($copied); seedHashes = @($seedHashes)
     }
     Write-NewJson (Join-Path $kit 'manifest.json') $manifest
@@ -399,6 +432,19 @@ if ($Mode -eq 'Prepare') {
         }
     }
     Write-NewJson (Join-Path $kit 'outcomes.json') @{ schemaVersion = 1; ownershipId = $id; rows = @($rows); amendments = 'Append-only records directory; base rows never overwritten.' }
+    $identityRows = foreach ($laneId in $laneIds) {
+        foreach ($layoutId in $layouts.layouts.id) {
+            [ordered]@{
+                lane = $laneId; layout = $layoutId; scenario = $identityScenario
+                status = 'blocked'; blockedBy = @('cli-identity', 'artifact-missing')
+                evidence = @(); qualification = 'not-qualified'
+            }
+        }
+    }
+    Write-NewJson (Join-Path $kit 'cli-identity-outcomes.json') @{
+        schemaVersion = 1; ownershipId = $id; rows = @($identityRows)
+        amendments = 'Append-only records directory; additive identity rows do not replace the original outcome matrix.'
+    }
     foreach ($dir in @('events', 'records', 'consent')) {
         [IO.Directory]::CreateDirectory((Join-Path $kit $dir)) | Out-Null
     }
@@ -475,12 +521,35 @@ if ($Mode -eq 'SelfTest') {
         catch { $refused = $_.Exception.Message -like 'Manual procedure*' }
         Assert-True $refused 'Incomplete/deferred manual procedure was accepted.'
     }
+    $identityInvalidBodies = [Collections.Generic.List[string]]::new()
+    foreach ($gate in @(
+            @{ name = 'CLI selection gate'; late = '8. In the isolated app'; action = 'Set Selection mode to Custom path, not Auto (recommended).' },
+            @{ name = 'CLI reopen identity gate'; late = '14. Only in the isolated app'; action = 'persisted Selection mode must be Custom path' },
+            @{ name = 'CLI lane-change identity gate'; late = 'For the CURRENT unprovisioned kit'; action = "explicitly select the new lane's exact executable using Selection mode Custom path" })) {
+        $paragraph = [regex]::Match($body, '(?m)^' + [regex]::Escape($gate.name) + ' \([^\r\n]+').Value
+        Assert-True ($paragraph.Length -gt 0) 'Identity mutation target missing.'
+        $removed = $body.Replace($paragraph, '')
+        $identityInvalidBodies.Add($removed)
+        $identityInvalidBodies.Add($removed.Replace($gate.late, $paragraph + "`n`n" + $gate.late))
+        $identityInvalidBodies.Add($body.Replace($paragraph, $paragraph.Replace($gate.action, 'OMITTED')))
+        foreach ($field in @('Installed version', 'Detected source', 'Custom path', 'npm/native', 'SHA-256',
+                'selection is unavailable', 'STOP this lane and record cli-identity as blocked, never pass')) {
+            $identityInvalidBodies.Add($body.Replace($paragraph, $paragraph.Replace($field, 'OMITTED')))
+        }
+    }
+    foreach ($invalid in $identityInvalidBodies) {
+        $refused = $false
+        try { Assert-ManualProcedure $invalid | Out-Null }
+        catch { $refused = $_.Exception.Message -like 'Manual procedure*' }
+        Assert-True $refused 'Missing, late or incomplete CLI identity gate was accepted.'
+    }
     [ordered]@{
         mode = 'SelfTest'; result = 'passed'; prepareIdempotence = 'passed'
         cleanupOutsideRoot = 'refused'; cleanupWrongOwner = 'refused'
         emptyDirectories = 108; absentPaths = 'preserved'; outcomes = $validation.outcomes
         links = $validation.links; launch = 'blocked-even-with-consent'
         manualProcedureNegativeChecks = $invalidBodies.Count
+        cliIdentityNegativeChecks = $identityInvalidBodies.Count
     } | ConvertTo-Json
     return
 }

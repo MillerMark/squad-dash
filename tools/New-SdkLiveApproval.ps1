@@ -1,6 +1,14 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param()
+param(
+    [ValidateSet('Generate', 'Validate')]
+    [string]$Mode = 'Generate'
+)
+
+if ($Mode -eq 'Validate') {
+    & (Join-Path $PSScriptRoot 'Invoke-SdkLiveQualification.ps1') -Mode Validate
+    return
+}
 
 # A single inline Inbox procedure, not a launcher or a separate operator runbook.
 $body = @'
@@ -163,7 +171,11 @@ $app.Refresh()
 if ($app.HasExited -or $app.MainWindowTitle -eq 'SquadDash Startup Failed') { throw 'FAILED: isolated app startup' }
 Write-Host "Owned app PID: $($app.Id); workspace: $workspace; host state: $hostState"
 ```
-Confirm that this PID's window shows the disposable workspace, not a restored normal project or REVIEW PROFILE banner. Record startup observations in the disposition; do not run prompts on a mismatch. For passive opening, select each layout and reopen it without prompts or repair/upgrade actions; inspect local/main/linked/external roots and absent paths before continuing. Expect no migration, automatic repair, unexpected roster/casting writes or Personal fallback. 2.x reading legacy must retain legacy classification. Unsupported/malformed layouts may correctly block sessions; record that diagnostic outcome, not a session pass. Preserve failures without editing original config to make a lane appear compatible.
+Confirm that this PID's window shows the disposable workspace, not a restored normal project or REVIEW PROFILE banner. Do not run prompts on a mismatch. The preceding bridge-health observation is CLI-independent fixed-SDK responsiveness, NOT evidence that a lane's CLI was selected.
+
+CLI selection gate (before lane observations): only for a provisioned lane with all earlier gates satisfied, open Preferences > General > Squad CLI Selection in this workspace's owned window. Set Selection mode to Custom path, not Auto (recommended). In Custom path, use Browse... (dialog: Select Squad CLI executable) to choose the exact provisioned npm CLI shim (.cmd/.bat) or native executable (.exe) path from this lane's manifest/pinned artifact identity; alternatively paste that full path and move focus away to save and locally probe it. Do not select node.exe, a package directory, an unpinned PATH candidate or the dependency-incomplete installed-tree specimen. Wait for CLI selection saved. and a completed probe; close and reopen Preferences to confirm the persisted Selection mode and Custom path for this workspace. Compare Installed version (not Available version), Detected source and the full Custom path with the pinned artifact identity. Installed version must match the exact lane version; Detected source must read Custom path. This UI does NOT show npm/native distribution in Custom path mode: verify npm/native from the selected path's pinned artifact provenance and SHA-256 (including the npm shim's backing package/entry script, not merely a same-version shim). Match the displayed executable path and locally inspected file hashes to that identity; a lane label, extension or version alone is insufficient. Do not use Re-probe / check for updates, update, install or download actions. If the artifact is not provisioned, selection is unavailable, the probe fails, or any version, distribution, executable path or hash mismatches or cannot be verified: STOP this lane and record cli-identity as blocked, never pass; skip its observations. Record successful local identity observations as cli-identity-selected only after all comparisons pass. Selection persists per workspace in the isolated account, not in --app-root or the specimen profile; never edit selection persistence by hand. The embedded SDK stays independently pinned at 0.9.5-insider.1; changing CLI selection does not change or qualify that SDK.
+
+Only after this gate passes, record lane startup observations in the disposition. For passive opening, select each layout and reopen it without prompts or repair/upgrade actions; repeat the CLI selection gate for every workspace/layout change BEFORE its observations, and the reopen identity gate below after every reopen. Inspect local/main/linked/external roots and absent paths before continuing. Expect no migration, automatic repair, unexpected roster/casting writes or Personal fallback. 2.x reading legacy must retain legacy classification. Unsupported/malformed layouts may correctly block sessions; record that diagnostic outcome, not a session pass. Preserve failures without editing original config to make a lane appear compatible.
 
 8. In the isolated app's Preferences model selector, explicitly refresh the actual provider model list, choose an available model, and record the observed model-list event. A prompt asking the model what it is, an offline fixture list or a cached dropdown is insufficient. No real list or no authenticated model means BLOCKED. Do not force an invented model ID. This action and all prompts below are billable opt-in actions, not part of Prepare.
 ```powershell
@@ -241,6 +253,8 @@ $app.Refresh()
 if ($app.HasExited -or $app.MainWindowTitle -eq 'SquadDash Startup Failed') { throw 'FAILED: isolated app reopen' }
 Write-Host "Reopened owned app PID: $($app.Id)"
 ```
+CLI reopen identity gate (before resume observations): in this reopened PID's same workspace, open Preferences > General > Squad CLI Selection again. Repeat the CLI selection gate's full comparison against the pinned artifact identity: persisted Selection mode must be Custom path, Installed version must match the exact lane version, Detected source must be Custom path, and the full Custom path, npm/native distribution provenance and SHA-256 of the executable/backing package must still match. Do not infer identity from restored history or the app/bridge hashes. If selection is unavailable or any field mismatches or cannot be verified: STOP this lane and record cli-identity as blocked, never pass; do not resume or make further lane observations. Record cli-identity-reopened only after this comparison passes; the embedded SDK stays independently pinned at 0.9.5-insider.1.
+
 Confirm the same disposable project and persisted history in this PID's window. Select the persisted coordinator conversation and submit:
 ```text
 Resume this persisted conversation without tools or writes. State the SDK-LIVE marker used in our prior tool-lifecycle task, then reply SDK-LIVE-RESUMED. If prior context is unavailable, say so rather than inventing it.
@@ -270,7 +284,21 @@ if ($lane -cne 'one-x-native') { throw 'BLOCKED: this is not the exact native la
 .\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane $lane -Layout $layout -Scenario native-write-agent -Event native-write-agent -Status passed -Correlation 9
 ```
 
-16. Record the disposition for each lane/layout/scenario in [append-only outcome records](app://open-path:artifacts/sdk-live-spike/records); the [base matrix](app://open-path:artifacts/sdk-live-spike/outcomes.json) is a never-overwritten template. The six lane names are `legacy-012`, `legacy-013`, `one-x-npm`, `one-x-native`, `two-managed`, `two-reading-legacy`. Repeat conditional steps 7-15 independently for every provisioned supported lane/layout, selecting that row at step 7; `$lane`, `$layout` and `$workspace` then label all its observations consistently. Close the previous owned app normally and confirm exit before selecting another row. Record unsupported scenarios as blocked, not passed. For 2.x reading legacy, actual 0.12.0, 0.13.1 and exact 1.x producer captures are separate prerequisites; none is supplied by the synthetic copies. Minimal/unknown/malformed states qualify only their safe diagnostic behavior, never an ordinary session that could not run. Missing authentication/exact artifacts always blocks qualification.
+16. Record the disposition for each lane/layout/scenario in [append-only outcome records](app://open-path:artifacts/sdk-live-spike/records); the [base matrix](app://open-path:artifacts/sdk-live-spike/outcomes.json) is a never-overwritten template. The additive [CLI identity outcome matrix](app://open-path:artifacts/sdk-live-spike/cli-identity-outcomes.json) has a separate cli-identity row for every lane/layout without replacing any existing outcome. The six lane names are `legacy-012`, `legacy-013`, `one-x-npm`, `one-x-native`, `two-managed`, `two-reading-legacy`.
+
+CLI lane-change identity gate (before new lane observations): close the previous owned app normally and confirm exit before changing lanes. For EVERY new lane/layout, select its manifest row and launch its workspace using step 7, then repeat the CLI selection gate in Preferences > General > Squad CLI Selection: explicitly select the new lane's exact executable using Selection mode Custom path, confirm CLI selection saved., and compare Installed version, Detected source (Custom path), full Custom path, npm/native distribution provenance and SHA-256 against THAT lane's pinned artifact identity. Never carry forward another workspace's selection, Auto resolution or prior lane's identity evidence. If the artifact is not provisioned, selection is unavailable or any field mismatches or cannot be verified: STOP this lane and record cli-identity as blocked, never pass; no lane observations may follow. Record cli-identity-lane-changed only after this comparison passes, and repeat the CLI reopen identity gate after every reopen before resume. The embedded SDK stays independently pinned at 0.9.5-insider.1.
+
+Repeat conditional steps 7-15 independently for every provisioned supported lane/layout, selecting that row at step 7; `$lane`, `$layout` and `$workspace` label observations but do not select the CLI. Record unsupported scenarios as blocked, not passed. For 2.x reading legacy, actual 0.12.0, 0.13.1 and exact 1.x producer captures are separate prerequisites; none is supplied by the synthetic copies. Minimal/unknown/malformed states qualify only their safe diagnostic behavior, never an ordinary session that could not run. Missing authentication/exact artifacts always blocks qualification.
+
+For a missing, unavailable or mismatched CLI identity, record the gate block using the selected row and STOP that lane:
+```powershell
+.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordOutcome -Lane $lane -Layout $layout -Scenario cli-identity -Status blocked -Reason cli-identity
+```
+Only after an actual successful comparison, record its enum-only observation with the matching stage (cli-identity-selected, cli-identity-reopened or cli-identity-lane-changed); this is not a qualification pass:
+```powershell
+$identityStage = Read-Host 'Observed identity stage: cli-identity-selected, cli-identity-reopened or cli-identity-lane-changed'
+.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane $lane -Layout $layout -Scenario cli-identity -Event $identityStage -Status passed -Correlation 11
+```
 
 For the CURRENT unprovisioned kit, record the host gate block without launching; if a different prerequisite is missing, use the matching reason from step 4:
 ```powershell
