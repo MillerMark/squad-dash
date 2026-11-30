@@ -8,6 +8,29 @@ internal sealed record PlanRevisionApprovalPresentation(
     string? Recommendation,
     string Status);
 
+internal sealed record PlanRevisionSectionHeadingTypography(
+    double FontSize,
+    double Opacity,
+    double TopSpacing,
+    double BottomSpacing)
+{
+    private const double FontScale = 1.2;
+    private const double ContrastOpacity = 0.8;
+    private const double EstimatedLineHeightScale = 1.2;
+
+    internal static PlanRevisionSectionHeadingTypography FromBodyFontSize(double bodyFontSize)
+    {
+        var normalizedBodyFontSize = Math.Max(1, bodyFontSize);
+        var headingFontSize = normalizedBodyFontSize * FontScale;
+        var estimatedLineHeight = headingFontSize * EstimatedLineHeightScale;
+        return new PlanRevisionSectionHeadingTypography(
+            headingFontSize,
+            ContrastOpacity,
+            estimatedLineHeight / 2,
+            BottomSpacing: 3);
+    }
+}
+
 internal static class PlanRevisionApprovalPresentationBuilder
 {
     internal static PlanRevisionApprovalPresentation Build(

@@ -13641,12 +13641,14 @@ public partial class MainWindow : Window
 
         void AddLabel(string text)
         {
+            var typography = PlanRevisionSectionHeadingTypography.FromBodyFontSize(_transcriptFontSize);
             var label = new TextBlock
             {
                 Text = text,
-                FontSize = _transcriptFontSize - 1,
+                FontSize = typography.FontSize,
                 FontWeight = FontWeights.SemiBold,
-                Margin = new Thickness(0, 0, 0, 3),
+                Opacity = typography.Opacity,
+                Margin = new Thickness(0, typography.TopSpacing, 0, typography.BottomSpacing),
             };
             label.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
             stack.Children.Add(label);

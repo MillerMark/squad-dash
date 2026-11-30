@@ -26,6 +26,21 @@ internal sealed class PlanRevisionWorkflowTests
     }
 
     [Test]
+    public void SectionHeadingTypography_IsLargerLowerContrastAndVerticallySeparated()
+    {
+        var typography = PlanRevisionSectionHeadingTypography.FromBodyFontSize(15);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(typography.FontSize, Is.EqualTo(18).Within(0.001));
+            Assert.That(typography.Opacity, Is.EqualTo(0.8));
+            Assert.That(typography.TopSpacing, Is.EqualTo(10.8).Within(0.001));
+            Assert.That(typography.TopSpacing, Is.GreaterThanOrEqualTo(typography.FontSize * 0.6));
+            Assert.That(typography.BottomSpacing, Is.EqualTo(3));
+        });
+    }
+
+    [Test]
     public void ApprovalPresentation_CombinesInterruptedRecoveryWithCurrentSavedRevision()
     {
         var plan = MakePlan() with
