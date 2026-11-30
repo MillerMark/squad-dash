@@ -1,0 +1,304 @@
+{
+  "schemaVersion": 1,
+  "task": "SQUADCOMPAT-20261124-006",
+  "startingHead": "2632416",
+  "branch": "compatibility/squad-012-through-2x",
+  "disposition": "Offline spike complete; authentic compatibility qualification blocked",
+  "inspectionEvidence": "sdk-spike-inspection.v1.json",
+  "scope": {
+    "fixedSdk": "0.9.5-insider.1",
+    "matrix": "One bounded characterization design: installed fixed SDK against the 18 synthetic layouts.v1.json specimens. Full-suite replay repeats that same matrix, not additional release/version exploration.",
+    "isolation": "One focused isolation of the first mismatch: legacy-dot teamRoot resolution.",
+    "notAReleaseMatrixPass": "No exact released-CLI workspace/session combination is certified. Active CLI, workspace producer and embedded SDK remain separate dimensions.",
+    "providerCalls": false,
+    "authenticationCalls": false,
+    "downloads": false,
+    "productionChanges": false,
+    "guard": "Existing offline-test-guard.mjs denies subprocess/network capabilities, except its pre-existing bounded offline npm packaging capability. New adapter tests substitute the Copilot transport before connect. Fake getAuthStatus responses are not authentication calls.",
+    "hostBoundary": "Focused C# tests use existing fake responders and isolated filesystem fixtures, not real authenticated SDK sessions or an OS network firewall.",
+    "boundedStop": "No dependency upgrade, side-by-side package, production adapter or speculative rewrite implemented."
+  },
+  "runs": [
+    {
+      "id": "baseline-ts",
+      "command": "npm --prefix .\\Squad.SDK run build",
+      "status": "passed",
+      "exitCode": 0
+    },
+    {
+      "id": "baseline-node",
+      "command": "npm --prefix .\\Squad.SDK test",
+      "status": "passed",
+      "guard": { "tests": 17, "passed": 17, "failed": 0, "skipped": 0 },
+      "offline": { "tests": 405, "passed": 405, "failed": 0, "skipped": 0 }
+    },
+    {
+      "id": "baseline-host-build",
+      "command": "dotnet build squad-dash.slnx -p:EnableRunSlotDeployment=false --no-restore",
+      "status": "passed",
+      "errors": 0,
+      "warnings": 35
+    },
+    {
+      "id": "baseline-host-tests",
+      "command": "dotnet test SquadDash.Tests\\SquadDash.Tests.csproj --no-build --filter \"FullyQualifiedName~SquadSdkProcess|FullyQualifiedName~SquadCompatibility|FullyQualifiedName~WorkspaceConversationStore|FullyQualifiedName~PersonalSquad\"",
+      "status": "passed",
+      "tests": 738,
+      "passed": 738,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "id": "focused-new-spike",
+      "command": "$guard = ([System.Uri](Resolve-Path .\\Squad.SDK\\offline-test-guard.mjs).Path).AbsoluteUri; node --test --import $guard --test-name-pattern=\"fixed-pin spike\" .\\Squad.SDK\\squadService.prompt.test.mjs .\\Squad.SDK\\packaging.test.mjs",
+      "status": "passed",
+      "tests": 8,
+      "passed": 8,
+      "failed": 0,
+      "guardViolations": 0,
+      "note": "Initial non-URL Windows --import argument was rejected before tests loaded. Corrected command above ran successfully; this was harness invocation, not an SDK failure."
+    },
+    {
+      "id": "final-ts",
+      "command": "npm --prefix .\\Squad.SDK run build",
+      "status": "passed",
+      "exitCode": 0
+    },
+    {
+      "id": "final-node",
+      "command": "npm --prefix .\\Squad.SDK test",
+      "status": "passed",
+      "guard": { "tests": 17, "passed": 17, "failed": 0, "skipped": 0 },
+      "offline": { "tests": 413, "passed": 413, "failed": 0, "skipped": 0 }
+    },
+    {
+      "id": "final-host-build",
+      "command": "dotnet build squad-dash.slnx -p:EnableRunSlotDeployment=false --no-restore",
+      "status": "passed",
+      "errors": 0,
+      "warnings": 35
+    },
+    {
+      "id": "final-host-tests",
+      "command": "dotnet test SquadDash.Tests\\SquadDash.Tests.csproj --no-build --filter \"FullyQualifiedName~SquadSdkProcess|FullyQualifiedName~SquadCompatibility|FullyQualifiedName~WorkspaceConversationStore|FullyQualifiedName~PersonalSquad\"",
+      "status": "passed",
+      "tests": 738,
+      "passed": 738,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "id": "manual-kit-safety",
+      "commands": [
+        ".\\tools\\Invoke-SdkLiveQualification.ps1 -Mode Prepare",
+        ".\\tools\\Invoke-SdkLiveQualification.ps1 -Mode Validate",
+        ".\\tools\\Invoke-SdkLiveQualification.ps1 -Mode SelfTest",
+        ".\\tools\\Invoke-SdkLiveQualification.ps1 -Mode RecordOutcome -Lane legacy-012 -Layout local -Scenario startup-health -Status blocked -Reason host-isolation",
+        ".\\tools\\Invoke-SdkLiveQualification.ps1 -Mode Snapshot"
+      ],
+      "status": "passed",
+      "verifiedLinkOccurrences": 20,
+      "syntheticFixtureCopies": 108,
+      "outcomeRows": 1296,
+      "assertions": [
+        "Prepare preserves previously generated state and operator records",
+        "Cleanup rejects an outside root and mismatched ownership",
+        "Whole-tree traversal rejects reparse entries",
+        "Empty directories and watched absences retained",
+        "Launch refuses even with consent; no live process started",
+        "One approval marker and no Markdown checkboxes",
+        "Generated JSON and every app://open-path target exist"
+      ]
+    }
+  ],
+  "reproductionEnvironment": {
+    "powershell": "$env:TEMP=$env:TMP='C:\\t'; $env:npm_config_offline='true'; $env:npm_config_audit='false'; $env:npm_config_fund='false'",
+    "prerequisites": "Already installed dependencies and restored .NET assets; no installation/restore requested. Build first, then npm test; the npm command runs real guarded tests, not the former placeholder.",
+    "transientRunLogs": "C:\\t\\sdk-spike-{baseline,final}-{node,build,csharp}.log during execution; counts above are durable summaries, not a requirement to retain machine-local logs."
+  },
+  "contracts": [
+    {
+      "id": "typescript-build",
+      "status": "passed",
+      "cause": ["host"],
+      "evidence": ["baseline-ts", "final-ts"],
+      "boundary": "Compiled bridge with unchanged dependency pins."
+    },
+    {
+      "id": "static-imports-root-client-resolution-personal-global",
+      "status": "passed",
+      "cause": ["SDK"],
+      "evidence": ["fixed-pin spike: embedded root, client, resolution and personal imports are independent of workspace CLI"],
+      "boundary": "Installed exports resolve inside Squad.SDK node_modules. Upstream 2.x removal does not remove APIs from this separately pinned SDK."
+    },
+    {
+      "id": "real-bridge-process-startup",
+      "status": "unexecuted",
+      "cause": ["host", "SDK"],
+      "evidence": ["sdk-spike-inspection.v1.json: manualGaps real runPrompt startup/health", "SquadDash\\SquadDashPaths.cs:11-25"],
+      "boundary": "runPrompt main initializes telemetry before dispatch. Endpoint-driven telemetry may be inactive, but inherited settings were not exercised. Existing review isolation forbids providers; no safe live-host profile/startup invocation was established. Not a startup failure."
+    },
+    {
+      "id": "health-request",
+      "status": "unexecuted",
+      "cause": ["host", "SDK"],
+      "evidence": ["SquadSdkProcessTests.RunPromptAsync_HealthySilentBridgeContinuesPastHostInactivityCheck", "final-host-tests"],
+      "boundary": "Host health handling passed against an authored fake responder; actual runPrompt health remained manual. Health would prove responsiveness, never auth/session compatibility."
+    },
+    {
+      "id": "mocked-model-metadata",
+      "status": "passed",
+      "cause": ["SDK"],
+      "evidence": ["fixed-pin spike: installed adapter forwards mocked metadata without live authentication or provider calls"],
+      "boundary": "Real adapter maps synthetic downstream metadata; listModels.ts actual provider execution remains unexecuted."
+    },
+    {
+      "id": "coordinator-request-construction",
+      "status": "passed",
+      "cause": ["host", "SDK"],
+      "evidence": ["fixed-pin spike: coordinator and named requests cross installed adapter without template loads or internal roster writes", "SquadSdkProcessTests.RunPromptAsync_WithNamedAgentRoutes_SerializesHostRosterAndProfile"],
+      "boundary": "Compiled bridge and installed adapter, fake downstream session."
+    },
+    {
+      "id": "named-agent-request-construction",
+      "status": "passed",
+      "cause": ["host", "SDK"],
+      "evidence": ["fixed-pin spike: coordinator and named requests cross installed adapter without template loads or internal roster writes", "SquadSdkProcessTests.CastingProtection_ResolvedTeamPathsAreSerializedForEveryRoute"],
+      "boundary": "Named model/prompt construction and host-resolved protection propagation, not actual delegation."
+    },
+    {
+      "id": "streaming-tool-correlation",
+      "status": "passed",
+      "cause": ["host", "SDK"],
+      "evidence": ["fixed-pin spike: installed adapter preserves streaming tool correlation, steering identity, abort and exact resume"],
+      "boundary": "Synthetic deltas/commentary and start/progress/complete share tool identity. Final-answer buffering is intentional; no provider stream claimed."
+    },
+    {
+      "id": "steering-turn-identity",
+      "status": "passed",
+      "cause": ["host", "SDK"],
+      "evidence": ["fixed-pin spike: installed adapter preserves streaming tool correlation, steering identity, abort and exact resume", "SquadSdkProcessTests.SteerAsync_WhilePromptIsActive_SerializesAndCorrelatesReversedAcknowledgements"],
+      "boundary": "Rejects stale token; immediate steering preserves active session; reopened turn has new steering token. Live effect remains manual."
+    },
+    {
+      "id": "abort-shutdown",
+      "status": "passed",
+      "cause": ["host", "SDK"],
+      "evidence": ["fixed-pin spike: installed adapter preserves streaming tool correlation, steering identity, abort and exact resume", "SquadSdkProcessTests.DisposeAsync_ActivePrompt_CompletesPromptImmediately", "SquadSdkProcessTests.ForceStopRunningWork_ActivePrompt_CompletesPromptImmediately"],
+      "boundary": "Fake transport abort/destroy and host lifecycle. No real provider cancellation verified."
+    },
+    {
+      "id": "persistence-resume-boundaries",
+      "status": "passed",
+      "cause": ["host", "SDK"],
+      "evidence": ["fixed-pin spike: installed adapter preserves streaming tool correlation, steering identity, abort and exact resume", "WorkspaceConversationStoreTests.Save_PreservesSessionIdentityWithoutRetentionExpiry", "WorkspaceConversationStoreTests.SaveAndLoad_RoundTripsPersistedAgentThreads", "SquadSdkProcessTests.PrepareSessionAsync_RejectsMismatchedProviderIdentity"],
+      "boundary": "Real local store round trips and fake exact provider identity. Actual authenticated restoration remains unexecuted."
+    },
+    {
+      "id": "remote-control-message-handling",
+      "status": "passed",
+      "cause": ["host", "SDK"],
+      "evidence": ["fixed-pin spike: remote command and broadcast seams execute without sockets or private-delivery claims"],
+      "boundary": "Installed parser/callback/broadcast/history methods with fake sockets, constructor bypassed. Existing broadcast is not private delivery; live delivery/reconnect and exposure safety remain manual."
+    },
+    {
+      "id": "two-x-personal-global-fallback-inspection",
+      "status": "passed",
+      "cause": ["host", "SDK"],
+      "evidence": ["fixed-pin spike: personal discovery creates only global root and preserves legacy ghost merge semantics", "SquadSdkProcessTests.PersonalRequests_UnsupportedRuntimeReportsErrorsWithoutStartingBridge", "sdk-spike-inspection.v1.json: inspectionFindings"],
+      "boundary": "Inspection complete, not a 2.x session pass. Actual pinned resolver creates global directory during Personal lookup, layers Personal into project discovery, and honors truthy SQUAD_NO_PERSONAL. No Personal-as-project fallback at tested exports. Ordinary adapter path does not invoke these functions; actual CLI internals unexecuted."
+    },
+    {
+      "id": "sdk-internal-casting-template-writes-inspection",
+      "status": "passed",
+      "cause": ["SDK", "CLI", "workspace"],
+      "evidence": ["fixed-pin spike: coordinator and named requests cross installed adapter without template loads or internal roster writes", "sdk-spike-inspection.v1.json: ordinary session adapter versus explicit SDK writes"],
+      "boundary": "No byte/directory changes or FSStorageProvider calls above mocked transport. SDK initSquad explicitly loads templates and writes casting JSON/team.md/routing; onboarding writes agent state. Those APIs were inspected, not invoked. Native tool guards alone do not prove SDK/CLI-internal write absence in live 2.x sessions."
+    },
+    {
+      "id": "legacy-dot-resolver-equivalence",
+      "status": "failed",
+      "cause": ["SDK", "workspace"],
+      "evidence": ["fixed-pin spike: first incompatibility isolates legacy dot teamRoot rather than missing SDK imports"],
+      "boundary": "Characterization test passes by reproducing a contract mismatch: SDK teamDir is repository root for '.', while host normalizes to nested .squad. Changing only the disposable pointer to '.squad' isolates it. Ordinary bridge session failure is NOT established."
+    },
+    {
+      "id": "actual-release-lane-sessions",
+      "status": "unexecuted",
+      "cause": ["host", "CLI", "workspace", "SDK"],
+      "evidence": ["artifacts\\sdk-live-spike\\manifest.json", "artifacts\\sdk-live-spike\\outcomes.json"],
+      "boundary": "0.12.0 installed tree only; 0.13.1, exact 1.x npm/native and 2.0.0 artifacts/captures absent. Consent/auth/isolated live host not provisioned. Includes 2.x reading legacy captures, actual listing, creation, tools/delegation, steering, cancellation, resume and remote delivery."
+    },
+    {
+      "id": "native-write-agent-retained-worker",
+      "status": "unexecuted",
+      "cause": ["CLI", "host"],
+      "evidence": ["Inbox kit step 15"],
+      "boundary": "Explicit same-worker/context scenario supplied. No substitution with new worker, bridge delegation or ordinary steering."
+    }
+  ],
+  "decision": {
+    "recommendation": "Retain the current pin during investigation, but do NOT recommend qualified retention across the complete authentic matrix yet.",
+    "firstFailingContract": "legacy-dot-resolver-equivalence",
+    "rankedRemedies": [
+      "1. Host invocation/optional dispatch: preserve existing explicit resolved team/casting paths and version-aware dispatch; first establish whether a live surface actually consumes the mismatched resolver result.",
+      "2. Narrow existing-boundary adapter only if that required surface must consume resolveSquadPaths; normalize legacy dot/external roots without rewriting workspace files.",
+      "3. Compatible SDK patch/minor only for a reproduced required contract that cannot be corrected at the existing boundary; retain dependency-repair and remote patch parity.",
+      "4. Major replacement last, with demonstrated legacy Personal/global/ghost/project-precedence equivalence plus complete session and remote qualification."
+    ],
+    "nextOwner": "Coordinator with host owner Arjun Sen for isolated live execution prerequisites and Talia Rune for subsequent SDK disposition.",
+    "rollback": "Revert only this task's test/helper/report/tooling additions; remove generated owned copies with the guarded Cleanup command. No production behavior or dependency rollback required."
+  },
+  "pins": {
+    "comparison": "git diff 2632416 -- Squad.SDK\\package.json Squad.SDK\\package-lock.json package.json package-lock.json produced no changes",
+    "sdkPackageJsonSha256": "598797e7925c3f1df5fc17d008fb7dca5462998e386fdceb5b76ac265ac897f2",
+    "sdkLockSha256": "6346383a92045ddb3dfa43f02361ed6aa674b6f1d1ccdf459eaa3368265cfb9c",
+    "rootPackageJsonSha256": "125aa802c2504667cf7efb1c2a4398f3862ea25dd18d9f91b0faeb9dec3f2110",
+    "rootLockSha256": "8b1979476d610c60dea78e5005e286f9f0c19674f2699fe9f7123339d8b67f6e",
+    "installedSdkFiles": 680,
+    "installedSdkTreeSha256": "d05fefc471c7df2740223220e06bfcbda5108adddc539b14d57340416e7de395",
+    "installedCliVersion": "0.12.0",
+    "installedCliFiles": 584,
+    "installedCliTreeSha256": "70f12c6f2f42ed749d22736e8efc21a88fde8a014ad82421b706e8fce6451b08",
+    "hashAlgorithm": "compatibility-fixture-contract.v1.json artifactHashAlgorithm; installed identities are not release archive integrity",
+    "artifactDiscovery": "No squad command resolved through Get-Command; no *squad*.tgz/zip/exe under artifacts, installer or tmp. No capability-mutating help or CLI invocation."
+  },
+  "inbox": {
+    "path": ".squad\\tmp\\agent-artifacts\\sdk-live-checkpoint-kit.json",
+    "generator": "tools\\New-SdkLiveApproval.ps1",
+    "prepare": "tools\\Invoke-SdkLiveQualification.ps1 -Mode Prepare",
+    "marker": "{{approval-check:sdk-live-disposition}}",
+    "attachments": [],
+    "qualification": "blocked; approval records diagnostic disposition rather than demanding a failing SDK pass",
+    "manualLimitations": [
+      "Prepared copies are synthetic, not producer captures; identity-only build copy is not a runnable isolated deployment.",
+      "Reserved profile/Personal folders are isolated filesystem specimens, not a supported live host redirection.",
+      "A safe live-host/startup procedure in a provisioned disposable Windows account/VM is missing; launch fails closed.",
+      "Current generated snapshot observations are metadata-only and cannot prove unchanged bytes; baseline generator-authored files have hashes.",
+      "Trace capture is allowlisted operator event observations, not raw automatic provider telemetry.",
+      "No consent or authentication was requested/executed; no provider calls were made.",
+      "Live qualification and actual remote/native continuation remain blocked even though offline evidence and the durable approval kit are delivered."
+    ],
+    "verifiedTargets": [
+      "artifacts\\sdk-live-spike\\state",
+      "artifacts\\sdk-live-spike\\artifacts\\build-identity",
+      "tools\\Invoke-SdkLiveQualification.ps1",
+      "artifacts\\sdk-live-spike\\manifest.json",
+      "artifacts\\sdk-live-spike\\outcomes.json",
+      "artifacts\\sdk-live-spike\\state\\legacy-012\\local\\profile\\appdata",
+      "artifacts\\sdk-live-spike\\snapshots",
+      "artifacts\\sdk-live-spike\\snapshots\\pre-state.json",
+      "artifacts\\sdk-live-spike\\records",
+      "artifacts\\sdk-live-spike\\events",
+      "artifacts\\sdk-live-spike\\trace-policy.json",
+      "artifacts\\sdk-live-spike\\owner.json",
+      "SquadDash\\SquadDashPaths.cs",
+      "SquadDash\\StartupFolderParser.cs",
+      "SquadDash\\WorkstreamReviewSession.cs",
+      "tools\\Open-WorkstreamReview.ps1",
+      "Squad.SDK\\runPrompt.js",
+      "SquadDash.Tests\\Fixtures\\SquadCompatibility\\compatibility-fixture-contract.v1.json",
+      "SquadDash.Tests\\Fixtures\\SquadCompatibility\\layouts.v1.json"
+    ]
+  }
+}

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { SteerRequestDispatcher } from "./steeringProtocol.js";
+import "./sdkCompatibility.spike.mjs";
 import {
     appendPlanExecutionCompletionContract,
     approvePermissionRequest,

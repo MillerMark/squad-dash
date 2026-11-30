@@ -1,0 +1,185 @@
+{
+  "schemaVersion": 1,
+  "task": "SQUADCOMPAT-20261124-006",
+  "embeddedSdk": "0.9.5-insider.1",
+  "startingCommit": "2632416",
+  "scope": {
+    "input": "layouts.v1.json: 18 hand-authored synthetic layouts, not released-CLI captures",
+    "matrixPasses": 1,
+    "focusedIncompatibilityIsolations": 1,
+    "authenticatedExecution": false,
+    "providerCalls": false,
+    "cliInvocations": false,
+    "productionChanges": false,
+    "pinChanges": false,
+    "releaseQualification": false
+  },
+  "execution": {
+    "status": "passed-guarded-offline",
+    "passed": 8,
+    "failed": 0,
+    "guardViolations": 0,
+    "newTopLevelTests": 8,
+    "layoutCasesInsideSingleMatrixTest": 18,
+    "commandFromRepositoryRoot": "$guard = ([System.Uri](Resolve-Path .\\Squad.SDK\\offline-test-guard.mjs).Path).AbsoluteUri; node --test --import $guard --test-name-pattern=\"fixed-pin spike\" .\\Squad.SDK\\squadService.prompt.test.mjs .\\Squad.SDK\\packaging.test.mjs",
+    "executionNotes": "Focused run began after baseline test/testhost processes exited; only reusable MSBuild workers remained. Initial backslash --import specifier was rejected by Node ESM before suites loaded; converting the guard path to a file URL succeeded. One actual 18-layout matrix pass and one legacy-dot isolation executed.",
+    "integration": "Existing npm test invocation loads sdkCompatibility.spike.mjs through squadService.prompt.test.mjs and the additional packaging.test.mjs test. No package script change.",
+    "parentOwns": "Full npm and dotnet baseline/final runs."
+  },
+  "tests": [
+    {
+      "name": "fixed-pin spike: embedded root, client, resolution and personal imports are independent of workspace CLI",
+      "suite": "Squad.SDK\\packaging.test.mjs",
+      "proof": "Installed exports under embedded node_modules; no workspace CLI involved."
+    },
+    {
+      "name": "fixed-pin spike: 18 synthetic layouts characterize installed resolution without workspace writes",
+      "suite": "Squad.SDK\\sdkCompatibility.spike.mjs",
+      "proof": "Actual installed resolveSquad/resolveSquadPaths/loadDirConfig; disposable layout and global directories; byte and directory snapshots; Personal suppressed for matrix isolation."
+    },
+    {
+      "name": "fixed-pin spike: first incompatibility isolates legacy dot teamRoot rather than missing SDK imports",
+      "suite": "Squad.SDK\\sdkCompatibility.spike.mjs",
+      "proof": "Actual installed resolver; change only disposable teamRoot from '.' to '.squad'. Host comparison is source inspection, not C# execution."
+    },
+    {
+      "name": "fixed-pin spike: personal discovery creates only global root and preserves legacy ghost merge semantics",
+      "suite": "Squad.SDK\\sdkCompatibility.spike.mjs",
+      "proof": "Actual installed global/Personal resolution, explicit ensure, Personal charter discovery and project-precedence merge in isolated profile."
+    },
+    {
+      "name": "fixed-pin spike: installed adapter forwards mocked metadata without live authentication or provider calls",
+      "suite": "Squad.SDK\\sdkCompatibility.spike.mjs",
+      "proof": "Actual SquadClient adapter, replaced downstream Copilot transport; synthetic status/auth/model responses, not live metadata."
+    },
+    {
+      "name": "fixed-pin spike: coordinator and named requests cross installed adapter without template loads or internal roster writes",
+      "suite": "Squad.SDK\\sdkCompatibility.spike.mjs",
+      "proof": "Compiled bridge plus installed SquadClient adapter; downstream Copilot transport replaced before connect. FSStorageProvider observation and isolated snapshots, not evidence about CLI/provider internals."
+    },
+    {
+      "name": "fixed-pin spike: installed adapter preserves streaming tool correlation, steering identity, abort and exact resume",
+      "suite": "Squad.SDK\\sdkCompatibility.spike.mjs",
+      "proof": "Compiled bridge plus actual event normalization and session adapter; synthetic downstream events and resume, no provider persistence claim."
+    },
+    {
+      "name": "fixed-pin spike: remote command and broadcast seams execute without sockets or private-delivery claims",
+      "suite": "Squad.SDK\\sdkCompatibility.spike.mjs",
+      "proof": "Actual protocol parser and RemoteBridge prototype methods; constructor/start bypassed, fake sockets and callbacks. Broadcast/history/dispatch only, not authenticated/private remote delivery."
+    }
+  ],
+  "firstIncompatibleContract": {
+    "layout": "legacy-dot",
+    "cause": "SDK resolveSquadPaths resolves teamRoot '.' to the repository root without normalizing a nested .squad; the host selects the nested .squad.",
+    "sdkEvidence": "Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\resolution.js:198-230 resolveSquadPaths, especially 208-209",
+    "hostEvidence": "SquadDash\\SquadWorkspaceLayout.cs:282-304 TryResolveTeamSquadDirectory, especially 287-291",
+    "isolation": "With only .squad/team.md present, SDK points at a root with no team.md. Changing only the disposable pointer to '.squad' yields the intended team directory.",
+    "impactBoundary": "Resolver contract mismatch, not proof that the current bridge fails ordinary sessions. squadService.js imports the client adapter and forwards cwd/config rather than invoking resolveSquadPaths.",
+    "stopRule": "No additional incompatibility isolation or production correction."
+  },
+  "inspectionFindings": [
+    {
+      "contract": "Pinned import independence",
+      "finding": "The installed 0.9.5-insider.1 export map still contains root/client/resolution/agents/personal. Removal of Personal APIs in upstream 2.x does not by itself remove exports from this separately pinned SDK.",
+      "evidence": [
+        "Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\package.json: exports",
+        "Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\index.js:6-14 VERSION and resolution/Personal reexports",
+        "Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\client\\index.js:12 SquadClient reexport"
+      ]
+    },
+    {
+      "contract": "Synthetic matrix observations, not additional isolations",
+      "finding": "Missing/invalid configuration falls back to local paths; version 999 and unknown backend strings are accepted. Any valid truthy teamRoot is reported remote even when pointing to local .squad. A missing linked target is returned without existence validation. External stateLocation/projectKey do not redirect resolveSquadPaths; resolveExternalStateDir is a separate API.",
+      "evidence": [
+        "Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\resolution.js:153-180 loadDirConfig",
+        "Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\resolution.js:198-230 resolveSquadPaths",
+        "Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\resolution.js:473-490 resolveExternalStateDir"
+      ]
+    },
+    {
+      "contract": "Hidden global creation and Personal layering",
+      "finding": "Successful project-path resolution also checks Personal. This check creates the global squad directory even when Personal is absent. No Personal-as-project fallback occurs when no project squad exists at these exports. Personal discovery retains ghost metadata, project names win case-insensitively, and any truthy SQUAD_NO_PERSONAL value suppresses Personal.",
+      "evidence": [
+        "Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\resolution.js:198-230 resolveSquadPaths",
+        "Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\resolution.js:244-304 resolveGlobalSquadPath/resolvePersonalSquadDir/ensurePersonalSquadDir",
+        "Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\agents\\personal.js:17-65 resolvePersonalAgents/mergeSessionCast"
+      ]
+    },
+    {
+      "contract": "Ordinary session adapter versus explicit SDK writes",
+      "finding": "Inspected createSession/resumeSession simply forward to Copilot transport and wrap the result; no template, Personal, casting or roster initialization is invoked on that adapter path. Explicit initSquad does discover packaged templates, create casting directories, copy/write casting JSON, write team.md and routing, and load agent templates. Explicit onboarding also writes charters/history/config. Step 6 tool hooks cannot establish absence of these SDK-internal writes.",
+      "evidence": [
+        "Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\adapter\\client.js:295-398 createSession/resumeSession",
+        "Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\config\\init.js:39-53 getSDKTemplatesDir; 490-575 initSquad template discovery/casting writes; 745 team.md; 772 routing; 859-879 agent template/copy; 1006 init prompt",
+        "Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\agents\\onboarding.js:256-314 onboardAgent; 375 addAgentToConfig"
+      ],
+      "boundary": "initSquad/onboarding were inspected, not executed. Mocked session snapshots and FSStorageProvider observation exclude only side effects above the replaced transport in isolated state; actual CLI-internal template or roster behavior remains manual."
+    },
+    {
+      "contract": "Remote message handling",
+      "finding": "handleClientCommand invokes configured prompt/direct/command/permission callbacks. addMessage/sendDelta broadcast to all open connections; history is bounded. This is not private recipient delivery. runPrompt wires onPrompt to host rc_prompt and onCommand to rc_command, not onDirectMessage.",
+      "evidence": [
+        "Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\remote\\bridge.js:33-55 constructor audit stream/timers; 226-248 history/delta; 559-595 command/broadcast/send",
+        "Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\remote\\protocol.js:13-24 parseCommand",
+        "Squad.SDK\\runPrompt.js:1353-1384 remote callback wiring"
+      ],
+      "boundary": "No constructor/server/socket/auth execution. Existing remote-control boundaries unchanged. Native write_agent continuation explicitly unverified."
+    }
+  ],
+  "reusedCoverage": [
+    "Squad.SDK\\packaging.test.mjs: existing exact pin, lock and patch integrity assertions",
+    "Squad.SDK\\squadService.prompt.test.mjs: casting protection survives direct tool handlers, named and temporary descendants, and cached sessions",
+    "Squad.SDK\\squadService.prompt.test.mjs: runPrompt enforces exact provider session identity for supplied session ids",
+    "Squad.SDK\\squadService.prompt.test.mjs: steerPrompt sends an immediate message with attachments during an active turn",
+    "Squad.SDK\\squadService.prompt.test.mjs: steerPrompt rejects unknown and inactive sessions",
+    "Squad.SDK\\squadService.prompt.test.mjs: steerPrompt rejects a stale turn token before sending to a reused session",
+    "Squad.SDK\\squadService.prompt.test.mjs: existing reasoning/stream normalization, provider routing, transient resume and background cancellation tests remain authoritative at their mocked boundary"
+  ],
+  "manualGaps": [
+    {
+      "contract": "Real runPrompt startup/health",
+      "reason": "main is unconditionally invoked and initializes telemetry before request dispatch. No exported isolated main/dispatch seam. Guard forbids a runner subprocess; importing it executes main. Telemetry endpoint is inherited unless explicitly isolated. Classified manual rather than launched.",
+      "evidence": [
+        "Squad.SDK\\runPrompt.js:1582-1585 main/initAgentModeTelemetry; 1640-1641 health; 1811 unconditional main",
+        "Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\runtime\\otel-init.js:52-75 initSquadTelemetry; 88-94 initAgentModeTelemetry",
+        "Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\runtime\\otel.js:21-23 resolveEndpoint; 101-129 tracing/metrics initialization",
+        "Squad.SDK\\offline-test-guard.mjs:84-89 environment isolation does not sanitize OTEL_EXPORTER_OTLP_ENDPOINT"
+      ]
+    },
+    {
+      "contract": "Actual CLI/auth/provider compatibility and ordinary-session internal filesystem effects",
+      "reason": "ensureClient calls connect, which starts the Copilot transport. The tests replace that transport before connect. No real 0.12/0.13/1.x/2.x release CLI, wire protocol negotiation, authentication, model listing, completion or provider session restoration was executed.",
+      "evidence": [
+        "Squad.SDK\\squadService.js:3061-3095 ensureClient",
+        "Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\adapter\\client.js:144-176 constructor disables downstream autoStart/autoRestart; 200-236 connect",
+        "Squad.SDK\\node_modules\\@github\\copilot-sdk\\dist\\client.js:172-188 start"
+      ]
+    },
+    {
+      "contract": "Remote private delivery and native continuation",
+      "reason": "Fake sockets establish dispatch/broadcast shape only. Actual authenticated remote-control boundaries, direct recipient routing, reconnect delivery and native write_agent continuation remain unverified."
+    }
+  ],
+  "recommendations": [
+    {
+      "rank": 1,
+      "approach": "Host invocation and optional dispatch",
+      "action": "Keep the pin for this bounded spike. Prefer host-resolved explicit workspace/team paths and host-owned opt-in feature dispatch. Do not infer installed SDK export failure from upstream 2.x API removals, or claim release compatibility from synthetic layouts."
+    },
+    {
+      "rank": 2,
+      "approach": "Narrow adapter",
+      "action": "If a host surface must consume resolveSquadPaths, normalize legacy dot/nested team roots and explicit external state at that boundary, preserving project/Personal separation. First mismatch supports this narrower option before upgrading."
+    },
+    {
+      "rank": 3,
+      "approach": "Patch or minor upgrade",
+      "action": "Consider only after a required contract cannot be met at host/adapter seams, with existing patch parity and offline compatibility evidence retained. No replacement version acquired or qualified here."
+    },
+    {
+      "rank": 4,
+      "approach": "Major upgrade with legacy Personal equivalence",
+      "action": "Last resort. Preserve explicit Personal/global discovery, charter metadata, case-insensitive project precedence, ghost tagging and opt-out semantics before removing legacy APIs; separately qualify provider sessions and remote boundaries."
+    }
+  ]
+}

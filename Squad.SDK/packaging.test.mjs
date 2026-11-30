@@ -40,6 +40,27 @@ const patchName = (name, version) => `${name.replaceAll("/", "+")}+${version}.pa
 const patchFiles = directory => existsSync(directory)
     ? readdirSync(directory).filter(name => name.endsWith(".patch")).sort() : [];
 
+test("fixed-pin spike: embedded root, client, resolution and personal imports are independent of workspace CLI", async () => {
+    const entryPoints = [
+        "@bradygaster/squad-sdk",
+        "@bradygaster/squad-sdk/client",
+        "@bradygaster/squad-sdk/resolution",
+        "@bradygaster/squad-sdk/agents/personal"
+    ];
+    const packageRoot = path.join(sdk, "node_modules", "@bradygaster", "squad-sdk");
+    for (const entryPoint of entryPoints) {
+        const resolved = fileURLToPath(import.meta.resolve(entryPoint));
+        assert.ok(resolved.startsWith(packageRoot + path.sep), entryPoint);
+    }
+    const [api, client, resolution, personal] = await Promise.all(entryPoints.map(name => import(name)));
+    assert.equal(api.VERSION, "0.9.5-insider.1");
+    assert.equal(typeof client.SquadClient, "function");
+    assert.equal(typeof resolution.resolveSquadPaths, "function");
+    assert.equal(api.resolveGlobalSquadPath, resolution.resolveGlobalSquadPath);
+    assert.equal(api.resolvePersonalAgents, personal.resolvePersonalAgents);
+    assert.equal(typeof personal.mergeSessionCast, "function");
+});
+
 function resolveLocked(from, name) {
     for (let parent = from; ; parent = path.posix.dirname(parent)) {
         if (parent === ".") parent = "";

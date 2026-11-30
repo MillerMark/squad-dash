@@ -1,0 +1,469 @@
+#requires -Version 7.0
+[CmdletBinding()]
+param(
+    [ValidateSet('Prepare', 'Validate', 'SelfTest', 'Snapshot', 'Consent', 'RecordEvent', 'RecordOutcome', 'Launch', 'Cleanup')]
+    [string]$Mode = 'Prepare',
+    [string]$Lane = 'legacy-012',
+    [string]$Layout = 'local',
+    [string]$Scenario = 'startup-health',
+    [ValidateSet('unexecuted', 'blocked', 'failed', 'passed')]
+    [string]$Status = 'blocked',
+    [ValidateSet('host-isolation', 'artifact-missing', 'producer-capture', 'consent-missing', 'auth-missing', 'telemetry-startup', 'native-continuation', 'observed-failure', 'not-run')]
+    [string]$Reason = 'host-isolation',
+    [ValidateSet('models-listed', 'session-start', 'delta', 'tool-start', 'tool-end', 'delegation', 'steer-accepted', 'abort', 'shutdown', 'resume', 'remote', 'native-write-agent')]
+    [string]$Event = 'session-start',
+    [ValidateRange(0, 1000000)][int]$Correlation = 0,
+    [switch]$BillableOptIn,
+    [switch]$ConfirmCleanup,
+    [switch]$Closed,
+    [string]$OwnershipId,
+    [string]$CleanupTarget
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..')).TrimEnd('\')
+$kit = Join-Path $repo 'artifacts\sdk-live-spike'
+$inbox = Join-Path $repo '.squad\tmp\agent-artifacts\sdk-live-checkpoint-kit.json'
+$ownerName = 'SquadDash.SdkLive.v1'
+$utf8 = [Text.UTF8Encoding]::new($false)
+$scenarioIds = @('startup-health', 'passive-open', 'models', 'coordinator-stream', 'tool-lifecycle',
+    'named-delegation', 'steering', 'abort-shutdown', 'reopen-resume', 'personal-casting',
+    'remote-control', 'native-write-agent')
+$laneIds = @('legacy-012', 'legacy-013', 'one-x-npm', 'one-x-native', 'two-managed', 'two-reading-legacy')
+$layoutSource = Join-Path $repo 'SquadDash.Tests\Fixtures\SquadCompatibility\layouts.v1.json'
+$contractSource = Join-Path $repo 'SquadDash.Tests\Fixtures\SquadCompatibility\compatibility-fixture-contract.v1.json'
+
+function Assert-True($Condition, [string]$Message) {
+    if (-not $Condition) { throw $Message }
+}
+function Assert-NoReparse([string]$Path) {
+    $current = [IO.Path]::GetFullPath($Path)
+    Assert-True ($current.Equals($repo, [StringComparison]::OrdinalIgnoreCase) -or
+        $current.StartsWith($repo + '\', [StringComparison]::OrdinalIgnoreCase)) 'Path is outside the approved repository anchor.'
+    # The caller-approved checkout is the anchor; its storage-provider ancestors are not owned.
+    while ($current) {
+        if (Test-Path -LiteralPath $current) {
+            $item = Get-Item -LiteralPath $current -Force
+            Assert-True (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) "Reparse path rejected: $current"
+        }
+        if ($current.Equals($repo, [StringComparison]::OrdinalIgnoreCase)) { break }
+        $current = [IO.Path]::GetDirectoryName($current)
+    }
+}
+function Assert-Within([string]$Path, [string]$Root) {
+    $full = [IO.Path]::GetFullPath($Path)
+    $base = [IO.Path]::GetFullPath($Root).TrimEnd('\')
+    Assert-True ($full.Equals($base, [StringComparison]::OrdinalIgnoreCase) -or
+        $full.StartsWith($base + '\', [StringComparison]::OrdinalIgnoreCase)) 'Path escapes owned root.'
+    Assert-NoReparse $full
+}
+function Get-SafeTree([string]$Root, [switch]$SkipDependencies) {
+    Assert-NoReparse $Root
+    if (-not (Test-Path -LiteralPath $Root)) { return }
+    $pending = [Collections.Generic.Stack[string]]::new()
+    $pending.Push($Root)
+    $count = 0
+    while ($pending.Count) {
+        $directory = $pending.Pop()
+        foreach ($item in Get-ChildItem -LiteralPath $directory -Force) {
+            Assert-True (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) "Reparse entry rejected: $($item.FullName)"
+            Assert-Within $item.FullName $Root
+            $count++
+            Assert-True ($count -le 100000) 'Tree exceeds bounded 100000-entry safety limit.'
+            if ($SkipDependencies -and $item.PSIsContainer -and $item.Name -eq 'node_modules') { continue }
+            $item
+            if ($item.PSIsContainer) { $pending.Push($item.FullName) }
+        }
+    }
+}
+function Test-SecretPath([string]$Path) {
+    return $Path -match '(?i)(^|[\\/])(\.env(?:\..*)?|\.?(?:credentials?|secrets?|tokens?|passwords?|auth)|\.npmrc|\.netrc|\.git-credentials|\.ssh|\.aws|\.azure)([\\/]|$)' -or
+        $Path -match '(?i)(^|[\\/])[^\\/]*(?:credential|secret|token|password|auth)[^\\/]*\.(jsonl?|ya?ml|ini|config|db|sqlite|txt|xml)$' -or
+        $Path -match '(?i)\.(pem|pfx|p12|key|kdbx)$'
+}
+function Get-Hash([string]$Path) {
+    Assert-NoReparse $Path
+    Assert-True (-not (Test-SecretPath $Path)) 'Secret-path contents must not be read.'
+    (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+function Get-TextHash([string]$Text) {
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($utf8.GetBytes($Text))).ToLowerInvariant()
+}
+function Write-NewText([string]$Path, [string]$Text) {
+    Assert-Within $Path $kit
+    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path)) | Out-Null
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try {
+        $bytes = $utf8.GetBytes($Text)
+        $stream.Write($bytes, 0, $bytes.Length)
+    } finally { $stream.Dispose() }
+}
+function Write-NewJson([string]$Path, $Value) {
+    Write-NewText $Path (($Value | ConvertTo-Json -Depth 40) + "`n")
+}
+function Read-Json([string]$Path) {
+    Assert-NoReparse $Path
+    Assert-True (-not (Test-SecretPath $Path)) 'Secret-path contents must not be read.'
+    Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -Depth 40
+}
+function Get-Owner {
+    Assert-NoReparse $kit
+    $value = Read-Json (Join-Path $kit 'owner.json')
+    Assert-True ($value.owner -ceq $ownerName -and $value.root -ceq $kit -and $value.repository -ceq $repo) 'Ownership mismatch.'
+    $id = [guid]::Empty
+    Assert-True ([guid]::TryParse($value.ownershipId, [ref]$id) -and $id -ne [guid]::Empty) 'Invalid ownership identity.'
+    $value
+}
+function Get-PackageInventory([string]$Path) {
+    $entries = @(Get-SafeTree $Path -SkipDependencies | Where-Object { -not $_.PSIsContainer })
+    $rows = @()
+    foreach ($entry in $entries) {
+        $relative = [IO.Path]::GetRelativePath($Path, $entry.FullName)
+        Assert-True (-not (Test-SecretPath $relative)) 'Package contains a sensitive path; inventory blocked without reading it.'
+        $rows += "$relative`t$(Get-Hash $entry.FullName)"
+    }
+    $rows = @($rows | Sort-Object -CaseSensitive)
+    [pscustomobject]@{ fileCount = $entries.Count; treeSha256 = Get-TextHash ($rows -join "`n"); files = $rows }
+}
+function Get-StateSnapshot($Manifest) {
+    $state = Join-Path $kit 'state'
+    $entries = [Collections.Generic.List[object]]::new()
+    $entries.Add([ordered]@{ path = 'state'; kind = 'directory' })
+    foreach ($item in Get-SafeTree $state) {
+        $relative = [IO.Path]::GetRelativePath($kit, $item.FullName)
+        if ($item.PSIsContainer) {
+            $entries.Add([ordered]@{ path = $relative; kind = 'directory' })
+        } else {
+            # Never ingest operator/provider file contents, even under an innocuous filename.
+            $entries.Add([ordered]@{
+                path = $relative; kind = 'file'; length = $item.Length
+                lastWriteUtc = $item.LastWriteTimeUtc.ToString('o')
+                content = 'excluded'; sensitivePath = (Test-SecretPath $relative)
+            })
+        }
+    }
+    foreach ($path in $Manifest.watchedPaths) {
+        $full = Join-Path $kit $path
+        Assert-Within $full $state
+        if (-not (Test-Path -LiteralPath $full)) {
+            $entries.Add([ordered]@{ path = $path; kind = 'absent' })
+        }
+    }
+    [ordered]@{
+        schemaVersion = 1; ownershipId = $Manifest.ownershipId
+        scope = 'Entire owned state tree including workspace, main, linked, external and profile directories; watched absences.'
+        limitation = 'Metadata-only after preparation: no secret/provider contents read. Equal metadata is NOT proof of byte preservation. Seed hashes identify only generator-authored pre-state bytes.'
+        entries = @($entries | Sort-Object { $_.path })
+    }
+}
+function Assert-CleanupTarget([string]$Target, [string]$Id) {
+    Assert-True (-not [string]::IsNullOrWhiteSpace($Target)) 'Cleanup target is required.'
+    Assert-True ([IO.Path]::GetFullPath($Target).TrimEnd('\').Equals($kit, [StringComparison]::OrdinalIgnoreCase)) 'Cleanup is limited to artifacts\sdk-live-spike.'
+    $owned = Get-Owner
+    Assert-True ($Id -ceq $owned.ownershipId) 'Cleanup ownership identity mismatch.'
+    $manifest = Read-Json (Join-Path $kit 'manifest.json')
+    Assert-True ($manifest.ownershipId -ceq $Id) 'Manifest ownership identity mismatch.'
+    @(Get-SafeTree $kit) | Out-Null
+}
+function Get-Row {
+    Assert-True ($Lane -cin $laneIds) 'Unknown lane.'
+    Assert-True ($Scenario -cin $scenarioIds) 'Unknown scenario.'
+    $manifest = Read-Json (Join-Path $kit 'manifest.json')
+    Assert-True ($Layout -cin @($manifest.layoutIds)) 'Unknown layout.'
+    [ordered]@{ lane = $Lane; layout = $Layout; scenario = $Scenario }
+}
+function Assert-Kit {
+    $owned = Get-Owner
+    $manifest = Read-Json (Join-Path $kit 'manifest.json')
+    Assert-True ($manifest.ownershipId -ceq $owned.ownershipId) 'Manifest owner mismatch.'
+    @(Get-SafeTree $kit) | Out-Null
+    Assert-True ($manifest.embeddedSdk -ceq '0.9.5-insider.1') 'SDK pin changed.'
+    Assert-True ((Read-Json (Join-Path $repo 'Squad.SDK\package.json')).dependencies.'@bradygaster/squad-sdk' -ceq $manifest.embeddedSdk) 'Source SDK pin drift.'
+    foreach ($inputFile in $manifest.pinnedInputs) {
+        Assert-True ((Get-Hash (Join-Path $repo $inputFile.path)) -ceq $inputFile.sha256) "Pinned input drift: $($inputFile.path). Do not regenerate over evidence."
+    }
+    foreach ($file in $manifest.copiedFiles) {
+        Assert-True ((Get-Hash (Join-Path $kit $file.path)) -ceq $file.sha256) "Copied artifact drift: $($file.path)"
+    }
+    $outcomes = Read-Json (Join-Path $kit 'outcomes.json')
+    Assert-True ($outcomes.ownershipId -ceq $owned.ownershipId) 'Outcome owner mismatch.'
+    $expected = $laneIds.Count * @($manifest.layoutIds).Count * $scenarioIds.Count
+    Assert-True (@($outcomes.rows).Count -eq $expected) 'Outcome matrix is incomplete.'
+    $keys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($row in $outcomes.rows) {
+        Assert-True ($row.lane -cin $laneIds -and $row.layout -cin @($manifest.layoutIds) -and $row.scenario -cin $scenarioIds) 'Invalid outcome row.'
+        Assert-True ($row.status -cin @('blocked', 'unexecuted', 'failed', 'passed')) 'Invalid outcome status.'
+        Assert-True ($keys.Add("$($row.lane)/$($row.layout)/$($row.scenario)")) 'Duplicate outcome row.'
+        Assert-True ($row.status -cne 'passed') 'Qualification cannot pass while the live host gate is blocked.'
+    }
+    $message = Read-Json $inbox
+    Assert-True ($message.from -ceq 'coordinator' -and @($message.attachments).Count -eq 0 -and $message.subject -and $message.priority -and $message.body) 'Incomplete Inbox object.'
+    Assert-True (([regex]::Matches($message.body, '\{\{approval-check:sdk-live-disposition\}\}')).Count -eq 1) 'Approval marker must occur once.'
+    Assert-True ($message.body -notmatch '(?m)^\s*[-*]\s+\[[ xX]\]') 'Markdown checkboxes are forbidden.'
+    $links = [regex]::Matches($message.body, '\]\(app://open-path:([^)]+)\)')
+    Assert-True ($links.Count -gt 5) 'Expected contextual artifact links.'
+    foreach ($link in $links) {
+        $path = Join-Path $repo ([Uri]::UnescapeDataString($link.Groups[1].Value).Replace('/', '\'))
+        Assert-Within $path $repo
+        Assert-True (Test-Path -LiteralPath $path) "Broken Inbox link: $path"
+    }
+    [ordered]@{ mode = 'Validate'; result = 'passed'; links = $links.Count; outcomes = $expected; launch = 'blocked'; ownershipId = $owned.ownershipId }
+}
+
+Assert-NoReparse $kit
+Assert-NoReparse $inbox
+if ($Mode -eq 'Launch') {
+    throw 'BLOCKED: no supported isolated live host AppData override. --app-root does not redirect Windows KnownFolder data; review profiles forbid providers. Startup/health also lacks a verified telemetry/auth-isolated invocation. Use a separately provisioned isolated Windows account/VM with verified KnownFolder, credential and telemetry boundaries and exact artifacts; this script never launches even with consent.'
+}
+
+if ($Mode -eq 'Prepare') {
+    if (Test-Path -LiteralPath $kit) {
+        Assert-Kit | ConvertTo-Json
+        Write-Output 'Existing kit preserved, including operator outcomes/events/consent and original pre-state. No reseeding.'
+        return
+    }
+    Assert-True (-not (Test-Path -LiteralPath $inbox)) 'Existing Inbox kit must be inspected; refusing overwrite.'
+    $layouts = Read-Json $layoutSource
+    $contract = Read-Json $contractSource
+    $payloadText = [IO.File]::ReadAllText($layoutSource).Replace("`r`n", "`n")
+    Assert-True ((Get-TextHash $payloadText) -ceq $contract.layoutPayloadSha256) 'Fixture contract hash mismatch.'
+    Assert-True ($layouts.embeddedSdk -ceq $contract.embeddedSdk -and $contract.embeddedSdk -ceq '0.9.5-insider.1') 'Unexpected SDK fixture pin.'
+    $cliSource = Join-Path $repo 'node_modules\@bradygaster\squad-cli'
+    $cli = Read-Json (Join-Path $cliSource 'package.json')
+    $inventory = Get-PackageInventory $cliSource
+    $pin = $contract.artifacts | Where-Object id -CEQ 'cli-012-npm-installed'
+    Assert-True ($cli.version -ceq $pin.version -and $inventory.treeSha256 -ceq $pin.treeSha256 -and $inventory.fileCount -eq $pin.treeFileCount) 'Installed 0.12.0 tree differs from fixture contract; blocked without repinning.'
+    $inputPaths = @(
+        'SquadDash.Tests\Fixtures\SquadCompatibility\layouts.v1.json',
+        'SquadDash.Tests\Fixtures\SquadCompatibility\compatibility-fixture-contract.v1.json',
+        'Squad.SDK\package.json', 'Squad.SDK\package-lock.json', 'package-lock.json',
+        'Squad.SDK\runPrompt.js', 'Squad.SDK\squadService.js',
+        'SquadDash\SquadDashPaths.cs', 'SquadDash\StartupFolderParser.cs',
+        'SquadDash\WorkstreamReviewSession.cs', 'SquadDash\SquadSdkProcess.cs',
+        'tools\Open-WorkstreamReview.ps1', 'tools\Invoke-SdkLiveQualification.ps1', 'tools\New-SdkLiveApproval.ps1'
+    )
+    $pinnedInputs = @($inputPaths | ForEach-Object { [ordered]@{ path = $_; sha256 = Get-Hash (Join-Path $repo $_) } })
+    $buildFiles = @('SquadDash.App.exe', 'SquadDash.App.dll', 'SquadDash.App.deps.json', 'SquadDash.App.runtimeconfig.json')
+    $buildSource = Join-Path $repo 'SquadDash\bin\Debug\net10.0-windows'
+    foreach ($name in $buildFiles) {
+        Assert-True (Test-Path -LiteralPath (Join-Path $buildSource $name) -PathType Leaf) "Prepared build missing: $name"
+    }
+    $id = [guid]::NewGuid().ToString()
+    $owned = [ordered]@{ owner = $ownerName; ownershipId = $id; root = $kit; repository = $repo; version = 1 }
+    Write-NewJson (Join-Path $kit 'owner.json') $owned
+    $copied = [Collections.Generic.List[object]]::new()
+    foreach ($entry in Get-SafeTree $cliSource -SkipDependencies) {
+        $relative = 'artifacts\cli-012-installed\' + [IO.Path]::GetRelativePath($cliSource, $entry.FullName)
+        $destination = Join-Path $kit $relative
+        Assert-Within $destination $kit
+        if ($entry.PSIsContainer) { [IO.Directory]::CreateDirectory($destination) | Out-Null; continue }
+        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination)) | Out-Null
+        [IO.File]::Copy($entry.FullName, $destination, $false)
+        $copied.Add([ordered]@{ path = $relative; sha256 = Get-Hash $destination })
+    }
+    foreach ($name in $buildFiles) {
+        $relative = "artifacts\build-identity\$name"
+        $destination = Join-Path $kit $relative
+        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination)) | Out-Null
+        [IO.File]::Copy((Join-Path $buildSource $name), $destination, $false)
+        $copied.Add([ordered]@{ path = $relative; sha256 = Get-Hash $destination })
+    }
+    $watched = [Collections.Generic.List[string]]::new()
+    $fixtures = [Collections.Generic.List[object]]::new()
+    $seedHashes = [Collections.Generic.List[object]]::new()
+    foreach ($laneId in $laneIds) {
+        foreach ($layoutItem in $layouts.layouts) {
+            $relative = "state\$laneId\$($layoutItem.id)"
+            $base = Join-Path $kit $relative
+            $worktree = $layoutItem.topology.StartsWith('worktree')
+            $configRoot = if ($worktree) { 'main' } else { 'project' }
+            $teamRoot = switch ($layoutItem.topology) {
+                { $_ -in 'linked', 'worktree-linked' } { 'linked\.squad'; break }
+                'external' { 'profile\roaming\squad\projects\fixture'; break }
+                'absent' { 'absent\.squad'; break }
+                default { "$configRoot\.squad" }
+            }
+            foreach ($dir in @('project', 'main\.git\worktrees\fixture', 'profile\appdata', 'profile\roaming',
+                    'profile\local', 'profile\user', 'empty', "$configRoot\.squad")) {
+                [IO.Directory]::CreateDirectory((Join-Path $base $dir)) | Out-Null
+            }
+            $seed = [ordered]@{
+                'fixture-label.json' = (@{
+                    provenance = 'SYNTHETIC - NOT release-produced'; lane = $laneId; layout = $layoutItem.id
+                    workspaceProducer = $null; schemaVersionIsNotCliVersion = $true
+                } | ConvertTo-Json)
+                'project\fixture-input.txt' = "SDK-LIVE synthetic input. No provider execution authorized by this file.`n"
+            }
+            if ($worktree) { $seed['project\.git'] = "gitdir: ..\main\.git\worktrees\fixture`n" }
+            else { [IO.Directory]::CreateDirectory((Join-Path $base 'project\.git')) | Out-Null }
+            if ($null -ne $layoutItem.config) { $seed["$configRoot\.squad\config.json"] = $layoutItem.config }
+            if ($layoutItem.topology -ne 'absent') {
+                $seed["$teamRoot\team.md"] = "# Squad Team`n`n## Members`n`n| Name | Role | Charter | Status |`n|---|---|---|---|`n| Fixture Agent | QA | .squad/agents/fixture-agent/charter.md | Active |`n"
+                $seed["$teamRoot\agents\fixture-agent\charter.md"] = "# Fixture Agent - QA`n`nSynthetic manual fixture. Read only fixture-input.txt; never access credentials or other workspaces.`n"
+                $seed["$teamRoot\casting\registry.json"] = '{"agents":{"fixture-agent":{"persistent_name":"Fixture Agent","status":"active"}}}'
+            }
+            foreach ($key in $seed.Keys) {
+                $file = Join-Path $base $key
+                Write-NewText $file $seed[$key]
+                $seedHashes.Add([ordered]@{ path = "$relative\$key"; sha256 = Get-TextHash $seed[$key] })
+            }
+            foreach ($watch in @('absent\.squad', 'linked\.squad', 'project\.squad', 'project\sdk-live-tool.txt',
+                    'profile\roaming\squad', 'profile\roaming\squad\personal-squad', 'profile\user\.copilot',
+                    "$teamRoot\casting\history.json", "$teamRoot\casting\policy.json", "$teamRoot\agents\scribe",
+                    "$teamRoot\agents\fact-checker", "$teamRoot\tmp\host-instructions", "$teamRoot\universes",
+                    "$configRoot\.squad\config.json")) {
+                $watched.Add("$relative\$watch")
+            }
+            $fixtures.Add([ordered]@{
+                lane = $laneId; layout = $layoutItem.id; topology = $layoutItem.topology
+                root = $relative; workspace = "$relative\project"; team = "$relative\$teamRoot"
+                reservedHostAppData = "$relative\profile\appdata"; isolatedLiveHostSupported = $false
+                personal = "$relative\profile\roaming\squad\personal-squad"; personalInitiallyAbsent = $true
+                provenance = 'SYNTHETIC - NOT release-produced'; producer = $null
+            })
+        }
+    }
+    $lanes = @(
+        @{ id = 'legacy-012'; exactVersion = '0.12.0'; distribution = 'npm installed tree'; artifact = 'present-copy-not-runnable-dependencies-excluded'; producer = 'blocked-no-release-produced-capture' },
+        @{ id = 'legacy-013'; exactVersion = '0.13.1'; distribution = 'npm'; artifact = 'blocked-artifact-not-found'; producer = 'blocked' },
+        @{ id = 'one-x-npm'; exactVersion = $null; distribution = 'npm'; artifact = 'blocked-exact-1.x-not-provisioned'; producer = 'blocked' },
+        @{ id = 'one-x-native'; exactVersion = $null; distribution = 'native'; artifact = 'blocked-exact-1.x-not-provisioned'; producer = 'blocked' },
+        @{ id = 'two-managed'; exactVersion = '2.0.0'; distribution = 'npm'; artifact = 'blocked-artifact-not-found'; producer = 'blocked-exact-2.x-schema' },
+        @{ id = 'two-reading-legacy'; exactVersion = '2.0.0'; distribution = 'npm'; artifact = 'blocked-artifact-not-found'; producer = 'blocked-012-013-exact-1x-captures' }
+    )
+    $manifest = [ordered]@{
+        schemaVersion = 1; ownershipId = $id; task = 'SQUADCOMPAT-20261124-006'
+        embeddedSdk = $contract.embeddedSdk; qualification = 'blocked-not-executed'
+        preparationIsConsent = $false; launchSupported = $false
+        hostIsolation = 'BLOCKED. --app-root selects installation/workspace resources, not KnownFolder AppData. Review profile isolation forbids providers.'
+        startupHealth = 'BLOCKED. runPrompt main invokes initAgentModeTelemetry unconditionally; no verified telemetry/auth-isolated live invocation.'
+        authentication = 'not-inspected-not-provisioned'; nativeWriteAgent = 'unverified-retained-worker-continuation'
+        snapshotPolicy = 'Whole state tree metadata, empty directories, watched absences; no operator contents. Generator-authored baseline bytes separately hashed.'
+        build = 'Identity-only copy of four build files; not a runnable isolated deployment. Never double-click.'
+        installedCli = $inventory; lanes = $lanes; fixtures = @($fixtures)
+        layoutIds = @($layouts.layouts.id); scenarios = $scenarioIds; watchedPaths = @($watched)
+        pinnedInputs = $pinnedInputs; copiedFiles = @($copied); seedHashes = @($seedHashes)
+    }
+    Write-NewJson (Join-Path $kit 'manifest.json') $manifest
+    Write-NewJson (Join-Path $kit 'snapshots\pre-state.json') (Get-StateSnapshot $manifest)
+    $rows = foreach ($laneId in $laneIds) {
+        foreach ($layoutId in $layouts.layouts.id) {
+            foreach ($scenarioId in $scenarioIds) {
+                [ordered]@{
+                    lane = $laneId; layout = $layoutId; scenario = $scenarioId
+                    status = $(if ($scenarioId -eq 'startup-health') { 'blocked' } else { 'unexecuted' })
+                    blockedBy = @('host-isolation', 'consent-missing', 'auth-missing', 'producer-capture', 'telemetry-startup') +
+                        $(if ($laneId -ne 'legacy-012') { @('artifact-missing') } else { @() })
+                    evidence = @(); qualification = 'not-qualified'
+                }
+            }
+        }
+    }
+    Write-NewJson (Join-Path $kit 'outcomes.json') @{ schemaVersion = 1; ownershipId = $id; rows = @($rows); amendments = 'Append-only records directory; base rows never overwritten.' }
+    foreach ($dir in @('events', 'records', 'consent')) {
+        [IO.Directory]::CreateDirectory((Join-Path $kit $dir)) | Out-Null
+    }
+    Write-NewJson (Join-Path $kit 'trace-policy.json') @{
+        format = 'events-only operator observations, NOT automatic SDK telemetry'
+        allowedFields = @('schemaVersion', 'lane', 'layout', 'scenario', 'event', 'correlation', 'status', 'utc')
+        prohibited = @('raw logs', 'prompt text', 'tool arguments/results', 'tokens', 'credentials', 'URLs', 'model/session/user identifiers')
+        redaction = 'Drop all payloads by construction; only validated enum values and numeric local correlation aliases accepted.'
+    }
+    $message = & (Join-Path $PSScriptRoot 'New-SdkLiveApproval.ps1')
+    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($inbox)) | Out-Null
+    Assert-NoReparse $inbox
+    $stream = [IO.File]::Open($inbox, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try {
+        $bytes = $utf8.GetBytes(($message | ConvertTo-Json -Depth 10) + "`n")
+        $stream.Write($bytes, 0, $bytes.Length)
+    } finally { $stream.Dispose() }
+    Assert-Kit | ConvertTo-Json
+    return
+}
+
+if ($Mode -eq 'Cleanup') {
+    Assert-True ($ConfirmCleanup -and $Closed) 'Explicit -ConfirmCleanup and -Closed attestations required.'
+    if (-not $CleanupTarget) { $CleanupTarget = $kit }
+    Assert-CleanupTarget $CleanupTarget $OwnershipId
+    $items = @(Get-SafeTree $kit | Sort-Object { $_.FullName.Length } -Descending)
+    foreach ($item in $items) {
+        Assert-Within $item.FullName $kit
+        if ($item.PSIsContainer) { [IO.Directory]::Delete($item.FullName, $false) }
+        else { [IO.File]::Delete($item.FullName) }
+    }
+    [IO.Directory]::Delete($kit, $false)
+    Write-Output 'Removed only the owned sdk-live-spike tree. Durable Inbox source retained; its artifact links now require a new, separately approved preparation.'
+    return
+}
+
+$owned = Get-Owner
+if ($Mode -eq 'Validate') { Assert-Kit | ConvertTo-Json; return }
+if ($Mode -eq 'SelfTest') {
+    $validation = Assert-Kit
+    $before = @(Get-SafeTree $kit | Where-Object { -not $_.PSIsContainer -and -not (Test-SecretPath $_.FullName) } |
+        ForEach-Object { "$($_.FullName)`t$($_.Length)`t$($_.LastWriteTimeUtc.Ticks)" })
+    & $PSCommandPath -Mode Prepare | Out-Null
+    $after = @(Get-SafeTree $kit | Where-Object { -not $_.PSIsContainer -and -not (Test-SecretPath $_.FullName) } |
+        ForEach-Object { "$($_.FullName)`t$($_.Length)`t$($_.LastWriteTimeUtc.Ticks)" })
+    Assert-True (($before -join "`n") -ceq ($after -join "`n")) 'Prepare altered existing state or results.'
+    $refused = $false
+    try { Assert-CleanupTarget $repo $owned.ownershipId } catch { $refused = $_.Exception.Message -like 'Cleanup is limited*' }
+    Assert-True $refused 'Cleanup accepted an outside root.'
+    $refused = $false
+    try { Assert-CleanupTarget $kit ([guid]::NewGuid().ToString()) } catch { $refused = $_.Exception.Message -eq 'Cleanup ownership identity mismatch.' }
+    Assert-True $refused 'Cleanup accepted another owner.'
+    $pre = Read-Json (Join-Path $kit 'snapshots\pre-state.json')
+    Assert-True (@($pre.entries | Where-Object kind -EQ 'absent').Count -gt 0) 'Snapshot lost absent paths.'
+    Assert-True (@($pre.entries | Where-Object { $_.kind -eq 'directory' -and $_.path.EndsWith('\empty') }).Count -eq 108) 'Snapshot lost empty directories.'
+    Assert-True ((Test-SecretPath 'profile\.env') -and (Test-SecretPath 'profile\credentials.json') -and (Test-SecretPath 'profile\.ssh\id_rsa')) 'Sensitive path guard failed.'
+    $refused = $false
+    try { & $PSCommandPath -Mode Launch -BillableOptIn } catch { $refused = $_.Exception.Message -like 'BLOCKED:*' }
+    Assert-True $refused 'Launch did not fail closed.'
+    [ordered]@{
+        mode = 'SelfTest'; result = 'passed'; prepareIdempotence = 'passed'
+        cleanupOutsideRoot = 'refused'; cleanupWrongOwner = 'refused'
+        emptyDirectories = 108; absentPaths = 'preserved'; outcomes = $validation.outcomes
+        links = $validation.links; launch = 'blocked-even-with-consent'
+    } | ConvertTo-Json
+    return
+}
+Assert-Kit | Out-Null
+$recordId = [guid]::NewGuid().ToString()
+switch ($Mode) {
+    'Snapshot' {
+        $manifest = Read-Json (Join-Path $kit 'manifest.json')
+        $path = Join-Path $kit "snapshots\observation-$recordId.json"
+        Write-NewJson $path (Get-StateSnapshot $manifest)
+        Write-Output $path
+    }
+    'Consent' {
+        Assert-True $BillableOptIn 'Consent requires explicit -BillableOptIn; Prepare never implies permission.'
+        Write-NewJson (Join-Path $kit "consent\$recordId.json") @{
+            ownershipId = $owned.ownershipId; billableOptIn = $true; utc = [DateTime]::UtcNow.ToString('o')
+            scope = 'Future authentic scenarios only after separate isolation/auth/artifact gates; not launch authorization.'
+        }
+        Write-Output 'Opt-in recorded. Launch and qualification remain BLOCKED.'
+    }
+    'RecordEvent' {
+        $row = Get-Row
+        $row.schemaVersion = 1
+        $row.event = $Event
+        $row.correlation = $Correlation
+        $row.status = $Status
+        $row.utc = [DateTime]::UtcNow.ToString('o')
+        Write-NewJson (Join-Path $kit "events\$recordId.json") $row
+        Write-Output 'Allowlisted observation appended; no raw trace or provider payload accepted.'
+    }
+    'RecordOutcome' {
+        Assert-True ($Status -ne 'passed') 'Cannot record qualification as passed: isolated live host, exact producer/auth/startup gates remain blocked.'
+        $row = Get-Row
+        $row.schemaVersion = 1
+        $row.status = $Status
+        $row.reason = $Reason
+        $row.utc = [DateTime]::UtcNow.ToString('o')
+        $row.qualification = 'not-qualified'
+        Write-NewJson (Join-Path $kit "records\$recordId.json") $row
+        Write-Output 'Outcome amendment appended. Original outcomes and operator records preserved.'
+    }
+}
