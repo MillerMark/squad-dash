@@ -10,7 +10,7 @@ param(
     [string]$Status = 'blocked',
     [ValidateSet('host-isolation', 'artifact-missing', 'producer-capture', 'consent-missing', 'auth-missing', 'telemetry-startup', 'native-continuation', 'observed-failure', 'not-run')]
     [string]$Reason = 'host-isolation',
-    [ValidateSet('models-listed', 'session-start', 'delta', 'tool-start', 'tool-end', 'delegation', 'steer-accepted', 'abort', 'shutdown', 'resume', 'remote', 'native-write-agent')]
+    [ValidateSet('bridge-health', 'models-listed', 'session-start', 'delta', 'tool-start', 'tool-end', 'delegation', 'steer-accepted', 'abort', 'shutdown', 'resume', 'remote', 'native-write-agent')]
     [string]$Event = 'session-start',
     [ValidateRange(0, 1000000)][int]$Correlation = 0,
     [switch]$BillableOptIn,
@@ -173,6 +173,41 @@ function Get-Row {
     Assert-True ($Layout -cin @($manifest.layoutIds)) 'Unknown layout.'
     [ordered]@{ lane = $Lane; layout = $Layout; scenario = $Scenario }
 }
+function Assert-ManualProcedure([string]$Body) {
+    Assert-True ($Body -notmatch '(?i)(?:separate(?:ly)?|future|unspecified)\s+(?:(?:approved|verified|isolated|launch|startup|health|live|safe|manual|operator)\s*(?:[/&-]\s*)?){0,6}procedure') 'Manual procedure defers required actions.'
+    $required = [ordered]@{
+        build = 'dotnet build squad-dash.slnx -p:EnableRunSlotDeployment=false --no-restore'
+        health = '$health.StandardInput.WriteLine(''{"type":"health_check","requestId":"sdk-live-health-1"}'')'
+        launch = '$app = [Diagnostics.Process]::Start($appStart)'
+        shutdown = '$app.WaitForExit(30000)'
+        reopen = '13. Reopen/resume'
+    }
+    $previous = -1
+    foreach ($step in $required.GetEnumerator()) {
+        $position = $Body.IndexOf($step.Value, [StringComparison]::Ordinal)
+        Assert-True ($position -gt $previous) "Manual procedure missing or out of order: $($step.Key)"
+        $previous = $position
+    }
+    $reopen = $Body.Substring($previous)
+    Assert-True ($reopen.Contains($required.launch) -and $reopen.Contains('$app.WaitForInputIdle(30000)')) 'Reopen must include the actual launch command.'
+    Assert-True ($Body.Contains('$health.StandardInput.WriteLine(''{"type":"shutdown"}'')') -and
+        $Body.Contains("'bridge_health'") -and $Body.Contains("'sdk-live-health-1'")) 'Health must verify the actual response and shut down.'
+    $eventCommands = [regex]::Matches($Body, '(?m)^\.\\tools\\Invoke-SdkLiveQualification\.ps1 -Mode RecordEvent .+$')
+    Assert-True ($eventCommands.Count -gt 0 -and $Body.Contains('$workspace = Join-Path $kit $fixture[0].workspace')) 'Manual procedure must select a manifest fixture.'
+    foreach ($command in $eventCommands) {
+        Assert-True ($command.Value.Contains('-Lane $lane -Layout $layout ')) 'Manual procedure event labels must match the selected fixture.'
+    }
+    Assert-True ($Body -match '(?m)^Final expected observation:.*\r?\n\{\{approval-check:sdk-live-disposition\}\}\r?$') 'Approval marker must be alone immediately after the final observation.'
+    $blocks = [regex]::Matches($Body, '(?ms)^```powershell\r?\n(.*?)^```')
+    Assert-True ($blocks.Count -gt 0) 'Copy-ready PowerShell commands missing.'
+    foreach ($block in $blocks) {
+        $tokens = $null
+        $parseErrors = $null
+        $null = [Management.Automation.Language.Parser]::ParseInput($block.Groups[1].Value, [ref]$tokens, [ref]$parseErrors)
+        Assert-True ($parseErrors.Count -eq 0) 'An inline PowerShell command is not syntactically copy-ready.'
+    }
+    [ordered]@{ requiredStages = $required.Count; powershellBlocks = $blocks.Count; result = 'passed' }
+}
 function Assert-Kit {
     $owned = Get-Owner
     $manifest = Read-Json (Join-Path $kit 'manifest.json')
@@ -201,6 +236,9 @@ function Assert-Kit {
     Assert-True ($message.from -ceq 'coordinator' -and @($message.attachments).Count -eq 0 -and $message.subject -and $message.priority -and $message.body) 'Incomplete Inbox object.'
     Assert-True (([regex]::Matches($message.body, '\{\{approval-check:sdk-live-disposition\}\}')).Count -eq 1) 'Approval marker must occur once.'
     Assert-True ($message.body -notmatch '(?m)^\s*[-*]\s+\[[ xX]\]') 'Markdown checkboxes are forbidden.'
+    $procedure = Assert-ManualProcedure $message.body
+    $generated = & (Join-Path $PSScriptRoot 'New-SdkLiveApproval.ps1')
+    Assert-True ($message.body -ceq $generated.body) 'Durable Inbox body differs from the committed generator.'
     $links = [regex]::Matches($message.body, '\]\(app://open-path:([^)]+)\)')
     Assert-True ($links.Count -gt 5) 'Expected contextual artifact links.'
     foreach ($link in $links) {
@@ -208,13 +246,13 @@ function Assert-Kit {
         Assert-Within $path $repo
         Assert-True (Test-Path -LiteralPath $path) "Broken Inbox link: $path"
     }
-    [ordered]@{ mode = 'Validate'; result = 'passed'; links = $links.Count; outcomes = $expected; launch = 'blocked'; ownershipId = $owned.ownershipId }
+    [ordered]@{ mode = 'Validate'; result = 'passed'; links = $links.Count; outcomes = $expected; procedure = $procedure; launch = 'blocked'; ownershipId = $owned.ownershipId }
 }
 
 Assert-NoReparse $kit
 Assert-NoReparse $inbox
 if ($Mode -eq 'Launch') {
-    throw 'BLOCKED: no supported isolated live host AppData override. --app-root does not redirect Windows KnownFolder data; review profiles forbid providers. Startup/health also lacks a verified telemetry/auth-isolated invocation. Use a separately provisioned isolated Windows account/VM with verified KnownFolder, credential and telemetry boundaries and exact artifacts; this script never launches even with consent.'
+    throw 'BLOCKED: automation never launches even with consent. --app-root does not redirect Windows KnownFolder data; review profiles forbid providers. The Inbox contains complete conditional human build/health/launch/shutdown/reopen commands for a provisioned disposable Windows account/VM. Consent, isolated authentication, exact artifacts/captures and verified credential/telemetry boundaries remain blocking gates.'
 }
 
 if ($Mode -eq 'Prepare') {
@@ -420,11 +458,29 @@ if ($Mode -eq 'SelfTest') {
     $refused = $false
     try { & $PSCommandPath -Mode Launch -BillableOptIn } catch { $refused = $_.Exception.Message -like 'BLOCKED:*' }
     Assert-True $refused 'Launch did not fail closed.'
+    $body = (Read-Json $inbox).body
+    $invalidBodies = @(
+        $body.Replace('$app = [Diagnostics.Process]::Start($appStart)', ''),
+        $body.Replace('$health.StandardInput.WriteLine(''{"type":"health_check","requestId":"sdk-live-health-1"}'')', ''),
+        $body.Replace('$app.WaitForExit(30000)', ''),
+        $body.Replace('13. Reopen/resume', ''),
+        $body.Replace('-Lane $lane -Layout $layout ', '-Lane legacy-012 -Layout local '),
+        ($body + "`nUse a separately approved launch/health procedure."),
+        ($body + "`nUse the separate procedure."),
+        ($body + "`nAwait a future startup procedure.")
+    )
+    foreach ($invalid in $invalidBodies) {
+        $refused = $false
+        try { Assert-ManualProcedure $invalid | Out-Null }
+        catch { $refused = $_.Exception.Message -like 'Manual procedure*' }
+        Assert-True $refused 'Incomplete/deferred manual procedure was accepted.'
+    }
     [ordered]@{
         mode = 'SelfTest'; result = 'passed'; prepareIdempotence = 'passed'
         cleanupOutsideRoot = 'refused'; cleanupWrongOwner = 'refused'
         emptyDirectories = 108; absentPaths = 'preserved'; outcomes = $validation.outcomes
         links = $validation.links; launch = 'blocked-even-with-consent'
+        manualProcedureNegativeChecks = $invalidBodies.Count
     } | ConvertTo-Json
     return
 }

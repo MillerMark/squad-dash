@@ -17,19 +17,21 @@ Expected: preparation and validation succeed without authentication, downloads, 
 
 3. Inspect the [lane and fixture inventory](app://open-path:artifacts/sdk-live-spike/manifest.json) and [outcome matrix](app://open-path:artifacts/sdk-live-spike/outcomes.json). Keep separate rows for 0.12.0 npm, 0.13.1 npm, exact 1.x npm, exact 1.x native, 2.0.0 managed, and 2.0.0 reading legacy. Each lane has all 18 contract layouts, including local, legacy-dot, linked, external, worktree, minimal, malformed and unknown state. Use only disposable rows; never select a real user workspace. 0.12.0 is only an inventoried installed-tree copy without dependencies or release-produced capture. Exact 0.13.1, both exact 1.x distributions and 2.0.0 are missing: BLOCK those lanes. An unspecified 1.x, parser version, synthetic 2.x config, cached model list or mock is not an exact artifact.
 
-4. Establish the isolation gate BEFORE any launch. The exact reserved path for the first fixture's host state is `D:\Drive\Source\SquadDash-public\artifacts\sdk-live-spike\state\legacy-012\local\profile\appdata`; [open that reserved path](app://open-path:artifacts/sdk-live-spike/state/legacy-012/local/profile/appdata). It is NOT wired to a live host. Other rows reserve their own `profile\appdata`, `profile\roaming`, `profile\local` and `profile\user`. Their Personal path is `profile\roaming\squad\personal-squad`, initially absent. Do not assume HOME, APPDATA or LOCALAPPDATA overrides Windows KnownFolder/.NET paths. `--app-root` does not isolate host AppData. Review profiles have fake/provider guards and MUST NOT be used for live sessions.
+4. Establish the isolation gate BEFORE building or launching the live copy. The exact reserved specimen path is `D:\Drive\Source\SquadDash-public\artifacts\sdk-live-spike\state\legacy-012\local\profile\appdata`; [open that reserved path](app://open-path:artifacts/sdk-live-spike/state/legacy-012/local/profile/appdata). It is NOT wired to a live host. The other reserved `profile\roaming`, `profile\local`, `profile\user` and Personal paths are also specimens. Do not assume HOME, APPDATA or LOCALAPPDATA overrides Windows KnownFolder/.NET paths. `--app-root` selects application resources, NOT host AppData. `--workstream-review-profile` and `SQUADDASH_WORKSTREAM_REVIEW_PROFILE` activate fake/provider guards; neither can qualify a live session. Do not disable those guards or invent switches.
 
-There is currently NO supported safe live-launch or startup/health command in this kit. Launch is BLOCKED even with consent. Do not import/run `runPrompt.js`, start SquadDash normally, change the normal profile, disable review guards, or add speculative production switches. The precise access prerequisite is a separately provisioned disposable Windows account/VM with verified KnownFolder, credential-store, SDK-global/Personal and telemetry isolation, plus an approved launch/health procedure and exact artifact/capture identities. Startup must disable or contain telemetry and auth startup before health; otherwise record `telemetry-startup` and do not run it. Request this prerequisite without seeking credentials or downloading here. To confirm the safe refusal, use:
+The required environment is an explicitly provisioned disposable Windows VM/account with its OWN local disk checkout at `D:\Drive\Source\SquadDash-public`, restored .NET assets, installed Node/.NET tools and locked npm dependencies/cache. No shared normal-user profile, host drive mapping, credential store, SDK-global/Personal directory or telemetry sink is permitted. The environment owner must confirm these boundaries and deny outbound traffic for the health step before any process starts. Provisioning and authentication are prerequisites, not actions this kit performs. If unavailable: record `host-isolation`, `auth-missing`, `artifact-missing`, `producer-capture` or `telemetry-startup` as appropriate in step 16, STOP and mark disposition blocked. Never run the conditional commands in the normal account.
+
+Automation deliberately refuses to launch even after consent; the complete HUMAN commands are inline in step 7. This command only confirms that refusal:
 ```powershell
 .\tools\Invoke-SdkLiveQualification.ps1 -Mode Launch
 ```
 Expected: a BLOCKED error before any process starts. This is a gate result, not an SDK failure or a live-health pass.
 
-5. Decide whether to authorize the later authentic, potentially billable scenarios. Declining or missing consent means BLOCKED qualification and all authentic actions below stay unexecuted. Only if you explicitly consent, record the opt-in separately:
+5. Decide whether to authorize the authentic, potentially billable scenarios in the provisioned environment. Declining or missing consent means BLOCKED qualification and all authentic actions below stay unexecuted. Only if you explicitly consent, record the opt-in there:
 ```powershell
 .\tools\Invoke-SdkLiveQualification.ps1 -Mode Consent -BillableOptIn
 ```
-Expected: consent is recorded but does not override isolation, authentication, exact-artifact or producer-capture gates. Authentication must be separately provisioned inside the isolated environment by its owner; never copy normal-profile credentials or put them in this kit. If any gate is missing, skip live steps 7-15 and proceed directly to recording the blocked disposition in step 16. The conditional steps remain inline for provisioned lanes; this generator cannot unblock them.
+Expected: consent is recorded but does not override isolation, authentication, exact-artifact or producer-capture gates. Authentication must already be provisioned inside the isolated environment by its owner; never copy normal-profile credentials or put them in this kit. Confirm exact lane version/distribution, immutable artifact hashes and release-produced capture provenance against the manifest/fixture contract. Missing entries in the current kit are NOT waived by typing an attestation. If any gate is missing, skip live steps 7-15 and proceed directly to recording the blocked disposition in step 16. All conditional commands below run in ONE PowerShell 7 terminal inside that environment.
 
 6. Before and after each permitted stage, take a snapshot using [the snapshot folder](app://open-path:artifacts/sdk-live-spike/snapshots) and compare it with [original pre-state](app://open-path:artifacts/sdk-live-spike/snapshots/pre-state.json). All workspace/main/linked/external/profile trees, empty directories and watched absent paths are included. Snapshots never ingest operator/provider file contents. They are metadata-only after preparation; unchanged metadata does NOT prove unchanged bytes. If byte-preservation evidence is required, mark it incomplete pending an approved secret-safe capture instead of calling it passed.
 ```powershell
@@ -37,11 +39,135 @@ Expected: consent is recorded but does not override isolation, authentication, e
 ```
 Expected: a new uniquely named observation, never replacement of pre-state. Unrequested global/Personal creation, casting/roster/config writes or writes outside owned state block qualification; stop immediately on an escape.
 
-7. ONLY AFTER the separately approved isolation/startup procedure exists and all gates pass, open one exact lane's disposable project in that isolated live app and record actual startup/health observations. Do not substitute the review app or the identity-only build copy. For passive opening, select each layout and reopen it without running prompts or repair/upgrade actions; inspect local/main/linked/external roots and absent paths before continuing. Expect no migration, automatic repair, unexpected roster/casting writes or Personal fallback. 2.x reading legacy must retain legacy classification. Unsupported/malformed layouts may correctly block sessions; record that diagnostic outcome, not a session pass. Preserve failures without editing the original config to make the lane appear compatible.
+7. Prepare a runnable fixed-pin build, launch the actual bridge for health, then launch the app. These commands are conditional on ALL gates above; they do not provision a VM, authenticate, download or approve anything. First confirm the actual Windows identity and KnownFolder paths with the environment owner (inspect locally; never paste identity/profile values into evidence):
+```powershell
+$ErrorActionPreference = 'Stop'
+Set-Location 'D:\Drive\Source\SquadDash-public'
+$repo = (Get-Location).Path
+$kit = Join-Path $repo 'artifacts\sdk-live-spike'
+$manifest = Get-Content -LiteralPath (Join-Path $kit 'manifest.json') -Raw | ConvertFrom-Json -Depth 40
+$lane = Read-Host 'Enter the provisioned exact lane ID (for example legacy-012)'
+$layout = Read-Host 'Enter its disposable layout ID (for example local)'
+$fixture = @($manifest.fixtures | Where-Object { $_.lane -ceq $lane -and $_.layout -ceq $layout })
+if ($fixture.Count -ne 1) { throw 'BLOCKED: unknown or ambiguous lane/layout' }
+$workspace = Join-Path $kit $fixture[0].workspace
+$account = [Security.Principal.WindowsIdentity]::GetCurrent()
+$local = [Environment]::GetFolderPath('LocalApplicationData')
+$roaming = [Environment]::GetFolderPath('ApplicationData')
+$userProfile = [Environment]::GetFolderPath('UserProfile')
+Write-Host $account.Name $account.User.Value $local $roaming $userProfile
+$hostState = Join-Path $local 'SquadDash'
+if ((Read-Host 'Type the owner-confirmed disposable account SID') -cne $account.User.Value) {
+    throw 'BLOCKED: disposable Windows identity not confirmed'
+}
+if ((Read-Host 'Type ISOLATED after confirming private disk, KnownFolders, credentials, SDK-global/Personal and denied health egress') -cne 'ISOLATED') {
+    throw 'BLOCKED: host-isolation or telemetry-startup'
+}
+if (@(Get-ChildItem Env:SQUADDASH_WORKSTREAM_REVIEW_*).Count) {
+    throw 'BLOCKED: review shell cannot run live qualification; do not remove its guards'
+}
+if (-not (Get-ChildItem -LiteralPath (Join-Path $kit 'consent') -Filter '*.json')) {
+    throw 'BLOCKED: consent-missing'
+}
+if ((Read-Host 'Type GATES-PASS only after isolated authentication, exact artifact hashes and release-produced captures are confirmed') -cne 'GATES-PASS') {
+    throw 'BLOCKED: auth-missing, artifact-missing or producer-capture'
+}
+$env:TEMP = $env:TMP = 'C:\t'
+if (-not (Test-Path -LiteralPath 'C:\t' -PathType Container)) { throw 'BLOCKED: isolated temp directory missing' }
+$expectedSourceCommit = '7e73e15b8df876e6d690e6402f4d3d9950364fac'
+git merge-base --is-ancestor $expectedSourceCommit HEAD
+if ($LASTEXITCODE) { throw 'BLOCKED: unexpected source ancestry' }
+git diff --exit-code $expectedSourceCommit -- SquadDash Squad.SDK SquadDashLauncher VoiceHeuristics package.json package-lock.json squad-dash.slnx global.json
+if ($LASTEXITCODE) { throw 'BLOCKED: production sources differ from the fixed spike commit' }
+if (git status --porcelain -- SquadDash Squad.SDK SquadDashLauncher VoiceHeuristics package.json package-lock.json squad-dash.slnx global.json) {
+    throw 'BLOCKED: build sources are dirty'
+}
+$buildCommit = git rev-parse HEAD
+if ($LASTEXITCODE) { throw 'BLOCKED: cannot identify build commit' }
+Write-Host "Build commit: $buildCommit; expected production base: $expectedSourceCommit"
+$sdk = Join-Path $repo 'Squad.SDK'
+$sdkPin = (Get-Content -LiteralPath (Join-Path $sdk 'package.json') -Raw | ConvertFrom-Json).dependencies.'@bradygaster/squad-sdk'
+if ($sdkPin -cne '0.9.5-insider.1') { throw 'BLOCKED: SDK pin drift' }
+$env:npm_config_offline = 'true'
+$env:npm_config_audit = 'false'
+$env:npm_config_fund = 'false'
+# Only if locked dependencies are absent; offline ci must fail rather than download.
+if (-not (Test-Path -LiteralPath (Join-Path $sdk 'node_modules\@bradygaster\squad-sdk\package.json'))) {
+    npm --prefix .\Squad.SDK ci --offline --no-audit --no-fund
+    if ($LASTEXITCODE) { throw 'BLOCKED: locked offline npm dependencies unavailable' }
+}
+$installedPin = (Get-Content -LiteralPath (Join-Path $sdk 'node_modules\@bradygaster\squad-sdk\package.json') -Raw | ConvertFrom-Json).version
+if ($installedPin -cne $sdkPin) { throw 'BLOCKED: installed SDK differs from fixed pin' }
+npm --prefix .\Squad.SDK run build
+if ($LASTEXITCODE) { throw 'BLOCKED: bridge build failed' }
+dotnet build squad-dash.slnx -p:EnableRunSlotDeployment=false --no-restore
+if ($LASTEXITCODE) { throw 'BLOCKED: app build failed or restored assets missing' }
+$exe = Join-Path $repo 'SquadDash\bin\Debug\net10.0-windows\SquadDash.App.exe'
+$bridgeScript = Join-Path $sdk 'runPrompt.js'
+foreach ($path in @($exe, $bridgeScript, $workspace)) {
+    if (-not (Test-Path -LiteralPath $path)) { throw 'BLOCKED: runnable output or disposable workspace missing' }
+}
+$exeHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+$dllHash = (Get-FileHash -LiteralPath ([IO.Path]::ChangeExtension($exe, '.dll')) -Algorithm SHA256).Hash
+$bridgeHash = (Get-FileHash -LiteralPath $bridgeScript -Algorithm SHA256).Hash
+Write-Host "Runnable EXE SHA256: $exeHash; DLL SHA256: $dllHash; bridge SHA256: $bridgeHash"
+```
+Use the ENTIRE built output directory in place, with the repository's compiled `Squad.SDK` and locked `node_modules` selected by `--app-root`; do not run the four-file identity specimen. The production base must be exactly 7e73e15; a descendant is allowed only when production sources/pins are unchanged (this procedure-only correction). Record the full build commit and these non-secret artifact hashes in the disposition. Do not invoke `squad`, upgrade, repair fixtures or restore missing packages online.
+
+Actual bridge health request: keep VM/account outbound traffic DENIED and the app CLOSED. The bridge has no command-line health flag: arguments would become a provider prompt. Use ONLY the two existing NDJSON requests below on stdin. The pinned SDK activates OTel only with an endpoint; remove telemetry settings and Node injection settings from this disposable shell, not from the normal user's environment. No model listing, prepare-session, authentication or prompt request belongs in this step.
+```powershell
+Get-ChildItem Env:OTEL_* | Remove-Item
+Remove-Item Env:NODE_OPTIONS, Env:NODE_PATH -ErrorAction SilentlyContinue
+$node = (Get-Command node -CommandType Application -ErrorAction Stop).Source
+$healthStart = [Diagnostics.ProcessStartInfo]::new($node)
+$healthStart.UseShellExecute = $false
+$healthStart.WorkingDirectory = $sdk
+$healthStart.RedirectStandardInput = $true
+$healthStart.RedirectStandardOutput = $true
+$healthStart.RedirectStandardError = $true
+$healthStart.ArgumentList.Add($bridgeScript)
+$health = [Diagnostics.Process]::Start($healthStart)
+$healthErrors = $health.StandardError.ReadToEndAsync()
+try {
+    $health.StandardInput.WriteLine('{"type":"health_check","requestId":"sdk-live-health-1"}')
+    $reply = $health.StandardOutput.ReadLineAsync()
+    if (-not $reply.Wait([TimeSpan]::FromSeconds(15))) { throw 'FAILED: health response timeout' }
+    $healthEvent = $reply.Result | ConvertFrom-Json
+    if ($healthEvent.type -cne 'bridge_health' -or $healthEvent.requestId -cne 'sdk-live-health-1' -or $healthEvent.message -cne 'ok') {
+        throw 'FAILED: unexpected health response; do not persist raw output'
+    }
+    $health.StandardInput.WriteLine('{"type":"shutdown"}')
+    $health.StandardInput.Close()
+    if (-not $health.WaitForExit(15000)) { throw 'FAILED: health bridge shutdown timeout' }
+    if ($health.ExitCode -ne 0 -or $healthErrors.GetAwaiter().GetResult().Length -ne 0) {
+        throw 'FAILED: health process exit/stderr; inspect only inside isolated environment'
+    }
+} finally {
+    if (-not $health.HasExited) { Stop-Process -Id $health.Id -ErrorAction Stop; $health.WaitForExit() }
+    $health.Dispose()
+}
+.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane $lane -Layout $layout -Scenario startup-health -Event bridge-health -Status passed -Correlation 10
+.\tools\Invoke-SdkLiveQualification.ps1 -Mode Snapshot
+```
+Expected: exactly `bridge_health`, matching local request alias, `message: ok`, then exit 0 after shutdown, with NO provider call. Record the enum event only after success; a timeout, exit error or unexpected output is `startup-health` failed/`observed-failure`, not passed. Stop before launching the app on any health failure. This is bridge responsiveness, not authenticated session compatibility.
+
+Manual app launch: only after successful health and all gates remain satisfied, have the environment owner permit ONLY the already authorized provider traffic while retaining telemetry containment. This is the boundary after which real startup/model/session traffic may occur and billing consent applies. The app uses the disposable account's actual `$hostState`, `$roaming` and `$userProfile`; the reserved specimen directories do not redirect it. Inspect/snapshot those real isolated paths locally before/after launch and reopen, without reading secrets or exporting raw files; the kit's Snapshot command covers only its owned state tree, not KnownFolders. Use this exact command in the SAME terminal:
+```powershell
+$appStart = [Diagnostics.ProcessStartInfo]::new($exe)
+$appStart.UseShellExecute = $false
+$appStart.WorkingDirectory = $repo
+foreach ($arg in @('--app-root', $repo, '--folder', $workspace)) { $appStart.ArgumentList.Add($arg) }
+$app = [Diagnostics.Process]::Start($appStart)
+if (-not $app.WaitForInputIdle(30000)) { throw 'FAILED: isolated app did not become input-ready' }
+$app.Refresh()
+if ($app.HasExited -or $app.MainWindowTitle -eq 'SquadDash Startup Failed') { throw 'FAILED: isolated app startup' }
+Write-Host "Owned app PID: $($app.Id); workspace: $workspace; host state: $hostState"
+```
+Confirm that this PID's window shows the disposable workspace, not a restored normal project or REVIEW PROFILE banner. Record startup observations in the disposition; do not run prompts on a mismatch. For passive opening, select each layout and reopen it without prompts or repair/upgrade actions; inspect local/main/linked/external roots and absent paths before continuing. Expect no migration, automatic repair, unexpected roster/casting writes or Personal fallback. 2.x reading legacy must retain legacy classification. Unsupported/malformed layouts may correctly block sessions; record that diagnostic outcome, not a session pass. Preserve failures without editing original config to make a lane appear compatible.
 
 8. In the isolated app's Preferences model selector, explicitly refresh the actual provider model list, choose an available model, and record the observed model-list event. A prompt asking the model what it is, an offline fixture list or a cached dropdown is insufficient. No real list or no authenticated model means BLOCKED. Do not force an invented model ID. This action and all prompts below are billable opt-in actions, not part of Prepare.
 ```powershell
-.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane legacy-012 -Layout local -Scenario models -Event models-listed -Status passed -Correlation 1
+.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane $lane -Layout $layout -Scenario models -Event models-listed -Status passed -Correlation 1
 ```
 Expected: the provider's real list and selected model are visible in the isolated UI. `passed` on an event means only an operator-observed event, never lane certification. Use numeric local aliases for correlation; never paste model/account/session identifiers, tokens, endpoints or raw logs into these events.
 
@@ -51,8 +177,8 @@ This is an explicitly authorized disposable SDK qualification session. Do not mo
 ```
 Expected: a real coordinator answer streams and completes once. Record first delta and session start as separate events; retain only local correlation aliases.
 ```powershell
-.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane legacy-012 -Layout local -Scenario coordinator-stream -Event session-start -Status passed -Correlation 2
-.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane legacy-012 -Layout local -Scenario coordinator-stream -Event delta -Status passed -Correlation 2
+.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane $lane -Layout $layout -Scenario coordinator-stream -Event session-start -Status passed -Correlation 2
+.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane $lane -Layout $layout -Scenario coordinator-stream -Event delta -Status passed -Correlation 2
 ```
 
 10. In the same disposable project's Coordinator composer, send the tool-lifecycle prompt. Approve only the exact fixture-local read/write if the UI requests permission; reject paths outside this project:
@@ -61,8 +187,8 @@ Read only fixture-input.txt in this disposable project using a file tool. Create
 ```
 Expected: tool start and completion correlate in the UI and the only intended workspace mutation is `sdk-live-tool.txt`. A tool error is failed, not a missing successful event. Capture enum-only events, then snapshot:
 ```powershell
-.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane legacy-012 -Layout local -Scenario tool-lifecycle -Event tool-start -Status passed -Correlation 3
-.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane legacy-012 -Layout local -Scenario tool-lifecycle -Event tool-end -Status passed -Correlation 3
+.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane $lane -Layout $layout -Scenario tool-lifecycle -Event tool-start -Status passed -Correlation 3
+.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane $lane -Layout $layout -Scenario tool-lifecycle -Event tool-end -Status passed -Correlation 3
 .\tools\Invoke-SdkLiveQualification.ps1 -Mode Snapshot
 ```
 
@@ -72,7 +198,7 @@ Delegate one read-only task to the existing named team member Fixture Agent: rea
 ```
 Expected: the named member, not a temporary stand-in or coordinator impersonation, receives and completes the task. No casting/roster/template initialization is allowed. Record `named-delegation`/`delegation` with correlation 4 and a snapshot; missing roster resolution on legacy-dot is a failure or block, not an invitation to repair the source fixture.
 ```powershell
-.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane legacy-012 -Layout local -Scenario named-delegation -Event delegation -Status passed -Correlation 4
+.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane $lane -Layout $layout -Scenario named-delegation -Event delegation -Status passed -Correlation 4
 .\tools\Invoke-SdkLiveQualification.ps1 -Mode Snapshot
 ```
 
@@ -84,22 +210,44 @@ Immediately paste this steering message into the composer, choose Edit > Steer a
 ```text
 Change the remaining response to exactly SDK-LIVE-AFTER and then finish. Acknowledge this steering within the existing active turn; do not create another session.
 ```
-Expected: steering is accepted for the active target and visibly changes that turn. If the turn finishes too quickly, record unexecuted and retry only with renewed operator intent; never infer steering from a later normal prompt. Record `steering`/`steer-accepted`, correlation 5. Start the long prompt again, then use the existing Stop all running work (Ctrl+Break) control during output and close the isolated app normally after work stops:
+Expected: steering is accepted for the active target and visibly changes that turn. If the turn finishes too quickly, record unexecuted and retry only with renewed operator intent; never infer steering from a later normal prompt. Start the long prompt again, then use the existing Stop all running work (Ctrl+Break) control during output. Expect active work to stop without late tool writes. Close the owned window normally (Alt+F4 after work stops), then confirm shutdown in the same terminal BEFORE recording successful events or reopening:
 ```powershell
-.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane legacy-012 -Layout local -Scenario steering -Event steer-accepted -Status passed -Correlation 5
-.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane legacy-012 -Layout local -Scenario abort-shutdown -Event abort -Status passed -Correlation 6
-.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane legacy-012 -Layout local -Scenario abort-shutdown -Event shutdown -Status passed -Correlation 6
+if (-not $app.WaitForExit(30000)) {
+    throw "FAILED: owned app PID $($app.Id) still running; stop this procedure and inspect only that process"
+}
+if ($app.ExitCode -ne 0) { throw 'FAILED: isolated app shutdown exit code' }
+$app.Dispose()
+.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane $lane -Layout $layout -Scenario steering -Event steer-accepted -Status passed -Correlation 5
+.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane $lane -Layout $layout -Scenario abort-shutdown -Event abort -Status passed -Correlation 6
+.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane $lane -Layout $layout -Scenario abort-shutdown -Event shutdown -Status passed -Correlation 6
 .\tools\Invoke-SdkLiveQualification.ps1 -Mode Snapshot
 ```
-Expected: active work stops without late tool writes and shutdown releases the owned process/session. Do not terminate unrelated processes.
+Do not terminate unrelated processes. A force-stop is a failure observation, never evidence of graceful shutdown.
 
-13. Reopen using the SAME separately verified isolated launch procedure, profile, exact artifacts and disposable project; no reset, reseed or new session substitute. Select the persisted coordinator conversation and submit:
+13. Reopen/resume the SAME account, build, KnownFolder profile and workspace, without reset, reseed, rebuilding or a new session substitute. In the same terminal, recheck the executable/assembly/bridge identities, then start the exact saved command again:
+```powershell
+if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -cne $exeHash -or
+    (Get-FileHash -LiteralPath ([IO.Path]::ChangeExtension($exe, '.dll')) -Algorithm SHA256).Hash -cne $dllHash -or
+    (Get-FileHash -LiteralPath $bridgeScript -Algorithm SHA256).Hash -cne $bridgeHash) {
+    throw 'BLOCKED: artifact changed before reopen'
+}
+if ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -cne $account.User.Value -or
+    (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SquadDash') -cne $hostState) {
+    throw 'BLOCKED: profile changed before reopen'
+}
+$app = [Diagnostics.Process]::Start($appStart)
+if (-not $app.WaitForInputIdle(30000)) { throw 'FAILED: reopened app did not become input-ready' }
+$app.Refresh()
+if ($app.HasExited -or $app.MainWindowTitle -eq 'SquadDash Startup Failed') { throw 'FAILED: isolated app reopen' }
+Write-Host "Reopened owned app PID: $($app.Id)"
+```
+Confirm the same disposable project and persisted history in this PID's window. Select the persisted coordinator conversation and submit:
 ```text
 Resume this persisted conversation without tools or writes. State the SDK-LIVE marker used in our prior tool-lifecycle task, then reply SDK-LIVE-RESUMED. If prior context is unavailable, say so rather than inventing it.
 ```
 Expected: persisted history and the actual provider session identity are restored, not merely a plausible answer from fresh context. The marker answer alone is insufficient. Record `reopen-resume`/`resume`, correlation 7, and snapshot. Inspect Personal/global paths and casting after reopen: legacy Personal absence stays absent unless a separately authorized operation explicitly creates it; 2.x managed must not treat Personal as project state. SDK-global directory creation during lookup must be recorded, not hidden.
 ```powershell
-.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane legacy-012 -Layout local -Scenario reopen-resume -Event resume -Status passed -Correlation 7
+.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane $lane -Layout $layout -Scenario reopen-resume -Event resume -Status passed -Correlation 7
 .\tools\Invoke-SdkLiveQualification.ps1 -Mode Snapshot
 ```
 
@@ -109,7 +257,7 @@ Reply SDK-LIVE-REMOTE in this existing disposable coordinator conversation. Do n
 ```
 Expected: delivery and streamed response appear in the intended existing conversation. Reconnect through the same UI and inspect history/duplicates. Do not claim private recipient delivery: the existing bridge broadcasts. An unavailable authorized client/exposure means BLOCKED, not a configuration task. Record `remote-control`/`remote`, correlation 8, only if observed:
 ```powershell
-.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane legacy-012 -Layout local -Scenario remote-control -Event remote -Status passed -Correlation 8
+.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane $lane -Layout $layout -Scenario remote-control -Event remote -Status passed -Correlation 8
 ```
 
 15. Native retained-worker `write_agent` continuation is currently UNVERIFIED. Only if the separately provisioned exact native lane actually exposes both a retained worker and native `write_agent`, send the following in that native session; otherwise record `native-continuation` as BLOCKED without using a new worker or steering as a substitute:
@@ -118,27 +266,28 @@ Create one read-only retained worker named sdk-live-retained in this disposable 
 ```
 Expected: the native tool trace proves same-worker continuation and context, or the native row remains explicitly blocked/unverified. Record an enum-only event only after observing it:
 ```powershell
-.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane one-x-native -Layout local -Scenario native-write-agent -Event native-write-agent -Status passed -Correlation 9
+if ($lane -cne 'one-x-native') { throw 'BLOCKED: this is not the exact native lane' }
+.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordEvent -Lane $lane -Layout $layout -Scenario native-write-agent -Event native-write-agent -Status passed -Correlation 9
 ```
 
-16. Record the disposition for each lane/layout/scenario in [append-only outcome records](app://open-path:artifacts/sdk-live-spike/records); the [base matrix](app://open-path:artifacts/sdk-live-spike/outcomes.json) is a never-overwritten template. The six lane names are `legacy-012`, `legacy-013`, `one-x-npm`, `one-x-native`, `two-managed`, `two-reading-legacy`. Repeat conditional steps 7-15 independently for every provisioned supported lane/layout and record unsupported scenarios as blocked, not passed. For 2.x reading legacy, actual 0.12.0, 0.13.1 and exact 1.x producer captures are separate prerequisites; none is supplied by the synthetic copies. Minimal/unknown/malformed states qualify only their safe diagnostic behavior, never an ordinary session that could not run. Missing authentication/exact artifacts always blocks qualification.
+16. Record the disposition for each lane/layout/scenario in [append-only outcome records](app://open-path:artifacts/sdk-live-spike/records); the [base matrix](app://open-path:artifacts/sdk-live-spike/outcomes.json) is a never-overwritten template. The six lane names are `legacy-012`, `legacy-013`, `one-x-npm`, `one-x-native`, `two-managed`, `two-reading-legacy`. Repeat conditional steps 7-15 independently for every provisioned supported lane/layout, selecting that row at step 7; `$lane`, `$layout` and `$workspace` then label all its observations consistently. Close the previous owned app normally and confirm exit before selecting another row. Record unsupported scenarios as blocked, not passed. For 2.x reading legacy, actual 0.12.0, 0.13.1 and exact 1.x producer captures are separate prerequisites; none is supplied by the synthetic copies. Minimal/unknown/malformed states qualify only their safe diagnostic behavior, never an ordinary session that could not run. Missing authentication/exact artifacts always blocks qualification.
 
-For the CURRENT kit, record the host gate block without launching:
+For the CURRENT unprovisioned kit, record the host gate block without launching; if a different prerequisite is missing, use the matching reason from step 4:
 ```powershell
 .\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordOutcome -Lane legacy-012 -Layout local -Scenario startup-health -Status blocked -Reason host-isolation
 ```
 For an attempted SDK scenario that actually fails, record failed with its lane/layout/scenario, rather than overwriting a blocked or successful observation:
 ```powershell
-.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordOutcome -Lane legacy-012 -Layout local -Scenario coordinator-stream -Status failed -Reason observed-failure
+.\tools\Invoke-SdkLiveQualification.ps1 -Mode RecordOutcome -Lane $lane -Layout $layout -Scenario coordinator-stream -Status failed -Reason observed-failure
 ```
 Run that second command ONLY for a real attempted failure. Allowed statuses are blocked, failed and unexecuted; this blocked kit refuses qualification-passed records. Preserve all prior records. Use [event records](app://open-path:artifacts/sdk-live-spike/events) and [trace policy](app://open-path:artifacts/sdk-live-spike/trace-policy.json): enum-only observations, no raw provider trace, screenshots of secrets, prompt/tool payloads, URLs or credential/session identifiers. Failure report: reply with lane, layout, scenario, status, safe symptom and local evidence filenames only.
 
-17. After recording the disposition, close only the owned isolated app/session if one was independently authorized. Keep evidence until the coordinator has absorbed this ONE Inbox and reviewed it. Cleanup is optional and destructive only to these generated copies; never run it before evidence review. Read [the ownership identity](app://open-path:artifacts/sdk-live-spike/owner.json), then use the exact bounded cleanup command if disposal is authorized:
+17. After recording the disposition, stop running work and close only the owned isolated app normally with Alt+F4 if launched; repeat step 12's WaitForExit/exit-code confirmation for the reopened `$app` before disposal. Keep evidence until the coordinator has absorbed this ONE Inbox and reviewed it. Cleanup is optional and destructive only to these generated copies; never run it before evidence review. Read [the ownership identity](app://open-path:artifacts/sdk-live-spike/owner.json), then use the exact bounded cleanup command if disposal is authorized:
 ```powershell
 $owned = Get-Content -LiteralPath '.\artifacts\sdk-live-spike\owner.json' -Raw | ConvertFrom-Json
 .\tools\Invoke-SdkLiveQualification.ps1 -Mode Cleanup -CleanupTarget (Join-Path (Get-Location) 'artifacts\sdk-live-spike') -OwnershipId $owned.ownershipId -ConfirmCleanup -Closed
 ```
-Cleanup refuses another root, ownership mismatch or reparse/symlink traversal; it does not delete the durable Inbox source, the installed CLI, source fixtures, normal profile or any remote host. Artifact links cease resolving after intentional disposal; retain the reviewed evidence before cleanup. A later fresh kit requires a separate reviewed disposition of the retained Inbox source, not silent overwrite.
+Cleanup refuses another root, ownership mismatch or reparse/symlink traversal; it does not delete the durable Inbox source, the installed CLI, source fixtures, normal profile or any remote host. Actual isolated-account KnownFolder/credential state and the runnable build are OUTSIDE this cleanup; their disposal belongs to the environment owner, not this script. Artifact links cease resolving after intentional disposal; retain the reviewed evidence before cleanup. A later fresh kit requires a separate reviewed disposition of the retained Inbox source, not silent overwrite.
 
 Final expected observation: every required lane/scenario is explicitly unexecuted, blocked, failed or independently evidenced, with missing consent/authentication/exact artifacts and the current host/startup isolation gap clearly blocking qualification. Diagnostics are complete enough to choose a host-invocation change, narrow adapter, patch/minor update or major SDK replacement despite a failing SDK; approving this disposition does NOT certify release compatibility or authorize launch, migration, downloads, billing or a pin change.
 {{approval-check:sdk-live-disposition}}
@@ -146,7 +295,7 @@ Final expected observation: every required lane/scenario is explicitly unexecute
 :::detail Source evidence, provenance and immutable identities
 The generated manifest contains SHA-256 identities for the installed 0.12.0 package, identity-only prepared build files, fixture contract/layout payload, script inputs, lockfiles and fixed SDK bridge. Installed-tree identity excludes nested node_modules and is not release archive integrity. All generated workspaces have null release producer; all 18 layouts reuse the immutable fixture contract. The embedded SDK remains 0.9.5-insider.1. No 0.13.1/1.x/2.0.0 distribution was downloaded or executed.
 
-[Open host AppData source](app://open-path:SquadDash/SquadDashPaths.cs): AppData falls back to Environment.GetFolderPath(LocalApplicationData); ConfigureReviewAppData is review-only. [Open startup parser](app://open-path:SquadDash/StartupFolderParser.cs): --app-root is separate from review profile. [Open review session](app://open-path:SquadDash/WorkstreamReviewSession.cs): Open configures review AppData; ThrowIfProviderExecutionForbidden rejects real AI. [Open existing review tooling](app://open-path:tools/Open-WorkstreamReview.ps1): uses that guarded review infrastructure, not a live provider profile. [Open bridge startup](app://open-path:Squad.SDK/runPrompt.js): main unconditionally initializes agent-mode telemetry before dispatch and is invoked at module load. No safe startup command is inferred from offline tests.
+[Open host AppData source](app://open-path:SquadDash/SquadDashPaths.cs): AppData falls back to Environment.GetFolderPath(LocalApplicationData); ConfigureReviewAppData is review-only. [Open startup parser](app://open-path:SquadDash/StartupFolderParser.cs): --app-root is separate from review profile. [Open review session](app://open-path:SquadDash/WorkstreamReviewSession.cs): Open configures review AppData; ThrowIfProviderExecutionForbidden rejects real AI. [Open existing review tooling](app://open-path:tools/Open-WorkstreamReview.ps1): uses that guarded review infrastructure, not a live provider profile. [Open bridge startup](app://open-path:Squad.SDK/runPrompt.js): main initializes agent-mode telemetry before dispatch and is invoked at module load. Step 7 removes OTEL settings before dispatch and requires denied health egress; the installed fixed SDK's runtime/otel.js returns without providers when no endpoint is set. These inline commands are unexecuted human instructions, not a live-health claim from offline tests.
 
 [Open fixture contract](app://open-path:SquadDash.Tests/Fixtures/SquadCompatibility/compatibility-fixture-contract.v1.json) and [Open layouts](app://open-path:SquadDash.Tests/Fixtures/SquadCompatibility/layouts.v1.json). The legacy teamRoot '.' resolver mismatch is not missing imports. The SDK adapter above mocked transport showed no ordinary-session casting writes, but actual CLI internals are not certified. resolvePersonalSquadDir can implicitly create the SDK global directory. Retained-worker native write_agent and authentic remote behavior remain unverified; current remote exposure is unchanged.
 :::

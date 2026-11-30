@@ -109,6 +109,32 @@
         "One approval marker and no Markdown checkboxes",
         "Generated JSON and every app://open-path target exist"
       ]
+    },
+    {
+      "id": "manual-procedure-incomplete-rework",
+      "startingHead": "7e73e15",
+      "scope": "Only the inline manual procedure, its lightweight validation and this report; original offline spike evidence preserved.",
+      "commands": [
+        "$env:TEMP=$env:TMP='C:\\t'",
+        "npm --prefix .\\Squad.SDK run build",
+        "npm --prefix .\\Squad.SDK test",
+        "dotnet build squad-dash.slnx -p:EnableRunSlotDeployment=false --no-restore",
+        ".\\tools\\Invoke-SdkLiveQualification.ps1 -Mode Validate",
+        ".\\tools\\Invoke-SdkLiveQualification.ps1 -Mode SelfTest"
+      ],
+      "status": "passed",
+      "typescriptExitCode": 0,
+      "guard": { "tests": 17, "passed": 17, "failed": 0, "skipped": 0 },
+      "offline": { "tests": 413, "passed": 413, "failed": 0, "skipped": 0 },
+      "hostBuild": { "errors": 0, "warnings": 0 },
+      "requiredProcedureStages": 5,
+      "parsedPowerShellBlocks": 19,
+      "negativeProcedureChecks": 8,
+      "verifiedLinkOccurrences": 20,
+      "verifiedDistinctTargets": 19,
+      "outcomeRows": 1296,
+      "preservation": "Regenerated the same Inbox source from New-SdkLiveApproval.ps1. Archived previous Inbox and manifest under the owned kit revisions directory; refreshed only the two changed script input hashes. Original owner, copied artifacts, state, pre-state, outcomes, consent and observation records retained.",
+      "executionBoundary": "Inline build/health/launch/shutdown/reopen commands were parsed, not executed. Validate and SelfTest never launch. No provider, authentication or network calls; pins and production code unchanged."
     }
   ],
   "reproductionEnvironment": {
@@ -273,11 +299,30 @@
     "manualLimitations": [
       "Prepared copies are synthetic, not producer captures; identity-only build copy is not a runnable isolated deployment.",
       "Reserved profile/Personal folders are isolated filesystem specimens, not a supported live host redirection.",
-      "A safe live-host/startup procedure in a provisioned disposable Windows account/VM is missing; launch fails closed.",
+      "The complete conditional build, actual stdio health, launch, shutdown and reopen procedure is inline. The disposable Windows environment, consent, authentication and exact artifact/capture gates remain unprovisioned; automated Launch still fails closed.",
       "Current generated snapshot observations are metadata-only and cannot prove unchanged bytes; baseline generator-authored files have hashes.",
       "Trace capture is allowlisted operator event observations, not raw automatic provider telemetry.",
       "No consent or authentication was requested/executed; no provider calls were made.",
       "Live qualification and actual remote/native continuation remain blocked even though offline evidence and the durable approval kit are delivered."
+    ],
+    "manualStepOrder": [
+      "1. Inspect prepared specimens and identity-only build files",
+      "2. Safe Prepare, Validate and SelfTest",
+      "3. Inventory exact release lanes and disposable layouts",
+      "4. Require provisioned isolated Windows environment and deny health egress",
+      "5. Require explicit consent, isolated authentication and exact artifacts/captures",
+      "6. Snapshot owned state and watched absences",
+      "7. Select manifest row, confirm fixed production commit and SDK pin, build runnable output, launch bridge with health_check/shutdown over stdio, record bridge-health, then launch app with --app-root/--folder in the isolated account",
+      "8. Actual provider model listing",
+      "9. Coordinator streaming",
+      "10. Tool lifecycle",
+      "11. Named delegation",
+      "12. Steering, abort, normal shutdown and confirmed process exit",
+      "13. Same-artifact/account/profile/workspace reopening and persisted-session resume",
+      "14. Existing authorized remote-control scenario",
+      "15. Exact native retained-worker continuation scenario",
+      "16. Outcome records and one safe failure-reporting line",
+      "17. Close owned app, preserve reviewed evidence, bounded cleanup, final observation and standalone approval marker"
     ],
     "verifiedTargets": [
       "artifacts\\sdk-live-spike\\state",
