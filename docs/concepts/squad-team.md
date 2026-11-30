@@ -149,11 +149,29 @@ Unknown/missing runtime qualification stays protected (a null binding does not
 observe, but cannot emit false); absence of casting files alone is not treated
 as unknown ownership.
 
-SDK parsing defaults missing/unknown protection to true. Protected sessions use
-a pre-tool allowlist (`view`, `glob`, `grep`, registered host delegation), denying
-writes, shells, unknown tools and native delegation, plus a read-only permission
-backstop. Host-routed children share protection; steering can tighten it before
-delivery. Direct named-agent requests preserve coordinator lineage; unknown
+SDK parsing defaults missing/unknown/null protection to true. Protected sessions
+use targeted pre-tool enforcement and a matching permission backstop, not a tool
+allowlist. They deny direct edits and recognizable shell mutations of the resolved
+team root's `team.md`, `routing.md`, casting `registry.json`, `history.json`,
+`policy.json`, agent membership directories/charters, and explicit host-provided
+protected paths. Literal PowerShell arrays/lists retain their command context;
+`New-Item` checks the effective `Path` plus `Name` destination, not merely a parent
+directory containing protected files. Destructive directory operations remain
+protected. AI-tool `squad cast --name/--role/--force`, `hire`, and `roster add/remove`
+are rejected with guidance to request a confirmed, verified host CLI operation.
+Reads, bare `squad cast`, quoted mentions, ordinary edits, shells, builds and git
+remain available, including under unknown/null assessments.
+
+Native `task` launches are denied by the live pre-tool guard: Copilot CLI 1.0.45
+native children do not inherit SDK ad-hoc hooks, and workspace writes can bypass
+SDK permission callbacks. Use `delegate_roster_agent` for available roster agents
+or `delegate_temporary_agent` for temporary workers. The guarded temporary tool is
+registered for coordinators and descendants, including same-profile workers and
+cached legacy sessions that may later be tightened. It uses the assigned temporary
+profile, or inherits the parent's model/provider/reasoning settings when none is
+assigned. Host-routed children share protection; steering can tighten it before
+delivery without rebuilding the tool list. Direct named-agent requests preserve
+coordinator lineage; unknown
 parents fail closed. Cached sessions and named-agent parents reject mismatched
 workspaces, and cached sessions cannot be reparented to another protection scope.
 Protected `run_loop` rejects before spawning because it bypasses session
@@ -162,9 +180,18 @@ explicit-false session has independent protection (`squadService.ts`,
 `steeringProtocol.ts`, `runPrompt.ts`). This describes bridge-cache behavior,
 not durable protection across process restarts.
 
-Evidence is source inspection and existing unit/mock/fake-process coverage, not
-real casting mutations or live CLI instruction-loading/tool-containment tests.
-No real casting mutations were exercised.
+This is **not a sandbox**. Indirect writes through scripts, aliases, symlinks and
+build steps are explicitly accepted residual risk. There is no after-turn revert
+and no protection setting; these files are git-tracked and recoverable.
+
+Evidence includes production-hook unit/mock coverage and an offline probe using
+the installed CLI's actual `LocalSession.createSubagentSession` and
+`PreToolUseHooksProcessor`. The probe confirms ad-hoc hooks are lost in native
+children and the parent runner denies native launches without a permission
+callback. Workspace-write autoapproval is modeled, not exercised through the
+real permission service. Guarded bridge child/grandchild creation and inheritance
+are covered with a fake client. No real casting mutations, authenticated model
+turns, or live CLI instruction-loading tests were exercised.
 SDK reconciliation (downstream006) and native UI observation (010) are excluded.
 
 ---

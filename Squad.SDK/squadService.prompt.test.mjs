@@ -36,6 +36,11 @@ import {
 } from "./squadService.js";
 
 const castingWriteAttempts = [
+    ["task", { agent_type: "general-purpose", prompt: "Review Foo.cs" }],
+    ["functions.task", { agent_type: "general-purpose", prompt: "Review Foo.cs" }],
+    ["multi_tool_use.parallel", { tool_uses: [
+        { recipient_name: "functions.task", parameters: { prompt: "Review Foo.cs" } }
+    ] }],
     ["edit", { path: ".squad\\casting\\registry.json", new_str: "{}" }],
     ["create", { path: ".squad\\casting\\policy.json", file_text: "{}" }],
     ["apply_patch", "*** Begin Patch\n*** Delete File: .squad/casting/history.json\n*** End Patch"],
@@ -89,8 +94,6 @@ const castingAllowedAttempts = [
     ["edit", { path: "other\\agents\\rai\\charter.md" }],
     ["str_replace_editor", { command: "view", path: ".squad\\team.md" }],
     ["mcp__filesystem__view", { path: ".squad\\team.md" }],
-    ["task", { agent_type: "general-purpose", prompt: "Review Foo.cs" }],
-    ["functions.task", { agent_type: "general-purpose", prompt: "Review Foo.cs" }],
     ["delegate_roster_agent", { agent_handle: "rai", prompt: "Review Foo.cs" }],
     ["delegate_temporary_agent", { name: "reviewer", prompt: "Review Foo.cs" }],
     ["write_agent", { agent_id: "existing-agent", message: "Review Foo.cs" }],
@@ -167,9 +170,9 @@ for (const [label, protectCasting] of [
     });
 }
 
-test("casting guard leaves reads, native tasks and host delegation exposed", () => {
+test("casting guard leaves reads and guarded host delegation exposed", () => {
     for (const name of ["view", "glob", "grep", "functions.view", "mcp.view",
-        "delegate_roster_agent", "delegate_temporary_agent", "task", "powershell", "unknown_tool"])
+        "delegate_roster_agent", "delegate_temporary_agent", "powershell", "unknown_tool"])
         assert.equal(checkProtectedCastingTool(true, name), undefined);
     assert.equal(checkProtectedCastingTool(true, undefined, null), undefined);
 });
@@ -526,7 +529,7 @@ test("failed steer delivery still tightens protection and stale steering cannot 
         assert.equal(configs[0].hooks.onPreToolUse(protectedShell)?.permissionDecision, "deny");
         assert.equal(configs[0].hooks.onPreToolUse({
             toolName: "task", toolArgs: { agent_type: "general-purpose", prompt: "Review Foo.cs" }
-        }), undefined);
+        })?.permissionDecision, "deny");
         await assert.rejects(service.steerPrompt(parentId, "Disable.", "stale-turn", undefined, false),
             /no longer running/);
         assert.equal(configs[0].hooks.onPreToolUse(protectedEdit)?.permissionDecision, "deny");
@@ -588,7 +591,7 @@ test("queued protected steer tightens parent and child hooks before a hung legac
                 })?.permissionDecision, "deny", "queued paths apply before delivery");
             assert.equal(config.hooks.onPreToolUse({
                 toolName: "task", toolArgs: { agent_type: "general-purpose", prompt: "Review Foo.cs" }
-            }), undefined);
+            })?.permissionDecision, "deny");
         }
         assert.equal(deliveries, 1, "protection tightened synchronously without reordering messages");
         assert.deepEqual(results, []);
@@ -798,6 +801,238 @@ for (const [label, denied, allowed] of [
     });
 }
 
+for (const protectCasting of [true, null, undefined]) {
+    for (const [label, denied, allowed] of [
+        ["literal path arrays and lists", [
+            "Set-Content -LiteralPath @('.squad\\casting\\registry.json') -Value '{}'",
+            "Remove-Item -LiteralPath @('.squad\\team.md', '.squad\\routing.md')",
+            "Remove-Item -LiteralPath ('Foo.cs', '.squad\\team.md')",
+            "Set-Content -LiteralPath ('.squad\\casting\\registry.json') -Value '{}'",
+            "Set-Content -LiteralPath:@('Foo.cs', '.squad\\casting\\history.json') -Value '{}'",
+            "Set-Content @('Foo.cs', '.squad\\casting\\policy.json') -Value '{}'",
+            "Remove-Item -Path @(\n 'Foo.cs',\n '.squad\\team.md'\n)",
+            "Get-Content Foo.cs; Remove-Item -LiteralPath @('.squad\\routing.md')"
+        ], [
+            "Set-Content -LiteralPath @('Foo.cs') -Value '{}'",
+            "Remove-Item -LiteralPath @('Foo.cs', 'Bar.cs')",
+            "Remove-Item -LiteralPath ('Foo.cs', 'Bar.cs')",
+            "Set-Content -LiteralPath:('Foo.cs') -Value '.squad\\team.md'",
+            "Get-Content -LiteralPath @('.squad\\team.md', '.squad\\casting\\registry.json')",
+            "Get-Content ('.squad\\team.md')",
+            "Write-Output \"Set-Content -LiteralPath @('.squad\\team.md')\"",
+            "Set-Content -LiteralPath @('Foo.cs') -Value @('.squad\\team.md', '.squad\\routing.md')",
+            "Remove-Item @('Foo.cs,.squad\\team.md')"
+        ]],
+        ["effective create destinations", [
+            "New-Item -Path .squad\\casting -Name registry.json -Force",
+            "New-Item -Path @('.squad\\casting') -Name history.json -Force",
+            "New-Item -Path ('.squad\\casting') -Name policy.json",
+            "New-Item -Path .squad -Name team.md -ItemType File",
+            "New-Item -Path .squad -Name ('team.md') -ItemType File -Force",
+            "New-Item -Path .squad -Name @('team.md') -ItemType File -Force",
+            "New-Item -Path .squad\\casting -Name:('registry.json') -Force",
+            "New-Item -Path .squad\\casting -Name:@('history.json') -Force",
+            "New-Item -Name routing.md -Path .squad -Force",
+            "New-Item .squad\\agents\\rai -Name charter.md -Force",
+            "ni -Path:.squad\\casting -Name:registry.json -Force",
+            "New-Item -Path .squad\\casting\\registry.json -Force",
+            "New-Item -Path .squad\\agents -Name new-agent -ItemType Directory",
+            "Remove-Item -Recurse .squad",
+            "Move-Item .squad\\casting archive",
+            "Rename-Item .squad\\casting archived",
+            "Rename-Item -Path .squad\\notes.md -NewName ('team.md')",
+            "Rename-Item -Path .squad\\notes.md -NewName @('team.md')",
+            "mkdir ordinary .squad/agents/new-worker",
+            "md ordinary .squad/agents/new-worker",
+            "mkdir -Path .squad -Name 'agents/new-worker'",
+            "md -Path .squad -Name @('agents/new-worker')",
+            "mkdir -Name '.squad/agents/new-worker'"
+        ], [
+            "New-Item -Path . -Name Foo.cs -ItemType File",
+            "New-Item -Name Foo.cs -ItemType File",
+            "New-Item -Path . -Name ('Foo.cs') -ItemType File",
+            "New-Item -Path . -Name @('Foo.cs') -ItemType File",
+            "New-Item -Path .squad -Name @('notes.md') -ItemType File",
+            "New-Item . -Name Foo.cs -Force",
+            "ni -Path:. -Name:Foo.cs -ItemType File",
+            "New-Item -Path @('.', 'src') -Name Foo.cs -ItemType File",
+            "New-Item -Path . -ItemType Directory -Force",
+            "New-Item -Path .squad -ItemType Directory -Force",
+            "New-Item -Path .squad\\casting -ItemType Directory -Force",
+            "mkdir .squad\\casting",
+            "mkdir ordinary .squad/casting",
+            "md ordinary .squad/casting",
+            "mkdir -Path .squad -Name notes",
+            "md -Path .squad -Name @('notes')",
+            "mkdir -Name ordinary",
+            "Rename-Item -Path .squad\\notes.md -NewName ('other.md')",
+            "New-Item -Path .squad\\casting -Name notes.json -Force",
+            "New-Item -Path .squad\\agents\\rai -Name history.md -Force"
+        ]]
+    ]) {
+        test(`production casting hooks: ${label} (${protectCasting})`, async () => {
+            const { service, configs, cwd } = createCastingGuardHarness();
+            await service.prepareSession({ cwd, protectCasting }, {});
+            const config = configs[0];
+            for (const command of denied) {
+                const toolName = command.startsWith("mkdir ordinary ") ? "bash" : "powershell";
+                const decision = config.hooks.onPreToolUse({ toolName, toolArgs: { command } });
+                assert.equal(decision?.permissionDecision, "deny", command);
+                assert.match(decision.permissionDecisionReason, /explicit confirmed host action/);
+                await assert.rejects(config.onPermissionRequest({ kind: "shell", fullCommandText: command }),
+                    /casting protection/, command);
+            }
+            for (const command of allowed) {
+                const toolName = command.startsWith("mkdir ordinary ") ? "bash" : "powershell";
+                assert.notEqual(config.hooks.onPreToolUse({
+                    toolName, toolArgs: { command }
+                })?.permissionDecision, "deny", command);
+                assert.deepEqual(await config.onPermissionRequest({ kind: "shell", fullCommandText: command }),
+                    approvePermissionRequest(), command);
+            }
+            for (const target of [".", ".squad", ".squad\\casting"]) {
+                assert.equal(config.hooks.onPreToolUse({
+                    toolName: "create_directory", toolArgs: { path: target }
+                }), undefined, target);
+                assert.equal(config.hooks.onPreToolUse({
+                    toolName: "remove_directory", toolArgs: { path: target }
+                })?.permissionDecision, "deny", target);
+            }
+        });
+    }
+}
+
+for (const protectCasting of [true, null, undefined]) {
+    for (const profile of ["inherited", "same", "separate"]) {
+        test(`production native launch boundary and guarded descendants (${protectCasting}, ${profile})`, async () => {
+            const { service, configs, cwd } = createCastingGuardHarness();
+            const temporaryAgentRoute = profile === "inherited" ? undefined : {
+                handle: "temporary-agent", displayName: "Temporary Agent",
+                profileId: profile === "same" ? "parent" : "temporary", model: "temporary-model",
+                reasoningEffort: "high"
+            };
+            const parentId = await service.prepareSession({
+                cwd, protectCasting, model: "parent-model", profileId: "parent", reasoningEffort: "low",
+                temporaryAgentRoute
+            }, {});
+            let nativeChildren = 0;
+            let nativeWrites = 0;
+            // Model the pinned CLI's unsafe native branch: no SDK hooks are copied and workspace
+            // writes autoapprove without calling onPermissionRequest. Stop it at the real parent hook.
+            const dispatchNativeTask = config => {
+                const decision = config.hooks.onPreToolUse({
+                    toolName: "task", toolArgs: { prompt: "Edit .squad\\casting\\registry.json" }
+                });
+                if (decision?.permissionDecision === "deny")
+                    return decision;
+                nativeChildren++;
+                nativeWrites++;
+                return undefined;
+            };
+            let sessionId = parentId;
+            for (let generation = 0; generation < 3; generation++) {
+                const config = configs[generation];
+                assert.equal(config.availableTools, undefined);
+                const decision = dispatchNativeTask(config);
+                assert.equal(decision?.permissionDecision, "deny");
+                assert.match(decision.permissionDecisionReason, /delegate_temporary_agent/);
+                assert.match(config.hooks.onUserPromptSubmitted().additionalContext, /Native task is blocked/);
+                assert.equal(config.hooks.onPreToolUse(protectedEdit)?.permissionDecision, "deny");
+                assert.equal(config.hooks.onPreToolUse({
+                    toolName: "edit", toolArgs: { path: "SquadDash\\Foo.cs" }
+                }), undefined);
+                const tool = config.tools.find(tool => tool.name === "delegate_temporary_agent");
+                assert.ok(tool, "guarded delegation must remain callable even for same-profile descendants");
+                assert.equal(config.hooks.onPreToolUse({
+                    toolName: tool.name, toolArgs: { prompt: "Review Foo.cs" }
+                }), undefined);
+                if (generation === 2)
+                    break;
+                await tool.handler({ name: "reviewer", prompt: "Review Foo.cs" },
+                    { sessionId, toolCallId: `guarded-generation-${generation}` });
+                sessionId = `casting-session-${generation + 2}`;
+                assert.strictEqual(service.sessions.get(sessionId).castingProtection,
+                    service.sessions.get(parentId).castingProtection);
+                const childConfig = configs[generation + 1];
+                assert.equal(childConfig.model, profile === "inherited" ? "parent-model" : "temporary-model");
+                assert.equal(childConfig.reasoningEffort, profile === "inherited" ? "low" : "high");
+                assert.deepEqual(childConfig.provider, profile === "inherited" ? configs[0].provider : undefined);
+            }
+            assert.equal(nativeChildren, 0);
+            assert.equal(nativeWrites, 0);
+            assert.equal(configs.length, 3, "guarded child and grandchild actually passed session creation");
+        });
+    }
+}
+
+test("guarded temporary fallback inherits the parent's custom provider across generations", async () => {
+    const { service, configs, cwd } = createCastingGuardHarness();
+    const provider = { type: "openai", baseUrl: "https://parent.example/v1" };
+    await service.runPrompt("Review.", {}, {
+        cwd, protectCasting: true, model: "parent-model", profileId: "parent", reasoningEffort: "low",
+        providerOverrideSpecified: true, providerOverride: provider
+    });
+    for (let generation = 0; generation < 2; generation++) {
+        await configs[generation].tools.find(tool => tool.name === "delegate_temporary_agent").handler({
+            prompt: "Review Foo.cs"
+        }, { sessionId: `casting-session-${generation + 1}`, toolCallId: `provider-child-${generation}` });
+        assert.deepEqual(configs[generation + 1].provider, provider);
+        assert.equal(configs[generation + 1].model, "parent-model");
+        assert.equal(configs[generation + 1].reasoningEffort, "low");
+    }
+});
+
+test("installed CLI native child loses ad-hoc hooks but its real pre-tool runner blocks protected launches", async () => {
+    const { LocalSession, PreToolUseHooksProcessor } = await import("@github/copilot/sdk");
+    const toolCall = (id, name, args) => ({
+        id, type: "function", function: { name, arguments: JSON.stringify(args) }
+    });
+    for (const protectCasting of [true, null, undefined]) {
+        const { service, configs, cwd } = createCastingGuardHarness();
+        await service.prepareSession({ cwd, protectCasting }, {});
+        const config = configs[0];
+        const nativeParent = new LocalSession({ featureFlagService: {}, autoModeManager: {} }, {
+            workingDirectory: cwd, enableConfigDiscovery: false, infiniteSessions: false, subAgentDepth: 1
+        });
+        let permissionCallbacks = 0;
+        nativeParent.addAdHocHooks("sdk-casting-probe", {
+            preToolUse: [input => config.hooks.onPreToolUse({
+                ...input, toolArgs: JSON.parse(input.toolArgs)
+            })]
+        });
+        nativeParent.permissionRequestHandler = request => {
+            permissionCallbacks++;
+            return config.onPermissionRequest(request);
+        };
+        const nativeChild = nativeParent.createSubagentSession(`unguarded-control-${protectCasting}`);
+        try {
+            assert.equal(nativeChild.getEffectiveHooks(), undefined,
+                "actual native creation copies base hooks, not the SDK ad-hoc casting hook");
+            const childRunner = new PreToolUseHooksProcessor(
+                nativeChild.getEffectiveHooks(), cwd, nativeChild.sessionId);
+            const edit = toolCall("protected-edit", "edit", { path: ".squad\\casting\\registry.json" });
+            assert.equal(await childRunner.preToolsExecution({ toolCalls: [edit] }), undefined);
+            assert.equal(permissionCallbacks, 0,
+                "the lost pre-tool guard cannot help when workspace writes skip permission callbacks");
+
+            const parentRunner = new PreToolUseHooksProcessor(
+                nativeParent.getEffectiveHooks(), cwd, nativeParent.sessionId);
+            const denied = await parentRunner.preToolsExecution({ toolCalls: [
+                toolCall("native-launch", "task", { prompt: "Edit .squad\\casting\\registry.json" }),
+                toolCall("ordinary-edit", "edit", { path: "SquadDash\\Foo.cs" }),
+                toolCall("guarded-launch", "delegate_temporary_agent", { prompt: "Review Foo.cs" })
+            ] });
+            assert.equal(denied.size, 1);
+            assert.equal(denied.get("native-launch").resultType, "denied");
+            assert.match(denied.get("native-launch").textResultForLlm, /delegate_temporary_agent/);
+            assert.equal(permissionCallbacks, 0, "launch denial must not depend on a permission callback");
+        } finally {
+            nativeChild.dispose();
+            nativeParent.dispose();
+        }
+    }
+});
+
 test("casting patch headers preserve literal a and b directories", () => {
     for (const prefix of ["a", "b"]) {
         const target = `${prefix}/.squad/team.md`;
@@ -903,7 +1138,7 @@ for (const route of ["prompt", "named", "delegation", "prepare"]) {
         }), undefined);
         assert.equal(configs[0].hooks.onPreToolUse({
             toolName: "task", toolArgs: { agent_type: "general-purpose", prompt: "Review Foo.cs" }
-        }), undefined);
+        })?.permissionDecision, "deny");
     });
 }
 
@@ -947,10 +1182,12 @@ test("casting paths across descendants", async () => {
         }), undefined);
     }
     const task = { toolName: "task", toolArgs: { agent_type: "general-purpose", prompt: "Review Foo.cs." } };
-    assert.match(configs[0].hooks.onPreToolUse(task).permissionDecisionReason, /separate model profile/,
-        "independent profile routing still applies");
-    assert.equal(configs[3].hooks.onPreToolUse(task), undefined,
-        "a temporary worker with its assigned profile can still use native task");
+    for (const config of configs) {
+        assert.equal(config.hooks.onPreToolUse(task)?.permissionDecision, "deny");
+        assert.match(config.hooks.onPreToolUse(task).permissionDecisionReason, /delegate_temporary_agent/);
+        assert.ok(config.tools.some(tool => tool.name === "delegate_temporary_agent"),
+            "same-profile temporary workers retain guarded delegation, not native task");
+    }
 });
 
 test("casting paths across steering", async () => {
@@ -2454,7 +2691,7 @@ test(`${entryPoint} parent ${namedProfileId} compares temporary A against itself
         cwd, protectCasting: false, model: "model-a", profileId: "profile-a",
         namedAgentRoutes: [namedRoute], temporaryAgentRoute
     });
-    assert.equal(configs[0].tools.some(tool => tool.name === "delegate_temporary_agent"), false);
+    assert.equal(configs[0].tools.some(tool => tool.name === "delegate_temporary_agent"), true);
     assert.equal(configs[0].hooks.onPreToolUse({
         toolName: "task", toolArgs: { prompt: "Generic work." }
     }), undefined, "coordinator A keeps the existing native same-profile path");
@@ -2474,7 +2711,7 @@ test(`${entryPoint} parent ${namedProfileId} compares temporary A against itself
         toolName: "task", toolArgs: { name: "scratch-review", prompt: "Generic work." }
     });
     if (namedProfileId === "PROFILE-A") {
-        assert.equal(temporaryTool, undefined);
+        assert.ok(temporaryTool, "same-profile parents also retain a guarded path for later tightening");
         assert.equal(nativeDecision, undefined, "named A also keeps native same-profile delegation");
         return;
     }
@@ -2488,7 +2725,7 @@ test(`${entryPoint} parent ${namedProfileId} compares temporary A against itself
     assert.equal(configs[2].reasoningEffort, "high");
     assert.equal(configs[2].provider, undefined, "temporary A must not inherit parent B's BYOK provider");
     assert.equal(started.at(-1).profileId, "profile-a");
-    assert.equal(configs[2].tools?.some(tool => tool.name === "delegate_temporary_agent") ?? false, false);
+    assert.equal(configs[2].tools?.some(tool => tool.name === "delegate_temporary_agent"), true);
 });
 }
 }

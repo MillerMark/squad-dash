@@ -606,7 +606,10 @@ const CastingProtectionInstruction =
     "Do not directly mutate team.md, routing.md, casting registry.json/history.json/policy.json, " +
     "or agent membership directories/charter.md. Do not run squad cast with --name/--role/--force, " +
     "squad hire, or squad roster add/remove through AI tools. Reads, cast listing, ordinary coding, " +
-    "builds, shells, git, and delegation remain available. For a protected mutation, request an explicit " +
+    "builds, shells, git, and delegation remain available. Native task is blocked because its children " +
+    "do not inherit these guards; use delegate_roster_agent for available roster agents or " +
+    "delegate_temporary_agent for temporary workers, including from delegated sessions. " +
+    "For a protected mutation, request an explicit " +
     "confirmed host action using the C# selected CLI path for a verified supported operation; " +
     "otherwise report the operation as unsupported.";
 
@@ -633,7 +636,7 @@ function mergeCastingPaths(state: CastingProtection, options: CastingProtectionP
     }
 }
 
-function isProtectedCastingPath(value: string, cwd: string, state: CastingProtection): boolean {
+function isProtectedCastingPath(value: string, cwd: string, state: CastingProtection, includeAncestors = true): boolean {
     const candidate = resolveCastingPath(value.replace(/^["']|["']$/g, ""), cwd);
     const paths = [
         ...state.protectedPaths ?? [],
@@ -643,7 +646,7 @@ function isProtectedCastingPath(value: string, cwd: string, state: CastingProtec
         ])
     ];
     // Directory removals/moves also change membership. Agent history, notes, skills, etc. are not charters.
-    if (paths.some(target => target === candidate || target.startsWith(`${candidate}/`)))
+    if (paths.some(target => target === candidate || (includeAncestors && target.startsWith(`${candidate}/`))))
         return true;
     for (const root of state.teamRoots ?? []) {
         if (candidate.startsWith(`${root}/agents/`)) {
@@ -658,13 +661,14 @@ function isProtectedCastingPath(value: string, cwd: string, state: CastingProtec
     if (/[*?]/.test(candidate)) {
         const glob = (value: string) => value.replace(/[.+^${}()|[\]\\]/g, "\\$&")
             .replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]");
-        const pattern = new RegExp("^" + glob(candidate) + "(?:/.*)?$");
+        const pattern = new RegExp("^" + glob(candidate) + (includeAncestors ? "(?:/.*)?$" : "$"));
         const segments = candidate.split("/");
         return paths.some(target => pattern.test(target)) ||
             (state.teamRoots ?? []).some(root => {
                 const charter = [...root.split("/"), "agents", null, "charter.md"];
-                return segments.length <= charter.length && segments.every((segment, index) =>
-                    charter[index] === null || new RegExp(`^${glob(segment)}$`).test(charter[index]!));
+                return (includeAncestors ? segments.length <= charter.length : segments.length === charter.length) &&
+                    segments.every((segment, index) =>
+                        charter[index] === null || new RegExp(`^${glob(segment)}$`).test(charter[index]!));
             });
     }
     return false;
@@ -694,7 +698,8 @@ function castingToolPaths(args: unknown): string[] {
 // Targeted recognition, not a sandbox: indirect writes via scripts, aliases, symlinks,
 // build steps, or delegated shells are accepted residual risk. Do not disable ordinary tools.
 function isCastingShellMutation(command: string, cwd: string, state: CastingProtection): boolean {
-    const tokens = command.match(/(?:[^\s"';&|<>()]+|"[^"]*"|'[^']*')+|&&|\|\||>>?|[;&|()<]|\n/g) ?? [];
+    // Keep direct literal PowerShell arrays/lists attached to their command, not as subshell boundaries.
+    const tokens = command.match(/(?:-[\w]+:)?@?\(\s*(?:"[^"]*"|'[^']*')(?:\s*,\s*(?:"[^"]*"|'[^']*'))*\s*\)|(?:[^\s"';&|<>()]+|"[^"]*"|'[^']*')+|&&|\|\||>>?|[;&|()<]|\n/g) ?? [];
     const unquote = (token: string) => token.replace(/["']/g, "");
     const executable = (token: string) => unquote(token).replace(/\\/g, "/").split("/").at(-1)!
         .toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/, "");
@@ -762,15 +767,19 @@ function isCastingShellMutation(command: string, cwd: string, state: CastingProt
         const operandGroups: string[][] = [];
         const destinations: string[] = [];
         let newName: string | undefined;
+        let itemName: string | undefined;
         const pathValues = (value: string) =>
-            (value.match(/(?:[^,"']+|"[^"]*"|'[^']*')+/g) ?? []).map(unquote);
+            (value.replace(/^@?\(\s*|\s*\)$/g, "").match(/(?:[^,"']+|"[^"]*"|'[^']*')+/g) ?? [])
+                .map(value => unquote(value.trim()));
         for (let i = 0; i < rawArgs.length; i++) {
-            if (/^-(?:literalpath|path|filepath|destination|target|newname)(?::|$)/i.test(args[i])) {
+            if (/^-(?:literalpath|path|filepath|destination|target|newname|name)(?::|$)/i.test(args[i])) {
                 const option = args[i].split(":")[0].toLowerCase();
                 const colon = rawArgs[i].indexOf(":");
                 const value = colon < 0 ? rawArgs[++i] ?? "" : rawArgs[i].slice(colon + 1);
                 if (option === "-newname")
-                    newName = unquote(value);
+                    newName = pathValues(value).join(" ");
+                else if (option === "-name")
+                    itemName = pathValues(value).join(" ");
                 else
                     (option === "-destination" || option === "-target" ? destinations : targets).push(...pathValues(value));
             } else if (/^-(?:value|inputobject|encoding|itemtype|type|filter|include|exclude)(?::|$)/i.test(args[i])) {
@@ -788,7 +797,17 @@ function isCastingShellMutation(command: string, cwd: string, state: CastingProt
             return sources.some(source => protectedPath(source) || (destination !== undefined &&
                 protectedPath(`${resolveCastingPath(source, cwd).split("/").slice(0, -1).join("/")}/${destination}`)));
         }
-        if (/^(?:set-content|add-content|sc|ac|out-file|new-item|ni)$/i.test(name))
+        if (/^(?:new-item|ni|mkdir|md)$/i.test(name)) {
+            const parents = /^(?:mkdir|md)$/i.test(name)
+                ? [...targets, ...operands]
+                : targets.length ? targets : operandGroups[0] ?? [];
+            if (!parents.length && itemName !== undefined)
+                parents.push(".");
+            return parents.some(parent => isProtectedCastingPath(
+                itemName === undefined ? parent : resolveCastingPath(itemName, resolveCastingPath(parent, cwd)),
+                cwd, state, false));
+        }
+        if (/^(?:set-content|add-content|sc|ac|out-file)$/i.test(name))
             return (targets.length ? targets : operandGroups[0] ?? []).some(protectedPath);
         if (/^(?:copy-item|copy|cp|cpi)$/i.test(name))
             return (destinations.length ? destinations : operands.slice(-1)).some(protectedPath);
@@ -823,7 +842,9 @@ export function checkProtectedCastingTool(
     const name = typeof toolName === "string" ? toolName.toLowerCase().split(/\.|__/).at(-1)! : "";
     const args = toolArgs && typeof toolArgs === "object" ? toolArgs as Record<string, unknown> : {};
     let denied = false;
-    if (name === "parallel" && Array.isArray(args.tool_uses)) {
+    if (name === "task") {
+        denied = true;
+    } else if (name === "parallel" && Array.isArray(args.tool_uses)) {
         denied = args.tool_uses.some(call => checkProtectedCastingTool(
             true, call.recipient_name, call.parameters, { cwd, castingProtection: state }));
     } else if (/^(?:powershell|pwsh|bash|sh|shell|terminal|exec|execute|run_command|write_powershell|write_bash)$/.test(name)) {
@@ -838,7 +859,8 @@ export function checkProtectedCastingTool(
                 ? Object.fromEntries(Object.entries(args).filter(([key]) => /^(?:destination|destination_?path|target|target_?path|to)$/i.test(key)))
                 : toolArgs;
             const paths = typeof pathArgs === "string" ? castingPatchPaths(pathArgs) : castingToolPaths(pathArgs);
-            denied = paths.some(value => isProtectedCastingPath(value, cwd, state));
+            const createOnly = /^(?:create|create_file|create_directory|mkdir)$/.test(name);
+            denied = paths.some(value => isProtectedCastingPath(value, cwd, state, !createOnly));
         }
     }
     if (!denied)
@@ -4352,7 +4374,7 @@ export class SquadBridgeService {
             name: "delegate_roster_agent",
             description:
                 "Launch one host-verified SquadDash roster agent in an isolated session and wait for its result. " +
-                "Use this tool for named roster agents; use the built-in task tool only for genuinely temporary workers. " +
+                "Use this tool for named roster agents; use delegate_temporary_agent for genuinely temporary workers. " +
                 `Available roster agents: ${routeSummary}`,
             parameters: {
                 type: "object",
@@ -4473,7 +4495,7 @@ export class SquadBridgeService {
         return {
             name: "delegate_temporary_agent",
             description:
-                "Launch one genuinely temporary worker using the model profile assigned by SquadDash. " +
+                "Launch one guarded temporary worker using the assigned temporary profile or the parent's model settings. " +
                 "Use this instead of the built-in task tool whenever it is available. It preserves the " +
                 "requested worker name and supports both background and synchronous task-shaped calls.",
             parameters: {
@@ -4948,6 +4970,15 @@ export class SquadBridgeService {
                 ? undefined
                 : route;
         };
+        const getGuardedTemporaryAgentRoute = (): SquadNamedAgentRoute =>
+            stateRef?.temporaryAgentRoute ?? options.temporaryAgentRoute ?? {
+                handle: "temporary-agent",
+                displayName: "Temporary Agent",
+                model: resolvedModel,
+                profileId: options.profileId,
+                reasoningEffort: resolvedReasoningEffort,
+                provider: customProvider
+            };
         const checkDelegationLaunch = (input: { toolName: string; toolArgs: unknown; cwd?: string }) => {
             if (input.toolName === "delegate_roster_agent" || input.toolName === "delegate_temporary_agent") {
                 const currentRequest = stateRef?.currentRequest;
@@ -4981,7 +5012,7 @@ export class SquadBridgeService {
                         permissionDecisionReason:
                             "SquadDash rejected this generic task launch because it impersonates or contains a host-owned roster assignment " +
                             `(matched ${counterfeitHandle}). Retry with delegate_roster_agent and an exact agent_handle. ` +
-                            "Use task only for genuinely temporary workers."
+                            "Use delegate_temporary_agent only for genuinely temporary workers."
                     };
                 }
 
@@ -5002,16 +5033,15 @@ export class SquadBridgeService {
                 () => stateRef?.namedAgentRoutes ?? namedAgentRoutes,
                 options));
         }
-        if (getRoutedTemporaryAgentRoute()) {
-            sessionTools.push(this.createTemporaryAgentTool(
-                getRoutedTemporaryAgentRoute,
-                options,
-                args => {
-                    const rejection = checkDelegationLaunch({ toolName: "delegate_temporary_agent", toolArgs: args });
-                    if (rejection)
-                        throw new Error(rejection.permissionDecisionReason);
-                }));
-        }
+        // Register even for legacy sessions: steering can tighten their live guard without recreating tools.
+        sessionTools.push(this.createTemporaryAgentTool(
+            getGuardedTemporaryAgentRoute,
+            options,
+            args => {
+                const rejection = checkDelegationLaunch({ toolName: "delegate_temporary_agent", toolArgs: args });
+                if (rejection)
+                    throw new Error(rejection.permissionDecisionReason);
+            }));
         const sessionConfig: SquadSessionConfig = {
             onPermissionRequest: async request => {
                 const rejection = request?.kind === "read" ? undefined : checkProtectedCastingTool(
