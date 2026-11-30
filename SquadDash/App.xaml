@@ -27,6 +27,8 @@
             <sys:Double x:Key="TranscriptCardSectionHeadingFontSize">16.8</sys:Double>
             <Thickness x:Key="TranscriptCardSectionHeadingMargin">0,10.08,0,3</Thickness>
             <Thickness x:Key="TranscriptCardInsetSectionHeadingMargin">0,0,0,3</Thickness>
+            <sys:Double x:Key="TranscriptCardCollapsibleHeadingFontSize">14</sys:Double>
+            <Thickness x:Key="TranscriptCardCollapsibleHeadingMargin">0,5.04,0,3</Thickness>
 
             <!-- Transcript selection dimmed at 50% opacity when context menu is open (focus leaves RTB) -->
             <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightBrushKey}"

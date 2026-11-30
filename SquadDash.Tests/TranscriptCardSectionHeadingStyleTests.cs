@@ -21,6 +21,8 @@ internal sealed class TranscriptCardSectionHeadingStyleTests
             TranscriptCardSectionHeadingStyle.FontSizeResourceKey,
             TranscriptCardSectionHeadingStyle.MarginResourceKey,
             TranscriptCardSectionHeadingStyle.InsetMarginResourceKey,
+            TranscriptCardSectionHeadingStyle.CollapsibleFontSizeResourceKey,
+            TranscriptCardSectionHeadingStyle.CollapsibleMarginResourceKey,
         };
         var priorValues = keys.ToDictionary(
             key => key,
@@ -39,6 +41,9 @@ internal sealed class TranscriptCardSectionHeadingStyleTests
                 "Verify the Following:",
                 15,
                 includeTopSpacing: false);
+            var collapsibleHeading = TranscriptCardSectionHeadingStyle.CreateCollapsible(
+                "Technical details",
+                15);
 
             Assert.Multiple(() =>
             {
@@ -49,6 +54,10 @@ internal sealed class TranscriptCardSectionHeadingStyleTests
                 Assert.That(heading.Margin.Left, Is.Zero);
                 Assert.That(heading.Margin.Right, Is.Zero);
                 Assert.That(insetHeading.Margin, Is.EqualTo(new Thickness(0, 0, 0, 3)));
+                Assert.That(collapsibleHeading.FontSize, Is.EqualTo(15));
+                Assert.That(collapsibleHeading.Opacity, Is.EqualTo(1));
+                Assert.That(collapsibleHeading.Margin.Top, Is.EqualTo(5.4).Within(0.001));
+                Assert.That(collapsibleHeading.Margin.Bottom, Is.EqualTo(3));
             });
 
             TranscriptCardSectionHeadingStyle.UpdateTranscriptScaledResources(resources, 20);
@@ -58,6 +67,10 @@ internal sealed class TranscriptCardSectionHeadingStyleTests
                     resources[TranscriptCardSectionHeadingStyle.FontSizeResourceKey],
                     Is.EqualTo(24),
                     "The effective heading resource should track transcript font changes.");
+                Assert.That(
+                    resources[TranscriptCardSectionHeadingStyle.CollapsibleFontSizeResourceKey],
+                    Is.EqualTo(20),
+                    "Collapsible headings should remain at the regular transcript font size.");
                 Assert.That(
                     heading.ReadLocalValue(System.Windows.Controls.TextBlock.FontSizeProperty),
                     Is.Not.EqualTo(DependencyProperty.UnsetValue),

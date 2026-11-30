@@ -1759,7 +1759,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
                 decisionDetailText.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeSmall");
                 var decisionDetails = new Expander
                 {
-                    Header = TranscriptCardSectionHeadingStyle.CreateForBodyFontSize(
+                    Header = TranscriptCardSectionHeadingStyle.CreateCollapsibleForBodyFontSize(
                         "Why this decision matters",
                         cardBodyFontSize),
                     Content = decisionDetailText,
@@ -1811,7 +1811,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
                 technicalText.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeSmall");
                 var technical = new Expander
                 {
-                    Header = TranscriptCardSectionHeadingStyle.CreateForBodyFontSize(
+                    Header = TranscriptCardSectionHeadingStyle.CreateCollapsibleForBodyFontSize(
                         "Technical details",
                         cardBodyFontSize),
                     Content = technicalText,
@@ -4753,10 +4753,9 @@ internal sealed class PlanViewerWindow : ChromedWindow
             : 13d;
         var details = new Expander
         {
-            Header = TranscriptCardSectionHeadingStyle.CreateForBodyFontSize(
+            Header = TranscriptCardSectionHeadingStyle.CreateCollapsibleForBodyFontSize(
                 "Technical details",
-                preflightBodyFontSize,
-                "PlanPreflightWarningText"),
+                preflightBodyFontSize),
             Content = detailText,
             Margin = new Thickness(0, 0, 0, 6),
         };

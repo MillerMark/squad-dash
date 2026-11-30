@@ -24,6 +24,10 @@ internal static class TranscriptCardSectionHeadingStyle
     internal const string BottomSpacingResourceKey = "TranscriptCardSectionHeadingBottomSpacing";
     internal const string MarginResourceKey = "TranscriptCardSectionHeadingMargin";
     internal const string InsetMarginResourceKey = "TranscriptCardInsetSectionHeadingMargin";
+    internal const string CollapsibleFontSizeResourceKey =
+        "TranscriptCardCollapsibleHeadingFontSize";
+    internal const string CollapsibleMarginResourceKey =
+        "TranscriptCardCollapsibleHeadingMargin";
 
     private const double DefaultFontScale = 1.2;
     private const double DefaultContrastOpacity = 0.8;
@@ -59,6 +63,12 @@ internal static class TranscriptCardSectionHeadingStyle
             0,
             metrics.BottomSpacing);
         resources[InsetMarginResourceKey] = new Thickness(0, 0, 0, metrics.BottomSpacing);
+        resources[CollapsibleFontSizeResourceKey] = Math.Max(1, bodyFontSize);
+        resources[CollapsibleMarginResourceKey] = new Thickness(
+            0,
+            metrics.TopSpacing / 2,
+            0,
+            metrics.BottomSpacing);
     }
 
     internal static TextBlock Create(
@@ -122,6 +132,44 @@ internal static class TranscriptCardSectionHeadingStyle
             HorizontalAlignment = HorizontalAlignment.Stretch,
         };
         heading.SetResourceReference(TextBlock.ForegroundProperty, foregroundResourceKey);
+        return heading;
+    }
+
+    internal static TextBlock CreateCollapsible(string text, double bodyFontSize)
+    {
+        var metrics = Measure(bodyFontSize);
+        var heading = new TextBlock
+        {
+            Text = text,
+            TextWrapping = TextWrapping.Wrap,
+            FontWeight = FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        if (Application.Current?.TryFindResource(CollapsibleFontSizeResourceKey) is double)
+            heading.SetResourceReference(TextBlock.FontSizeProperty, CollapsibleFontSizeResourceKey);
+        else
+            heading.FontSize = Math.Max(1, bodyFontSize);
+        if (Application.Current?.TryFindResource(CollapsibleMarginResourceKey) is Thickness)
+            heading.SetResourceReference(FrameworkElement.MarginProperty, CollapsibleMarginResourceKey);
+        else
+            heading.Margin = new Thickness(0, metrics.TopSpacing / 2, 0, metrics.BottomSpacing);
+        heading.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
+        return heading;
+    }
+
+    internal static TextBlock CreateCollapsibleForBodyFontSize(string text, double bodyFontSize)
+    {
+        var metrics = Measure(bodyFontSize);
+        var heading = new TextBlock
+        {
+            Text = text,
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = Math.Max(1, bodyFontSize),
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, metrics.TopSpacing / 2, 0, metrics.BottomSpacing),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        heading.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
         return heading;
     }
 

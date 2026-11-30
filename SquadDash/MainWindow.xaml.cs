@@ -16154,10 +16154,9 @@ public partial class MainWindow : Window
             FontSize = _transcriptFontSize,
         };
         detailsText.SetResourceReference(TextBlock.ForegroundProperty, "PlanPreflightWarningText");
-        var detailsHeader = TranscriptCardSectionHeadingStyle.Create(
+        var detailsHeader = TranscriptCardSectionHeadingStyle.CreateCollapsible(
             "Technical details",
-            _transcriptFontSize,
-            "PlanPreflightWarningText");
+            _transcriptFontSize);
         var details = new Expander
         {
             Header = detailsHeader,
@@ -24438,7 +24437,7 @@ public partial class MainWindow : Window
             decisionDetailsText.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
             var decisionDetails = new Expander
             {
-                Header = TranscriptCardSectionHeadingStyle.Create(
+                Header = TranscriptCardSectionHeadingStyle.CreateCollapsible(
                     "Why this decision matters",
                     _transcriptFontSize),
                 Content = decisionDetailsText,
@@ -24712,7 +24711,7 @@ public partial class MainWindow : Window
                 : previousReview.EvaluatedCommit;
             var previousExpander = new Expander
             {
-                Header = TranscriptCardSectionHeadingStyle.Create(
+                Header = TranscriptCardSectionHeadingStyle.CreateCollapsible(
                     $"Previous review ({previousHeaderCommit})",
                     _transcriptFontSize),
                 Content = previousStack,
@@ -24757,7 +24756,7 @@ public partial class MainWindow : Window
             }
             var expander = new Expander
             {
-                Header = TranscriptCardSectionHeadingStyle.Create(
+                Header = TranscriptCardSectionHeadingStyle.CreateCollapsible(
                     $"{heading} ({items.Count})",
                     _transcriptFontSize),
                 Content = content,
@@ -24824,7 +24823,7 @@ public partial class MainWindow : Window
             technicalText.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
             var technicalDetails = new Expander
             {
-                Header = TranscriptCardSectionHeadingStyle.Create(
+                Header = TranscriptCardSectionHeadingStyle.CreateCollapsible(
                     "Technical details",
                     _transcriptFontSize),
                 Content = technicalText,
