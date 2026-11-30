@@ -18,6 +18,7 @@ internal sealed class SquadCliAdapter {
     private readonly object _runtimeLock = new();
     private long _runtimeGeneration;
     private long _refreshGeneration;
+    private long? _invalidatedRuntimeGeneration;
     private string? _runtimeWorkspace;
     private SquadRuntimeBinding? _runtimeBinding;
 
@@ -29,6 +30,7 @@ internal sealed class SquadCliAdapter {
 
     internal long BeginRuntimeRefresh(string? workspaceDirectory, bool invalidateRuntime = true) {
         lock (_runtimeLock) {
+            _invalidatedRuntimeGeneration = null;
             if (invalidateRuntime || !string.Equals(workspaceDirectory, _runtimeWorkspace, StringComparison.OrdinalIgnoreCase)) {
                 _runtimeBinding = null;
                 ++_runtimeGeneration;
@@ -53,6 +55,7 @@ internal sealed class SquadCliAdapter {
             _runtimeBinding = new SquadRuntimeBinding(workspaceDirectory, runtimeGeneration, candidate,
                 assessment, safety, () => IsRuntimeCurrent(runtimeGeneration, workspaceDirectory),
                 () => InvalidateRuntime(runtimeGeneration, workspaceDirectory));
+            _invalidatedRuntimeGeneration = null;
             UpdateDiscovery.Apply(candidate);
             return true;
         }
@@ -69,6 +72,7 @@ internal sealed class SquadCliAdapter {
             if (!IsRuntimeCurrent(generation, workspaceDirectory))
                 return false;
             _runtimeBinding = null;
+            _invalidatedRuntimeGeneration = generation;
             ++_runtimeGeneration;
             ++_refreshGeneration;
             SquadDashTrace.Write("CliResolution", "Invalidated contradicted selected-runtime assessment.");
@@ -107,15 +111,39 @@ internal sealed class SquadCliAdapter {
             : workspaceDirectory;
 
         var generation = BeginRuntimeRefresh(workingDirectory, invalidateRuntime: false);
+        await ResolveRuntimeAsync(workingDirectory, generation).ConfigureAwait(false);
+    }
+
+    internal bool CanRefreshCastingRuntime(SquadRuntimeBinding origin) {
+        lock (_runtimeLock)
+            return string.Equals(origin.WorkspaceDirectory, _runtimeWorkspace, StringComparison.OrdinalIgnoreCase) &&
+                ((ReferenceEquals(origin, _runtimeBinding) && origin.IsCurrent()) ||
+                 (_runtimeBinding is null && _invalidatedRuntimeGeneration == origin.Generation));
+    }
+
+    internal Task<bool> RefreshCastingRuntimeAsync(SquadRuntimeBinding origin) {
+        lock (_runtimeLock) {
+            // Casting cleanup may observe partial mutations, but must never select its
+            // old workspace again after another operation has replaced the binding.
+            // The casting service itself invalidates the binding after attempted writes.
+            if (!CanRefreshCastingRuntime(origin))
+                return Task.FromResult(false);
+            var generation = BeginRuntimeRefresh(origin.WorkspaceDirectory, invalidateRuntime: false);
+            return ResolveRuntimeAsync(origin.WorkspaceDirectory, generation);
+        }
+    }
+
+    private async Task<bool> ResolveRuntimeAsync(string workingDirectory, long generation) {
         try {
             var candidate = await _cliResolutionService.ResolveAsync(workingDirectory).ConfigureAwait(false);
             var state = new SquadInstallationStateService().GetState(workingDirectory, candidate);
             if (!TryPublishRuntime(generation, workingDirectory, candidate, state))
-                return;
+                return false;
             SquadDashTrace.Write(
                 "CliResolution",
                 $"Resolved source={candidate.DetectedSource} installed={candidate.Version ?? "(unknown)"} " +
                 $"target={candidate.UpdateInstruction.TargetVersion ?? "(unknown)"} canAutoUpdate={candidate.UpdateInstruction.CanAutoUpdate}.");
+            return true;
         }
         catch (Exception ex) {
             SquadDashTrace.Write("SquadCli", $"Version resolve failed: {ex.Message}");

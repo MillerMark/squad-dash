@@ -56,8 +56,19 @@ internal sealed class SquadSdkProcessTests {
         var requests = File.ReadAllLines(log).Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
         Assert.That(requests.Select(request => request.GetProperty("type").GetString()),
             Is.EqualTo(new[] { "prepare_session", "prompt", "delegate", "named_agent", "steer", "run_loop" }));
-        foreach (var request in requests)
+        foreach (var request in requests) {
             Assert.That(request.GetProperty("protectCasting").GetBoolean(), Is.EqualTo(protect), request.GetRawText());
+            if (assessment == "unbound" && request.GetProperty("type").GetString() == "steer") {
+                Assert.That(request.TryGetProperty("castingTeamRoot", out _), Is.False,
+                    "Unbound steering must retain the bridge session's inherited paths.");
+                continue;
+            }
+            Assert.That(request.GetProperty("castingTeamRoot").GetString(),
+                Is.EqualTo(Path.Combine(_workspace.RootPath, ".squad")));
+            Assert.That(request.GetProperty("castingProtectedPaths").EnumerateArray().Select(p => p.GetString()),
+                Is.EquivalentTo(new[] { "registry.json", "history.json", "policy.json" }
+                    .Select(file => Path.Combine(_workspace.RootPath, ".squad", "casting", file))));
+        }
 
         if (assessment == "fresh-evidence") {
             _workspace.CreateFile(@".squad\casting\registry.json", "{}");
@@ -65,6 +76,59 @@ internal sealed class SquadSdkProcessTests {
             var fresh = JsonSerializer.Deserialize<JsonElement>(File.ReadAllLines(log).Last());
             Assert.That(fresh.GetProperty("protectCasting").GetBoolean(), Is.False);
             Assert.That(fresh.TryGetProperty("sessionId", out _), Is.False);
+        }
+    }
+
+    [TestCase("managed", "linked")]
+    [TestCase("unknown", "linked")]
+    [TestCase("unbound", "linked")]
+    [TestCase("managed", "external")]
+    [TestCase("unknown", "external")]
+    [TestCase("unbound", "external")]
+    [TestCase("unknown", "unresolved")]
+    [TestCase("unbound", "unresolved")]
+    public void CastingProtection_ResolvedTeamPathsAreSerializedForEveryRoute(string runtime, string layout) {
+        var originalAppData = Environment.GetEnvironmentVariable("APPDATA");
+        try {
+            Environment.SetEnvironmentVariable("APPDATA", _workspace.GetPath("profile"));
+            var teamRoot = layout == "external"
+                ? _workspace.GetPath(@"profile\squad\projects\casting-boundary")
+                : _workspace.GetPath(@"shared\.squad");
+            if (layout == "unresolved")
+                teamRoot = _workspace.GetPath(".squad");
+            else {
+                Directory.CreateDirectory(teamRoot);
+                File.WriteAllText(Path.Combine(teamRoot, "team.md"), "# Shared team");
+            }
+            _workspace.CreateFile(@".squad\config.json", layout switch {
+                "external" => """{"version":1,"stateLocation":"external","projectKey":"casting-boundary"}""",
+                "unresolved" => """{"version":1,"stateBackend":"unsupported"}""",
+                _ => """{"version":1,"teamRoot":"shared"}"""
+            });
+            var candidate = SquadRuntimeCapabilityConsistencyTests.Candidate(runtime == "managed" ? "2.0.0" : null);
+            SquadRuntimeBinding? binding = runtime == "unbound" ? null : new(_workspace.RootPath, 1, candidate,
+                SquadRuntimeCompatibility.Assess(candidate), SquadWorkspaceMutationSafety.Observe(_workspace.RootPath), () => true);
+            object[] requests = [
+                new SquadSdkPromptRequest("Code", _workspace.RootPath),
+                new SquadSdkPrepareSessionRequest(_workspace.RootPath),
+                new SquadSdkDelegateRequest("Code", "rai", _workspace.RootPath, "session"),
+                new SquadSdkNamedAgentRequest("rai", "Code", null, _workspace.RootPath),
+                new SquadSdkRunLoopRequest("loop.md", _workspace.RootPath, "request", "session")
+            ];
+            if (binding is not null)
+                requests = [.. requests, new SquadSdkSteerRequest("session", "turn", "Code", "request")];
+            foreach (var request in requests) {
+                var outgoing = JsonSerializer.SerializeToElement(SquadSdkProcess.BuildRuntimeBoundRequest(request, binding));
+                Assert.Multiple(() => {
+                    Assert.That(outgoing.GetProperty("protectCasting").GetBoolean(), Is.True);
+                    Assert.That(outgoing.GetProperty("castingTeamRoot").GetString(), Is.EqualTo(teamRoot));
+                    Assert.That(outgoing.GetProperty("castingProtectedPaths").EnumerateArray().Select(p => p.GetString()),
+                        Is.EquivalentTo(new[] { "registry.json", "history.json", "policy.json" }
+                            .Select(file => Path.Combine(teamRoot, "casting", file))));
+                });
+            }
+        } finally {
+            Environment.SetEnvironmentVariable("APPDATA", originalAppData);
         }
     }
 
@@ -1659,7 +1723,7 @@ internal sealed class SquadSdkProcessTests {
                     if ($steers.Count -eq 2) {
                         for ($index = 1; $index -ge 0; $index--) {
                             $steer = $steers[$index]
-                            Write-Output ('{"type":"steer_result","requestId":"' + $steer.requestId + '","sessionId":"' + $steer.sessionId + '","accepted":true,"message":"accepted:' + $steer.prompt + '"}')
+                            @{ type = 'steer_result'; requestId = $steer.requestId; sessionId = $steer.sessionId; accepted = $true; message = 'accepted:' + $steer.prompt } | ConvertTo-Json -Compress
                         }
                         Write-Output ('{"type":"done","requestId":"' + $promptRequestId + '"}')
                     }
@@ -1681,8 +1745,10 @@ internal sealed class SquadSdkProcessTests {
             " provider-session-one ", " turn-one ", "First correction");
         var secondSteerTask = sut.SteerAsync(
             "provider-session-two", "turn-two", "Second correction");
-        var results = await Task.WhenAll(firstSteerTask, secondSteerTask);
+        var results = await Task.WhenAll(firstSteerTask, secondSteerTask).WaitAsync(TimeSpan.FromSeconds(10));
         await promptTask;
+        var firstPrompt = "First correction" + Environment.NewLine + SquadBridgePromptBuilder.CastingInstruction(null);
+        var secondPrompt = "Second correction" + Environment.NewLine + SquadBridgePromptBuilder.CastingInstruction(null);
 
         var loggedRequests = File.ReadLines(requestLogPath, Encoding.UTF8)
             .Select(line => JsonDocument.Parse(line))
@@ -1702,20 +1768,20 @@ internal sealed class SquadSdkProcessTests {
 
             Assert.Multiple(() => {
                 Assert.That(results[0], Is.EqualTo(new SquadSdkSteerResult(
-                    true, "provider-session-one", "accepted:First correction")));
+                    true, "provider-session-one", "accepted:" + firstPrompt)));
                 Assert.That(results[1], Is.EqualTo(new SquadSdkSteerResult(
-                    true, "provider-session-two", "accepted:Second correction")));
+                    true, "provider-session-two", "accepted:" + secondPrompt)));
                 Assert.That(steerRequests, Has.Length.EqualTo(2));
                 Assert.That(steerRequests[0].GetProperty("sessionId").GetString(),
                     Is.EqualTo("provider-session-one"));
                 Assert.That(steerRequests[0].GetProperty("prompt").GetString(),
-                    Is.EqualTo("First correction"));
+                    Is.EqualTo(firstPrompt));
                 Assert.That(steerRequests[0].GetProperty("steeringTurnId").GetString(),
                     Is.EqualTo("turn-one"));
                 Assert.That(steerRequests[1].GetProperty("sessionId").GetString(),
                     Is.EqualTo("provider-session-two"));
                 Assert.That(steerRequests[1].GetProperty("prompt").GetString(),
-                    Is.EqualTo("Second correction"));
+                    Is.EqualTo(secondPrompt));
                 Assert.That(steerRequests[1].GetProperty("steeringTurnId").GetString(),
                     Is.EqualTo("turn-two"));
                 Assert.That(steerRequestIds.All(requestId => !string.IsNullOrEmpty(requestId)), Is.True);

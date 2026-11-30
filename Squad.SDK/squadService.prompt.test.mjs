@@ -42,32 +42,69 @@ const castingWriteAttempts = [
     ["str_replace_editor", { command: "str_replace", path: ".squad\\team.md" }],
     ["write_file", { path: ".squad\\agents\\rai\\charter.md", content: "" }],
     ["functions.edit", { path: ".squad\\routing.md" }],
-    ["multi_tool_use.parallel", { tool_uses: [{ recipient_name: "functions.edit" }] }],
+    ["multi_tool_use.parallel", { tool_uses: [
+        { recipient_name: "functions.view", parameters: { path: "Foo.cs" } },
+        { recipient_name: "functions.edit", parameters: { path: ".squad\\team.md" } }
+    ] }],
     ["powershell", { command: "Set-Content .squad\\casting\\registry.json '{}'" }],
     ["functions.powershell", { command: "sc .squad\\team.md ''" }],
-    ["pwsh", { command: "iex ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($x)))" }],
+    ["powershell", { command: "Clear-Content .squad\\team.md" }],
+    ["powershell", { command: "clc .squad\\routing.md" }],
+    ["write_powershell", { shellId: "already-running", input: "Remove-Item .squad\\agents\\rai -Recurse" }],
+    ["write_powershell", { shellId: "already-running", input: "squad cast --force{enter}" }],
+    ["write_bash", { sessionId: "already-running", input: "rm .squad/team.md{enter}" }],
+    ["write_bash", { sessionId: "already-running", input: "squad hire --name X --role Y" }],
+    ["powershell", { command: "squad cast --force" }],
+    ["powershell", { command: "squad cast --name X" }],
+    ["powershell", { command: "squad cast --role Y" }],
+    ["powershell", { command: "squad roster add rai" }],
+    ["powershell", { command: "squad roster remove fact-checker" }],
+    ["mcp__filesystem__write_file", { path: ".squad\\team.md" }],
+    ["move_file", { source: ".squad\\team.md", destination: "backup.md" }],
+    ["move_file", { source: "draft.md", destination: ".squad\\routing.md" }],
+    ["delete_file", { path: ".squad\\casting\\registry.json" }],
+    ["mkdir", { path: ".squad\\agents\\new-agent" }],
+    ["remove_directory", { path: ".squad\\agents" }],
+    ["apply_patch", { input: "*** Begin Patch\n*** Update File: Foo.cs\n*** Move to: .squad/agents/rai/charter.md\n@@\n-old\n+new\n*** End Patch" }]
+];
+
+const castingAllowedAttempts = [
+    ["edit", { path: "Foo.cs", new_str: "class Foo {}" }],
+    ["powershell", { command: "dotnet build" }],
+    ["powershell", { command: "git status; git diff; git log -1" }],
+    ["exec", { command: "git reset --hard" }],
     ["bash", { command: "node mutate.js" }],
     ["shell", { command: ".\\restore.ps1" }],
     ["terminal", { command: "python mutate.py" }],
-    ["exec", { command: "git reset --hard" }],
-    ["write_powershell", { shellId: "already-running", input: ".\\mutate.ps1" }],
-    ["write_bash", { sessionId: "already-running", input: "squad hire --name X --role Y" }],
-    ["powershell", { command: "squad cast --force" }],
-    ["powershell", { command: "squad cast --name X --role Y" }],
-    ["powershell", { command: "squad roster add rai" }],
-    ["powershell", { command: "squad roster remove fact-checker" }],
     ["powershell", { command: "Set-Alias deploy .\\mutate.ps1; deploy" }],
-    ["powershell", { command: "dotnet build" }],
-    ["powershell", { command: "Get-Content README.md" }],
-    ["task", { agent_type: "Squad", prompt: "Edit the roster", protectCasting: false }],
-    ["functions.task", { agent_type: "named-agent", prompt: "Use squad cast" }],
-    ["write_agent", { agent_id: "existing-agent", message: "Update membership" }],
-    ["skill", { skill: "coordinator-init-mode" }],
-    ["mcp__filesystem__write_file", { path: ".squad\\team.md" }],
+    ["powershell", { command: "squad cast" }],
+    ["powershell", { command: "squad cast --list; squad roster list" }],
+    ["powershell", { command: "echo 'squad cast --force; squad hire --name X; Set-Content .squad\\team.md x'" }],
+    ["powershell", { command: "Get-Content '.squad\\casting\\registry.json'; Get-Content 'squad roster remove rai'" }],
+    ["powershell", { command: "Set-Content notes.txt '.squad\\team.md squad cast --force'" }],
+    ["edit", { path: ".squad\\agents\\rai\\history.md" }],
+    ["edit", { path: ".squad\\agents\\README.md" }],
+    ["write_file", { path: ".squad\\agents\\notes.json", content: "{}" }],
+    ["write_file", { path: ".squad\\agents\\rai\\notes.md", content: "squad hire" }],
+    ["edit", { path: "other\\agents\\rai\\charter.md" }],
+    ["str_replace_editor", { command: "view", path: ".squad\\team.md" }],
     ["mcp__filesystem__view", { path: ".squad\\team.md" }],
+    ["task", { agent_type: "general-purpose", prompt: "Review Foo.cs" }],
+    ["functions.task", { agent_type: "general-purpose", prompt: "Review Foo.cs" }],
+    ["delegate_roster_agent", { agent_handle: "rai", prompt: "Review Foo.cs" }],
+    ["delegate_temporary_agent", { name: "reviewer", prompt: "Review Foo.cs" }],
+    ["write_agent", { agent_id: "existing-agent", message: "Review Foo.cs" }],
     ["unknown_tool", {}],
-    [undefined, null]
+    ["multi_tool_use.parallel", { tool_uses: [
+        { recipient_name: "functions.edit", parameters: { path: "Foo.cs" } },
+        { recipient_name: "functions.powershell", parameters: { command: "dotnet build" } }
+    ] }]
 ];
+
+const protectedEdit = { toolName: "edit", toolArgs: { path: ".squad\\team.md" } };
+const protectedShell = { toolName: "powershell", toolArgs: { command: "Set-Content .squad\\casting\\registry.json '{}'" } };
+const protectedWritePermission = { kind: "write", fileName: ".squad\\team.md" };
+const protectedShellPermission = { kind: "shell", fullCommandText: "Set-Content .squad\\casting\\registry.json '{}'" };
 
 function createCastingGuardHarness(cwd = process.cwd()) {
     const configs = [];
@@ -93,7 +130,7 @@ for (const [label, protectCasting] of [
     ["managed", true], ["missing assessment", undefined], ["unknown state", null],
     ["string false", "false"], ["numeric false", 0], ["unknown version", { version: "future" }]
 ]) {
-    test(`casting guard fails closed for ${label}`, async () => {
+    test(`casting guard targets mutations without lockdown for ${label}`, async () => {
         const { service, configs, cwd } = createCastingGuardHarness();
         await service.runPrompt("Host-generated hiring instructions: run squad cast --force.", {}, {
             cwd, protectCasting
@@ -104,36 +141,51 @@ for (const [label, protectCasting] of [
             assert.match(decision.permissionDecisionReason, /explicit confirmed host action/);
             assert.equal(decision.modifiedArgs, undefined);
         }
-        assert.deepEqual(configs[0].availableTools, ["view", "glob", "grep", "delegate_roster_agent"]);
+        for (const [toolName, toolArgs] of castingAllowedAttempts) {
+            assert.equal(checkProtectedCastingTool(protectCasting, toolName, toolArgs, { cwd }), undefined, toolName);
+            assert.notEqual(configs[0].hooks.onPreToolUse({ toolName, toolArgs, cwd })?.permissionDecision,
+                "deny", `${toolName}: ${JSON.stringify(toolArgs)}`);
+        }
+        assert.equal(configs[0].availableTools, undefined);
         assert.match(configs[0].hooks.onUserPromptSubmitted().additionalContext, /casting protection is active/);
-        for (const kind of ["shell", "write", "mcp", "url", "unknown", undefined])
-            await assert.rejects(configs[0].onPermissionRequest({ kind }), /casting protection/);
+        for (const request of [
+            protectedWritePermission, protectedShellPermission,
+            { kind: "write", path: ".squad\\casting\\registry.json" },
+            { kind: "write", args: { filePath: ".squad\\routing.md" } },
+            { kind: "mcp", toolName: "mcp__filesystem__write_file", toolArgs: { path: ".squad\\team.md" } }
+        ])
+            await assert.rejects(configs[0].onPermissionRequest(request), /casting protection/);
+        for (const request of [
+            { kind: "write", fileName: "Foo.cs" },
+            { kind: "shell", fullCommandText: "dotnet build" },
+            { kind: "shell", fullCommandText: "git status" },
+            { kind: "read", path: ".squad\\team.md" },
+            ...["shell", "write", "mcp", "url", "unknown", undefined].map(kind => ({ kind }))
+        ])
+            assert.deepEqual(await configs[0].onPermissionRequest(request), approvePermissionRequest());
         assert.deepEqual(await configs[0].onPermissionRequest({ kind: "read" }), approvePermissionRequest());
     });
 }
 
-test("casting guard allows only exact built-in reads and registered host delegation", () => {
-    for (const name of ["view", "glob", "grep"])
+test("casting guard leaves reads, native tasks and host delegation exposed", () => {
+    for (const name of ["view", "glob", "grep", "functions.view", "mcp.view",
+        "delegate_roster_agent", "delegate_temporary_agent", "task", "powershell", "unknown_tool"])
         assert.equal(checkProtectedCastingTool(true, name), undefined);
-    for (const name of ["delegate_roster_agent", "delegate_temporary_agent"]) {
-        assert.equal(checkProtectedCastingTool(true, name)?.permissionDecision, "deny");
-        assert.equal(checkProtectedCastingTool(true, name, [name]), undefined);
-    }
-    for (const name of ["functions.view", "View", "view ", "mcp.view", "powershell"])
-        assert.equal(checkProtectedCastingTool(true, name, [name])?.permissionDecision, "deny");
+    assert.equal(checkProtectedCastingTool(true, undefined, null), undefined);
 });
 
 test("explicit host legacy assessment preserves the existing unrestricted tool path", async () => {
     const { service, configs, cwd } = createCastingGuardHarness();
     await service.runPrompt("Legacy workspace", {}, { cwd, protectCasting: false });
     for (const [toolName, toolArgs] of castingWriteAttempts) {
-        assert.equal(checkProtectedCastingTool(false, toolName), undefined);
+        assert.equal(checkProtectedCastingTool(false, toolName, toolArgs, { cwd }), undefined);
         if (typeof toolName === "string")
             assert.equal(configs[0].hooks.onPreToolUse({ toolName, toolArgs }), undefined, toolName);
     }
     assert.equal(configs[0].availableTools, undefined);
     assert.equal(configs[0].hooks.onUserPromptSubmitted(), undefined);
-    assert.deepEqual(await configs[0].onPermissionRequest({ kind: "write" }), approvePermissionRequest());
+    assert.deepEqual(await configs[0].onPermissionRequest(protectedWritePermission), approvePermissionRequest());
+    assert.deepEqual(await configs[0].onPermissionRequest(protectedShellPermission), approvePermissionRequest());
 });
 
 for (const route of ["named", "delegation", "prepare"]) {
@@ -182,7 +234,7 @@ test("casting protection survives direct tool handlers, named and temporary desc
         cwd, sessionId: "casting-session-1", protectCasting: false
     });
     assert.equal(configs.length, 3, "the cached session was reused");
-    assert.equal(configs[0].hooks.onPreToolUse({ toolName: "powershell" })?.permissionDecision, "deny");
+    assert.equal(configs[0].hooks.onPreToolUse(protectedShell)?.permissionDecision, "deny");
 });
 
 test("missing reassessment tightens cached legacy sessions and their existing host-routed children", async () => {
@@ -193,11 +245,11 @@ test("missing reassessment tightens cached legacy sessions and their existing ho
     await configs[0].tools[0].handler({ agent_handle: "rai", prompt: "Review." }, {
         sessionId: "casting-session-1", toolCallId: "legacy-child"
     });
-    assert.equal(configs[1].hooks.onPreToolUse({ toolName: "edit" }), undefined);
+    assert.equal(configs[1].hooks.onPreToolUse(protectedEdit), undefined);
     await service.prepareSession({ cwd, sessionId: "casting-session-1" }, {});
     for (const config of configs) {
-        assert.equal(config.hooks.onPreToolUse({ toolName: "edit" })?.permissionDecision, "deny");
-        await assert.rejects(config.onPermissionRequest({ kind: "shell" }), /casting protection/);
+        assert.equal(config.hooks.onPreToolUse(protectedEdit)?.permissionDecision, "deny");
+        await assert.rejects(config.onPermissionRequest(protectedShellPermission), /casting protection/);
     }
 });
 
@@ -213,12 +265,12 @@ for (const protectCasting of [true, false]) {
         assert.equal(configs.length, 2, "resume reuses the child, not the coordinator");
         assert.strictEqual(service.sessions.get("casting-session-2").castingProtection,
             service.sessions.get(parentSessionId).castingProtection);
-        assert.equal(configs[1].hooks.onPreToolUse({ toolName: "edit" })?.permissionDecision,
+        assert.equal(configs[1].hooks.onPreToolUse(protectedEdit)?.permissionDecision,
             protectCasting ? "deny" : undefined);
         if (protectCasting)
-            await assert.rejects(configs[1].onPermissionRequest({ kind: "write" }), /casting protection/);
+            await assert.rejects(configs[1].onPermissionRequest(protectedWritePermission), /casting protection/);
         else
-            assert.deepEqual(await configs[1].onPermissionRequest({ kind: "write" }), approvePermissionRequest());
+            assert.deepEqual(await configs[1].onPermissionRequest(protectedWritePermission), approvePermissionRequest());
     });
 }
 
@@ -226,11 +278,11 @@ test("an unknown direct parent fails closed without protecting an unrelated new 
     const { service, configs, cwd } = createCastingGuardHarness();
     const request = { cwd, protectCasting: false, targetAgent: "rai", selectedOption: "Review." };
     await service.runNamedAgent({ ...request, parentSessionId: "unknown-parent" }, {});
-    assert.equal(configs[0].hooks.onPreToolUse({ toolName: "edit" })?.permissionDecision, "deny");
-    await assert.rejects(configs[0].onPermissionRequest({ kind: "write" }), /casting protection/);
+    assert.equal(configs[0].hooks.onPreToolUse(protectedEdit)?.permissionDecision, "deny");
+    await assert.rejects(configs[0].onPermissionRequest(protectedWritePermission), /casting protection/);
     await service.runNamedAgent(request, {});
-    assert.equal(configs[1].hooks.onPreToolUse({ toolName: "edit" }), undefined);
-    assert.deepEqual(await configs[1].onPermissionRequest({ kind: "write" }), approvePermissionRequest());
+    assert.equal(configs[1].hooks.onPreToolUse(protectedEdit), undefined);
+    assert.deepEqual(await configs[1].onPermissionRequest(protectedWritePermission), approvePermissionRequest());
 });
 
 test("a protected parent steer tightens existing and future direct named children before delivery", async () => {
@@ -240,7 +292,7 @@ test("a protected parent steer tightens existing and future direct named childre
         cwd, parentSessionId, protectCasting: false, targetAgent: "rai", selectedOption: "Review."
     };
     await service.runNamedAgent(childRequest, {});
-    assert.equal(configs[1].hooks.onPreToolUse({ toolName: "edit" }), undefined);
+    assert.equal(configs[1].hooks.onPreToolUse(protectedEdit), undefined);
     const state = service.sessions.get(parentSessionId);
     const completion = Promise.withResolvers();
     const ready = Promise.withResolvers();
@@ -249,8 +301,8 @@ test("a protected parent steer tightens existing and future direct named childre
     state.session.sendMessage = async () => {
         delivered = true;
         for (const config of configs) {
-            assert.equal(config.hooks.onPreToolUse({ toolName: "edit" })?.permissionDecision, "deny");
-            await assert.rejects(config.onPermissionRequest({ kind: "write" }), /casting protection/);
+            assert.equal(config.hooks.onPreToolUse(protectedEdit)?.permissionDecision, "deny");
+            await assert.rejects(config.onPermissionRequest(protectedWritePermission), /casting protection/);
         }
     };
     const run = service.runPrompt("Review.", { onSessionReady: ready.resolve }, {
@@ -263,7 +315,7 @@ test("a protected parent steer tightens existing and future direct named childre
         await service.runNamedAgent({ ...childRequest, namedAgentSessionId: "casting-session-2" }, {});
         await service.runNamedAgent(childRequest, {});
         assert.equal(configs.length, 3);
-        assert.equal(configs[2].hooks.onPreToolUse({ toolName: "edit" })?.permissionDecision, "deny");
+        assert.equal(configs[2].hooks.onPreToolUse(protectedEdit)?.permissionDecision, "deny");
     } finally {
         completion.resolve({ content: "Reviewed." });
         await run;
@@ -298,8 +350,8 @@ for (const route of ["prompt", "prepare", "delegation", "named"]) {
             assert.equal(configs.length, 2);
             assert.deepEqual(originalState.namedAgentRoutes, [], "foreign routes must not be applied");
             for (const config of configs) {
-                assert.equal(config.hooks.onPreToolUse({ toolName: "edit" })?.permissionDecision, "deny");
-                await assert.rejects(config.onPermissionRequest({ kind: "write" }), /casting protection/);
+                assert.equal(config.hooks.onPreToolUse(protectedEdit)?.permissionDecision, "deny");
+                await assert.rejects(config.onPermissionRequest(protectedWritePermission), /casting protection/);
             }
         });
     }
@@ -322,8 +374,8 @@ for (const route of ["direct", "tool"]) {
             /workspace mismatch/i);
         assert.equal(configs.length, 2);
         for (const config of configs) {
-            assert.equal(config.hooks.onPreToolUse({ toolName: "edit" })?.permissionDecision, "deny");
-            await assert.rejects(config.onPermissionRequest({ kind: "write" }), /casting protection/);
+            assert.equal(config.hooks.onPreToolUse(protectedEdit)?.permissionDecision, "deny");
+            await assert.rejects(config.onPermissionRequest(protectedWritePermission), /casting protection/);
         }
     });
 }
@@ -339,7 +391,7 @@ test("cached direct named sessions cannot be rebound to a different parent prote
     }, {}), /lineage mismatch/i);
     assert.equal(configs.length, 3);
     for (const config of configs)
-        assert.equal(config.hooks.onPreToolUse({ toolName: "edit" })?.permissionDecision, "deny");
+        assert.equal(config.hooks.onPreToolUse(protectedEdit)?.permissionDecision, "deny");
 });
 
 for (const variant of ["relative", "dot-segments", "trailing-separator", "case"]) {
@@ -364,7 +416,7 @@ for (const variant of ["relative", "dot-segments", "trailing-separator", "case"]
         assert.equal(configs.length, 2);
         assert.strictEqual(service.sessions.get("casting-session-2").castingProtection,
             service.sessions.get(parentSessionId).castingProtection);
-        assert.equal(configs[1].hooks.onPreToolUse({ toolName: "edit" }), undefined);
+        assert.equal(configs[1].hooks.onPreToolUse(protectedEdit), undefined);
     });
 }
 
@@ -379,11 +431,11 @@ for (const [cwd, equivalentCwd, foreignCwd] of [
             const sessionId = await service.prepareSession({ cwd, protectCasting: false }, {});
             await service.prepareSession({ cwd: equivalentCwd, sessionId, protectCasting: false }, {});
             assert.equal(configs.length, 1);
-            assert.equal(configs[0].hooks.onPreToolUse({ toolName: "edit" }), undefined);
+            assert.equal(configs[0].hooks.onPreToolUse(protectedEdit), undefined);
             await assert.rejects(service.prepareSession({
                 cwd: foreignCwd, sessionId, protectCasting: false
             }, {}), /workspace mismatch/i);
-            assert.equal(configs[0].hooks.onPreToolUse({ toolName: "edit" })?.permissionDecision, "deny");
+            assert.equal(configs[0].hooks.onPreToolUse(protectedEdit)?.permissionDecision, "deny");
         });
 }
 
@@ -405,7 +457,7 @@ for (const protectCasting of [true, false, undefined, null, "false", 0, {}]) {
         }, { sessionId: "casting-session-2", toolCallId: "existing-grandchild" });
         assert.equal(configs.length, 3);
         for (const config of configs)
-            assert.equal(config.hooks.onPreToolUse({ toolName: "edit" }), undefined);
+            assert.equal(config.hooks.onPreToolUse(protectedEdit), undefined);
         const legacyDecisions = configs.map(config => castingWriteAttempts.map(([toolName, toolArgs]) =>
             typeof toolName === "string"
                 ? config.hooks.onPreToolUse({ toolName, toolArgs })?.permissionDecision
@@ -443,10 +495,10 @@ for (const protectCasting of [true, false, undefined, null, "false", 0, {}]) {
             }, { sessionId: parentId, toolCallId: "future-child" });
             assert.equal(configs.length, 4);
             for (const config of configs) {
-                assert.equal(config.hooks.onPreToolUse({ toolName: "powershell" })?.permissionDecision,
+                assert.equal(config.hooks.onPreToolUse(protectedShell)?.permissionDecision,
                     protectCasting === false ? undefined : "deny");
                 if (protectCasting !== false) {
-                    await assert.rejects(config.onPermissionRequest({ kind: "write" }), /casting protection/);
+                    await assert.rejects(config.onPermissionRequest(protectedWritePermission), /casting protection/);
                     assert.match(config.hooks.onUserPromptSubmitted().additionalContext, /casting protection/);
                 }
             }
@@ -471,10 +523,13 @@ test("failed steer delivery still tightens protection and stale steering cannot 
     try {
         const session = await ready.promise;
         await assert.rejects(service.steerPrompt(parentId, "Review.", session.steeringTurnId), /delivery failed/);
-        assert.equal(configs[0].hooks.onPreToolUse({ toolName: "task" })?.permissionDecision, "deny");
+        assert.equal(configs[0].hooks.onPreToolUse(protectedShell)?.permissionDecision, "deny");
+        assert.equal(configs[0].hooks.onPreToolUse({
+            toolName: "task", toolArgs: { agent_type: "general-purpose", prompt: "Review Foo.cs" }
+        }), undefined);
         await assert.rejects(service.steerPrompt(parentId, "Disable.", "stale-turn", undefined, false),
             /no longer running/);
-        assert.equal(configs[0].hooks.onPreToolUse({ toolName: "edit" })?.permissionDecision, "deny");
+        assert.equal(configs[0].hooks.onPreToolUse(protectedEdit)?.permissionDecision, "deny");
     } finally {
         completion.resolve({ content: "Reviewed." });
         await run;
@@ -483,6 +538,8 @@ test("failed steer delivery still tightens protection and stale steering cannot 
 
 test("queued protected steer tightens parent and child hooks before a hung legacy delivery completes", async () => {
     const { service, configs, cwd } = createCastingGuardHarness();
+    const castingTeamRoot = path.resolve(cwd, "..", "Shared Team", "queued");
+    const castingProtectedPaths = [path.resolve(cwd, "..", "Metadata", "queued.json")];
     const namedAgentRoutes = [{ handle: "rai", displayName: "Rai" }];
     const parentId = await service.prepareSession({ cwd, protectCasting: false, namedAgentRoutes }, {});
     await configs[0].tools[0].handler({ agent_handle: "rai", prompt: "Review." }, {
@@ -501,10 +558,12 @@ test("queued protected steer tightens parent and child hooks before a hung legac
     const results = [];
     const dispatcher = new SteerRequestDispatcher(
         request => service.steerPrompt(request.sessionId, request.prompt,
-            request.steeringTurnId, request.attachments, request.protectCasting),
+            request.steeringTurnId, request.attachments, request.protectCasting,
+            request.castingTeamRoot, request.castingProtectedPaths),
         result => results.push(result),
         request => service.tightenSteeringProtection(
-            request.sessionId, request.steeringTurnId, request.protectCasting));
+            request.sessionId, request.steeringTurnId, request.protectCasting,
+            request.castingTeamRoot, request.castingProtectedPaths));
     try {
         const session = await ready.promise;
         const request = {
@@ -515,12 +574,21 @@ test("queued protected steer tightens parent and child hooks before a hung legac
         await new Promise(resolve => setImmediate(resolve));
         assert.equal(deliveries, 1);
         for (const config of configs)
-            assert.equal(config.hooks.onPreToolUse({ toolName: "edit" }), undefined);
-        dispatcher.dispatch({ ...request, requestId: "protected", protectCasting: true });
+            assert.equal(config.hooks.onPreToolUse(protectedEdit), undefined);
+        dispatcher.dispatch({
+            ...request, requestId: "protected", protectCasting: true, castingTeamRoot, castingProtectedPaths
+        });
         dispatcher.dispatch({ ...request, requestId: "cannot-relax", protectCasting: false });
         for (const config of configs) {
-            for (const toolName of ["edit", "powershell", "task", "unknown_tool"])
-                assert.equal(config.hooks.onPreToolUse({ toolName })?.permissionDecision, "deny");
+            for (const [toolName, toolArgs] of castingWriteAttempts)
+                assert.equal(config.hooks.onPreToolUse({ toolName, toolArgs })?.permissionDecision, "deny");
+            for (const target of [path.join(castingTeamRoot, "team.md"), ...castingProtectedPaths])
+                assert.equal(config.hooks.onPreToolUse({
+                    toolName: "edit", toolArgs: { path: target }
+                })?.permissionDecision, "deny", "queued paths apply before delivery");
+            assert.equal(config.hooks.onPreToolUse({
+                toolName: "task", toolArgs: { agent_type: "general-purpose", prompt: "Review Foo.cs" }
+            }), undefined);
         }
         assert.equal(deliveries, 1, "protection tightened synchronously without reordering messages");
         assert.deepEqual(results, []);
@@ -545,7 +613,7 @@ for (const route of ["prompt", "named", "delegation", "prepare"]) {
             cwd, sessionId: "casting-session-1", protectCasting: false
         });
         assert.equal(configs.length, 1);
-        assert.equal(configs[0].hooks.onPreToolUse({ toolName: "powershell" })?.permissionDecision, "deny");
+        assert.equal(configs[0].hooks.onPreToolUse(protectedShell)?.permissionDecision, "deny");
         const request = { cwd, protectCasting: false, targetAgent: "rai", selectedOption: "Review." };
         if (route === "prompt")
             await service.runPrompt("Legacy.", {}, request);
@@ -556,40 +624,401 @@ for (const route of ["prompt", "named", "delegation", "prepare"]) {
         else
             await service.prepareSession(request, {});
         assert.equal(configs.length, 2);
-        assert.equal(configs[1].hooks.onPreToolUse({ toolName: "edit" }), undefined);
+        assert.equal(configs[1].hooks.onPreToolUse(protectedEdit), undefined);
         assert.equal(configs[1].availableTools, undefined);
         assert.equal(configs[1].hooks.onUserPromptSubmitted(), undefined);
-        assert.deepEqual(await configs[1].onPermissionRequest({ kind: "write" }), approvePermissionRequest());
-        assert.equal(configs[0].hooks.onPreToolUse({ toolName: "edit" })?.permissionDecision, "deny");
+        assert.deepEqual(await configs[1].onPermissionRequest(protectedWritePermission), approvePermissionRequest());
+        assert.equal(configs[0].hooks.onPreToolUse(protectedEdit)?.permissionDecision, "deny");
     });
 }
 
-test("protected write attempts leave a fixture casting and roster snapshot unchanged", async () => {
-    const root = fs.mkdtempSync(path.join(process.cwd(), ".casting-guard-test-"));
-    try {
-        const files = [
-            "casting\\registry.json", "casting\\policy.json", "casting\\history.json",
-            "team.md", "routing.md", "agents\\rai\\charter.md", "agents\\rai\\history.md"
-        ].map(relative => path.join(root, ".squad", relative));
-        for (const file of files) {
-            fs.mkdirSync(path.dirname(file), { recursive: true });
-            fs.writeFileSync(file, "unchanged fixture");
-        }
-        const before = files.map(file => fs.readFileSync(file, "utf8"));
+test("casting mutations distinguish targets from quoted mentions and read sources", () => {
+    const denied = [
+        ...castingWriteAttempts,
+        ["apply_patch", "*** Begin Patch\n*** Add File: .squad/agents/new/charter.md\n+charter\n*** End Patch"],
+        ["apply_patch", { patch: "*** Begin Patch\n*** Update File: .squad/routing.md\n@@\n-old\n+new\n*** End Patch" }],
+        ["apply_patch", { diff: "--- a/.squad/team.md\n+++ b/.squad/team.md\n@@ -1 +1 @@\n-old\n+new" }],
+        ["apply_patch", { diff: "rename from Foo.cs\nrename to .squad/team.md" }],
+        ["delete_directory", { path: ".squad" }],
+        ["rename_file", { oldPath: ".squad\\agents\\rai", newPath: ".squad\\agents\\renamed" }],
+        ["delete_file", { paths: ["Foo.cs", ".squad\\casting\\policy.json"] }],
+        ["functions.write_file", { fileName: ".squad\\routing.md" }],
+        ["powershell", { command: "Set-Content -LiteralPath '.squad\\team.md' -Value 'new'" }],
+        ["powershell", { command: "Copy-Item notes.md .squad\\team.md" }],
+        ["powershell", { command: "Move-Item .squad\\agents\\rai archived" }],
+        ["powershell", { command: "git rm .squad\\team.md" }],
+        ["powershell", { command: "echo new > .squad\\routing.md" }],
+        ["powershell", { command: "cd .squad; Set-Content team.md new" }],
+        ["powershell", { command: "npx @bradygaster/squad-cli cast --name=Rai" }],
+        ["powershell", { command: "squad.exe hire --name X --role Y" }],
+        ["multi_tool_use.parallel", { tool_uses: [{
+            recipient_name: "multi_tool_use.parallel", parameters: { tool_uses: [{
+                recipient_name: "functions.delete_file", parameters: { path: ".squad\\team.md" }
+            }] }
+        }] }]
+    ];
+    for (const [toolName, toolArgs] of denied) {
+        assert.equal(checkProtectedCastingTool(true, toolName, toolArgs)?.permissionDecision,
+            "deny", `${toolName}: ${JSON.stringify(toolArgs)}`);
+        assert.equal(checkProtectedCastingTool(false, toolName, toolArgs), undefined);
+    }
+    for (const [toolName, toolArgs] of [
+        ...castingAllowedAttempts,
+        ["powershell", { command: "Copy-Item .squad\\team.md notes.md" }],
+        ["powershell", { command: "git diff -- .squad\\team.md" }],
+        ["powershell", { command: "Get-Content 'squad cast --force'; echo 'squad roster add rai'" }],
+        ["powershell", { command: "echo 'new > .squad\\routing.md'" }],
+        ["powershell", { command: "Set-Content Foo.cs 'squad hire --name X'" }],
+        ["apply_patch", "*** Begin Patch\n*** Update File: Foo.cs\n@@\n-old\n+// squad cast --force .squad/team.md\n*** End Patch"],
+        ["edit", { path: ".squad\\team.md.bak" }],
+        ["edit", { path: ".squad\\casting\\notes.json" }]
+    ])
+        assert.equal(checkProtectedCastingTool(true, toolName, toolArgs), undefined,
+            `${toolName}: ${JSON.stringify(toolArgs)}`);
+});
+
+test("casting path normalization", () => {
+    const cwd = "D:\\Work\\Repo";
+    for (const target of [
+        ".squad\\team.md", ".\\.squad\\agents\\..\\team.md",
+        "d:/WORK/repo/.SQUAD/TEAM.MD", "D:\\Work\\Repo\\.squad\\casting\\..\\routing.md",
+        ".squad/agents/RAI/charter.md", ".squad\\agents\\rai\\", ".squad\\agents",
+        ".squad\\casting\\*.json"
+    ])
+        assert.equal(checkProtectedCastingTool(true, "edit", { path: target }, { cwd })?.permissionDecision,
+            "deny", target);
+    const options = {
+        cwd,
+        castingTeamRoot: "..\\Shared Team\\primary",
+        castingProtectedPaths: ["E:\\Policy\\membership.json", "..\\Metadata\\members.json"]
+    };
+    for (const target of [
+        "..\\Shared Team\\primary\\team.md",
+        "d:/WORK/shared team/PRIMARY/casting/history.json",
+        "..\\Shared Team\\primary\\agents\\rai\\..\\new\\charter.md",
+        "e:/POLICY/child/../MEMBERSHIP.JSON",
+        "..\\Metadata\\child\\..\\members.json"
+    ])
+        assert.equal(checkProtectedCastingTool(undefined, "functions.edit", { path: target }, options)?.permissionDecision,
+            "deny", target);
+    for (const target of [
+        ".squad\\team.md", "Foo.cs", "..\\Shared Team\\primary-other\\team.md",
+        "..\\Shared Team\\primary\\agents\\rai\\history.md",
+        "..\\Shared Team\\primary\\agents\\rai\\notes.md", "E:\\Policy\\membership.json.bak"
+    ])
+        assert.equal(checkProtectedCastingTool(null, "edit", { path: target }, options), undefined, target);
+    assert.equal(checkProtectedCastingTool(true, "edit", { path: "//SERVER/SHARE/team/TEAM.md" }, {
+        cwd, castingTeamRoot: "\\\\server\\share\\team"
+    })?.permissionDecision, "deny");
+});
+
+for (const [label, denied, allowed] of [
+    ["copy destinations", [
+        "Copy-Item -Path Foo.cs .squad\\team.md",
+        "Copy-Item Foo.cs -Destination .squad\\team.md",
+        "Copy-Item -Destination .squad\\team.md -LiteralPath Foo.cs"
+    ], [
+        "Copy-Item -Path .squad\\team.md notes.md",
+        "Copy-Item .squad\\team.md -Destination notes.md"
+    ]],
+    ["agent wildcards", [
+        "Remove-Item .squad\\agents\\rai\\* -Recurse",
+        "Remove-Item .squad\\agents\\rai\\charter.*",
+        "Remove-Item .squad\\agents\\r*\\charter.*",
+        "Remove-Item .squad\\agents\\*\\charter.*"
+    ], [
+        "Remove-Item .squad\\agents\\rai\\notes*",
+        "Remove-Item .squad\\agents\\rai\\history.*"
+    ]],
+    ["rename destinations", [
+        "Rename-Item .squad\\agents\\rai\\notes.md -NewName charter.md",
+        "Rename-Item .squad\\agents\\rai\\notes.md charter.md",
+        "Rename-Item -LiteralPath .squad\\agents\\rai\\notes.md charter.md"
+    ], [
+        "Rename-Item .squad\\agents\\rai\\notes.md -NewName history.md",
+        "Rename-Item Foo.cs Bar.cs"
+    ]],
+    ["PowerShell path arrays", [
+        "Remove-Item Foo.cs,.squad\\team.md",
+        "Remove-Item 'Foo.cs', '.squad\\team.md'",
+        "Remove-Item -Path Foo.cs,.squad\\team.md",
+        "Set-Content Foo.cs,.squad\\team.md new",
+        "Set-Content -LiteralPath 'Foo.cs', '.squad\\team.md' -Value new"
+    ], [
+        "Remove-Item Foo.cs,Bar.cs",
+        "Remove-Item 'Foo.cs,.squad\\team.md'",
+        "Set-Content Foo.cs -Value '.squad\\team.md'"
+    ]],
+    ["PowerShell named input values", [
+        "Out-File -InputObject new .squad\\team.md",
+        "Out-File -InputObject:new .squad\\team.md",
+        "Set-Content -Value:new .squad\\team.md"
+    ], [
+        "Out-File -InputObject '.squad\\team.md' notes.md",
+        "Out-File -InputObject:'.squad\\team.md' notes.md",
+        "Set-Content -Value:'.squad\\team.md' notes.md"
+    ]],
+    ["git command directory isolation", [
+        "git -C src status; Remove-Item .squad\\team.md",
+        "git -C src status && Set-Content .squad\\team.md new"
+    ], [
+        "git -C .squad status; Set-Content team.md ordinary",
+        "git -C .squad status && Out-File -InputObject new team.md"
+    ]],
+    ["git global options", [
+        "git --no-pager rm .squad\\team.md",
+        "git -C .squad rm team.md",
+        "git -c core.quotepath=false --no-pager -C .squad mv team.md backup.md",
+        "git -C .squad -C agents rm rai/charter.md"
+    ], [
+        "git --no-pager diff -- .squad\\team.md",
+        "git -C .squad log -- team.md",
+        "git --no-pager rm Foo.cs"
+    ]]
+]) {
+    test(`casting shell targets: ${label}`, async () => {
         const { service, configs, cwd } = createCastingGuardHarness();
-        await service.runPrompt("Hire an agent", {}, { cwd, protectCasting: true });
-        let executed = 0;
-        for (const [toolName, toolArgs] of castingWriteAttempts) {
-            const decision = configs[0].hooks.onPreToolUse({ toolName, toolArgs });
-            if (decision?.permissionDecision !== "deny") {
-                executed++;
-                files.forEach(file => fs.writeFileSync(file, "mutated"));
-            }
+        await service.prepareSession({ cwd, protectCasting: null }, {});
+        for (const command of denied) {
+            assert.equal(configs[0].hooks.onPreToolUse({
+                toolName: "powershell", toolArgs: { command }
+            })?.permissionDecision, "deny", command);
+            await assert.rejects(configs[0].onPermissionRequest({
+                kind: "shell", fullCommandText: command
+            }), /casting protection/, command);
         }
-        assert.equal(executed, 0);
-        assert.deepEqual(files.map(file => fs.readFileSync(file, "utf8")), before);
+        for (const command of allowed) {
+            assert.notEqual(configs[0].hooks.onPreToolUse({
+                toolName: "powershell", toolArgs: { command }
+            })?.permissionDecision, "deny", command);
+            assert.deepEqual(await configs[0].onPermissionRequest({
+                kind: "shell", fullCommandText: command
+            }), approvePermissionRequest(), command);
+        }
+    });
+}
+
+test("casting patch headers preserve literal a and b directories", () => {
+    for (const prefix of ["a", "b"]) {
+        const target = `${prefix}/.squad/team.md`;
+        for (const patch of [
+            `*** Begin Patch\n*** Update File: ${target}\n@@\n-old\n+new\n*** End Patch`,
+            `*** Begin Patch\n*** Update File: Foo.cs\n*** Move to: ${target}\n*** End Patch`,
+            `rename from Foo.cs\nrename to ${target}`,
+            `--- a/${target}\n+++ b/${target}\n@@ -1 +1 @@\n-old\n+new`
+        ]) {
+            assert.equal(checkProtectedCastingTool(true, "apply_patch", patch), undefined, patch);
+            assert.equal(checkProtectedCastingTool(true, "apply_patch", patch, {
+                castingTeamRoot: `${prefix}/.squad`
+            })?.permissionDecision, "deny", patch);
+        }
+    }
+    assert.equal(checkProtectedCastingTool(true, "copy_file", {
+        source: "Foo.cs", destination: ".squad\\team.md"
+    })?.permissionDecision, "deny");
+    assert.equal(checkProtectedCastingTool(true, "copy_file", {
+        source: ".squad\\team.md", destination: "notes.md"
+    }), undefined);
+});
+
+test("casting shared path state", () => {
+    const cwd = "D:\\Work\\Repo";
+    const castingProtection = { protected: true };
+    const guard = (target, options = {}) => checkProtectedCastingTool(true, "edit", { path: target },
+        { cwd, castingProtection, ...options })?.permissionDecision;
+    assert.equal(guard(".squad\\team.md"), "deny");
+    const teamRoots = castingProtection.teamRoots;
+    const protectedPaths = castingProtection.protectedPaths;
+    assert.equal(guard("E:\\Shared\\team.md", {
+        castingTeamRoot: "E:\\Shared", castingProtectedPaths: ["E:\\Metadata\\members.json"]
+    }), "deny");
+    assert.equal(guard(".squad\\routing.md"), "deny");
+    assert.equal(guard("E:\\Shared\\casting\\registry.json"), "deny");
+    assert.equal(guard("E:\\Metadata\\members.json"), "deny");
+    assert.equal(guard("Foo.cs"), undefined);
+    guard("Foo.cs", {
+        castingTeamRoot: "e:/SHARED/.", castingProtectedPaths: ["e:/METADATA/members.json"]
+    });
+    assert.strictEqual(castingProtection.teamRoots, teamRoots);
+    assert.strictEqual(castingProtection.protectedPaths, protectedPaths);
+    assert.equal(teamRoots.length, 2, "equivalent roots are merged, not duplicated");
+    assert.equal(protectedPaths.length, 1);
+});
+
+for (const route of ["prompt", "named", "delegation", "prepare"]) {
+    test(`casting paths across ${route}`, async () => {
+        const { service, configs, cwd } = createCastingGuardHarness();
+        const castingTeamRoot = path.resolve(cwd, "..", "Shared Team", "primary");
+        const explicitPath = path.resolve(cwd, "..", "Metadata", "members.json");
+        const additionalRoot = path.resolve(cwd, "..", "Shared Team", "secondary");
+        const additionalPath = path.resolve(cwd, "..", "Metadata", "policy.json");
+        const invoke = request => route === "prompt" ? service.runPrompt("Review.", {}, request) :
+            route === "named" ? service.runNamedAgent(request, {}) :
+            route === "delegation" ? service.runDelegation(request, {}) :
+            service.prepareSession(request, {});
+        const request = {
+            cwd, protectCasting: true, castingTeamRoot, castingProtectedPaths: [explicitPath],
+            targetAgent: "rai", selectedOption: "Review.",
+            ...(route === "delegation" ? { sessionId: "external-casting-session" } : {})
+        };
+        await invoke(request);
+        const [sessionId, state] = [...service.sessions.entries()][0];
+        const sharedProtection = state.castingProtection;
+        const assertProtected = async target => {
+            assert.equal(configs[0].hooks.onPreToolUse({
+                toolName: "edit", toolArgs: { path: target }
+            })?.permissionDecision, "deny", target);
+            await assert.rejects(configs[0].onPermissionRequest({ kind: "write", fileName: target }),
+                /casting protection/, target);
+            await assert.rejects(configs[0].onPermissionRequest({
+                kind: "shell", fullCommandText: `Set-Content '${target}' new`
+            }), /casting protection/, target);
+        };
+        await assertProtected(path.join(castingTeamRoot, "casting", "registry.json"));
+        await assertProtected(explicitPath);
+        const context = configs[0].hooks.onUserPromptSubmitted().additionalContext;
+        assert.match(context, /ordinary coding, builds, shells, git, and delegation remain available/);
+        assert.match(context, /Shared Team\/primary/i);
+        assert.match(context, /Metadata\/members\.json/i);
+        assert.equal(configs[0].hooks.onPreToolUse(protectedEdit), undefined,
+            "the host root, not a guessed local team, is authoritative");
+        await invoke({
+            ...request, sessionId, namedAgentSessionId: sessionId, protectCasting: false,
+            castingTeamRoot: additionalRoot, castingProtectedPaths: [additionalPath]
+        });
+        await invoke({
+            ...request, sessionId, namedAgentSessionId: sessionId, protectCasting: false,
+            castingTeamRoot: undefined, castingProtectedPaths: undefined
+        });
+        assert.equal(configs.length, 1, "reuse does not recreate hooks");
+        assert.strictEqual(service.sessions.get(sessionId).castingProtection, sharedProtection);
+        for (const target of [
+            path.join(castingTeamRoot, "team.md"), explicitPath,
+            path.join(additionalRoot, "routing.md"), additionalPath
+        ])
+            await assertProtected(target);
+        assert.equal(configs[0].availableTools, undefined);
+        assert.equal(configs[0].hooks.onPreToolUse({
+            toolName: "edit", toolArgs: { path: "Foo.cs" }
+        }), undefined);
+        assert.equal(configs[0].hooks.onPreToolUse({
+            toolName: "task", toolArgs: { agent_type: "general-purpose", prompt: "Review Foo.cs" }
+        }), undefined);
+    });
+}
+
+test("casting paths across descendants", async () => {
+    const { service, configs, cwd } = createCastingGuardHarness();
+    const castingTeamRoot = path.resolve(cwd, "..", "Shared Team", "primary");
+    const explicitPath = path.resolve(cwd, "..", "Metadata", "members.json");
+    const childPath = path.resolve(cwd, "..", "Metadata", "child-policy.json");
+    const namedAgentRoutes = [{ handle: "rai", displayName: "Rai", profileId: "named" }];
+    const temporaryAgentRoute = { handle: "temporary-agent", displayName: "Temporary", profileId: "temporary" };
+    const parentSessionId = await service.prepareSession({
+        cwd, protectCasting: true, castingTeamRoot, castingProtectedPaths: [explicitPath],
+        namedAgentRoutes, temporaryAgentRoute
+    }, {});
+    await service.runNamedAgent({
+        cwd, parentSessionId, protectCasting: false, targetAgent: "rai", selectedOption: "Review.",
+        castingProtectedPaths: [childPath]
+    }, {});
+    await configs[0].tools.find(tool => tool.name === "delegate_roster_agent").handler({
+        agent_handle: "rai", prompt: "Review Foo.cs.", protectCasting: false,
+        castingTeamRoot: "untrusted-root", castingProtectedPaths: []
+    }, { sessionId: parentSessionId, toolCallId: "external-child" });
+    await configs[2].tools.find(tool => tool.name === "delegate_temporary_agent").handler({
+        name: "reviewer", prompt: "Review Foo.cs.", protectCasting: false
+    }, { sessionId: "casting-session-3", toolCallId: "external-grandchild" });
+    assert.equal(configs.length, 4);
+    const protection = service.sessions.get(parentSessionId).castingProtection;
+    for (const state of service.sessions.values())
+        assert.strictEqual(state.castingProtection, protection);
+    for (const config of configs) {
+        for (const target of [path.join(castingTeamRoot, "agents", "rai", "charter.md"), explicitPath, childPath]) {
+            assert.equal(config.hooks.onPreToolUse({
+                toolName: "edit", toolArgs: { path: target }
+            })?.permissionDecision, "deny", target);
+            await assert.rejects(config.onPermissionRequest({ kind: "write", path: target }), /casting protection/);
+        }
+        assert.equal(config.availableTools, undefined);
+        assert.equal(config.hooks.onPreToolUse({ toolName: "edit", toolArgs: { path: "Foo.cs" } }), undefined);
+        assert.equal(config.hooks.onPreToolUse({
+            toolName: "delegate_roster_agent", toolArgs: { agent_handle: "rai", prompt: "Review Foo.cs." }
+        }), undefined);
+    }
+    const task = { toolName: "task", toolArgs: { agent_type: "general-purpose", prompt: "Review Foo.cs." } };
+    assert.match(configs[0].hooks.onPreToolUse(task).permissionDecisionReason, /separate model profile/,
+        "independent profile routing still applies");
+    assert.equal(configs[3].hooks.onPreToolUse(task), undefined,
+        "a temporary worker with its assigned profile can still use native task");
+});
+
+test("casting paths across steering", async () => {
+    const { service, configs, cwd } = createCastingGuardHarness();
+    const originalRoot = path.resolve(cwd, "..", "Shared Team", "original");
+    const steeredRoot = path.resolve(cwd, "..", "Shared Team", "steered");
+    const originalPath = path.resolve(cwd, "..", "Metadata", "original.json");
+    const steeredPath = path.resolve(cwd, "..", "Metadata", "steered.json");
+    const tightenedPath = path.resolve(cwd, "..", "Metadata", "tightened.json");
+    const namedAgentRoutes = [{ handle: "rai", displayName: "Rai" }];
+    const parentSessionId = await service.prepareSession({
+        cwd, protectCasting: false, castingTeamRoot: originalRoot, castingProtectedPaths: [originalPath],
+        namedAgentRoutes
+    }, {});
+    const childRequest = { cwd, parentSessionId, protectCasting: false, targetAgent: "rai", selectedOption: "Review." };
+    await service.runNamedAgent(childRequest, {});
+    await configs[0].tools[0].handler({ agent_handle: "rai", prompt: "Review." }, {
+        sessionId: parentSessionId, toolCallId: "before-path-steer"
+    });
+    const targets = [path.join(originalRoot, "team.md"), originalPath,
+        path.join(steeredRoot, "casting", "registry.json"), steeredPath, tightenedPath];
+    for (const config of configs)
+        for (const target of targets)
+            assert.equal(config.hooks.onPreToolUse({ toolName: "edit", toolArgs: { path: target } }), undefined);
+    const assertTargets = async () => {
+        for (const config of configs) {
+            for (const target of targets) {
+                assert.equal(config.hooks.onPreToolUse({
+                    toolName: "edit", toolArgs: { path: target }
+                })?.permissionDecision, "deny", target);
+                await assert.rejects(config.onPermissionRequest({ kind: "write", fileName: target }), /casting protection/);
+            }
+            assert.equal(config.hooks.onPreToolUse({ toolName: "edit", toolArgs: { path: "Foo.cs" } }), undefined);
+        }
+    };
+    const completion = Promise.withResolvers();
+    const ready = Promise.withResolvers();
+    const state = service.sessions.get(parentSessionId);
+    const protection = state.castingProtection;
+    state.session.sendAndWait = () => completion.promise;
+    let deliveries = 0;
+    state.session.sendMessage = async () => {
+        deliveries++;
+        await assertTargets();
+    };
+    const run = service.runPrompt("Review.", { onSessionReady: ready.resolve }, {
+        cwd, sessionId: parentSessionId, protectCasting: false, namedAgentRoutes
+    });
+    try {
+        const session = await ready.promise;
+        service.tightenSteeringProtection(parentSessionId, session.steeringTurnId, false,
+            undefined, [tightenedPath]);
+        await service.steerPrompt(parentSessionId, "Review.", session.steeringTurnId, undefined,
+            true, steeredRoot, [steeredPath]);
+        await service.steerPrompt(parentSessionId, "Review.", session.steeringTurnId, undefined, false);
+        assert.equal(deliveries, 2);
+        await service.runNamedAgent({ ...childRequest, namedAgentSessionId: "casting-session-2" }, {});
+        await service.runNamedAgent(childRequest, {});
+        await configs[0].tools[0].handler({ agent_handle: "rai", prompt: "Review." }, {
+            sessionId: parentSessionId, toolCallId: "after-path-steer"
+        });
+        assert.equal(configs.length, 5, "both direct and host-routed future children were created");
+        for (const child of service.sessions.values())
+            assert.strictEqual(child.castingProtection, protection);
+        await assertTargets();
     } finally {
-        fs.rmSync(root, { recursive: true, force: true });
+        completion.resolve({ content: "Reviewed." });
+        await run;
     }
 });
 
@@ -1421,6 +1850,8 @@ test("Azure Responses retries once without summaries before any model activity",
 
 test("reasoning-summary fallback preserves steering-tightened protection without making new legacy sessions sticky", async () => {
     const { service, configs, cwd } = createCastingGuardHarness();
+    const castingTeamRoot = path.resolve(cwd, "..", "Shared Team", "fallback");
+    const castingProtectedPaths = [path.resolve(cwd, "..", "Metadata", "fallback.json")];
     const summaryConfigs = [];
     const summaryResult = Promise.withResolvers();
     const ready = Promise.withResolvers();
@@ -1447,18 +1878,25 @@ test("reasoning-summary fallback preserves steering-tightened protection without
     }, { onSessionReady: session => ready.resolve(session) });
     try {
         const session = await ready.promise;
-        assert.equal(summaryConfigs[0].hooks.onPreToolUse({ toolName: "edit" }), undefined);
-        await service.steerPrompt(session.sessionId, "Keep reviewing.", session.steeringTurnId, undefined, true);
-        assert.equal(summaryConfigs[0].hooks.onPreToolUse({ toolName: "edit" })?.permissionDecision, "deny");
+        assert.equal(summaryConfigs[0].hooks.onPreToolUse(protectedEdit), undefined);
+        await service.steerPrompt(session.sessionId, "Keep reviewing.", session.steeringTurnId, undefined,
+            true, castingTeamRoot, castingProtectedPaths);
+        assert.equal(summaryConfigs[0].hooks.onPreToolUse(protectedEdit)?.permissionDecision, "deny");
     } finally {
         summaryResult.reject(new Error("Unsupported parameter: 'reasoning.summary' is not supported with this model."));
         await run;
     }
     assert.equal(configs.length, 1, "a replacement session was created");
-    assert.equal(configs[0].hooks.onPreToolUse({ toolName: "edit" })?.permissionDecision, "deny");
-    await assert.rejects(configs[0].onPermissionRequest({ kind: "write" }), /casting protection/);
+    assert.equal(configs[0].hooks.onPreToolUse(protectedEdit)?.permissionDecision, "deny");
+    await assert.rejects(configs[0].onPermissionRequest(protectedWritePermission), /casting protection/);
+    for (const target of [path.join(castingTeamRoot, "team.md"), ...castingProtectedPaths]) {
+        assert.equal(configs[0].hooks.onPreToolUse({
+            toolName: "edit", toolArgs: { path: target }
+        })?.permissionDecision, "deny", target);
+        await assert.rejects(configs[0].onPermissionRequest({ kind: "write", fileName: target }), /casting protection/);
+    }
     await service.runPrompt("Fresh trusted legacy.", {}, { cwd, protectCasting: false });
-    assert.equal(configs[1].hooks.onPreToolUse({ toolName: "edit" }), undefined);
+    assert.equal(configs[1].hooks.onPreToolUse(protectedEdit), undefined);
 });
 
 test("Azure Responses does not automatically replay a resumed turn after summary rejection", async () => {
@@ -3737,6 +4175,7 @@ test("steerPrompt sends an immediate message with attachments during an active t
     let activityMarks = 0;
     const service = new SquadBridgeService();
     service.sessions.set("session-1", {
+        workingDirectory: process.cwd(),
         castingProtection: { protected: true },
         session: {
             sessionId: "session-1",
@@ -3891,6 +4330,7 @@ test("steerPrompt bypasses the running request rather than starting another requ
     };
     const service = new SquadBridgeService();
     service.sessions.set("session-1", {
+        workingDirectory: process.cwd(),
         castingProtection: { protected: true },
         session: {
             sessionId: "session-1",

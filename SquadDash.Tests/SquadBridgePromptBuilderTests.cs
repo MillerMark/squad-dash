@@ -9,6 +9,26 @@ internal sealed class SquadBridgePromptBuilderTests {
             new SquadWorkspaceMutationSafety(capturedProtection, "Captured observation"), current ?? (() => true));
     }
 
+    [TestCase("2.0.0", true)]
+    [TestCase(null, true)]
+    [TestCase(null, false)]
+    public void Build_TargetedProtectionPreservesOrdinaryCoding(string? version, bool hasBinding) {
+        using var workspace = new TestWorkspace();
+        var builder = new SquadBridgePromptBuilder {
+            RuntimeBindingProvider = () => hasBinding ? Binding(workspace, version) : null
+        };
+        var prompt = builder.Build("Edit SquadDash\\Foo.cs, run dotnet build and git status",
+            "", null, null, null, workspace.RootPath).PromptText;
+        Assert.Multiple(() => {
+            Assert.That(prompt, Does.Contain("non-protected file edits, shell commands, builds, git and delegation remain available"));
+            Assert.That(prompt, Does.Contain("children inherit the same protected paths"));
+            Assert.That(prompt, Does.Contain("explicit confirmed host action"));
+            Assert.That(prompt, Does.Contain("non-mutating cast listing is allowed"));
+            Assert.That(prompt, Does.Contain("Restoration is not cast --force"));
+            Assert.That(prompt, Does.Not.Contain("are disabled").And.Not.Contain("Use only read-only"));
+        });
+    }
+
     [TestCase(null)]
     [TestCase("unknown")]
     [TestCase("2.0.0")]

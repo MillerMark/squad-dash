@@ -35,7 +35,7 @@ internal sealed class PromptExecutionControllerTests {
             "Please hire a lead architect.", "Quick replies enabled.", null, null, null,
             workspace.RootPath).PromptText;
 
-        Assert.That(BuildPrompt(), Does.Contain("casting writes are blocked"));
+        Assert.That(BuildPrompt(), Does.Contain("Targeted Squad casting protection is active"));
         var candidate = new ResolvedCliCandidate(
             CliSelectionMode.Auto, CliInstallSource.Unknown, CliRuntimeType.NativeExecutable,
             "squad", null, version, true, CliCapabilityStatus.Unknown, null,
@@ -60,7 +60,7 @@ internal sealed class PromptExecutionControllerTests {
         });
 
         adapter.BeginRuntimeRefresh(workspace.RootPath);
-        Assert.That(BuildPrompt(), Does.Contain("casting writes are blocked"));
+        Assert.That(BuildPrompt(), Does.Contain("Targeted Squad casting protection is active"));
     }
 
     [Test, Apartment(System.Threading.ApartmentState.STA)]

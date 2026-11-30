@@ -101,7 +101,7 @@ internal sealed class SquadRuntimeCapabilityConsistencyTests {
             Assert.That(adapter.RuntimeBinding, Is.Null);
             Assert.That(captured.IsCurrent(), Is.False);
             Assert.That(commands.Candidates.Count, Is.EqualTo(afterApply ? 2 : 0));
-            Assert.That(BuildPrompt(), Does.Contain("casting writes are blocked"));
+            Assert.That(BuildPrompt(), Does.Contain("Targeted Squad casting protection is active"));
             Assert.That(BuildPrompt(), Does.Not.Contain(Path.Combine("casting", "policy.json")));
             Assert.That(adapter.TryPublishRuntime(refreshInFlight, workspace.RootPath, legacy,
                 new SquadInstallationStateService().GetState(workspace.RootPath, legacy)), Is.False);

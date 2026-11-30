@@ -1,5 +1,26 @@
 import type { SquadPromptAttachment } from "./squadService.js";
 
+export type CastingProtectionPaths = {
+    castingTeamRoot?: string;
+    castingProtectedPaths?: string[];
+};
+
+export function parseCastingProtectionPaths(record: Record<string, unknown>): CastingProtectionPaths {
+    const result: CastingProtectionPaths = {};
+    if (record.castingTeamRoot !== undefined && record.castingTeamRoot !== null) {
+        if (typeof record.castingTeamRoot !== "string" || !record.castingTeamRoot.trim())
+            throw new TypeError("castingTeamRoot must be a non-empty resolved path.");
+        result.castingTeamRoot = record.castingTeamRoot;
+    }
+    if (record.castingProtectedPaths !== undefined && record.castingProtectedPaths !== null) {
+        if (!Array.isArray(record.castingProtectedPaths) ||
+            !record.castingProtectedPaths.every((value): value is string => typeof value === "string" && !!value.trim()))
+            throw new TypeError("castingProtectedPaths must contain non-empty resolved paths.");
+        result.castingProtectedPaths = record.castingProtectedPaths;
+    }
+    return result;
+}
+
 export type SteerRequest = {
     type: "steer";
     requestId: string;
@@ -7,6 +28,8 @@ export type SteerRequest = {
     steeringTurnId: string;
     prompt: string;
     protectCasting?: boolean;
+    castingTeamRoot?: string;
+    castingProtectedPaths?: string[];
     attachments?: SquadPromptAttachment[];
 };
 
@@ -178,6 +201,7 @@ export function tryParseSteerRequest(value: unknown): SteerRequest | null {
         steeringTurnId,
         prompt,
         protectCasting: record.protectCasting !== false,
+        ...parseCastingProtectionPaths(record),
         ...(attachments && attachments.length > 0 ? { attachments } : {})
     };
 }

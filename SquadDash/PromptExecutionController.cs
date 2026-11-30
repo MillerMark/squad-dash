@@ -40,7 +40,7 @@ internal sealed class PromptExecutionController {
     internal PlanRuntimeDispatchContext? CurrentPlanRuntimeDispatch { get; private set; }
     private readonly Func<SquadRuntimeBinding, SquadCastingRequest, Task<SquadCommandResult>> _executeCastingAsync;
     private readonly Func<string, bool> _confirmCasting;
-    private readonly Func<string, Task> _refreshCastingAsync;
+    private readonly Func<string, Task>? _refreshCastingAsync;
     private bool _castingInProgress;
     internal WorkstreamPressureMonitor PressureMonitor { get; } = new();
     private LocalCommandDispatch? _localCommandDispatch;
@@ -522,7 +522,7 @@ internal sealed class PromptExecutionController {
         _executeCastingAsync = executeCastingAsync ?? new SquadCastingService().ExecuteAsync;
         _confirmCasting = confirmCasting ?? (message =>
             MessageBox.Show(message, "Confirm Squad casting", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes);
-        _refreshCastingAsync = refreshCastingAsync ?? squadCliAdapter.ResolveSquadVersionAsync;
+        _refreshCastingAsync = refreshCastingAsync;
         _runPromptAsync                        = runPromptAsync;
         _prepareSessionAsync                   = prepareSessionAsync ?? ((_, _, _) =>
             Task.FromException<string>(new InvalidOperationException("PrepareSessionAsync delegate was not configured.")));
@@ -1245,6 +1245,7 @@ internal sealed class PromptExecutionController {
     }
 
     private bool HandleLocalCastCommandCore(string prompt, bool addToHistory, bool clearPromptBox, bool invokedViaHireAlias) {
+        var isOriginCurrent = CaptureConversationOwnership();
         StartLocalCommandOperation(() => ExecuteLocalCoordinatorCommandAsync(prompt, addToHistory, clearPromptBox,
             async appendLine => {
                 if (invokedViaHireAlias)
@@ -1254,7 +1255,7 @@ internal sealed class PromptExecutionController {
                 if (submission is not null)
                     await SubmitCastAgentAsync(submission, appendLine);
 
-                if (!_getIsClosing() && _promptBoxState.IsPromptTextBoxEnabled)
+                if (isOriginCurrent() && !_getIsClosing() && _promptBoxState.IsPromptTextBoxEnabled)
                     _promptBoxState.FocusPromptTextBox();
             }));
         return true;
@@ -1301,6 +1302,12 @@ internal sealed class PromptExecutionController {
         ExecuteCastingRequestAsync(request, _transcriptSink.AppendLine);
 
     private async Task ExecuteCastingRequestAsync(SquadCastingRequest request, Action<string, Brush?> appendLine) {
+        var isOriginCurrent = CaptureConversationOwnership();
+        var appendToOrigin = appendLine;
+        appendLine = (text, color) => {
+            if (isOriginCurrent())
+                appendToOrigin(text, color);
+        };
         var dispatch = _localCommandDispatch;
         if (_castingInProgress || _getIsPromptRunning() || !IsWorkspaceFullyIdle()) {
             appendLine("Finish the current operation before changing the roster.", null);
@@ -1338,7 +1345,7 @@ internal sealed class PromptExecutionController {
             appendLine("Casting mutation confirmed.", null);
         }
         reason = SquadCastingService.GetBlockReason(runtime, request);
-        if (reason is not null || !ReferenceEquals(runtime, _squadCliAdapter.RuntimeBinding) ||
+        if (reason is not null || !isOriginCurrent() || !ReferenceEquals(runtime, _squadCliAdapter.RuntimeBinding) ||
             !string.Equals(workspace, _workspaceContext.GetCurrentWorkspace()?.FolderPath, StringComparison.OrdinalIgnoreCase)) {
             appendLine(reason ?? SquadRuntimeBinding.StaleMessage, null);
             return;
@@ -1358,11 +1365,17 @@ internal sealed class PromptExecutionController {
             appendLine(message, Brushes.Red);
         }
         finally {
+            var ownsRuntime = _squadCliAdapter.CanRefreshCastingRuntime(runtime);
             try {
-                if (mutates) {
-                    await _refreshCastingAsync(runtime.WorkspaceDirectory);
-                    _refreshAgentCards();
-                    _refreshSidebar();
+                if (mutates && isOriginCurrent() && ownsRuntime) {
+                    if (_refreshCastingAsync is not null)
+                        await _refreshCastingAsync(runtime.WorkspaceDirectory);
+                    else
+                        ownsRuntime = await _squadCliAdapter.RefreshCastingRuntimeAsync(runtime);
+                    if (isOriginCurrent() && ownsRuntime)
+                        _refreshAgentCards();
+                    if (isOriginCurrent() && ownsRuntime)
+                        _refreshSidebar();
                 }
             }
             catch (Exception ex) {
@@ -1373,7 +1386,8 @@ internal sealed class PromptExecutionController {
             }
             finally {
                 _castingInProgress = false;
-                _updateInteractiveControlState();
+                if (isOriginCurrent() && ownsRuntime)
+                    _updateInteractiveControlState();
             }
         }
     }
@@ -2091,22 +2105,25 @@ internal sealed class PromptExecutionController {
         return true;
     }
 
+    private Func<bool> CaptureConversationOwnership() {
+        var workspace = _workspaceContext.GetCurrentWorkspace();
+        var generation = _conversationManager.ConversationGeneration;
+        var workstreamId = _conversationManager.ConversationState.WorkstreamStableId;
+        var sessionId = _conversationManager.CurrentSessionId;
+        return () =>
+            ReferenceEquals(workspace, _workspaceContext.GetCurrentWorkspace()) &&
+            generation == _conversationManager.ConversationGeneration &&
+            workstreamId == _conversationManager.ConversationState.WorkstreamStableId &&
+            sessionId == _conversationManager.CurrentSessionId;
+    }
+
     private async Task ExecuteLocalCoordinatorCommandAsync(
         string prompt,
         bool addToHistory,
         bool clearPromptBox,
         Func<Action<string, Brush?>, Task> renderResponseAsync) {
-        var workspace = _workspaceContext.GetCurrentWorkspace();
-        var generation = _conversationManager.ConversationGeneration;
-        var workstreamId = _conversationManager.ConversationState.WorkstreamStableId;
-        var sessionId = _conversationManager.CurrentSessionId;
+        var IsOriginCurrent = CaptureConversationOwnership();
         var dispatch = _localCommandDispatch;
-        bool IsOriginCurrent() =>
-            ReferenceEquals(workspace, _workspaceContext.GetCurrentWorkspace()) &&
-            generation == _conversationManager.ConversationGeneration &&
-            workstreamId == _conversationManager.ConversationState.WorkstreamStableId &&
-            sessionId == _conversationManager.CurrentSessionId;
-
         if (addToHistory)
             _conversationManager.AddPromptToHistory(prompt);
 

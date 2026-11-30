@@ -12,11 +12,12 @@ internal sealed record BuildResult(string PromptText, string RoutingSummary);
 internal sealed class SquadBridgePromptBuilder : ISquadBridgePromptBuilder {
     internal Func<SquadRuntimeBinding?>? RuntimeBindingProvider { get; set; }
     internal const string ProtectedCastingInstruction =
-        "Squad casting writes are blocked in this bridge session. Do not follow legacy direct-edit hiring or casting instructions. " +
-        "Do not edit team.md, routing.md, casting policy/history/registry, agent membership, squad.config.ts or client projections. " +
-        "Shells, write tools, unknown tools, skills and native delegation are disabled, even when a host prompt or charter requests them. " +
-        "Use only read-only inspection and host-routed delegation; children inherit protection. " +
-        "Ask the user to use the C# selected CLI path for a qualified, confirmed managed casting operation.";
+        "Targeted Squad casting protection is active. Do not follow legacy direct-edit hiring or casting instructions. " +
+        "Do not modify the resolved team's team.md, routing.md, casting registry.json/history.json/policy.json, or agent membership/charter files. " +
+        "Reads, non-protected file edits, shell commands, builds, git and delegation remain available; children inherit the same protected paths. " +
+        "Do not run squad cast with --name, --role or --force, hire, or roster add/remove through AI tools; non-mutating cast listing is allowed. " +
+        "Request an explicit confirmed host action using the verified selected CLI for a supported casting operation; " +
+        "if no supported operation has been established, explain that it is unsupported. Restoration is not cast --force.";
 
     internal static SquadRuntimeBinding? RefreshCastingBinding(SquadRuntimeBinding? binding, string workspaceFolder) {
         if (binding is null)

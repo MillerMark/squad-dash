@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import readline from "node:readline";
 import { SquadBridgeService, buildNamedAgentPrompt, type PlanDelegationGuard, type SquadRunHandlers, type SquadNamedAgentRequest, type SquadNamedAgentRoute, type SubagentLifecycleInfo, type ToolLifecycleEvent } from "./squadService.js";
-import { SteerRequestDispatcher, tryParseSteerRequest, type SteerRequest } from "./steeringProtocol.js";
+import { SteerRequestDispatcher, tryParseSteerRequest, parseCastingProtectionPaths, type SteerRequest } from "./steeringProtocol.js";
 import { RemoteBridge, loadSubSquadsConfig, resolveSubSquad } from "@bradygaster/squad-sdk";
 import { resolveGlobalSquadPath, resolvePersonalSquadDir } from "@bradygaster/squad-sdk/resolution";
 import { resolvePersonalAgents } from "@bradygaster/squad-sdk/agents/personal";
@@ -18,6 +18,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 type PromptRequest = {
     type?: "prompt";
     protectCasting?: boolean;
+    castingTeamRoot?: string;
+    castingProtectedPaths?: string[];
     requestId?: string;
     prompt: string;
     cwd: string;
@@ -34,6 +36,8 @@ type PromptRequest = {
 type PrepareSessionRequest = {
     type: "prepare_session";
     protectCasting?: boolean;
+    castingTeamRoot?: string;
+    castingProtectedPaths?: string[];
     requestId?: string;
     cwd: string;
     sessionId?: string;
@@ -48,6 +52,8 @@ type PrepareSessionRequest = {
 type DelegateRequest = {
     type: "delegate";
     protectCasting?: boolean;
+    castingTeamRoot?: string;
+    castingProtectedPaths?: string[];
     requestId?: string;
     selectedOption: string;
     targetAgent: string;
@@ -64,6 +70,8 @@ type DelegateRequest = {
 type NamedAgentRequest = {
     type: "named_agent";
     protectCasting?: boolean;
+    castingTeamRoot?: string;
+    castingProtectedPaths?: string[];
     requestId?: string;
     targetAgent: string;
     selectedOption: string;
@@ -136,6 +144,8 @@ type HealthCheckRequest = {
 type RunLoopRequest = {
     type: "run_loop";
     protectCasting?: boolean;
+    castingTeamRoot?: string;
+    castingProtectedPaths?: string[];
     requestId?: string;
     loopMdPath: string;
     displayLoopMdPath?: string;
@@ -605,6 +615,7 @@ function tryParsePromptRequest(parsed: Partial<PromptRequest>): PromptRequest | 
     return {
         type: "prompt",
         protectCasting: parsed.protectCasting !== false,
+        ...parseCastingProtectionPaths(parsed),
         requestId,
         prompt,
         cwd,
@@ -630,6 +641,7 @@ function tryParsePrepareSessionRequest(parsed: Partial<PrepareSessionRequest>): 
     return {
         type: "prepare_session",
         protectCasting: parsed.protectCasting !== false,
+        ...parseCastingProtectionPaths(parsed),
         requestId: extractRequiredOrUUID(parsed.requestId),
         cwd,
         sessionId: extractOptionalString(parsed.sessionId),
@@ -667,6 +679,7 @@ function tryParseDelegateRequest(parsed: Partial<DelegateRequest>): DelegateRequ
     return {
         type: "delegate",
         protectCasting: parsed.protectCasting !== false,
+        ...parseCastingProtectionPaths(parsed),
         requestId,
         selectedOption,
         targetAgent,
@@ -691,6 +704,7 @@ function tryParseNamedAgentRequest(parsed: Partial<NamedAgentRequest>): NamedAge
     return {
         type: "named_agent",
         protectCasting: parsed.protectCasting !== false,
+        ...parseCastingProtectionPaths(parsed),
         requestId: extractOptionalString(parsed.requestId),
         targetAgent,
         selectedOption,
@@ -722,6 +736,7 @@ function tryParseRunLoopRequest(parsed: Partial<RunLoopRequest>): RunLoopRequest
     return {
         type: "run_loop",
         protectCasting: parsed.protectCasting !== false,
+        ...parseCastingProtectionPaths(parsed),
         requestId,
         loopMdPath,
         displayLoopMdPath,
@@ -1283,6 +1298,8 @@ async function handlePrepareSession(request: PrepareSessionRequest) {
     await bridge.prepareSession({
         cwd: request.cwd,
         protectCasting: request.protectCasting,
+        castingTeamRoot: request.castingTeamRoot,
+        castingProtectedPaths: request.castingProtectedPaths,
         sessionId: request.sessionId,
         configDir: request.configDir,
         model: request.model,
@@ -1446,6 +1463,8 @@ async function handleNamedAgent(request: NamedAgentRequest): Promise<void> {
             {
                 cwd: request.cwd,
                 protectCasting: request.protectCasting,
+                castingTeamRoot: request.castingTeamRoot,
+                castingProtectedPaths: request.castingProtectedPaths,
                 parentSessionId: request.sessionId,
                 selectedOption: request.selectedOption,
                 handoffContext,
@@ -1931,10 +1950,13 @@ async function main() {
             request.prompt,
             request.steeringTurnId,
             request.attachments,
-            request.protectCasting),
+            request.protectCasting,
+            request.castingTeamRoot,
+            request.castingProtectedPaths),
         emit,
         request => bridge.tightenSteeringProtection(
-            request.sessionId, request.steeringTurnId, request.protectCasting));
+            request.sessionId, request.steeringTurnId, request.protectCasting,
+            request.castingTeamRoot, request.castingProtectedPaths));
 
     for await (const line of rl) {
         const request = tryParseRequest(line);

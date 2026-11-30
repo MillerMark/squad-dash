@@ -103,6 +103,7 @@ internal sealed class TranscriptConversationManager {
     private int _virtualWindowGeneration;
     private int _conversationGeneration;
     private int _conversationLoadGeneration;
+    private int _sessionPointerGeneration;
     private readonly HashSet<RestoredToolLocator> _restoredIncompleteTools = [];
 
     // Pending session-gap boundary to inject at the end of the loaded conversation turns.
@@ -116,7 +117,7 @@ internal sealed class TranscriptConversationManager {
     }
 
     internal WorkspaceConversationStore ConversationStore => _conversationStore;
-    internal int ConversationGeneration => _conversationLoadGeneration;
+    internal int ConversationGeneration => unchecked(_conversationLoadGeneration + _sessionPointerGeneration);
 
     internal string? CurrentSessionId {
         get => _currentSessionId;
@@ -2977,7 +2978,12 @@ internal sealed class TranscriptConversationManager {
     }
 
     private void SetCurrentSessionId(string? sessionId) {
-        _currentSessionId = NormalizeSessionId(sessionId);
+        var normalizedSessionId = NormalizeSessionId(sessionId);
+        // Session-only transitions invalidate pending commands without cancelling
+        // transcript materialization. Returning to the same session is still a transition.
+        if (!string.Equals(_currentSessionId, normalizedSessionId, StringComparison.Ordinal))
+            ++_sessionPointerGeneration;
+        _currentSessionId = normalizedSessionId;
         _conversationState = _conversationState with {
             SessionId = _currentSessionId,
             RecentSessionIds = BuildRecentSessionIds(_conversationState.GetRecentSessionIds(), _currentSessionId)

@@ -450,11 +450,11 @@ for (const type of bridgeRoutes) {
             const { args } = forwarded[0];
             if (type === "steer") {
                 assert.deepEqual(JSON.parse(JSON.stringify(harness.calls[0].args)), [
-                    request.sessionId, request.steeringTurnId, expected
+                    request.sessionId, request.steeringTurnId, expected, null, null
                 ], "apply fresh protection before serializing delivery");
-                assert.equal(args.length, 5, "steer must forward protection as the fifth argument");
+                assert.equal(args.length, 7, "steer must forward protection and resolved paths");
                 assert.deepEqual(JSON.parse(JSON.stringify(args)), [
-                    request.sessionId, request.prompt, request.steeringTurnId, request.attachments, expected
+                    request.sessionId, request.prompt, request.steeringTurnId, request.attachments, expected, null, null
                 ]);
                 assert.deepEqual(harness.events, [{
                     type: "steer_result", requestId: request.requestId, sessionId: request.sessionId, accepted: true
@@ -478,6 +478,38 @@ for (const type of bridgeRoutes) {
             }
         });
     }
+}
+
+for (const type of bridgeRoutes) {
+    test(`runPrompt preserves resolved casting paths through ${type}`, async t => {
+        const paths = {
+            castingTeamRoot: "D:\\Shared Team\\.squad",
+            castingProtectedPaths: ["D:\\Shared Team\\.squad\\casting\\registry.json",
+                "D:\\Shared Team\\.squad\\casting\\history.json", "D:\\Shared Team\\.squad\\casting\\policy.json"]
+        };
+        const request = bridgeTestRequest(type, { protectCasting: true, ...paths });
+        const harness = createBridgeTestHarness(t, { requests: [request] });
+        await harness.finish();
+        const parsed = harness.api.tryParseRequest(JSON.stringify(request));
+        assert.equal(parsed.castingTeamRoot, paths.castingTeamRoot);
+        assert.deepEqual(Array.from(parsed.castingProtectedPaths), paths.castingProtectedPaths);
+        if (type === "run_loop") {
+            assert.deepEqual(harness.calls, [], "CLI loop remains outside the guarded SDK session boundary");
+            return;
+        }
+        const { args } = harness.calls.find(call => call.name === bridgeServiceMethod[type]);
+        if (type === "steer") {
+            assert.equal(args[5], paths.castingTeamRoot);
+            assert.deepEqual(Array.from(args[6]), paths.castingProtectedPaths);
+            const immediate = harness.calls.find(call => call.name === "tightenSteeringProtection").args;
+            assert.equal(immediate[3], paths.castingTeamRoot);
+            assert.deepEqual(Array.from(immediate[4]), paths.castingProtectedPaths);
+        } else {
+            const options = args[type === "prompt" ? 2 : 0];
+            assert.equal(options.castingTeamRoot, paths.castingTeamRoot);
+            assert.deepEqual(Array.from(options.castingProtectedPaths), paths.castingProtectedPaths);
+        }
+    });
 }
 
 for (const [label, fields, expected] of castingFlagCases) {

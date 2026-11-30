@@ -1284,20 +1284,35 @@ public sealed class SquadSdkProcess : IAsyncDisposable {
             return request;
         binding = SquadBridgePromptBuilder.RefreshCastingBinding(binding, cwd);
         var protectCasting = binding?.ProtectCasting != false;
-        var instruction = binding is null ? string.Empty : SquadBridgePromptBuilder.CastingInstruction(binding);
+        // Unbound steering inherits its existing bridge session's resolved paths.
+        // All workspace-bearing routes resolve linked/external state in the host, not from the prompt.
+        var teamRoot = string.IsNullOrWhiteSpace(cwd) ? null
+            : SquadWorkspaceLayoutResolver.ResolveTeamFilePath(cwd);
+        string[]? protectedPaths = teamRoot is null ? null : [
+            Path.Combine(teamRoot, "casting", "registry.json"),
+            Path.Combine(teamRoot, "casting", "history.json"),
+            Path.Combine(teamRoot, "casting", "policy.json")
+        ];
+        var instruction = SquadBridgePromptBuilder.CastingInstruction(binding);
         string AppendInstruction(string text) => string.IsNullOrEmpty(instruction)
             ? text : text + Environment.NewLine + instruction;
         return request switch {
             SquadSdkPromptRequest prompt => prompt with {
-                ProtectCasting = protectCasting, Prompt = AppendInstruction(prompt.Prompt) },
+                ProtectCasting = protectCasting, CastingTeamRoot = teamRoot, CastingProtectedPaths = protectedPaths,
+                Prompt = AppendInstruction(prompt.Prompt) },
             SquadSdkDelegateRequest delegation => delegation with {
-                ProtectCasting = protectCasting, SelectedOption = AppendInstruction(delegation.SelectedOption) },
+                ProtectCasting = protectCasting, CastingTeamRoot = teamRoot, CastingProtectedPaths = protectedPaths,
+                SelectedOption = AppendInstruction(delegation.SelectedOption) },
             SquadSdkNamedAgentRequest named => named with {
-                ProtectCasting = protectCasting, SelectedOption = AppendInstruction(named.SelectedOption) },
+                ProtectCasting = protectCasting, CastingTeamRoot = teamRoot, CastingProtectedPaths = protectedPaths,
+                SelectedOption = AppendInstruction(named.SelectedOption) },
             SquadSdkSteerRequest steer => steer with {
-                ProtectCasting = protectCasting, Prompt = AppendInstruction(steer.Prompt) },
-            SquadSdkPrepareSessionRequest prepare => prepare with { ProtectCasting = protectCasting },
-            SquadSdkRunLoopRequest loop => loop with { ProtectCasting = protectCasting },
+                ProtectCasting = protectCasting, CastingTeamRoot = teamRoot, CastingProtectedPaths = protectedPaths,
+                Prompt = AppendInstruction(steer.Prompt) },
+            SquadSdkPrepareSessionRequest prepare => prepare with {
+                ProtectCasting = protectCasting, CastingTeamRoot = teamRoot, CastingProtectedPaths = protectedPaths },
+            SquadSdkRunLoopRequest loop => loop with {
+                ProtectCasting = protectCasting, CastingTeamRoot = teamRoot, CastingProtectedPaths = protectedPaths },
             _ => request
         };
     }
@@ -2661,7 +2676,9 @@ internal sealed record SquadSdkPromptRequest(
     [property: JsonPropertyName("temporaryAgentRoute"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SquadSdkNamedAgentRoute? TemporaryAgentRoute = null,
     [property: JsonPropertyName("planDelegationGuard"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SquadSdkPlanDelegationGuard? PlanDelegationGuard = null,
     [property: JsonPropertyName("profileId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ProfileId = null,
-    [property: JsonPropertyName("protectCasting")] bool ProtectCasting = true);
+    [property: JsonPropertyName("protectCasting")] bool ProtectCasting = true,
+    [property: JsonPropertyName("castingTeamRoot"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CastingTeamRoot = null,
+    [property: JsonPropertyName("castingProtectedPaths"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? CastingProtectedPaths = null);
 
 internal sealed record SquadSdkPrepareSessionRequest(
     [property: JsonPropertyName("cwd")] string Cwd,
@@ -2674,7 +2691,9 @@ internal sealed record SquadSdkPrepareSessionRequest(
     [property: JsonPropertyName("namedAgentRoutes"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<SquadSdkNamedAgentRoute>? NamedAgentRoutes = null,
     [property: JsonPropertyName("temporaryAgentRoute"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SquadSdkNamedAgentRoute? TemporaryAgentRoute = null,
     [property: JsonPropertyName("profileId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ProfileId = null,
-    [property: JsonPropertyName("protectCasting")] bool ProtectCasting = true);
+    [property: JsonPropertyName("protectCasting")] bool ProtectCasting = true,
+    [property: JsonPropertyName("castingTeamRoot"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CastingTeamRoot = null,
+    [property: JsonPropertyName("castingProtectedPaths"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? CastingProtectedPaths = null);
 
 public sealed record SquadSdkKnownPlanWork(
     [property: JsonPropertyName("planId")] string PlanId,
@@ -2708,7 +2727,9 @@ internal sealed record SquadSdkDelegateRequest(
     [property: JsonPropertyName("namedAgentRoutes"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<SquadSdkNamedAgentRoute>? NamedAgentRoutes = null,
     [property: JsonPropertyName("temporaryAgentRoute"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SquadSdkNamedAgentRoute? TemporaryAgentRoute = null,
     [property: JsonPropertyName("profileId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ProfileId = null,
-    [property: JsonPropertyName("protectCasting")] bool ProtectCasting = true);
+    [property: JsonPropertyName("protectCasting")] bool ProtectCasting = true,
+    [property: JsonPropertyName("castingTeamRoot"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CastingTeamRoot = null,
+    [property: JsonPropertyName("castingProtectedPaths"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? CastingProtectedPaths = null);
 
 internal sealed record SquadSdkNamedAgentRequest(
     [property: JsonPropertyName("targetAgent")] string TargetAgent,
@@ -2724,7 +2745,9 @@ internal sealed record SquadSdkNamedAgentRequest(
     [property: JsonPropertyName("approvalGroupContext"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ApprovalGroupContext = null,
     [property: JsonPropertyName("agentRoute"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SquadSdkNamedAgentRoute? AgentRoute = null,
     [property: JsonPropertyName("temporaryAgentRoute"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SquadSdkNamedAgentRoute? TemporaryAgentRoute = null,
-    [property: JsonPropertyName("protectCasting")] bool ProtectCasting = true);
+    [property: JsonPropertyName("protectCasting")] bool ProtectCasting = true,
+    [property: JsonPropertyName("castingTeamRoot"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CastingTeamRoot = null,
+    [property: JsonPropertyName("castingProtectedPaths"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? CastingProtectedPaths = null);
 
 internal sealed record SquadSdkNamedAgentRoute(
     [property: JsonPropertyName("handle")] string Handle,
@@ -2753,7 +2776,9 @@ internal sealed record SquadSdkSteerRequest(
     [property: JsonPropertyName("prompt")] string Prompt,
     [property: JsonPropertyName("requestId")] string RequestId,
     [property: JsonPropertyName("type")] string Type = "steer",
-    [property: JsonPropertyName("protectCasting")] bool ProtectCasting = true);
+    [property: JsonPropertyName("protectCasting")] bool ProtectCasting = true,
+    [property: JsonPropertyName("castingTeamRoot"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CastingTeamRoot = null,
+    [property: JsonPropertyName("castingProtectedPaths"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? CastingProtectedPaths = null);
 
 public sealed record SquadSdkSteerResult(
     bool Accepted,
@@ -2777,7 +2802,9 @@ internal sealed record SquadSdkRunLoopRequest(
     [property: JsonPropertyName("requestId")] string? RequestId,
     [property: JsonPropertyName("sessionId")] string? SessionId,
     [property: JsonPropertyName("displayLoopMdPath"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DisplayLoopMdPath,
-    [property: JsonPropertyName("protectCasting")] bool ProtectCasting = true)
+    [property: JsonPropertyName("protectCasting")] bool ProtectCasting = true,
+    [property: JsonPropertyName("castingTeamRoot"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CastingTeamRoot = null,
+    [property: JsonPropertyName("castingProtectedPaths"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? CastingProtectedPaths = null)
 {
     public SquadSdkRunLoopRequest(
         string loopMdPath,

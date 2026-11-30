@@ -16,6 +16,7 @@ internal sealed class PromptExecutionControllerCastingTurnTests {
     private TranscriptConversationManager _conversation = null!;
     private readonly List<TranscriptTurnView> _turns = [];
     private readonly List<TranscriptTurnView> _finalized = [];
+    private readonly List<string> _uiEvents = [];
     private bool _running;
     private int _runnerCalls;
 
@@ -34,6 +35,7 @@ internal sealed class PromptExecutionControllerCastingTurnTests {
         _thread = new TranscriptThreadState("coordinator", TranscriptThreadKind.Coordinator, "Squad", DateTimeOffset.UtcNow);
         _turns.Clear();
         _finalized.Clear();
+        _uiEvents.Clear();
         _running = false;
         _runnerCalls = 0;
     }
@@ -418,6 +420,217 @@ internal sealed class PromptExecutionControllerCastingTurnTests {
         });
     });
 
+    [TestCase("/roster add rai", false)]
+    [TestCase("/cast", false)]
+    [TestCase("/hire", true)]
+    public void DelayedMutationCannotRefreshReplacementWorkspace(string command, bool returnToOrigin) => RunOnDispatcher(async () => {
+        var resolver = UseRealAdapter();
+        var runner = new TaskCompletionSource<SquadCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var controller = CreateController(() => runner.Task, submission: VerifiedSubmission(), useProductionRefresh: true,
+            castingService: new SquadCastingService(new CastingCommands(() => runner.Task), resolver));
+        var originFolder = _workspace.FolderPath;
+        var originBinding = _adapter.RuntimeBinding!;
+        var execution = controller.ExecutePromptAsync(command, false, false);
+        var origin = _turns.Single();
+        SwitchWorkspace(Path.Combine(_root, "replacement"));
+        if (returnToOrigin)
+            SwitchWorkspace(originFolder);
+        var replacementBinding = _adapter.RuntimeBinding!;
+        var later = BeginTurn("replacement prompt");
+        AppendLine("replacement response", null);
+        _conversation.SaveTranscriptTurnToConversation(later, DateTimeOffset.Now, "local-command-execute");
+        await _conversation.WaitForPendingSavesAsync();
+        var uiBeforeCompletion = _uiEvents.ToArray();
+
+        // Simulate partial CLI writes in A after the host has selected B.
+        WriteUnqualifiedCastingState(originFolder);
+        runner.SetResult(new SquadCommandResult(false, 1, "", "", "obsolete partial mutation"));
+        var outcome = await execution;
+        await _conversation.WaitForPendingSavesAsync();
+        Assert.Multiple(() => {
+            Assert.That(resolver.Workspaces, Is.Empty, "Stale cleanup must not even begin a shared refresh.");
+            Assert.That(_adapter.RuntimeBinding, Is.SameAs(replacementBinding));
+            Assert.That(replacementBinding.IsCurrent(), Is.True);
+            Assert.That(originBinding.IsCurrent(), Is.False);
+            Assert.That(_uiEvents, Is.EqualTo(uiBeforeCompletion));
+            Assert.That(_thread.CurrentTurn, Is.SameAs(later));
+            Assert.That(later.ResponseTextBuilder.ToString(), Is.EqualTo("replacement response"));
+            Assert.That(origin.ResponseTextBuilder.ToString(), Does.Not.Contain("obsolete partial mutation"));
+            Assert.That(origin.PersistedRecord, Is.Null);
+            Assert.That(_finalized, Does.Not.Contain(origin));
+            Assert.That(Reopen().Turns.Single().ResponseText, Is.EqualTo("replacement response"));
+            Assert.That(new WorkspaceConversationStore(_storeRoot).Load(originFolder).Turns.Any(t => t.Prompt == command), Is.False);
+            Assert.That(outcome.Succeeded, Is.False);
+            Assert.That(controller.LastDispatchSucceeded, Is.False);
+        });
+    });
+
+    [TestCase("/roster add rai", false, false)]
+    [TestCase("/cast", false, false)]
+    [TestCase("/hire", true, false)]
+    [TestCase("/cast", false, true)]
+    public void DelayedRealAdapterRefreshCannotPublishOrTouchReplacementUi(
+        string command, bool returnToOrigin, bool refreshFails) => RunOnDispatcher(async () => {
+        var resolver = UseRealAdapter();
+        var refresh = new TaskCompletionSource<ResolvedCliCandidate>(TaskCreationOptions.RunContinuationsAsynchronously);
+        resolver.Resolve = _ => refresh.Task;
+        var controller = CreateController(
+            () => Task.FromResult(new SquadCommandResult(true, 0, "", "", "origin mutation completed")),
+            submission: VerifiedSubmission(), useProductionRefresh: true,
+            castingService: new SquadCastingService(new CastingCommands(
+                () => Task.FromResult(new SquadCommandResult(true, 0, "", "", "origin mutation completed"))), resolver));
+        var originFolder = _workspace.FolderPath;
+        var execution = controller.ExecutePromptAsync(command, false, false);
+        var origin = _turns.Single();
+        Assert.That(resolver.Workspaces, Is.EqualTo(new[] { originFolder }));
+        Assert.That(execution.IsCompleted, Is.False);
+        SwitchWorkspace(Path.Combine(_root, "replacement"));
+        if (returnToOrigin)
+            SwitchWorkspace(originFolder);
+        var replacementBinding = _adapter.RuntimeBinding!;
+        var later = BeginTurn("replacement during refresh");
+        AppendLine("replacement response", null);
+        _conversation.SaveTranscriptTurnToConversation(later, DateTimeOffset.Now, "local-command-execute");
+        await _conversation.WaitForPendingSavesAsync();
+        var uiBeforeCompletion = _uiEvents.ToArray();
+        if (refreshFails)
+            refresh.SetException(new IOException("obsolete refresh failure"));
+        else
+            refresh.SetResult(SquadRuntimeCapabilityConsistencyTests.Candidate("2.0.0"));
+        var outcome = await execution;
+        await _conversation.WaitForPendingSavesAsync();
+        Assert.Multiple(() => {
+            Assert.That(_adapter.RuntimeBinding, Is.SameAs(replacementBinding));
+            Assert.That(replacementBinding.IsCurrent(), Is.True);
+            Assert.That(_uiEvents, Is.EqualTo(uiBeforeCompletion));
+            Assert.That(_thread.CurrentTurn, Is.SameAs(later));
+            Assert.That(later.ResponseTextBuilder.ToString(), Is.EqualTo("replacement response"));
+            Assert.That(origin.ResponseTextBuilder.ToString(), Does.Not.Contain("obsolete refresh failure"));
+            Assert.That(origin.PersistedRecord, Is.Null);
+            Assert.That(_finalized, Does.Not.Contain(origin));
+            Assert.That(Reopen().Turns.Single().ResponseText, Is.EqualTo("replacement response"));
+            Assert.That(new WorkspaceConversationStore(_storeRoot).Load(originFolder).Turns.Any(t => t.Prompt == command), Is.False);
+            Assert.That(outcome.Succeeded, Is.False);
+            Assert.That(controller.LastDispatchSucceeded, Is.False);
+        });
+    });
+
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(true, true)]
+    public void RealAdapterRejectsStaleCastingRefreshBeforeResolution(
+        bool invalidateOrigin, bool returnToOrigin) => RunOnDispatcher(async () => {
+        var resolver = UseRealAdapter();
+        var origin = _adapter.RuntimeBinding!;
+        if (invalidateOrigin)
+            Assert.That(origin.InvalidateIfCurrent!(), Is.True);
+        var replacement = SquadRuntimeCapabilityConsistencyTests.Publish(_adapter, Path.Combine(_root, "replacement"),
+            SquadRuntimeCapabilityConsistencyTests.Candidate("0.13.0"));
+        if (returnToOrigin)
+            replacement = SquadRuntimeCapabilityConsistencyTests.Publish(_adapter, origin.WorkspaceDirectory,
+                SquadRuntimeCapabilityConsistencyTests.Candidate("2.0.0"));
+        Assert.That(await _adapter.RefreshCastingRuntimeAsync(origin), Is.False);
+        Assert.Multiple(() => {
+            Assert.That(resolver.Workspaces, Is.Empty);
+            Assert.That(_adapter.RuntimeBinding, Is.SameAs(replacement));
+            Assert.That(replacement.IsCurrent(), Is.True);
+        });
+    });
+
+    [TestCase("success")]
+    [TestCase("failure")]
+    [TestCase("exception")]
+    public void RealCastingMutationRefreshesOwnInvalidationAndObservesPartialChanges(string result) => RunOnDispatcher(async () => {
+        var resolver = UseRealAdapter();
+        var original = _adapter.RuntimeBinding!;
+        Assert.That(original.WorkspaceSafety.ProtectCasting, Is.False);
+        Task<SquadCommandResult> Mutate() {
+            WriteUnqualifiedCastingState(_workspace.FolderPath);
+            return result == "exception"
+                ? Task.FromException<SquadCommandResult>(new IOException("partial CLI result"))
+                : Task.FromResult(new SquadCommandResult(result == "success", result == "success" ? 0 : 1, "", "", "partial CLI result"));
+        }
+        var controller = CreateController(Mutate, useProductionRefresh: true,
+            castingService: new SquadCastingService(new CastingCommands(Mutate), resolver));
+        var outcome = await controller.ExecutePromptAsync("/roster add rai", false, false);
+        Assert.Multiple(() => {
+            Assert.That(outcome.Succeeded, Is.EqualTo(result == "success"));
+            Assert.That(resolver.Workspaces, Is.EqualTo(new[] { _workspace.FolderPath }));
+            Assert.That(_adapter.RuntimeBinding!.IsCurrent(), Is.True);
+            Assert.That(_adapter.RuntimeBinding.WorkspaceSafety.ProtectCasting, Is.True);
+            Assert.That(original.IsCurrent(), Is.False);
+            Assert.That(_uiEvents, Does.Contain("cards").And.Contain("sidebar").And.Contain("controls"));
+            Assert.That(Reopen().Turns.Single().ResponseText, Does.Contain("partial CLI result"));
+        });
+    });
+
+    [TestCase("/cast list")]
+    [TestCase("/roster add rai")]
+    [TestCase("/cast")]
+    [TestCase("/hire")]
+    public void ProductionResumeRoundTripInvalidatesDelayedCasting(string command) => RunOnDispatcher(async () => {
+        var resolver = UseRealAdapter();
+        var runner = new TaskCompletionSource<SquadCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var controller = CreateController(() => runner.Task, submission: VerifiedSubmission(), useProductionRefresh: true);
+        _conversation.CurrentSessionId = "session-two";
+        _conversation.CurrentSessionId = "session-one";
+        Assert.That(_conversation.TryResumeSession("session-one").Succeeded, Is.True);
+        await _conversation.WaitForPendingSavesAsync();
+        var generation = _conversation.ConversationGeneration;
+        var execution = controller.ExecutePromptAsync(command, false, false);
+        var origin = _turns.Single();
+        Assert.That((await controller.ExecutePromptAsync("/resume session-two", false, false)).Succeeded, Is.True);
+        Assert.That(_conversation.CurrentSessionId, Is.EqualTo("session-two"));
+        Assert.That((await controller.ExecutePromptAsync("/resume session-one", false, false)).Succeeded, Is.True);
+        Assert.That(_conversation.CurrentSessionId, Is.EqualTo("session-one"));
+        Assert.That(_conversation.ConversationGeneration, Is.Not.EqualTo(generation));
+        await _conversation.WaitForPendingSavesAsync();
+        var persistedBefore = Reopen();
+        var later = BeginTurn("after resume round trip");
+        AppendLine("replacement response", null);
+        var uiBeforeCompletion = _uiEvents.ToArray();
+        runner.SetResult(new SquadCommandResult(true, 0, "", "", "obsolete session result"));
+        var outcome = await execution;
+        await _conversation.WaitForPendingSavesAsync();
+        var reopened = Reopen();
+        Assert.Multiple(() => {
+            Assert.That(outcome.Succeeded, Is.False);
+            Assert.That(outcome.Error, Does.Contain("originating conversation changed"));
+            Assert.That(controller.LastDispatchSucceeded, Is.False);
+            Assert.That(origin.ResponseTextBuilder.ToString(), Does.Not.Contain("obsolete session result"));
+            Assert.That(origin.PersistedRecord, Is.Null);
+            Assert.That(_finalized, Does.Not.Contain(origin));
+            Assert.That(_thread.CurrentTurn, Is.SameAs(later));
+            Assert.That(later.ResponseTextBuilder.ToString(), Is.EqualTo("replacement response"));
+            Assert.That(_uiEvents, Is.EqualTo(uiBeforeCompletion));
+            Assert.That(resolver.Workspaces, Is.Empty);
+            Assert.That(reopened.SessionId, Is.EqualTo("session-one"));
+            Assert.That(reopened.Turns.Select(t => (t.Prompt, t.ResponseText)),
+                Is.EqualTo(persistedBefore.Turns.Select(t => (t.Prompt, t.ResponseText))));
+            Assert.That(reopened.Turns.Any(t => t.Prompt == command || t.ResponseText.Contains("obsolete session result")), Is.False);
+        });
+    });
+
+    [Test]
+    public void SessionSetterInvalidatesOnlyActualPointerTransitions() => RunOnDispatcher(async () => {
+        var runner = new TaskCompletionSource<SquadCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var controller = CreateController(() => runner.Task);
+        _conversation.CurrentSessionId = "session-one";
+        var generation = _conversation.ConversationGeneration;
+        var execution = controller.ExecutePromptAsync("/cast list", false, false);
+        _conversation.CurrentSessionId = " session-one ";
+        Assert.That(_conversation.ConversationGeneration, Is.EqualTo(generation));
+        Assert.That(_conversation.TryResumeSession("unknown").Succeeded, Is.False);
+        Assert.That(_conversation.ConversationGeneration, Is.EqualTo(generation));
+        _conversation.CurrentSessionId = null;
+        _conversation.CurrentSessionId = "session-one";
+        Assert.That(_conversation.ConversationGeneration, Is.Not.EqualTo(generation));
+        runner.SetResult(new SquadCommandResult(true, 0, "", "", "obsolete setter result"));
+        Assert.That((await execution).Succeeded, Is.False);
+        Assert.That(_turns.Single().ResponseTextBuilder.ToString(), Does.Not.Contain("obsolete setter result"));
+        Assert.That(Reopen().Turns, Is.Empty);
+    });
+
     [TestCase("success")]
     [TestCase("failure")]
     [TestCase("exception")]
@@ -485,6 +698,30 @@ internal sealed class PromptExecutionControllerCastingTurnTests {
 
     private WorkspaceConversationState Reopen() => new WorkspaceConversationStore(_storeRoot).Load(_workspace.FolderPath);
 
+    private CastingResolver UseRealAdapter() {
+        var resolver = new CastingResolver();
+        _adapter = new SquadCliAdapter(new WorkspacePathsProvider(_workspace.FolderPath), resolver);
+        SquadRuntimeCapabilityConsistencyTests.Publish(_adapter, _workspace.FolderPath,
+            SquadRuntimeCapabilityConsistencyTests.Candidate("2.0.0"));
+        return resolver;
+    }
+
+    private void SwitchWorkspace(string folder) {
+        Directory.CreateDirectory(Path.Combine(folder, ".squad"));
+        File.WriteAllText(Path.Combine(folder, ".squad", "team.md"), "# Replacement team");
+        _workspace = new SessionWorkspace(folder, null, null);
+        _conversation.ConversationState = _conversation.ConversationStore.Load(folder);
+        _thread.CurrentTurn = null;
+        _thread.Document.Blocks.Clear();
+        SquadRuntimeCapabilityConsistencyTests.Publish(_adapter, folder,
+            SquadRuntimeCapabilityConsistencyTests.Candidate("0.13.0"));
+    }
+
+    private static void WriteUnqualifiedCastingState(string folder) {
+        Directory.CreateDirectory(Path.Combine(folder, ".squad", "casting"));
+        File.WriteAllText(Path.Combine(folder, ".squad", "casting", "registry.json"), """{"managed":true}""");
+    }
+
     private CastAgentWindow.CastAgentSubmission VerifiedSubmission() =>
         CastAgentWindow.CreateVerifiedSubmission("Test", "Bob", "Engineer", null, _adapter.RuntimeBinding!);
 
@@ -511,7 +748,8 @@ internal sealed class PromptExecutionControllerCastingTurnTests {
     private PromptExecutionController CreateController(
         Func<Task<SquadCommandResult>> runner, bool confirm = true, Func<Task>? refresh = null,
         CastAgentWindow.CastAgentSubmission? submission = null,
-        Func<Action<string, Brush?>, CastAgentWindow.CastAgentSubmission?>? showDialog = null) {
+        Func<Action<string, Brush?>, CastAgentWindow.CastAgentSubmission?>? showDialog = null,
+        bool useProductionRefresh = false, SquadCastingService? castingService = null) {
         var registry = new AgentThreadRegistry(
             beginTranscriptTurn: (_, _) => { }, finalizeCurrentTurnResponse: _ => { },
             collapseCurrentTurnThinking: _ => { }, renderToolEntry: _ => { },
@@ -559,8 +797,8 @@ internal sealed class PromptExecutionControllerCastingTurnTests {
             runPromptAsync: (_, _, _, _, _) => throw new AssertionException("Unexpected provider dispatch."),
             runNamedAgentDelegationAsync: (_, _, _, _, _) => throw new AssertionException("Unexpected delegation."),
             runNamedAgentDirectAsync: (_, _, _, _, _, _) => throw new AssertionException("Unexpected direct dispatch."),
-            workspaceContext: new WorkspaceContext(_workspace),
-            promptBoxState: new PromptBoxState(),
+            workspaceContext: new WorkspaceContext(() => _workspace),
+            promptBoxState: new PromptBoxState(() => _uiEvents.Add("focus")),
             transcriptSink: sink, agentRosterView: new AgentRosterController(() => [], () => null),
             conversationManager: _conversation, backgroundTaskPresenter: background, squadCliAdapter: _adapter,
             getIsPromptRunning: () => _running, setIsPromptRunning: value => _running = value,
@@ -568,8 +806,8 @@ internal sealed class PromptExecutionControllerCastingTurnTests {
             getPendingRoutingRepairRecheck: () => false, setPendingRoutingRepairRecheck: _ => { },
             getPendingSupplementalInstruction: () => null, clearPendingSupplementalInstruction: () => { },
             getPendingQuickReplyRoutingInstruction: () => null, getPendingQuickReplyRouteMode: () => null,
-            updateInteractiveControlState: () => { }, updateLeadAgent: (_, _, _) => { },
-            updateSessionState: _ => { }, refreshAgentCards: () => { }, refreshSidebar: () => { },
+            updateInteractiveControlState: () => _uiEvents.Add("controls"), updateLeadAgent: (_, _, _) => { },
+            updateSessionState: _ => { }, refreshAgentCards: () => _uiEvents.Add("cards"), refreshSidebar: () => _uiEvents.Add("sidebar"),
             setInstallStatus: _ => { }, canShowOwnedWindow: () => false, showTextWindow: (_, _) => { },
             clearSessionView: () => {
                 _conversation.ResetVirtualWindow();
@@ -585,18 +823,41 @@ internal sealed class PromptExecutionControllerCastingTurnTests {
             promptHealthTimer: new DispatcherTimer(), waitForBridgeUiEventsAppliedAsync: () => Task.CompletedTask,
             getModelObservedThisSession: () => false, workspacePaths: new WorkspacePathsProvider(_workspace.FolderPath),
             prepareSessionAsync: (_, _, _) => Task.FromResult("prepared-after-clear"),
-            executeCastingAsync: (_, _) => { _runnerCalls++; return runner(); },
-            confirmCasting: _ => confirm, refreshCastingAsync: _ => refresh?.Invoke() ?? Task.CompletedTask);
+            executeCastingAsync: (binding, request) => {
+                _runnerCalls++;
+                return castingService?.ExecuteAsync(binding, request) ?? runner();
+            },
+            confirmCasting: _ => confirm,
+            refreshCastingAsync: useProductionRefresh ? null : _ => refresh?.Invoke() ?? Task.CompletedTask);
     }
 
-    private sealed class WorkspaceContext(SessionWorkspace workspace) : IWorkspaceContext {
-        public SessionWorkspace GetCurrentWorkspace() => workspace;
+    private sealed class CastingCommands(Func<Task<SquadCommandResult>> run) : ISquadCommandRunner {
+        public Task<SquadCommandResult> RunAsync(SquadCliCommandDefinition command, string activeDirectory) =>
+            throw new AssertionException("Casting must use its captured candidate.");
+        public Task<SquadCommandResult> RunAsync(ResolvedCliCandidate candidate, string activeDirectory,
+            string displayName, IReadOnlyList<string> commandArguments) => run();
+    }
+
+    private sealed class CastingResolver : ISquadCliResolutionService {
+        public List<string> Workspaces { get; } = [];
+        public Func<string, Task<ResolvedCliCandidate>> Resolve { get; set; } =
+            _ => Task.FromResult(SquadRuntimeCapabilityConsistencyTests.Candidate("2.0.0"));
+        public Task<ResolvedCliCandidate> ResolveAsync(string workspaceDir) {
+            Workspaces.Add(workspaceDir);
+            return Resolve(workspaceDir);
+        }
+        public Task<ResolvedCliCandidate> ResolveWithModeAsync(CliSelectionMode mode, string workspaceDir) => ResolveAsync(workspaceDir);
+        public Task<ResolvedCliCandidate> ProbeVersionAsync(ResolvedCliCandidate input) => Task.FromResult(input);
+    }
+
+    private sealed class WorkspaceContext(Func<SessionWorkspace> workspace) : IWorkspaceContext {
+        public SessionWorkspace GetCurrentWorkspace() => workspace();
         public ApplicationSettingsSnapshot GetSettingsSnapshot() => throw new AssertionException("Unexpected settings read.");
     }
 
-    private sealed class PromptBoxState : IPromptBoxState {
+    private sealed class PromptBoxState(Action focus) : IPromptBoxState {
         public void ClearPromptTextBox() { }
-        public void FocusPromptTextBox() { }
+        public void FocusPromptTextBox() => focus();
         public bool IsPromptTextBoxEnabled => true;
         public int QueueCount => 0;
         public string PromptBoxText => "";
