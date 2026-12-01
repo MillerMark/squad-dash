@@ -5,7 +5,13 @@ namespace SquadDash;
 
 // Workspace evidence is deliberately separate from selected CLI version and embedded SDK APIs.
 internal sealed record SquadWorkspaceMutationSafety(bool ProtectCasting, string Diagnostic) {
-    public static SquadWorkspaceMutationSafety Observe(string workspaceDirectory) {
+    public static SquadWorkspaceMutationSafety Observe(string workspaceDirectory) =>
+        Observe(workspaceDirectory, preserveCastingForUpgrade: false);
+
+    internal static SquadWorkspaceMutationSafety ObserveForUpgradePreservingCasting(string workspaceDirectory) =>
+        Observe(workspaceDirectory, preserveCastingForUpgrade: true);
+
+    private static SquadWorkspaceMutationSafety Observe(string workspaceDirectory, bool preserveCastingForUpgrade) {
         try {
             var layout = SquadWorkspaceLayoutResolver.Resolve(workspaceDirectory);
             if (layout is null)
@@ -38,12 +44,16 @@ internal sealed record SquadWorkspaceMutationSafety(bool ProtectCasting, string 
                 }
                 foreach (var name in new[] { "policy.json", "registry.json", "history.json" }) {
                     var path = Path.Combine(root, "casting", name);
-                    var castingSafety = ObserveCastingFile(path, name);
+                    var castingSafety = preserveCastingForUpgrade
+                        ? WorkspaceUpgradeSourceEvidence.ObserveCastingForUpgradePreservingState(path, name)
+                        : ObserveCastingFile(path, name);
                     if (castingSafety.ProtectCasting)
                         return castingSafety;
                 }
             }
-            return new(false, "Observed legacy workspace metadata; no managed ownership inferred from CLI selection.");
+            return new(false, preserveCastingForUpgrade
+                ? "Workspace qualified only for upgrade with existing casting/team bytes preserved; no casting writes authorized."
+                : "Observed legacy workspace metadata; no managed ownership inferred from CLI selection.");
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or NotSupportedException or System.Security.SecurityException) {
             return Protected($"Workspace state cannot be safely interpreted: {ex.Message}");

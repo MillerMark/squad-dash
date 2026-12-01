@@ -7,7 +7,7 @@ namespace SquadDash;
 internal interface IWorkspacePendingUpgradeStore
 {
     Task<WorkspacePendingUpgradeState> GetAsync(string workspaceDir);
-    Task SavePendingAsync(string workspaceDir, string recordedCliVersion);
+    Task SavePendingAsync(string workspaceDir, string? recordedCliVersion);
     Task SaveResolvedAsync(string workspaceDir);
 }
 
@@ -35,19 +35,19 @@ internal sealed class WorkspacePendingUpgradeStore : IWorkspacePendingUpgradeSto
         }
     }
 
-    public async Task SavePendingAsync(string workspaceDir, string recordedCliVersion)
+    public async Task SavePendingAsync(string workspaceDir, string? recordedCliVersion)
     {
-        if (string.IsNullOrWhiteSpace(recordedCliVersion))
-            throw new ArgumentException("Recorded CLI version cannot be empty.", nameof(recordedCliVersion));
-
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
+            var current = _applicationSettingsStore.GetWorkspacePendingUpgrade(workspaceDir).Normalize();
             _applicationSettingsStore.SaveWorkspacePendingUpgrade(
                 workspaceDir,
                 new WorkspacePendingUpgradeState(
                     IsPending: true,
-                    RecordedCliVersion: recordedCliVersion.Trim(),
+                    RecordedCliVersion: current.IsPending && current.RecordedCliVersion is not null
+                        ? current.RecordedCliVersion
+                        : string.IsNullOrWhiteSpace(recordedCliVersion) ? current.RecordedCliVersion : recordedCliVersion.Trim(),
                     ResolvedAt: null));
         }
         finally

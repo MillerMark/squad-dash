@@ -4,129 +4,22 @@ namespace SquadDash.Tests;
 internal sealed class WorkspaceUpgradeServiceTests
 {
     [Test]
-    public void VersionPolicy_PendingTargetWinsOverOlderActiveCli()
-    {
-        var version = WorkspaceUpgradeVersionPolicy.ResolveDisplayVersion(
-            isPending: true,
-            recordedPendingVersion: "0.12.0",
-            activeCliVersion: "0.10.0",
-            latestAvailableVersion: null);
-
-        Assert.That(version, Is.EqualTo("0.12.0"));
-    }
+    public void VersionPolicy_PendingTargetWinsOverOlderActiveCli() =>
+        Assert.That(WorkspaceUpgradeVersionPolicy.ResolveDisplayVersion(true, "0.12.0", "0.10.0", null), Is.EqualTo("0.12.0"));
 
     [Test]
-    public void VersionPolicy_NewerAvailableVersionSupersedesStalePendingTarget()
-    {
-        var version = WorkspaceUpgradeVersionPolicy.ResolveDisplayVersion(
-            isPending: true,
-            recordedPendingVersion: "0.10.0",
-            activeCliVersion: "0.10.0",
-            latestAvailableVersion: "0.12.0");
-
-        Assert.That(version, Is.EqualTo("0.12.0"));
-    }
+    public void VersionPolicy_NewerAvailableVersionDoesNotSubstituteRecordedTarget() =>
+        Assert.That(WorkspaceUpgradeVersionPolicy.ResolveDisplayVersion(true, "0.10.0", "0.10.0", "0.12.0"), Is.EqualTo("0.10.0"));
 
     [Test]
-    public void VersionPolicy_SimulationUsesLatestAvailableVersion()
-    {
-        var version = WorkspaceUpgradeVersionPolicy.ResolveSimulationVersion(
-            latestAvailableVersion: "0.12.0",
-            activeCliVersion: "0.10.0");
-
-        Assert.That(version, Is.EqualTo("0.12.0"));
-    }
+    public void VersionPolicy_SimulationUsesLatestAvailableVersion() =>
+        Assert.That(WorkspaceUpgradeVersionPolicy.ResolveSimulationVersion("0.12.0", "0.10.0"), Is.EqualTo("0.12.0"));
 
     [TestCase("0.12.0", "0.12.0", true)]
     [TestCase("v0.12.0", "0.12.0", true)]
     [TestCase("0.12.0", "0.10.0", false)]
-    public void VersionPolicy_RequiresActiveCliToMatchWorkspaceTarget(
-        string target,
-        string active,
-        bool expected)
-    {
-        Assert.That(
-            WorkspaceUpgradeVersionPolicy.MatchesActiveCandidate(target, active),
-            Is.EqualTo(expected));
-    }
-
-    [Test]
-    public async Task DryRunAsync_WhenCandidateUnavailable_FailsWithoutSpawningCommand()
-    {
-        var runner = new RecordingCommandRunner();
-        var service = CreateService(runner, dryRunSupported: true, dryRunArguments: ["upgrade", "--preview"]);
-
-        var result = await service.DryRunAsync(CreateUnavailableCandidate(), @"C:\workspace");
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(result.Success, Is.False);
-            Assert.That(runner.Invocations, Is.Empty);
-        });
-    }
-
-    [Test]
-    public async Task DryRunAsync_WhenDryRunFeatureDisabled_FailsWithoutSpawningCommand()
-    {
-        var runner = new RecordingCommandRunner();
-        var service = CreateService(
-            runner,
-            dryRunSupported: false,
-            dryRunArguments: [],
-            dryRunUnsupportedMessage: SquadCliCommands.WorkspaceUpgradeDryRunUnsupportedMessage);
-
-        var result = await service.DryRunAsync(CreateAvailableCandidate(), @"C:\workspace");
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(result.Success, Is.False);
-            Assert.That(result.ErrorMessage, Does.StartWith(SquadCliCommands.WorkspaceUpgradeDryRunUnsupportedMessage));
-            Assert.That(runner.Invocations, Is.Empty);
-        });
-    }
-
-    [Test]
-    public async Task DryRunAsync_WhenCliPredatesSafeDryRun_FailsWithoutSpawningCommand()
-    {
-        var runner = new RecordingCommandRunner();
-        var service = CreateService(
-            runner,
-            dryRunSupported: SquadCliCommands.WorkspaceUpgradeDryRunSupported,
-            dryRunArguments: SquadCliCommands.WorkspaceUpgradeDryRunArguments,
-            dryRunUnsupportedMessage: SquadCliCommands.WorkspaceUpgradeDryRunUnsupportedMessage);
-
-        var result = await service.DryRunAsync(
-            CreateAvailableCandidate() with { Version = "0.10.0" },
-            @"C:\workspace");
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(result.Success, Is.False);
-            Assert.That(result.ErrorMessage, Does.StartWith(SquadCliCommands.WorkspaceUpgradeDryRunUnsupportedMessage));
-            Assert.That(runner.Invocations, Is.Empty);
-        });
-    }
-
-    [Test]
-    public async Task DryRunAsync_WhenDryRunSupported_InvokesRunnerWithExpectedArguments()
-    {
-        var expectedArguments = SquadCliCommands.WorkspaceUpgradeDryRunArguments;
-        var runner = new RecordingCommandRunner();
-        var service = CreateService(
-            runner,
-            dryRunSupported: SquadCliCommands.WorkspaceUpgradeDryRunSupported,
-            dryRunArguments: expectedArguments);
-
-        var result = await service.DryRunAsync(CreateAvailableCandidate(), @"C:\workspace");
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(result.Success, Is.True);
-            Assert.That(runner.Invocations, Has.Count.EqualTo(1));
-            Assert.That(runner.Invocations[0].DisplayName, Is.EqualTo("Dry Run Workspace Upgrade"));
-            Assert.That(runner.Invocations[0].Arguments, Is.EqualTo(expectedArguments));
-        });
-    }
+    public void VersionPolicy_RequiresActiveCliToMatchWorkspaceTarget(string target, string active, bool expected) =>
+        Assert.That(WorkspaceUpgradeVersionPolicy.MatchesActiveCandidate(target, active), Is.EqualTo(expected));
 
     [TestCase("0.10.0", false)]
     [TestCase("0.11.0", false)]
@@ -135,505 +28,326 @@ internal sealed class WorkspaceUpgradeServiceTests
     [TestCase("0.13.0-insider.1", true)]
     [TestCase(null, false)]
     [TestCase("unknown", false)]
-    public void SupportsWorkspaceUpgradeDryRun_UsesSafeCliVersionBoundary(string? version, bool expected)
-    {
+    public void SupportsWorkspaceUpgradeDryRun_UsesSafeCliVersionBoundary(string? version, bool expected) =>
         Assert.That(SquadCliCommands.SupportsWorkspaceUpgradeDryRun(version), Is.EqualTo(expected));
+
+    [Test]
+    public async Task DryRunAsync_WhenCandidateUnavailable_FailsWithoutSpawningCommand()
+    {
+        using var f = new WorkspaceUpgradeSafetyFixture();
+        var result = await f.Service.DryRunAsync(f.Candidate with { IsAvailable = false }, f.Workspace.RootPath);
+        Assert.That(result.Success, Is.False);
+        Assert.That(f.Runner.Calls, Is.Empty);
+    }
+
+    [Test]
+    public async Task DryRunAsync_WhenDryRunFeatureDisabled_FailsWithoutSpawningCommand()
+    {
+        using var f = new WorkspaceUpgradeSafetyFixture();
+        var service = new WorkspaceUpgradeService(f.Runner, new SquadInstallerService(f.Runner, f.Resolver),
+            f.Resolver, false, [], "Disabled by host.");
+        var result = await service.DryRunAsync(f.Candidate, f.Workspace.RootPath);
+        Assert.That(result.ErrorMessage, Is.EqualTo("Disabled by host."));
+        Assert.That(f.Runner.Calls, Is.Empty);
+    }
+
+    [Test]
+    public async Task DryRunAsync_WhenCliPredatesSafeDryRun_FailsWithoutSpawningCommand()
+    {
+        using var f = new WorkspaceUpgradeSafetyFixture();
+        var result = await f.Service.DryRunAsync(f.Candidate with { Version = "0.10.0" }, f.Workspace.RootPath);
+        Assert.That(result.Success, Is.False);
+        Assert.That(f.Runner.Calls, Is.Empty);
+    }
+
+    [Test]
+    public async Task DryRunAsync_WhenDryRunSupported_UsesDisposableScopeAndRehearsesOrdinaryUpgrade()
+    {
+        using var f = new WorkspaceUpgradeSafetyFixture();
+        var before = WorkspaceUpgradeSnapshot.Capture(f.Workspace.RootPath).Fingerprint;
+        var result = await f.Preview();
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success && result.IsComplete, Is.True, result.ErrorMessage);
+            Assert.That(f.Runner.Calls.Select(c => c.Arguments), Is.EqualTo(new[]
+                { new[] { "upgrade", "--dry-run" }, new[] { "upgrade" } }));
+            Assert.That(f.Runner.Calls.All(c => c.Directory != f.Workspace.RootPath), Is.True);
+            Assert.That(f.Runner.Calls.All(c => !Directory.Exists(c.Directory)), Is.True);
+            Assert.That(WorkspaceUpgradeSnapshot.Capture(f.Workspace.RootPath).Fingerprint, Is.EqualTo(before));
+            Assert.That(result.TrackedLocalChangesAtRisk, Does.Contain(@".squad\templates\charter.md"));
+            Assert.That(result.SafeAdditionsOrRefreshes, Does.Contain(@".github\agents\squad.agent.md"));
+        });
     }
 
     [Test]
     public async Task UpgradeAsync_WhenCandidateUnavailable_FailsWithoutSpawningCommand()
     {
-        var runner = new RecordingCommandRunner();
-        var service = CreateService(runner, dryRunSupported: true, dryRunArguments: ["upgrade", "--preview"]);
-
-        var result = await service.UpgradeAsync(CreateUnavailableCandidate(), @"C:\workspace");
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(result.Success, Is.False);
-            Assert.That(result.IsPartial, Is.False);
-            Assert.That(runner.Invocations, Is.Empty);
-        });
+        using var f = new WorkspaceUpgradeSafetyFixture();
+        var result = await f.Service.UpgradeAsync(f.Candidate with { IsAvailable = false }, f.Workspace.RootPath);
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.IsPartial, Is.False);
+        Assert.That(f.Runner.Calls, Is.Empty);
     }
 
     [TestCase("2.0.0", """{"agents":{}}""")]
     [TestCase(null, """{"agents":{}}""")]
     [TestCase("unknown", """{"agents":{}}""")]
-    [TestCase("0.13.0", """{"agents":{},"owner":"runtime"}""")]
-    [TestCase("0.13.0", """{"version":2,"agents":{}}""")]
+    [TestCase("0.12.0", """{"agents":{},"owner":"runtime"}""")]
+    [TestCase("0.12.0", """{"version":2,"agents":{}}""")]
     public async Task UpgradeAsync_UnsupportedRuntimeOrManagedState_PreservesEveryFile(string? version, string registry)
     {
-        using var workspace = new TestWorkspace();
-        workspace.CreateFile(@".squad\config.json", """{"version":1,"stateBackend":"local"}""");
-        workspace.CreateFile(@".squad\team.md", "# Existing team");
-        workspace.CreateFile(@".squad\casting\registry.json", registry);
-        workspace.CreateFile(@".squad\universes\squaddash.md", "# Existing custom universe");
-        var roots = new Dictionary<string, string> { ["workspace"] = workspace.RootPath };
-        var before = CompatibilityTreeSnapshot.Capture(roots);
-        var runner = new RecordingCommandRunner();
-        var service = CreateService(runner, dryRunSupported: true, dryRunArguments: ["upgrade", "--dry-run"]);
-
-        var result = await service.UpgradeAsync(CreateAvailableCandidate() with { Version = version }, workspace.RootPath);
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(result.Success, Is.False);
-            Assert.That(result.IsPartial, Is.False);
-            Assert.That(result.ErrorMessage, Is.Not.Empty);
-            Assert.That(runner.Invocations, Is.Empty);
-            Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
-        });
+        using var f = new WorkspaceUpgradeSafetyFixture();
+        f.Workspace.CreateFile(@".squad\casting\registry.json", registry);
+        var before = WorkspaceUpgradeSnapshot.Capture(f.Workspace.RootPath).Fingerprint;
+        var preview = await f.Service.DryRunAsync(f.Candidate with { Version = version }, f.Workspace.RootPath);
+        var result = await f.Service.UpgradeAsync(f.Candidate with { Version = version }, f.Workspace.RootPath);
+        Assert.That(preview.IsComplete, Is.False);
+        Assert.That(result.Success, Is.False);
+        Assert.That(f.Runner.Calls, Is.Empty);
+        Assert.That(WorkspaceUpgradeSnapshot.Capture(f.Workspace.RootPath).Fingerprint, Is.EqualTo(before));
     }
 
     [TestCase("2.0.0")]
     [TestCase(null)]
     public async Task UpgradeAsync_PostApplyUnqualifiedRuntime_DoesNotBootstrapHostFiles(string? version)
     {
-        using var workspace = new TestWorkspace();
-        workspace.CreateFile(@".squad\config.json", """{"version":1,"stateBackend":"local"}""");
-        workspace.CreateFile(@".squad\team.md", "# Existing team");
-        var roots = new Dictionary<string, string> { ["workspace"] = workspace.RootPath };
-        var before = CompatibilityTreeSnapshot.Capture(roots);
-        var candidate = CreateAvailableCandidate() with
-        {
-            DetectedSource = CliInstallSource.NativeOther,
-            RuntimeType = CliRuntimeType.NativeExecutable
-        };
-        var runner = new RecordingCommandRunner();
-        var resolver = new StubCliResolutionService(candidate with { Version = version });
-        var service = new WorkspaceUpgradeService(runner, new SquadInstallerService(runner, resolver), resolver);
-
-        var result = await service.UpgradeAsync(candidate, workspace.RootPath);
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(result.Success, Is.False);
-            Assert.That(result.IsPartial, Is.True);
-            Assert.That(result.ErrorMessage, Is.Not.Empty);
-            Assert.That(runner.Invocations.Select(call => call.DisplayName),
-                Is.EqualTo(new[] { "Apply Workspace Upgrade", "Run Squad Doctor" }));
-            Assert.That(runner.Candidates.All(input => ReferenceEquals(input, candidate)), Is.True);
-            Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
-        });
+        using var f = new WorkspaceUpgradeSafetyFixture();
+        await f.RequirePreview();
+        var before = WorkspaceUpgradeSnapshot.Capture(f.Workspace.RootPath).Fingerprint;
+        f.Runner.AfterApply = () => f.Resolver.Probe = c => Task.FromResult(c with { Version = version });
+        var result = await f.Apply();
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.IsPartial, Is.False);
+        Assert.That(WorkspaceUpgradeSnapshot.Capture(f.Workspace.RootPath).Fingerprint, Is.EqualTo(before));
+        Assert.That(f.Runner.Calls.Any(c => c.Name == "Run Squad Doctor"), Is.False);
+        Assert.That(File.Exists(f.Workspace.GetPath(@".squad\universes\squaddash.md")), Is.False);
+        Assert.That(f.Resolver.ResolveCalls, Is.Zero);
     }
 
     [Test]
-    public async Task UpgradeAsync_WhenCommandFailsAfterPartialApply_PreservesParsedPartialLists()
+    public async Task UpgradeAsync_WhenIsolatedCommandFails_PreservesLiveWorkspaceRawOutputAndJournal()
     {
-        var runner = new RecordingCommandRunner(
-            new SquadCommandResult(
-                Success: false,
-                ExitCode: 1,
-                StandardOutput: """
-                    create templates/session-init-reference.md
-                    generated .squad/casting/registry.json
-                    squad.agent.md has local customizations — would back up to squad.agent.md.local-backup
-                    """,
-                StandardError: "simulated stderr",
-                Message: "Upgrade command failed after partially applying files."));
-        var service = CreateService(runner, dryRunSupported: true, dryRunArguments: ["upgrade", "--preview"]);
-
-        var result = await service.UpgradeAsync(CreateAvailableCandidate(), @"C:\workspace");
-
+        using var f = new WorkspaceUpgradeSafetyFixture();
+        await f.RequirePreview();
+        var before = WorkspaceUpgradeSnapshot.Capture(f.Workspace.RootPath).Fingerprint;
+        f.Runner.ApplyResult = new(false, 1, WorkspaceUpgradeSafetyFixture.RehearsalOutput, "simulated stderr", "partial failure");
+        var result = await f.Apply();
         Assert.Multiple(() =>
         {
             Assert.That(result.Success, Is.False);
-            Assert.That(result.IsPartial, Is.True);
-            Assert.That(result.ErrorMessage, Is.EqualTo("Upgrade command failed after partially applying files."));
-            Assert.That(result.SafeAdditionsOrRefreshes, Contains.Item("templates\\session-init-reference.md"));
-            Assert.That(result.TrackedLocalChangesAtRisk, Contains.Item(".github\\agents\\squad.agent.md"));
-            Assert.That(result.GeneratedFilesAtRisk, Contains.Item(".squad\\casting\\registry.json"));
-            Assert.That(runner.Invocations, Has.Count.EqualTo(1));
-            Assert.That(runner.Invocations[0].DisplayName, Is.EqualTo("Apply Workspace Upgrade"));
-            Assert.That(runner.Invocations[0].Arguments, Is.EqualTo(SquadCliCommands.WorkspaceUpgradeApplyArguments));
+            Assert.That(result.IsPartial, Is.False);
+            Assert.That(WorkspaceUpgradeSnapshot.Capture(f.Workspace.RootPath).Fingerprint, Is.EqualTo(before));
+            Assert.That(result.StandardOutput, Is.EqualTo(WorkspaceUpgradeSafetyFixture.RehearsalOutput));
+            Assert.That(result.StandardError, Is.EqualTo("simulated stderr"));
+            Assert.That(result.RecoveryState?.Stage, Is.EqualTo("ApplyFailed"));
+            Assert.That(result.TrackedLocalChangesAtRisk, Does.Contain(@".squad\templates\charter.md"));
         });
     }
 
-    [TestCase("0.13.1")]
+    [TestCase("0.12.1")]
     [TestCase("0.13.0-rc.1")]
     [TestCase("0.13.0+build.2")]
     [TestCase("1.0.0")]
     [TestCase("2.0.0")]
-    public void UpgradeAsync_BoundRuntimeRejectsInPlaceVersionChange(string version)
-    {
-        AssertBoundProbeRejected(candidate => candidate with { Version = version });
-    }
+    public async Task UpgradeAsync_BoundRuntimeRejectsInPlaceVersionChange(string version) =>
+        await AssertProbeRejected(c => c with { Version = version });
 
     [TestCase("selection")]
     [TestCase("source")]
     [TestCase("runtime")]
     [TestCase("executable")]
     [TestCase("entry")]
-    public void UpgradeAsync_BoundRuntimeRejectsChangedIdentity(string field)
-    {
-        AssertBoundProbeRejected(candidate => field switch
+    public async Task UpgradeAsync_BoundRuntimeRejectsChangedIdentity(string field) =>
+        await AssertProbeRejected(c => field switch
         {
-            "selection" => candidate with { SelectionMode = CliSelectionMode.CustomPath },
-            "source" => candidate with { DetectedSource = CliInstallSource.GlobalNpm },
-            "runtime" => candidate with { RuntimeType = CliRuntimeType.NpmShim },
-            "executable" => candidate with { ExecutablePath = @"C:\other\node.exe" },
-            "entry" => candidate with { EntryScriptPath = @"C:\other\cli-entry.js" },
-            _ => throw new ArgumentOutOfRangeException(nameof(field))
+            "selection" => c with { SelectionMode = CliSelectionMode.CustomPath },
+            "source" => c with { DetectedSource = CliInstallSource.WorkspaceNpm },
+            "runtime" => c with { RuntimeType = CliRuntimeType.NpmShim },
+            "executable" => c with { ExecutablePath = @"C:\other\node.exe" },
+            _ => c with { EntryScriptPath = @"C:\other\cli-entry.js" }
         });
-    }
 
     [TestCase("Timed out while probing CLI version.")]
     [TestCase("Unable to parse CLI version output.")]
     [TestCase("CLI exited with code 1.")]
-    public void UpgradeAsync_BoundRuntimeRejectsFailedProbeWithRetainedVersion(string error)
+    public async Task UpgradeAsync_BoundRuntimeRejectsFailedProbeWithRetainedVersion(string error) =>
+        await AssertProbeRejected(c => c with { ProbeError = error, AgentCmdSupport = CliCapabilityStatus.Unknown });
+
+    [Test]
+    public async Task UpgradeAsync_BoundRuntimeRejectsUnavailableProbe() =>
+        await AssertProbeRejected(c => c with { IsAvailable = false });
+
+    private static async Task AssertProbeRejected(Func<ResolvedCliCandidate, ResolvedCliCandidate> change)
     {
-        AssertBoundProbeRejected(candidate => candidate with
-        {
-            ProbeError = error,
-            AgentCmdSupport = CliCapabilityStatus.Unknown
-        });
+        using var f = new WorkspaceUpgradeSafetyFixture();
+        f.Bind();
+        await f.RequirePreview();
+        var before = WorkspaceUpgradeSnapshot.Capture(f.Workspace.RootPath).Fingerprint;
+        f.Resolver.Probe = c => Task.FromResult(change(c));
+        var result = await f.Apply();
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Does.Contain("new workspace upgrade preview"));
+        Assert.That(f.Runner.Calls, Has.Count.EqualTo(2));
+        Assert.That(f.Resolver.ResolveCalls, Is.Zero);
+        Assert.That(WorkspaceUpgradeSnapshot.Capture(f.Workspace.RootPath).Fingerprint, Is.EqualTo(before));
     }
 
     [Test]
-    public void UpgradeAsync_BoundRuntimeRejectsUnavailableProbe()
+    public async Task UpgradeAsync_BoundRuntimeRejectsStaleGenerationDuringProbe()
     {
-        AssertBoundProbeRejected(candidate => candidate with { IsAvailable = false });
-    }
-
-    [Test]
-    public void UpgradeAsync_BoundRuntimeRejectsStaleGenerationDuringProbe()
-    {
-        using var workspace = new TestWorkspace();
-        var candidate = CreateAvailableCandidate();
-        var completion = new TaskCompletionSource<ResolvedCliCandidate>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var resolver = new StubCliResolutionService(candidate) { Probe = _ => completion.Task };
-        var runner = new RecordingCommandRunner();
+        using var f = new WorkspaceUpgradeSafetyFixture();
         var current = true;
-        var service = CreateBoundService(runner, resolver, candidate, workspace.RootPath, () => current);
-
-        var pending = service.UpgradeAsync(candidate, workspace.RootPath);
-        Assert.That(resolver.ProbedCandidates, Has.Count.EqualTo(1));
+        f.Bind(() => current);
+        await f.RequirePreview();
+        var completion = new TaskCompletionSource<ResolvedCliCandidate>(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Resolver.Probe = _ => completion.Task;
+        var pending = f.Apply();
         Assert.That(pending.IsCompleted, Is.False);
-        Assert.That(runner.Invocations, Is.Empty);
         current = false;
-        completion.SetResult(candidate);
-
-        Assert.ThrowsAsync<SquadRuntimeChangedException>(async () => await pending);
-        Assert.Multiple(() =>
-        {
-            Assert.That(runner.Invocations, Is.Empty);
-            Assert.That(resolver.ResolveCalls, Is.Zero);
-            Assert.That(Directory.EnumerateFileSystemEntries(workspace.RootPath), Is.Empty);
-        });
+        completion.SetResult(f.Candidate);
+        Assert.That((await pending).Success, Is.False);
+        Assert.That(f.Runner.Calls, Has.Count.EqualTo(2));
     }
 
     [Test]
-    public void UpgradeAsync_BoundRuntimeProbeExceptionDoesNotMutateOrResolve()
+    public async Task UpgradeAsync_BoundRuntimeProbeExceptionDoesNotMutateOrResolve()
     {
-        using var workspace = new TestWorkspace();
-        var candidate = CreateAvailableCandidate();
-        var resolver = new StubCliResolutionService(candidate)
-        {
-            Probe = _ => Task.FromException<ResolvedCliCandidate>(new IOException("probe failed"))
-        };
-        var runner = new RecordingCommandRunner();
-        var service = CreateBoundService(runner, resolver, candidate, workspace.RootPath);
-
-        Assert.ThrowsAsync<IOException>(() => service.UpgradeAsync(candidate, workspace.RootPath));
-        Assert.Multiple(() =>
-        {
-            Assert.That(resolver.ProbedCandidates, Has.Count.EqualTo(1));
-            Assert.That(runner.Invocations, Is.Empty);
-            Assert.That(resolver.ResolveCalls, Is.Zero);
-            Assert.That(Directory.EnumerateFileSystemEntries(workspace.RootPath), Is.Empty);
-        });
+        using var f = new WorkspaceUpgradeSafetyFixture();
+        f.Bind();
+        await f.RequirePreview();
+        f.Resolver.Probe = _ => Task.FromException<ResolvedCliCandidate>(new IOException("probe failed"));
+        var result = await f.Apply();
+        Assert.That(result.ErrorMessage, Is.EqualTo("probe failed"));
+        Assert.That(f.Runner.Calls, Has.Count.EqualTo(2));
+        Assert.That(f.Resolver.ResolveCalls, Is.Zero);
     }
 
     [Test]
     public async Task UpgradeAsync_BoundRuntimeKeepsCapturedCandidateWithoutResolving()
     {
-        using var workspace = new TestWorkspace();
-        var candidate = CreateAvailableCandidate();
-        var resolver = new StubCliResolutionService(CreateUnavailableCandidate())
-        {
-            Probe = input => Task.FromResult(input with
-            {
-                UpdateInstruction = new CliUpdateInstruction(null, false, "New update available", "2.0.0")
-            })
-        };
-        var runner = new RecordingCommandRunner();
-        var service = CreateBoundService(runner, resolver, candidate, workspace.RootPath);
-
-        var result = await service.UpgradeAsync(candidate with { }, workspace.RootPath);
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(result.Success, Is.True);
-            Assert.That(resolver.ResolveCalls, Is.Zero);
-            Assert.That(resolver.ProbedCandidates, Has.Count.EqualTo(2));
-            Assert.That(resolver.ProbedCandidates.All(input => ReferenceEquals(input, candidate)), Is.True);
-            Assert.That(runner.Invocations.Select(call => call.DisplayName),
-                Is.EqualTo(new[] { "Apply Workspace Upgrade", "Run Squad Doctor" }));
-            Assert.That(runner.Candidates, Has.Count.EqualTo(2));
-            Assert.That(runner.Candidates.All(input => ReferenceEquals(input, candidate)), Is.True);
-        });
-    }
-
-    private static void AssertBoundProbeRejected(Func<ResolvedCliCandidate, ResolvedCliCandidate> probe)
-    {
-        using var workspace = new TestWorkspace();
-        var candidate = CreateAvailableCandidate();
-        var resolver = new StubCliResolutionService(candidate) { Probe = input => Task.FromResult(probe(input)) };
-        var runner = new RecordingCommandRunner();
-        var service = CreateBoundService(runner, resolver, candidate, workspace.RootPath);
-
-        var error = Assert.ThrowsAsync<SquadRuntimeChangedException>(
-            () => service.UpgradeAsync(candidate, workspace.RootPath));
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(error!.Message, Does.StartWith(SquadRuntimeBinding.StaleMessage));
-            Assert.That(error.Message, Does.Contain("Generate a new workspace upgrade preview"));
-            Assert.That(resolver.ProbedCandidates, Has.Count.EqualTo(1));
-            Assert.That(resolver.ProbedCandidates[0], Is.SameAs(candidate));
-            Assert.That(resolver.ResolveCalls, Is.Zero);
-            Assert.That(runner.Invocations, Is.Empty);
-            Assert.That(Directory.EnumerateFileSystemEntries(workspace.RootPath), Is.Empty);
-        });
-    }
-
-    private static WorkspaceUpgradeService CreateBoundService(
-        RecordingCommandRunner runner,
-        StubCliResolutionService resolver,
-        ResolvedCliCandidate candidate,
-        string workspaceDir,
-        Func<bool>? isCurrent = null)
-    {
-        var binding = new SquadRuntimeBinding(workspaceDir, 1, candidate,
-            SquadRuntimeCompatibility.Assess(candidate), SquadWorkspaceMutationSafety.Observe(workspaceDir),
-            isCurrent ?? (() => true));
-        return new WorkspaceUpgradeService(runner, new SquadInstallerService(runner, resolver), resolver)
-        {
-            RuntimeBindingProvider = () => binding
-        };
-    }
-
-    [Test]
-    public void ParseDryRunOutput_ClassifiesRepresentativeLinesIntoAllThreeCategories()
-    {
-        var output = """
-            Dry run — previewing upgrade from 0.11.0 → 0.12.0
-            ⚠️ squad.agent.md has local customizations — would back up to squad.agent.md.local-backup
-            Would overwrite 3 squad-owned file(s):
-              create  templates/session-init-reference.md
-              overwrite  templates/charter.md
-            generated  .squad/casting/registry.json
-            """;
-
-        var result = WorkspaceUpgradeService.ParseDryRunOutput(output);
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(result.SafeAdditionsOrRefreshes, Is.EquivalentTo(new[]
-            {
-                "templates\\session-init-reference.md",
-                "templates\\charter.md"
-            }));
-            Assert.That(result.TrackedLocalChangesAtRisk, Is.EquivalentTo(new[]
-            {
-                ".github\\agents\\squad.agent.md"
-            }));
-            Assert.That(result.GeneratedFilesAtRisk, Is.EquivalentTo(new[]
-            {
-                ".squad\\casting\\registry.json"
-            }));
-        });
-    }
-
-    [Test]
-    public void ParseDryRunOutput_MalformedOrEmptyOutput_DoesNotThrowAndReturnsEmpty()
-    {
-        Assert.DoesNotThrow(() =>
-        {
-            var result = WorkspaceUpgradeService.ParseDryRunOutput(
-                null,
-                string.Empty,
-                " \r\n\t",
-                "This line is unrelated output with no parseable file markers.");
-
-            Assert.Multiple(() =>
-            {
-                Assert.That(result.SafeAdditionsOrRefreshes, Is.Empty);
-                Assert.That(result.TrackedLocalChangesAtRisk, Is.Empty);
-                Assert.That(result.GeneratedFilesAtRisk, Is.Empty);
-            });
-        });
-    }
-
-    [Test]
-    public void ParseDryRunOutput_CleanWorkspaceDryRun_HasEmptyRiskLists()
-    {
-        var output = """
-            Dry run — previewing upgrade from 0.11.0 → 0.12.0
-            squad.agent.md is unmodified — would refresh with latest template
-            Would overwrite 2 squad-owned file(s):
-              overwrite  templates/history.md
-              create  templates/skill.md
-            Run without --dry-run to apply.
-            """;
-
-        var result = WorkspaceUpgradeService.ParseDryRunOutput(output);
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(result.SafeAdditionsOrRefreshes, Contains.Item(".github\\agents\\squad.agent.md"));
-            Assert.That(result.SafeAdditionsOrRefreshes, Contains.Item("templates\\history.md"));
-            Assert.That(result.SafeAdditionsOrRefreshes, Contains.Item("templates\\skill.md"));
-            Assert.That(result.TrackedLocalChangesAtRisk, Is.Empty);
-            Assert.That(result.GeneratedFilesAtRisk, Is.Empty);
-        });
-    }
-
-    private static WorkspaceUpgradeService CreateService(
-        RecordingCommandRunner runner,
-        bool dryRunSupported,
-        IReadOnlyList<string> dryRunArguments,
-        string dryRunUnsupportedMessage = "Workspace dry-run unsupported.")
-    {
-        var resolver = new StubCliResolutionService(CreateAvailableCandidate());
-        return new WorkspaceUpgradeService(
-            runner,
-            new SquadInstallerService(runner, resolver),
-            resolver,
-            dryRunSupported,
-            dryRunArguments,
-            dryRunUnsupportedMessage);
+        using var f = new WorkspaceUpgradeSafetyFixture();
+        f.Bind();
+        await f.RequirePreview();
+        f.Resolver.Probe = c => Task.FromResult(c with { UpdateInstruction = new(null, false, "Update available", "2.0.0") });
+        var result = await f.Service.UpgradeAsync(f.Candidate with { }, f.Workspace.RootPath);
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(f.Runner.Calls.All(c => ReferenceEquals(c.Candidate, f.Candidate)), Is.True);
+        Assert.That(f.Resolver.ResolveCalls, Is.Zero);
     }
 
     [TestCase(true, true)]
     [TestCase(false, true)]
     [TestCase(true, false)]
-    public async Task UpgradeAsync_FakeApplyAndDoctor_CharacterizesResultAndReadOnlyReopen(
-        bool doctorSucceeds, bool cliStillAvailable)
+    public async Task UpgradeAsync_FakeApplyAndDoctor_CharacterizesResultAndReadOnlyReopen(bool doctorSucceeds, bool cliStillAvailable)
     {
-        using var workspace = new TestWorkspace();
-        workspace.CreateFile(".squad\\team.md", "# Existing team");
-        var candidate = CreateAvailableCandidate() with {
-            DetectedSource = CliInstallSource.NativeOther,
-            RuntimeType = CliRuntimeType.NativeExecutable,
-            ExecutablePath = workspace.GetPath("never-execute-squad.exe"),
-            EntryScriptPath = null
-        };
-        var installerResolver = new StubCliResolutionService(candidate);
-        var finalResolver = new StubCliResolutionService(candidate with { IsAvailable = cliStillAvailable });
-        var runner = new RecordingCommandRunner(
-            new SquadCommandResult(true, 0, "create templates/charter.md", "", "fake apply"),
-            new SquadCommandResult(doctorSucceeds, doctorSucceeds ? 0 : 1, "", "",
-                doctorSucceeds ? "fake doctor" : "fake doctor failed"));
-        var service = new WorkspaceUpgradeService(
-            runner, new SquadInstallerService(runner, installerResolver), finalResolver);
+        using var f = new WorkspaceUpgradeSafetyFixture();
+        await f.RequirePreview();
+        f.Runner.DoctorResult = WorkspaceUpgradeSafetyFixture.Ok(WorkspaceUpgradeSafetyFixture.DoctorOutput) with
+        { Success = doctorSucceeds, ExitCode = doctorSucceeds ? 0 : 1 };
+        f.Runner.AfterDoctor = () => f.Resolver.Probe = c => Task.FromResult(c with { IsAvailable = cliStillAvailable });
+        var result = await f.Apply();
+        var directory = WorkspaceUpgradeJournal.DirectoryFor(f.Storage.RootPath, f.Workspace.RootPath);
+        var journal = WorkspaceUpgradeJournal.Read(directory, f.Workspace.RootPath)!;
+        var apply = f.Runner.Calls.Single(c => c.Name == "Apply Workspace Upgrade");
+        var doctor = f.Runner.Calls.Single(c => c.Name == "Run Squad Doctor");
+        var after = WorkspaceUpgradeSnapshot.Capture(f.Workspace.RootPath).Fingerprint;
+        _ = new SquadInstallationStateService().GetState(f.Workspace.RootPath, f.Candidate);
+        _ = new SquadTeamRosterLoader().Load(f.Workspace.RootPath);
+        Assert.That(result.Success, Is.EqualTo(doctorSucceeds && cliStillAvailable), result.ErrorMessage);
+        Assert.That(result.IsPartial, Is.EqualTo(!doctorSucceeds || !cliStillAvailable));
+        Assert.That(apply.Directory, Is.EqualTo(journal.BackupDirectory + "-apply"));
+        Assert.That(apply.Directory, Is.Not.EqualTo(f.Workspace.RootPath));
+        Assert.That(apply.Arguments, Is.EqualTo(new[] { "upgrade" }));
+        Assert.That(doctor.Directory, Is.EqualTo(f.Workspace.RootPath));
+        Assert.That(doctor.Arguments, Is.EqualTo(new[] { "doctor" }));
+        Assert.That(f.Runner.Calls.All(c => ReferenceEquals(c.Candidate, f.Candidate)), Is.True);
+        Assert.That(after, Is.EqualTo(journal.Expected.Fingerprint));
+        Assert.That(WorkspaceUpgradeSnapshot.Capture(f.Workspace.RootPath).Fingerprint, Is.EqualTo(after));
+        Assert.That(f.Resolver.ResolveCalls, Is.Zero);
+    }
 
-        var result = await service.UpgradeAsync(candidate, workspace.RootPath);
-        var roots = new Dictionary<string, string> { ["workspace"] = workspace.RootPath };
-        var afterApply = CompatibilityTreeSnapshot.Capture(roots);
-        _ = new SquadInstallationStateService().GetState(workspace.RootPath, candidate);
-        _ = new SquadTeamRosterLoader().Load(workspace.RootPath);
+    [Test]
+    public void ParseDryRunOutput_ClassifiesRepresentativeLinesWithoutApprovingInventedGrammar()
+    {
+        var output = WorkspaceUpgradeSafetyFixture.PreviewOutput.Replace(
+            "Run without --dry-run to apply.", "generated .squad/casting/registry.json\nRun without --dry-run to apply.");
+        var result = WorkspaceUpgradeService.ParseDryRunOutput(output);
+        Assert.That(result.IsComplete, Is.False);
+        Assert.That(result.SafeAdditionsOrRefreshes, Does.Contain(@".squad\templates\charter.md"));
+        Assert.That(result.GeneratedFilesAtRisk, Does.Contain(@".squad\casting\registry.json"));
+        Assert.That(result.StandardOutput, Is.EqualTo(output));
+    }
 
-        Assert.Multiple(() => {
-            Assert.That(result.Success, Is.EqualTo(doctorSucceeds && cliStillAvailable));
-            Assert.That(result.IsPartial, Is.EqualTo(!doctorSucceeds || !cliStillAvailable));
-            Assert.That(runner.Invocations.Select(call => call.DisplayName),
-                Is.EqualTo(new[] { "Apply Workspace Upgrade", "Run Squad Doctor" }));
-            Assert.That(runner.Invocations[1].Arguments, Is.EqualTo(new[] { "doctor" }));
-            Assert.That(result.SafeAdditionsOrRefreshes, Contains.Item("templates\\charter.md"));
-            Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(afterApply));
-            Assert.That(finalResolver.ResolveCalls, Is.EqualTo(1));
-            Assert.That(finalResolver.ProbedCandidates, Is.Empty);
+    [TestCase(null)]
+    [TestCase("")]
+    [TestCase(" \r\n\t")]
+    [TestCase("Unrelated output")]
+    public void ParseDryRunOutput_MalformedOrEmptyOutput_DoesNotThrowAndIsIncomplete(string? output)
+    {
+        var result = WorkspaceUpgradeService.ParseDryRunOutput(output);
+        Assert.That(result.IsComplete, Is.False);
+        Assert.That(result.SafeAdditionsOrRefreshes, Is.Empty);
+    }
+
+    [Test]
+    public void ParseDryRunOutput_CleanWorkspaceDryRun_HasEmptyRiskLists()
+    {
+        var result = WorkspaceUpgradeService.ParseDryRunOutput(WorkspaceUpgradeSafetyFixture.PreviewOutput);
+        Assert.That(result.IsComplete, Is.True);
+        Assert.That(result.SafeAdditionsOrRefreshes, Does.Contain(@".github\agents\squad.agent.md"));
+        Assert.That(result.TrackedLocalChangesAtRisk, Is.Empty);
+        Assert.That(result.GeneratedFilesAtRisk, Is.Empty);
+    }
+
+    [Test]
+    public void ParseDryRunOutput_AuthoredFromEntirePinnedManifest_IsCompleteAndWorkspaceRelative()
+    {
+        using var f = new WorkspaceUpgradeSafetyFixture();
+        _ = WorkspaceUpgradeSourceEvidence.Qualify(f.Candidate);
+        var cliRoot = Path.GetDirectoryName(Path.GetDirectoryName(f.Candidate.EntryScriptPath)!)!;
+        var source = File.ReadAllText(Path.Combine(cliRoot, @"dist\cli\core\templates.js"));
+        var destinations = System.Text.RegularExpressions.Regex.Matches(source,
+                @"source: '([^']+)',\s+destination: '([^']+)',\s+overwriteOnUpgrade: true")
+            .Where(m => m.Groups[1].Value != "squad.agent.md.template")
+            .Select(m => m.Groups[2].Value).ToArray();
+        Assert.That(destinations, Has.Length.EqualTo(52), "The source-derived evidence must be reviewed when the pinned manifest changes.");
+        Assert.That(destinations.Count(p => p.StartsWith("../", StringComparison.Ordinal)), Is.EqualTo(30));
+
+        // Authored from source, not a captured CLI invocation. Exercise both
+        // existsSync branches without importing/executing the source fixture.
+        var output = "Dry run \u2014 previewing upgrade from 0.11.0 \u2192 0.12.0\n" +
+            "squad.agent.md is unmodified \u2014 would refresh with latest template\n" +
+            $"Would overwrite {destinations.Length} squad-owned file(s):\n" +
+            string.Join("\n", destinations.Select((p, i) => $"  {(i % 2 == 0 ? "create" : "overwrite")}  {p}")) +
+            "\nRun without --dry-run to apply.\n";
+        var parsed = WorkspaceUpgradeService.ParseDryRunOutput(output);
+        var expected = destinations.Select(p => Path.GetFullPath(Path.Combine(f.Workspace.RootPath, ".squad", p))).ToArray();
+        Assert.That(expected.All(p => p.StartsWith(f.Workspace.RootPath + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)), Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(parsed.IsComplete, Is.True, parsed.ErrorMessage);
+            Assert.That(parsed.StandardOutput, Is.EqualTo(output));
+            Assert.That(parsed.SafeAdditionsOrRefreshes, Is.EquivalentTo(
+                expected.Select(p => Path.GetRelativePath(f.Workspace.RootPath, p)).Append(@".github\agents\squad.agent.md")));
         });
     }
 
-    private static ResolvedCliCandidate CreateAvailableCandidate() =>
-        new(
-            SelectionMode: CliSelectionMode.Auto,
-            DetectedSource: CliInstallSource.WorkspaceNpm,
-            RuntimeType: CliRuntimeType.NodeScript,
-            ExecutablePath: "node",
-            EntryScriptPath: @"C:\workspace\node_modules\@bradygaster\squad-cli\dist\cli-entry.js",
-            Version: "0.13.0",
-            IsAvailable: true,
-            AgentCmdSupport: CliCapabilityStatus.Supported,
-            ProbeError: null,
-            UpdateInstruction: new CliUpdateInstruction(null, false, null, null));
-
-    private static ResolvedCliCandidate CreateUnavailableCandidate() =>
-        CreateAvailableCandidate() with
-        {
-            IsAvailable = false,
-            ProbeError = "CLI missing"
-        };
-
-    private sealed class StubCliResolutionService : ISquadCliResolutionService
+    [TestCase("../external")]
+    [TestCase("../../external")]
+    [TestCase("../.github/skills/unqualified/SKILL.md")]
+    [TestCase("../.github/skills/squad/../../../external")]
+    [TestCase("../.github/skills/squad/SKILL.md:stream")]
+    [TestCase(@"..\.github\skills\squad\SKILL.md")]
+    [TestCase("templates/unqualified.md")]
+    [TestCase("templates/../templates/charter.md")]
+    [TestCase(".squad/templates/charter.md")]
+    [TestCase("C:/external")]
+    public void ParseDryRunOutput_RejectsAnythingOutsideExactProducerManifest(string destination)
     {
-        private readonly ResolvedCliCandidate _candidate;
-
-        public StubCliResolutionService(ResolvedCliCandidate candidate) => _candidate = candidate;
-
-        public Func<ResolvedCliCandidate, Task<ResolvedCliCandidate>> Probe { get; init; } = Task.FromResult;
-        public List<ResolvedCliCandidate> ProbedCandidates { get; } = new();
-        public int ResolveCalls { get; private set; }
-
-        public Task<ResolvedCliCandidate> ResolveAsync(string workspaceDir)
-        {
-            ResolveCalls++;
-            return Task.FromResult(_candidate);
-        }
-
-        public Task<ResolvedCliCandidate> ResolveWithModeAsync(CliSelectionMode mode, string workspaceDir) => ResolveAsync(workspaceDir);
-
-        public Task<ResolvedCliCandidate> ProbeVersionAsync(ResolvedCliCandidate candidate)
-        {
-            ProbedCandidates.Add(candidate);
-            return Probe(candidate);
-        }
-    }
-
-    private sealed record CommandInvocation(string DisplayName, IReadOnlyList<string> Arguments);
-
-    private sealed class RecordingCommandRunner : ISquadCommandRunner
-    {
-        private readonly Queue<SquadCommandResult> _results = new();
-
-        public RecordingCommandRunner(params SquadCommandResult[] results)
-        {
-            foreach (var result in results)
-            {
-                _results.Enqueue(result);
-            }
-        }
-
-        public List<CommandInvocation> Invocations { get; } = new();
-        public List<ResolvedCliCandidate> Candidates { get; } = new();
-
-        public Task<SquadCommandResult> RunAsync(SquadCliCommandDefinition command, string activeDirectory)
-        {
-            Invocations.Add(new CommandInvocation(command.DisplayName, command.Arguments.Split(' ', StringSplitOptions.RemoveEmptyEntries)));
-            return Task.FromResult(NextResult());
-        }
-
-        public Task<SquadCommandResult> RunAsync(
-            ResolvedCliCandidate candidate,
-            string activeDirectory,
-            string displayName,
-            IReadOnlyList<string> commandArguments)
-        {
-            Candidates.Add(candidate);
-            Invocations.Add(new CommandInvocation(displayName, commandArguments.ToArray()));
-            return Task.FromResult(NextResult());
-        }
-
-        private SquadCommandResult NextResult()
-        {
-            if (_results.Count > 0)
-            {
-                return _results.Dequeue();
-            }
-
-            return new SquadCommandResult(true, 0, string.Empty, string.Empty, "ok");
-        }
+        var output = WorkspaceUpgradeSafetyFixture.PreviewOutput.Replace("templates/charter.md", destination);
+        var parsed = WorkspaceUpgradeService.ParseDryRunOutput(output);
+        Assert.That(parsed.IsComplete, Is.False);
+        Assert.That(parsed.StandardOutput, Is.EqualTo(output));
+        Assert.That(parsed.SafeAdditionsOrRefreshes, Is.EquivalentTo(new[] { @".github\agents\squad.agent.md" }));
     }
 }

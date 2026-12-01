@@ -7,6 +7,7 @@
   "reworkAttemptId": "e0a3937ffee241859912b92fea80a5fb",
   "branch": "compatibility/squad-012-through-2x",
   "fixtureContract": "compatibility-fixture-contract.v1.json",
+  "evidenceScope": "All baseline/priorAttempt/final/upgradeLifecycleRework execution counts below are retained historical evidence. Current Step8 evidence is exclusively step8UpgradeSafety; historical no-journal/full-retry claims are explicitly superseded, not current behavior.",
   "environment": {
     "os": "Windows",
     "dotnetSdk": "10.0.303",
@@ -83,7 +84,7 @@
     "sdkBuild": { "command": "npm --prefix Squad.SDK run build", "exitCode": 0 }
   },
   "final": {
-    "evidenceScope": "Current bounded rework on d072c37. baseline and priorAttemptFinal above are preserved historical evidence, not this run.",
+    "evidenceScope": "Historical bounded rework on d072c37, retained unchanged counts/hashes. Not current Step8 results; see step8UpgradeSafety.",
     "build": {
       "command": "dotnet build squad-dash.slnx -p:EnableRunSlotDeployment=false --no-restore",
       "exitCode": 0, "warnings": 0, "errors": 0
@@ -155,6 +156,8 @@
     "limits": "No OS firewall/sandbox claim for the full NUnit suite. No real CLI execution, model listing, authentication, model session or billable request was requested. Fake results do not certify ordinary sessions. Native-code bypasses and ambient code loaded before the Node preload are outside this accidental-escape guard."
   },
   "upgradeLifecycleRework": {
+    "status": "historical-superseded-by-step8UpgradeSafety",
+    "supersededClaim": "The no-journal/full-retry defect and absent recovery described below were historical observations. Production now has verified backups, durable journals and explicit conflict-aware recovery; current automated coverage is owned by Step8, not downstream 010.",
     "proofType": "automated-test",
     "fixture": "WorkspaceUpgradeLifecycleCharacterizationTests",
     "provenance": "Authored synthetic linked and external layouts, not release-produced captures. Disposable project, linked, external APPDATA and settings roots; APPDATA restored on disposal. Host universe/repair files pre-seeded before snapshots to isolate failure/retry deltas.",
@@ -179,9 +182,109 @@
   "qualificationGaps": [
     "Only installed npm CLI 0.12.0 and SDK 0.9.5-insider.1 identities available; no pristine release archive hashes.",
     "No exact local 0.13.1, 1.x npm/native or 2.0.0 specimens found within recorded search scope.",
-    "All layouts are explicitly synthetic; no release-produced workspace capture, including 2.x-managed casting schema.",
-    "Local exact-artifact integration remains BLOCKED; no download, authentication or distribution substitution.",
-    "Actual MainWindow no-write opening belongs to Step 3; managed casting Step 5; real upgrade apply/defer UI composition and interruption/rollback/journal safety Step 9 (arjun-sen). Deterministic service/store defer and failure/retry/reopen are now characterized, not accepted as safe recovery.",
-    "Real-artifact local integration remains deferred to SQUADCOMPAT-20261124-006 / SQUADCOMPAT-20261124-010. Composed and authenticated operator qualification remains Step 10."
-  ]
+    "layouts.v1.json remains synthetic; separate upgrade-capture-012.v1.json now contains genuine installed 0.12.0 output from disposable workspaces. No later-version or 2.x-managed casting producer capture exists.",
+    "Limited installed-0.12.0 offline upgrade smoke is executed; broader distribution/session integration remains unqualified. No download, authentication or distribution substitution.",
+    "Step8 owns automated production upgrade service/store/binding and UI regression behavior, including journal recovery. It supersedes the historical missing-journal defect characterization. Current focused execution is recorded in step8UpgradeSafety; earlier counts remain historical.",
+    "Step8 still owns missing later-version upgrade output captures and all-version upgrade qualification; these are incomplete, not reassigned to 010. Broader release/network integration and native UI human checkpoints remain separate. No ordinary-session/authenticated operator qualification is claimed."
+  ],
+  "step8UpgradeSafety": {
+    "status": "focused-passed",
+    "proofType": "production-services-with-fake-cli-native-containment-wpf-binding-and-real-pinned-012-offline-smoke",
+    "completionStatus": "incomplete-all-version-upgrade-output-qualification-owned-Step8",
+    "fixture": "WorkspaceUpgradeLifecycleCharacterizationTests",
+    "outputFixture": "upgrade-output.v1.json",
+    "realCapture": {
+      "fixture": "upgrade-capture-012.v1.json",
+      "sha256": "CE9082370CDBF953C79CF29A834F13004628EDDE236C97C8F8F3E976135C38EB",
+      "hashEncoding": "SHA-256 over exact generated JSON bytes; uppercase hexadecimal, no normalization.",
+      "status": "passed-limited-offline-smoke",
+      "generatedPath": "C:\\t\\upgrade-real-16ad73318d594bda8fdd3e012dc5cefe-capture\\upgrade-capture-012.v1.json",
+      "commands": 74,
+      "deniedNetworkAttempts": 12,
+      "hostileHelperMarkerAbsent": true,
+      "scenarios": ["ordinary", "patcher-inputs"],
+      "serviceResults": "Both scenarios complete production preview/apply/doctor/reopened preview; controlled second-file materialization interruption recovers the exact full tree with Stage=Recovered and Success=false.",
+      "helperContract": "local-origin-only-v3;global=off;system=off;copilot=unavailable;patcher=in-process",
+      "boundary": "Copied installed artifacts only, isolated C:\\t workspace/profile, no active repository .squad. Denial-only network preload appended to production guard; offline registry fallback is actual source behavior, not success metadata. Later versions remain synthetic/unavailable."
+    },
+    "correctionHistory": [
+      {
+        "scope": "Initial genuine 0.12 smoke",
+        "outcome": "Blocked: the actual split dry-run header and generated pristine policy 1.2 were rejected. Source-derived parser and upgrade-only exact-byte policy corrections were required; this was not accepted as completion."
+      },
+      {
+        "scope": "First full required filtered suite after helper correction",
+        "passed": 723, "failed": 10, "skipped": 1, "total": 734,
+        "trx": "C:\\t\\step8-final-results\\step8-final-correction.trx",
+        "trxSha256": "C77BF6295F81BF079932BD410FB99051C2CEB7EC38A5291BFFAE8EA00BD64DEE",
+        "outcome": "Real smoke passed. Ten existing fake-lifecycle cases lacked remote.origin.url; their qualified fixture now contains an explicit disposable origin. Production fallback was not weakened."
+      },
+      {
+        "scope": "Full required filtered suite after qualified-fixture correction",
+        "passed": 732, "failed": 1, "skipped": 1, "total": 734,
+        "trx": "C:\\t\\step8-confirmed-results\\step8-confirmed.trx",
+        "trxSha256": "3D828D5F5B560C8D6A5471BED674FEF1A5B55BA558A24D55910B0AB5CADACE9A",
+        "failedTest": "RestoredInterruptedPrompt_StaleGitIndex_EnrichmentDrained_PreservesAllResolvedTrees",
+        "failure": "TestWorkspace.Dispose threw IOException while deleting an index.lock still held by another process.",
+        "outcome": "Not a passing run. All ten corrected lifecycle cases and the real-artifact smoke passed. No opening-test source or assertions were changed; the unchanged full required filter was repeated."
+      }
+    ],
+    "build": {
+      "command": "dotnet build squad-dash.slnx -p:EnableRunSlotDeployment=false --no-restore -v:q",
+      "log": "C:\\t\\step8-confirmed-build.log",
+      "logSha256": "F3CBF1D7C00486924F97FE6D297BE627D2201007A40F96380D5D8D0A6037D32C",
+      "exitCode": 0,
+      "warnings": 0,
+      "errors": 0
+    },
+    "focused": {
+      "command": "dotnet test SquadDash.Tests\\SquadDash.Tests.csproj --no-build --no-restore -p:EnableRunSlotDeployment=false --filter \"FullyQualifiedName~WorkspaceUpgrade|FullyQualifiedName~WorkspacePendingUpgrade|FullyQualifiedName~SquadCompatibility|FullyQualifiedName~SquadCliCommands|FullyQualifiedName~WorkspaceOpening\" --logger \"trx;LogFileName=step8-repeat.trx\" --results-directory C:\\t\\step8-repeat-results",
+      "exitCode": 0,
+      "passed": 733,
+      "failed": 0,
+      "skipped": 1,
+      "total": 734,
+      "trx": "C:\\t\\step8-repeat-results\\step8-repeat.trx",
+      "trxSha256": "1EE277CA961D5CFC1C21FC2F4A15EA40EF0F9A0499C55108840D67D8C999AD2E",
+      "log": "C:\\t\\step8-repeat-tests.log",
+      "logSha256": "E26787D504209BA41757BC990AA3D483CB03570C98DAB9E6FF4F6983A7926405",
+      "repeatScope": "Entire required filter, unchanged binaries and assertions. The previously failing opening cleanup case passed on this run; no fix is claimed. Earlier failed runs remain in correctionHistory. The installed-0.12 production-service real-artifact smoke passed again.",
+      "skipExplanation": "CrashHostFixture is a subprocess-only entrypoint; both KilledHostRecoveryUsesJobOrBootProofNeverAbsentNameOrPid cases actually execute it in disposable hosts. The outer entrypoint is skipped, not passed. TRX result entries contain one NotExecuted although its summary notExecuted counter is zero."
+    },
+    "full": { "command": null, "exitCode": null, "passed": null, "failed": null, "skipped": null, "total": null, "trxSha256": null },
+    "sourceQualification": "Only exact installed 0.12.0 npm bytes accepted by WorkspaceUpgradeSourceEvidence. CLI, adjacent SDK and executed jsonc-parser/ws/@opentelemetry/api source trees are pinned in upgrade-output.v1.json; closer shadows, optional ws native addons and ambient overrides are rejected. The actual selected Node hash plus compiled helper-policy identity are approval-bound. Separate upgrade-capture-012.v1.json records genuine execution of copied installed artifacts, not embedded SDK or release-archive qualification. All unavailable sources and external scopes remain safety-blocked.",
+    "blockedScopes": {
+      "test": "UnqualifiedScope_DeferBlockedApplyAndReadOnlyReopen_PreserveWholeTrees",
+      "selectedVersions": ["0.12.0", "0.13.1", "1.0.0", "2.0.0"],
+      "topologies": ["linked", "external", "worktree", "git-include"],
+      "provenance": "Disposable synthetic old state, including old casting under selected 2.0.0; no captured producer state. Whole project/main/linked/profile/Git-external/absent-root comparisons.",
+      "contract": "Real pending store defer and fresh opening/store/service readers preserve state, never run a command or retry, and create no recovery journal or backup. Blocked external scopes require no backups because mutation was never authorized."
+    },
+    "authorizedLocalLifecycle": {
+      "tests": [
+        "QualifiedLocal_FailureJournalDeferReopenAndExplicitRecovery_PreservePending",
+        "QualifiedLocal_RecoveryConflictPreservesWholeTreeAndPending",
+        "QualifiedLocal_ConfirmedApplyAndDoctor_ResolveOnlyThroughExplicitStoreSeam"
+      ],
+      "fixture": "WorkspaceUpgradeSafetyFixture local qualified path; injected fake commands and probes exclusively; no real executable launched.",
+      "backup": "Production journal and verified backup exist before apply. Explicit CLI apply executes in a fresh isolated copy and must match the approved output and snapshot before materialization. Existing files compare original bytes under exclusive handles; additions use create-new; deletion validates under exclusive handles. Tests inject concurrent saves during the CLI and at actual file write/delete/create boundaries. Snapshot equality covers all declared scope; no multi-file atomicity is claimed.",
+      "failureRecovery": "Isolated nonzero/partial/cancel/interrupted CLI leaves the live workspace unchanged. Separate materialization interruption tests restore created, updated and deleted files/directories through production recovery. Zero-exit-failing doctor retains applied bytes and recovery. Real settings remain pending across defer/reopen; no implicit retry. Recovery uses the displayed immutable operation GUID checked under the journal lock; stale A cannot restore newer B. Failure persistence retains that same lock. Recovery returns Stage Recovered but Success=false and requires a fresh preview/confirmation for apply.",
+      "conflicts": "Concurrent edit, new file, unrecognized intermediate bytes and corrupt backup all block recovery before any restore write, preserve whole workspace and backup, retain pending and durable recovery diagnostics.",
+      "success": "Successful fake-command apply and exact-candidate doctor do not themselves resolve pending; explicit production SaveResolvedAsync seam does. Reopen never reapplies. This exercises production behavior, not release-artifact execution.",
+      "restartLimit": "Native regression actually terminates a disposable test host running the production runner and waits on the child handle. A retained job permits same-boot stop-and-wait recovery. Missing name without stopped receipt remains blocked on the same boot: a durable kernel boot GUID permits explicit recovery after reboot. Legacy receipts record a durable recovery-time boot observation, then also require a subsequent reboot rather than permanent blocking. Tests simulate the boot transition after the real child exits; no machine reboot or power-loss test is claimed.",
+      "journalValidation": "Required versioned schema/stages, duplicate/unknown fields, canonical owned backup, independent before/expected fingerprints, exact full physical backup validation, malformed snapshots, alias/traversal/hardlink/reparse rejection and exclusive-handle conflict-aware restore/deletion are exercised.",
+      "rawDiagnostics": "Operation-specific durable stdout/stderr streaming preserves partial diagnostics. Read-only WPF recovery binds operation GUID, captured CLI identity, journal stage/path and raw diagnostics. Details scroll while actions stay fixed; an STA arrangement/hit-test uses long identity/diagnostics at 680x500.",
+      "doctorBoundary": "All eleven required local check names/order/counts plus snapshot-dependent config/rate-limit checks are required. Empty PATH, deterministic ComSpec/current-directory policy and mandatory source-bound Node guard remain. Only the exact git remote get-url origin call is bridged from validated local metadata; global/system config is explicitly disabled, and includes/rewrites/duplicate URLs/unsupported fetch refspecs/worktree metadata fail closed. No GitHub default is manufactured. Only exact optional copilot --version returns ENOENT unavailability, retained as a doctor warning, never success. Other subprocess calls exit 126. The pinned patcher is dynamically imported in the same guarded Node process, not a child. Doctor remains the exact selected CLI on the materialized workspace."
+    },
+    "outputTests": [
+      "VersionedOutputFixtures_AreSyntheticAndFailClosedOutsidePinnedGrammar",
+      "VersionedPreviewFixtures_ExerciseProductionAuthorization",
+      "VersionedOutputProvenance_MatchesExactInstalledSourceNotProducerCapture"
+    ],
+    "outputProvenance": "upgrade-output.v1.json remains authored synthetic examples, including the historical combined dry-run header. Separate upgrade-capture-012.v1.json preserves genuine unnormalized stdout/stderr, logical and actual commands, selected version, artifact/Node/assembly hashes and denial preload. Pinned output.js:51-53 prints bold text and returns undefined; upgrade.js:1020 therefore produces the captured two-line header, now parsed exactly. Captured dry-run lists all 52 owned destinations. 0.13/1/2/mixed examples remain synthetic, incomplete and unavailable; no invented captures.",
+    "automatedOwnership": "Step8 includes production service/store/binding recovery and UI regression behavior. Companion fixtures: WorkspaceUpgradeSafetyTests, WorkspaceUpgradeBindingTests, WorkspaceUpgradeUiRegressionTests, WorkspacePendingUpgradeStoreTests, WorkspaceUpgradeJournalSafetyTests, WorkspaceUpgradeCommandRunnerTests.",
+    "downstream010": "Broader release/network/ordinary-session integration and native UI human checkpoint only. Limited real-artifact upgrade smoke and remaining missing upgrade-version captures are Step8-owned, not delegated to 010.",
+    "executionEnvironment": "Windows; MSBUILDTERMINALLOGGER=off; build --no-restore and EnableRunSlotDeployment=false with npm offline/audit=false/fund=false. Test shell TEMP=TMP=C:\\t; inherited GIT_*/SQUAD_*/NODE_OPTIONS/NODE_PATH removed only from that test process. Production rejection gates remain enabled. Review baseline with inherited Git overrides: 491 passed/97 failed of 588. CrashHostFixture is a subprocess-only test entrypoint skipped in the outer suite and actually run by the two host-termination cases.",
+    "limitations": "Only the requested filtered .NET suite is current execution evidence, not a full repository run. Real smoke uses installed pinned 0.12.0 copies in C:\\t, production service/resolver/runner plus a denial-only network preload; registry failure uses the CLI's own insider fallback, never a fabricated registry response or fetched package. Ordinary and input-only patcher scenarios cover preview/apply/doctor/reopen and interrupted materialization with exact full-tree recovery. Copilot is unavailable with a warning; no helper binary is qualified. Only strict local Git metadata and exact pristine 1.2 casting policy bytes are recognized for preserving upgrades; general casting writes remain protected. Later-version captures and all-version Step8 qualification remain incomplete. No repository upgrade, package fetch, authentication, --help, physical reboot/power-loss or native human checkpoint. No OS-wide network sandbox, general multi-file atomicity or all-lanes qualification is claimed."
+  }
 }

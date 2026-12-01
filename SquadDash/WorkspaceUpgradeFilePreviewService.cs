@@ -23,10 +23,30 @@ internal sealed record WorkspaceUpgradeFilePreview(
     string? UnavailableReason = null)
 {
     public bool IsAvailable => string.IsNullOrWhiteSpace(UnavailableReason);
+    public bool IsApprovedRehearsal { get; init; }
 }
 
 internal static class WorkspaceUpgradeFilePreviewService
 {
+    internal static async Task<WorkspaceUpgradeFilePreview> CreateApprovedAsync(
+        string displayPath, string currentPath, byte[] current, byte[] proposed, WorkspaceUpgradeFileCategory category)
+    {
+        try
+        {
+            var encoding = new UTF8Encoding(false, true);
+            var currentText = encoding.GetString(current);
+            var proposedText = encoding.GetString(proposed);
+            if (currentText.Contains('\0') || proposedText.Contains('\0'))
+                return Unavailable(displayPath, currentPath, category, "Binary content cannot be rendered as a text diff.");
+            var diff = await BuildUnifiedDiffAsync(currentText, proposedText).ConfigureAwait(false);
+            return new(displayPath, currentPath, null, diff, category, false) { IsApprovedRehearsal = true };
+        }
+        catch (DecoderFallbackException)
+        {
+            return Unavailable(displayPath, currentPath, category, "Non-UTF-8 content cannot be rendered as a text diff.");
+        }
+    }
+
     internal static async Task<WorkspaceUpgradeFilePreview> CreateAsync(
         ResolvedCliCandidate? candidate,
         string workspaceDirectory,
@@ -102,7 +122,7 @@ internal static class WorkspaceUpgradeFilePreviewService
         }
     }
 
-    private static WorkspaceUpgradeFilePreview Unavailable(
+    internal static WorkspaceUpgradeFilePreview Unavailable(
         string displayPath,
         string currentPath,
         WorkspaceUpgradeFileCategory category,

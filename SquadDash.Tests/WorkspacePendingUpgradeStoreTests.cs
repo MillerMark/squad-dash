@@ -69,4 +69,43 @@ internal sealed class WorkspacePendingUpgradeStoreTests
             Assert.That(stateTwo.ResolvedAt, Is.Null);
         });
     }
+
+    [TestCase("0.12.0")]
+    [TestCase("1.4.0")]
+    [TestCase("2.0.0")]
+    [TestCase(null)]
+    public async Task RecordingAnotherCliOrRecovery_DoesNotReplaceOrResolveExistingPending(string? selectedVersion)
+    {
+        using var workspace = new TestWorkspace();
+        var settingsPath = workspace.GetPath("settings", "settings.json");
+        var workspaceDir = workspace.GetPath("repo");
+        Directory.CreateDirectory(workspaceDir);
+        var store = new WorkspacePendingUpgradeStore(new ApplicationSettingsStore(settingsPath));
+        await store.SavePendingAsync(workspaceDir, "0.12.0");
+        await store.SavePendingAsync(workspaceDir, selectedVersion);
+        var reopened = await new WorkspacePendingUpgradeStore(new ApplicationSettingsStore(settingsPath)).GetAsync(workspaceDir);
+        Assert.Multiple(() =>
+        {
+            Assert.That(reopened.IsPending, Is.True);
+            Assert.That(reopened.RecordedCliVersion, Is.EqualTo("0.12.0"));
+            Assert.That(reopened.ResolvedAt, Is.Null);
+        });
+    }
+
+    [Test]
+    public async Task RecoveryWithoutAvailableCli_PersistsPendingWithoutInventingVersion()
+    {
+        using var workspace = new TestWorkspace();
+        var settingsPath = workspace.GetPath("settings", "settings.json");
+        var workspaceDir = workspace.GetPath("repo");
+        Directory.CreateDirectory(workspaceDir);
+        await new WorkspacePendingUpgradeStore(new ApplicationSettingsStore(settingsPath)).SavePendingAsync(workspaceDir, null);
+        var pending = await new WorkspacePendingUpgradeStore(new ApplicationSettingsStore(settingsPath)).GetAsync(workspaceDir);
+        Assert.Multiple(() =>
+        {
+            Assert.That(pending.IsPending, Is.True);
+            Assert.That(pending.RecordedCliVersion, Is.Null);
+            Assert.That(pending.ResolvedAt, Is.Null);
+        });
+    }
 }
