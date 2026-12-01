@@ -61,6 +61,7 @@ internal sealed class PreferencesWindow : Window {
     private readonly CheckBox _notifyGitCommitCheckBox;
     private readonly CheckBox _notifyLoopIterationCheckBox;
     private readonly CheckBox _notifyLoopStoppedCheckBox;
+    private readonly CheckBox _notifyLongRunningPlanStepCheckBox;
     private readonly CheckBox _notifyRcEstablishedCheckBox;
     private readonly CheckBox _notifyRcDroppedCheckBox;
     private readonly ComboBox _tunnelModeComboBox;
@@ -948,6 +949,7 @@ internal sealed class PreferencesWindow : Window {
         _notifyGitCommitCheckBox = MakeCheckBox("Git commit pushed (agent-authored only)", GetToggle(currentSettings, "git_commit_pushed", false));
         _notifyLoopIterationCheckBox = MakeCheckBox("Loop iteration completes", GetToggle(currentSettings, "loop_iteration_complete", false));
         _notifyLoopStoppedCheckBox = MakeCheckBox("Loop stopped", GetToggle(currentSettings, "loop_stopped", true));
+        _notifyLongRunningPlanStepCheckBox = MakeCheckBox("Plan step runs longer than 30 minutes", GetToggle(currentSettings, "plan_step_long_running", true));
         _notifyRcEstablishedCheckBox = MakeCheckBox("Remote connection established", GetToggle(currentSettings, "rc_connection_established", false));
         _notifyRcDroppedCheckBox = MakeCheckBox("Remote connection dropped", GetToggle(currentSettings, "rc_connection_dropped", true));
 
@@ -974,6 +976,8 @@ internal sealed class PreferencesWindow : Window {
         _notifyLoopIterationCheckBox.Unchecked  += (_, _) => SaveNotificationsNow();
         _notifyLoopStoppedCheckBox.Checked      += (_, _) => SaveNotificationsNow();
         _notifyLoopStoppedCheckBox.Unchecked    += (_, _) => SaveNotificationsNow();
+        _notifyLongRunningPlanStepCheckBox.Checked   += (_, _) => SaveNotificationsNow();
+        _notifyLongRunningPlanStepCheckBox.Unchecked += (_, _) => SaveNotificationsNow();
         _notifyRcEstablishedCheckBox.Checked    += (_, _) => SaveNotificationsNow();
         _notifyRcEstablishedCheckBox.Unchecked  += (_, _) => SaveNotificationsNow();
         _notifyRcDroppedCheckBox.Checked        += (_, _) => SaveNotificationsNow();
@@ -2204,6 +2208,7 @@ internal sealed class PreferencesWindow : Window {
         form.Children.Add(_notifyGitCommitCheckBox);
         form.Children.Add(_notifyLoopIterationCheckBox);
         form.Children.Add(_notifyLoopStoppedCheckBox);
+        form.Children.Add(_notifyLongRunningPlanStepCheckBox);
         form.Children.Add(_notifyRcEstablishedCheckBox);
         form.Children.Add(_notifyRcDroppedCheckBox);
 
@@ -3239,6 +3244,7 @@ internal sealed class PreferencesWindow : Window {
                 ["git_commit_pushed"]         = _notifyGitCommitCheckBox.IsChecked == true,
                 ["loop_iteration_complete"]   = _notifyLoopIterationCheckBox.IsChecked == true,
                 ["loop_stopped"]              = _notifyLoopStoppedCheckBox.IsChecked == true,
+                ["plan_step_long_running"]    = _notifyLongRunningPlanStepCheckBox.IsChecked == true,
                 ["rc_connection_established"] = _notifyRcEstablishedCheckBox.IsChecked == true,
                 ["rc_connection_dropped"]     = _notifyRcDroppedCheckBox.IsChecked == true,
             });

@@ -312,7 +312,8 @@ not required. Use the exact property names below; do not substitute familiar sho
   "description": "Persist each section's last state without changing message schemas.\n\n:::detail Why not window-local state?\nA window-local value is discarded when the window closes, so it cannot restore the reader's choice after restart.\n:::"
   ```
 
-- `tasks[].contractExamples`: optional list of compact examples that clarify or reinforce the intended
+- `tasks[].contractExamples`: required with at least one entry when `verificationLevel` is `enhanced`;
+  otherwise an optional list of compact examples that clarify or reinforce the intended
   design, reduce likely implementation drift, or materially define correctness. Include a grounded example
   whenever it would help the user approve the design or help an executing or verifying agent stay aligned;
   it need not originate with the user. Keep examples representative, not exhaustive. Copy user-provided or

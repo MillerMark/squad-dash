@@ -125,8 +125,8 @@ Before authoring a plan:
   roughly 50 or fewer tests -- running it instead of inventing a narrow selection is reasonable.
 - Do not use enhanced verification to compensate for an overly broad task; split independent
   outcomes first.
-- Give enhanced verification a finite, structured boundary using named proof requirements and a
-  minimal set of contract examples. State accepted residual risks and material exclusions in the
+- Give enhanced verification a finite, structured boundary using at least one named proof requirement
+  and at least one contract example. State accepted residual risks and material exclusions in the
   task description. A representative example authorizes only the variation dimensions it explicitly
   names, not an unlimited syntax, quoting, encoding, grammar, or indirection search. Later reviews
   reuse the same approved boundary; out-of-bound discoveries are retained for the completion report

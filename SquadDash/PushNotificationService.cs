@@ -188,6 +188,7 @@ internal sealed partial class PushNotificationService {
         ["quick_reply_needed"] = true,
         ["maintenance_completed"] = true,
         ["plan_gate_approval_required"] = true,
+        ["plan_step_long_running"] = true,
     };
 
     public PushNotificationService(ApplicationSettingsStore settingsStore) {

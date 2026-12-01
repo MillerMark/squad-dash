@@ -84,6 +84,60 @@ internal sealed class PlanRevisionApplierArchitectureTests
     }
 
     [Test]
+    public void Apply_UnrelatedRevisionDoesNotRejectUntouchedLockedLegacyEnhancedTask()
+    {
+        var plan = MakeAwaitingDecisionPlan(legacyEnhancedWithoutBoundary: true);
+        var gate = plan.ApprovalGates.Single();
+        var currentGroup = PendingDecomposePlanAdapter.FromPlan(plan).Group;
+        var proposal = currentGroup with
+        {
+            ApprovalGates = [],
+        };
+
+        var result = PlanRevisionApplier.Apply(
+            plan,
+            proposal,
+            plan.Revision,
+            DateTimeOffset.UtcNow,
+            removedApprovalGateIds: new HashSet<string>(StringComparer.Ordinal) { gate.GateId });
+
+        Assert.That(result.Outcome, Is.EqualTo(PlanRevisionApplyOutcome.Applied), result.Error);
+    }
+
+    [Test]
+    public void Apply_ChangedEnhancedTaskMustSupplyTheNewFiniteContract()
+    {
+        var plan = MakeAwaitingDecisionPlan();
+        var currentGroup = PendingDecomposePlanAdapter.FromPlan(plan).Group;
+        var pendingTask = currentGroup.Tasks.Single(task => task.Id == "ARCH-20261120-002");
+        var proposal = currentGroup with
+        {
+            Tasks = currentGroup.Tasks.Select(task => task.Id == pendingTask.Id
+                ? task with
+                {
+                    Title = "Changed downstream task",
+                    VerificationLevel = PlanTaskVerificationLevel.Enhanced,
+                    ProofRequirements = null,
+                    ContractExamples = null,
+                }
+                : task).ToArray(),
+        };
+
+        var result = PlanRevisionApplier.Apply(
+            plan,
+            proposal,
+            plan.Revision,
+            DateTimeOffset.UtcNow);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Outcome, Is.EqualTo(PlanRevisionApplyOutcome.Invalid));
+            Assert.That(result.Error, Does.Contain("finite proof requirement"));
+            Assert.That(result.Error, Does.Contain("contract example"));
+        });
+    }
+
+    [Test]
     public async Task Apply_RewordingReadyApprovalBoundaryPersistsRestartRestorableGate()
     {
         var plan = MakeAwaitingDecisionPlan();
@@ -168,7 +222,7 @@ internal sealed class PlanRevisionApplierArchitectureTests
         }
     }
 
-    private static Plan MakeAwaitingDecisionPlan()
+    private static Plan MakeAwaitingDecisionPlan(bool legacyEnhancedWithoutBoundary = false)
     {
         var group = new DecomposedTaskGroup(
             "ARCH-20261120",
@@ -176,7 +230,15 @@ internal sealed class PlanRevisionApplierArchitectureTests
             "feature/revision-architecture",
             "Exercise revision state ownership",
             [
-                new DecomposedSubTask("ARCH-20261120-001", "Complete foundation", [], "high", "Foundation"),
+                new DecomposedSubTask(
+                    "ARCH-20261120-001",
+                    "Complete foundation",
+                    [],
+                    "high",
+                    "Foundation",
+                    VerificationLevel: legacyEnhancedWithoutBoundary
+                        ? PlanTaskVerificationLevel.Enhanced
+                        : null),
                 new DecomposedSubTask("ARCH-20261120-002", "Continue downstream", ["ARCH-20261120-001"], "high", "Downstream"),
             ],
             ApprovalGates:

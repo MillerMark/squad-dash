@@ -83,6 +83,8 @@ internal sealed class WorkMetricsWindow : ChromedWindow
             ("Writes", "Tool calls classified by name as file creation or editing, regardless of success."),
             ("Read/search %", "The percentage of all recorded tool calls classified as reads or searches."),
             ("Captured files", "Sum of each run's distinct files with captured edits from successful, completed tool calls; the same file can count again in another run."),
+            ("Elapsed", "Wall is elapsed time from the first included run through the latest completion or now. Sessions sum elapsed time across runs; concurrent and waiting parent/child runs overlap, so this is not billing or model-active time."),
+            ("Live / delegations", "Active agent runs followed by recorded calls that launched or delegated work to another agent."),
         };
         _summaryValues = new TextBlock[labels.Length];
         for (var row = 0; row < labels.Length; row++)
@@ -243,17 +245,17 @@ internal sealed class WorkMetricsWindow : ChromedWindow
         var searches = runs.Sum(run => run.SearchCalls);
         var writes = runs.Sum(run => run.WriteCalls);
         var files = runs.Sum(run => run.FilesChanged);
-        var agentCount = runs.Select(run => run.AgentName)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Count();
-        var childRunCount = runs.Count(run => !string.IsNullOrWhiteSpace(run.ParentRunId));
+        var aggregate = WorkMetricsAggregator.Summarize(runs, now);
         var readSearchPct = calls == 0 ? 0 : (reads + searches) * 100.0 / calls;
         _summary.Visibility = runs.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         _emptySummary.Visibility = runs.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         var summaryValues = new[]
         {
-            $"{runs.Length:N0}", $"{agentCount:N0}", $"{childRunCount:N0}", $"{calls:N0}",
+            $"{aggregate.RunCount:N0}", $"{aggregate.AgentCount:N0}", $"{aggregate.ChildRunCount:N0}", $"{calls:N0}",
             $"{reads:N0}", $"{searches:N0}", $"{writes:N0}", $"{readSearchPct:0.#}%", $"{files:N0}",
+            $"{StatusTimingPresentation.FormatDuration(aggregate.WallClockElapsed)} wall · " +
+                $"{StatusTimingPresentation.FormatDuration(aggregate.RecordedSessionTime)} sessions",
+            $"{aggregate.LiveRunCount:N0} live · {aggregate.DelegationCalls:N0} delegations",
         };
         for (var row = 0; row < summaryValues.Length; row++)
             _summaryValues[row].Text = summaryValues[row];

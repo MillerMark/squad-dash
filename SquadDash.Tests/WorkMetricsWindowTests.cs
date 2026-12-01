@@ -20,6 +20,38 @@ internal sealed class WorkMetricsWindowTests
     private static readonly DateTimeOffset Started = new(2026, 10, 11, 10, 0, 0, TimeSpan.Zero);
 
     [Test]
+    public void Aggregator_DistinguishesWallClockFromAccumulatedAgentSessionTime()
+    {
+        var runs = new[]
+        {
+            Run("parent", "Alpha", PlanWorkItemKinds.Implementation, false, 0) with
+            {
+                CompletedAt = Started.AddMinutes(30),
+                DelegationCalls = 2,
+            },
+            Run("child", "Beta", PlanWorkItemKinds.Implementation, true, 10) with
+            {
+                ParentRunId = "parent",
+                DelegationCalls = 1,
+            },
+        };
+
+        var summary = WorkMetricsAggregator.Summarize(runs, Started.AddMinutes(40));
+
+        Assert.That(summary.RunCount, Is.EqualTo(2));
+        Assert.That(summary.LiveRunCount, Is.EqualTo(1));
+        Assert.That(summary.AgentCount, Is.EqualTo(2));
+        Assert.That(summary.ChildRunCount, Is.EqualTo(1));
+        Assert.That(summary.DelegationCalls, Is.EqualTo(3));
+        Assert.That(summary.WallClockElapsed, Is.EqualTo(TimeSpan.FromMinutes(40)));
+        Assert.That(summary.RecordedSessionTime, Is.EqualTo(TimeSpan.FromMinutes(60)));
+        Assert.That(
+            WorkMetricsPresentation.BuildPlanStepAccountingText(summary),
+            Is.EqualTo("40m 00s wall clock · 2 agent runs (1 active)" + Environment.NewLine +
+                       "1h 0m 00s recorded session time · 1 child run · 3 delegations"));
+    }
+
+    [Test]
     public void Filters_DefaultToAll_WithFourIndependentOrderedOptionSets()
     {
         WithWindow((window, runs) =>
@@ -294,38 +326,43 @@ internal sealed class WorkMetricsWindowTests
     }
 
     [Test]
-    public void Summary_HasNineRows_FormattedWeightedTotals_AndCompactLeftAlignedValues()
+    public void Summary_IncludesTimeAndDelegationAccounting_WithFormattedWeightedTotals()
     {
         WithWindow((window, runs) =>
         {
             runs.Clear();
             runs.Add(Run("large", "Alpha", PlanWorkItemKinds.Implementation, true, 0) with
             {
-                ToolCalls = 1000, ReadCalls = 600, SearchCalls = 100, WriteCalls = 200, FilesChanged = 1200,
+                IsLive = false, CompletedAt = Started.AddMinutes(5),
+                ToolCalls = 1000, ReadCalls = 600, SearchCalls = 100, WriteCalls = 200,
+                DelegationCalls = 4, FilesChanged = 1200,
             });
             runs.Add(Run("small", "alpha", PlanWorkItemKinds.Verification, false, 1) with
             {
-                ParentRunId = "large", ToolCalls = 3, ReadCalls = 1, SearchCalls = 1, WriteCalls = 1, FilesChanged = 2,
+                ParentRunId = "large", ToolCalls = 3, ReadCalls = 1, SearchCalls = 1,
+                WriteCalls = 1, DelegationCalls = 2, FilesChanged = 2,
             });
             Refresh(window);
             var summary = Field<Grid>(window, "_summary");
-            Assert.That(summary.RowDefinitions.Count, Is.EqualTo(9));
+            Assert.That(summary.RowDefinitions.Count, Is.EqualTo(11));
             Assert.That(summary.ColumnDefinitions.Count, Is.EqualTo(2));
             Assert.That(summary.ColumnDefinitions.All(column => column.Width.IsAuto), Is.True);
             Assert.That(summary.HorizontalAlignment, Is.EqualTo(HorizontalAlignment.Left));
             Assert.That(summary.Children.OfType<TextBlock>().Where(text => Grid.GetColumn(text) == 0).Select(text => text.Text),
-                Is.EqualTo(new[] { "Runs", "Agents", "Child runs", "Tool calls", "Reads", "Searches", "Writes", "Read/search %", "Captured files" }));
+                Is.EqualTo(new[] { "Runs", "Agents", "Child runs", "Tool calls", "Reads", "Searches", "Writes", "Read/search %", "Captured files",
+                    "Elapsed", "Live / delegations" }));
             Assert.That(Values(window).Select(text => text.Text), Is.EqualTo(new[]
             {
                 "2", "1", "1", 1003.ToString("N0"), 601.ToString("N0"), 101.ToString("N0"), 201.ToString("N0"),
                 (70200.0 / 1003).ToString("0.#") + "%", 1202.ToString("N0"),
+                "5m 00s wall · 6m 00s sessions", "0 live · 6 delegations",
             }));
             window.UpdateLayout();
             var labels = summary.Children.OfType<TextBlock>().Where(text => Grid.GetColumn(text) == 0).ToArray();
             Assert.That(summary.ColumnDefinitions[0].ActualWidth,
                 Is.EqualTo(labels.Max(label => label.ActualWidth)).Within(0.1));
             Assert.That(summary.ActualWidth, Is.LessThan(((Grid)summary.Parent).ActualWidth));
-            for (var row = 0; row < 9; row++)
+            for (var row = 0; row < 11; row++)
             {
                 var value = Values(window)[row];
                 Assert.That(Grid.GetRow(value), Is.EqualTo(row));
@@ -354,7 +391,7 @@ internal sealed class WorkMetricsWindowTests
         {
             var summary = Field<Grid>(window, "_summary");
             var labels = summary.Children.OfType<TextBlock>().Where(text => Grid.GetColumn(text) == 0).ToArray();
-            Assert.That(labels.Length, Is.EqualTo(9));
+            Assert.That(labels.Length, Is.EqualTo(11));
             foreach (var label in labels)
             {
                 Assert.That(label.ToolTip, Is.TypeOf<ToolTip>(), label.Text);

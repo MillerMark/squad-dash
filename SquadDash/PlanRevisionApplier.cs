@@ -122,6 +122,17 @@ internal static class PlanRevisionApplier
         var parserInput = "TASKS_JSON:\n" + JsonSerializer.Serialize(effectiveGroup, JsonOptions);
         if (!TasksJsonParser.TryParse(parserInput, out var validated, out var diagnostic) || validated is null)
             return Invalid(diagnostic?.Message ?? "The revised plan did not pass schema validation.", lockedIds.Count);
+        var tasksRequiringEnhancedContracts = validated.Tasks.Where(task =>
+            reopenedIds.Contains(task.Id) ||
+            !currentDefinitions.TryGetValue(task.Id, out var currentDefinition) ||
+            !Same(currentDefinition, task));
+        var enhancedContractDiagnostics =
+            PlanTaskExecutionPolicy.ValidateEnhancedVerificationContracts(tasksRequiringEnhancedContracts);
+        if (enhancedContractDiagnostics.Count > 0)
+            return Invalid(
+                "The revised plan has incomplete enhanced-verification contracts: " +
+                string.Join(" ", enhancedContractDiagnostics),
+                lockedIds.Count);
         if (!CodeHealthGroupRunner.HasNoDependencyCycle(validated, out var cycleIds))
             return Invalid("The revised plan contains a dependency cycle: " + string.Join(", ", cycleIds ?? []), lockedIds.Count);
 

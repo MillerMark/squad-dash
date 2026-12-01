@@ -174,9 +174,11 @@ internal sealed class PlanningSpecialistInstructionsTests
             Assert.That(guidance, Does.Contain("narrowest affected checks"));
             Assert.That(guidance, Does.Contain("roughly 50 or fewer tests"));
             Assert.That(guidance, Does.Contain("Do not use enhanced verification to compensate"));
+            Assert.That(guidance, Does.Contain("Require every enhanced-verification task"));
+            Assert.That(guidance, Does.Contain("at least one contract example defining its review boundary"));
             Assert.That(guidance, Does.Contain("optional `contractExamples` field"));
             Assert.That(guidance, Does.Contain("Examples\n   are welcome even when the user did not supply them"));
-            Assert.That(guidance, Does.Contain("absence\n   alone must not reject or halt an otherwise clear plan"));
+            Assert.That(guidance, Does.Contain("absence\n   alone must not reject or halt an otherwise clear non-enhanced plan"));
             Assert.That(guidance, Does.Contain("strong candidates for focused regression coverage"));
             Assert.That(guidance, Does.Contain("extra task, validation node, approval gate, or planning halt"));
             Assert.That(guidance, Does.Contain("only meaningful outcome is a human observation"));

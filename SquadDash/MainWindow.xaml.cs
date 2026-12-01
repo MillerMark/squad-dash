@@ -231,6 +231,7 @@ public partial class MainWindow : Window
     private readonly Stopwatch _sdkDeltaTraceStopwatch = Stopwatch.StartNew();
     private readonly SystemSteeringCoordinator _systemSteeringCoordinator =
         new(message => SquadDashTrace.Write("SystemSteering", message));
+    private readonly LongRunningPlanStepNotificationPolicy _longRunningPlanStepNotifications = new();
     private DateTimeOffset _lastUiResponsivenessTick = DateTimeOffset.Now;
     private int _lastUiResponsivenessGc0 = GC.CollectionCount(0);
     private int _lastUiResponsivenessGc1 = GC.CollectionCount(1);
@@ -1494,6 +1495,8 @@ public partial class MainWindow : Window
         {
             try { EvaluateSystemSteeringNotices(); }
             catch (Exception ex) { HandleUiCallbackException("SystemSteeringTimer.Tick", ex, showDialog: false); }
+            try { EvaluateLongRunningPlanStepNotifications(); }
+            catch (Exception ex) { HandleUiCallbackException("LongRunningPlanStepNotifications.Tick", ex, showDialog: false); }
         };
         _systemSteeringTimer.Start();
 
@@ -3547,6 +3550,84 @@ public partial class MainWindow : Window
             }
 
             _ = DeliverSystemSteeringNoticeAsync(thread, thread.CurrentTurn, notice);
+        }
+    }
+
+    private void EvaluateLongRunningPlanStepNotifications()
+    {
+        var now = DateTimeOffset.Now;
+        var activeRuns = _agentThreadRegistry.ThreadOrder
+            .Prepend(CoordinatorThread)
+            .Where(thread => thread.IsSteeringTurnActive && thread.CurrentTurn is not null)
+            .Select(thread => new
+            {
+                PlanId = thread.CurrentTurn!.PlanId ?? thread.PlanId,
+                TaskId = thread.CurrentTurn.PlanWorkItemId ??
+                         thread.PlanWorkItemId ??
+                         thread.AssignedPlanTaskId,
+                WorkItemKind = thread.CurrentTurn.PlanWorkItemKind ??
+                               thread.PlanWorkItemKind ??
+                               PlanWorkItemKinds.Unscoped,
+                thread.CurrentTurn.StartedAt,
+                DelegationCount = thread.CurrentTurn.ToolEntries.Count(tool =>
+                    WorkToolClassifier.Classify(tool.Descriptor.ToolName) == WorkToolCategory.Delegation),
+            })
+            .Where(run => !string.IsNullOrWhiteSpace(run.PlanId) &&
+                          !string.IsNullOrWhiteSpace(run.TaskId) &&
+                          run.WorkItemKind is PlanWorkItemKinds.Implementation or PlanWorkItemKinds.Verification)
+            .ToArray();
+        var observations = activeRuns
+            .GroupBy(run => (PlanId: run.PlanId!, TaskId: run.TaskId!))
+            .Select(group =>
+            {
+                var startedAt = group.Min(run => run.StartedAt);
+                var latest = group.OrderByDescending(run => run.StartedAt).First();
+                return new LongRunningPlanStepObservation(
+                    group.Key.PlanId,
+                    group.Key.TaskId,
+                    startedAt,
+                    group.Count(),
+                    group.Sum(run => run.DelegationCount),
+                    latest.WorkItemKind);
+            })
+            .ToArray();
+
+        foreach (var notice in _longRunningPlanStepNotifications.Evaluate(now, observations))
+        {
+            var observation = notice.Observation;
+            var plan = _planStore?.Load(observation.PlanId);
+            var task = plan?.Tasks.FirstOrDefault(candidate =>
+                string.Equals(candidate.TaskId, observation.TaskId, StringComparison.Ordinal));
+            var taskIndex = plan is null
+                ? -1
+                : plan.Tasks.ToList().FindIndex(candidate =>
+                    string.Equals(candidate.TaskId, observation.TaskId, StringComparison.Ordinal));
+            var displayStep = task?.DisplayStepLabel ??
+                              (taskIndex >= 0 ? (taskIndex + 1).ToString() : observation.TaskId);
+            var planName = plan?.DisplayName ?? observation.PlanId;
+            var accountingRuns = WorkMetricsBuilder
+                .BuildRuns(_agentThreadRegistry.ThreadOrder.Prepend(CoordinatorThread), now)
+                .Where(run =>
+                    string.Equals(run.PlanId, observation.PlanId, StringComparison.Ordinal) &&
+                    string.Equals(run.WorkItemId, observation.TaskId, StringComparison.Ordinal) &&
+                    run.WorkItemKind is PlanWorkItemKinds.Implementation or PlanWorkItemKinds.Verification)
+                .ToArray();
+            var accounting = WorkMetricsAggregator.Summarize(accountingRuns, now);
+            var content = LongRunningPlanStepNotificationPresentation.Build(
+                planName,
+                displayStep,
+                task?.Title,
+                notice,
+                accounting);
+            SquadDashTrace.Write(
+                "Notifications",
+                $"Long-running plan step plan={observation.PlanId} task={observation.TaskId} " +
+                $"elapsedMinutes={notice.ElapsedMinutes} sessions={observation.ActiveSessionCount} " +
+                $"delegations={observation.DelegationCount}.");
+            _ = _pushNotificationService.NotifyEventAsync(
+                "plan_step_long_running",
+                content.Title,
+                content.Message);
         }
     }
 
@@ -11773,6 +11854,8 @@ public partial class MainWindow : Window
 
         preflightDiagnostics.AddRange(
             PlanHumanProofTitlePolicy.ValidateAiAuthoredPlan(group));
+        preflightDiagnostics.AddRange(
+            PlanTaskExecutionPolicy.ValidateEnhancedVerificationContracts(group));
 
         SquadDashTrace.Write(TraceCategory.General,
             $"TASKS_JSON parsed from ordinary response for group '{group.GroupId}' — staging for approval.");
@@ -48509,7 +48592,43 @@ public partial class MainWindow : Window
         TranscriptThreadState thread,
         string baseText,
         string? relativeTime) =>
-        MakeThemedToolTip(BuildSecondaryTranscriptInfoTooltipText(agent, thread, baseText, relativeTime));
+        BuildTranscriptTitleTooltip(
+            BuildSecondaryTranscriptInfoTooltipText(agent, thread, baseText, relativeTime),
+            thread);
+
+    private ToolTip BuildTranscriptTitleTooltip(string baseText, TranscriptThreadState thread)
+    {
+        var toolTip = MakeThemedToolTip(baseText);
+        if (toolTip.Content is TextBlock text)
+            toolTip.Opened += (_, _) => text.Text = AppendPlanWorkAccountingTooltip(baseText, thread);
+        return toolTip;
+    }
+
+    private string AppendPlanWorkAccountingTooltip(string text, TranscriptThreadState thread)
+    {
+        var planId = thread.CurrentTurn?.PlanId ?? thread.PlanId;
+        var workItemId = thread.CurrentTurn?.PlanWorkItemId ??
+                         thread.PlanWorkItemId ??
+                         thread.AssignedPlanTaskId;
+        if (string.IsNullOrWhiteSpace(planId) || string.IsNullOrWhiteSpace(workItemId))
+            return text;
+
+        var now = DateTimeOffset.Now;
+        var runs = WorkMetricsBuilder
+            .BuildRuns(_agentThreadRegistry.ThreadOrder.Prepend(CoordinatorThread).Distinct(), now)
+            .Where(run =>
+                string.Equals(run.PlanId, planId, StringComparison.Ordinal) &&
+                string.Equals(run.WorkItemId, workItemId, StringComparison.Ordinal) &&
+                run.WorkItemKind is PlanWorkItemKinds.Implementation or PlanWorkItemKinds.Verification)
+            .ToArray();
+        if (runs.Length == 0)
+            return text;
+
+        var summary = WorkMetricsAggregator.Summarize(runs, now);
+        return text + Environment.NewLine + Environment.NewLine +
+               "Plan step accounting" + Environment.NewLine +
+               WorkMetricsPresentation.BuildPlanStepAccountingText(summary);
+    }
 
     private string BuildSecondaryTranscriptInfoTooltipText(
         AgentStatusCard? agent,
@@ -48720,8 +48839,10 @@ public partial class MainWindow : Window
             entry.CachedTitleFullText = string.IsNullOrWhiteSpace(coordinatorRelativeTime)
                 ? coordinatorBaseText : $"{coordinatorBaseText} - {coordinatorRelativeTime}";
             ApplyCachedSecondaryTranscriptTitleFit(entry);
-            entry.TitleBlock.ToolTip = MakeThemedToolTip(AppendTranscriptWorkstreamTooltip(
-                BuildCoordinatorTooltipText(coordinatorBaseText, coordinatorRelativeTime), entry.Thread));
+            entry.TitleBlock.ToolTip = BuildTranscriptTitleTooltip(
+                AppendTranscriptWorkstreamTooltip(
+                    BuildCoordinatorTooltipText(coordinatorBaseText, coordinatorRelativeTime), entry.Thread),
+                entry.Thread);
             return;
         }
         var displayName = AbbreviateAgentName(
@@ -48748,7 +48869,7 @@ public partial class MainWindow : Window
         entry.CachedTitleBaseText = baseText;
         entry.CachedTitleFullText = fullText;
         ApplyCachedSecondaryTranscriptTitleFit(entry);
-        entry.TitleBlock.ToolTip = MakeThemedToolTip(tooltipText);
+        entry.TitleBlock.ToolTip = BuildTranscriptTitleTooltip(tooltipText, entry.Thread);
 
         SquadDashTrace.Write(TraceCategory.TranscriptPanels,
             $"ApplySecondaryTranscriptTitleFit thread={entry.Thread.ThreadId} text=\"{entry.TitleBlock.Text}\" fontSize={entry.TitleBlock.FontSize:F1}");
@@ -48816,8 +48937,10 @@ public partial class MainWindow : Window
             var (baseText, relativeTime) = BuildCoordinatorTranscriptTitleParts(selectedThread, _transcriptScrollViewer);
             var title = string.IsNullOrWhiteSpace(relativeTime) ? baseText : $"{baseText} - {relativeTime}";
             ApplyTranscriptTitleText(TranscriptTitleTextBlock, title, selectedThread);
-            TranscriptTitleTextBlock.ToolTip = MakeThemedToolTip(AppendTranscriptWorkstreamTooltip(
-                BuildCoordinatorTooltipText(baseText, relativeTime), selectedThread));
+            TranscriptTitleTextBlock.ToolTip = BuildTranscriptTitleTooltip(
+                AppendTranscriptWorkstreamTooltip(
+                    BuildCoordinatorTooltipText(baseText, relativeTime), selectedThread),
+                selectedThread);
         }
         catch (Exception ex)
         {

@@ -31,6 +31,32 @@ internal static class PlanTaskVerificationLevel
 /// </summary>
 internal static class PlanTaskExecutionPolicy
 {
+    internal static IReadOnlyList<string> ValidateEnhancedVerificationContracts(DecomposedTaskGroup group)
+    {
+        ArgumentNullException.ThrowIfNull(group);
+        return ValidateEnhancedVerificationContracts(group.Tasks);
+    }
+
+    internal static IReadOnlyList<string> ValidateEnhancedVerificationContracts(
+        IEnumerable<DecomposedSubTask> tasks)
+    {
+        ArgumentNullException.ThrowIfNull(tasks);
+        var diagnostics = new List<string>();
+        foreach (var task in tasks.Where(task =>
+                     PlanTaskVerificationLevel.Normalize(task.VerificationLevel) ==
+                     PlanTaskVerificationLevel.Enhanced))
+        {
+            if (task.ProofRequirements is not { Count: > 0 })
+                diagnostics.Add(
+                    $"Enhanced-verification task '{task.Id}' must declare at least one finite proof requirement.");
+            if (task.ContractExamples is not { Count: > 0 })
+                diagnostics.Add(
+                    $"Enhanced-verification task '{task.Id}' must declare at least one contract example defining its review boundary.");
+        }
+
+        return diagnostics;
+    }
+
     internal static bool IsVerificationOnly(DecomposedSubTask? task) =>
         task is not null && IsVerificationOnly(
             task.ExecutionMode,

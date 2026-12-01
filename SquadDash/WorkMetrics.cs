@@ -132,6 +132,54 @@ internal sealed record WorkMetricsRunSnapshot(
         : (ReadCalls + SearchCalls) * 100.0 / ToolCalls;
 }
 
+internal sealed record WorkMetricsAggregateSnapshot(
+    int RunCount,
+    int LiveRunCount,
+    int AgentCount,
+    int ChildRunCount,
+    int DelegationCalls,
+    TimeSpan WallClockElapsed,
+    TimeSpan RecordedSessionTime);
+
+internal static class WorkMetricsAggregator
+{
+    internal static WorkMetricsAggregateSnapshot Summarize(
+        IReadOnlyCollection<WorkMetricsRunSnapshot> runs,
+        DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(runs);
+        if (runs.Count == 0)
+            return new(0, 0, 0, 0, 0, TimeSpan.Zero, TimeSpan.Zero);
+
+        var firstStartedAt = runs.Min(run => run.StartedAt);
+        var lastObservedAt = runs.Max(run => run.CompletedAt ?? now);
+        var wallClock = lastObservedAt > firstStartedAt
+            ? lastObservedAt - firstStartedAt
+            : TimeSpan.Zero;
+        var recordedSessionTime = TimeSpan.FromTicks(runs.Sum(run => run.ElapsedAt(now).Ticks));
+        return new(
+            runs.Count,
+            runs.Count(run => run.IsLive),
+            runs.Select(run => run.AgentName).Distinct(StringComparer.OrdinalIgnoreCase).Count(),
+            runs.Count(run => !string.IsNullOrWhiteSpace(run.ParentRunId)),
+            runs.Sum(run => run.DelegationCalls),
+            wallClock,
+            recordedSessionTime);
+    }
+}
+
+internal static class WorkMetricsPresentation
+{
+    internal static string BuildPlanStepAccountingText(WorkMetricsAggregateSnapshot summary) =>
+        $"{StatusTimingPresentation.FormatDuration(summary.WallClockElapsed)} wall clock · " +
+        $"{Count(summary.RunCount, "agent run")} ({summary.LiveRunCount:N0} active)" + Environment.NewLine +
+        $"{StatusTimingPresentation.FormatDuration(summary.RecordedSessionTime)} recorded session time · " +
+        $"{Count(summary.ChildRunCount, "child run")} · {Count(summary.DelegationCalls, "delegation")}";
+
+    private static string Count(int value, string singular) =>
+        $"{value:N0} {singular}{(value == 1 ? string.Empty : "s")}";
+}
+
 internal static class WorkMetricsBuilder
 {
     internal static IReadOnlyList<WorkMetricsRunSnapshot> BuildRuns(

@@ -33,6 +33,7 @@
     <Compile Include="..\SquadDash\SystemSteeringCoordinator.cs" Link="Source\SystemSteeringCoordinator.cs" />
     <Compile Include="..\SquadDash\RepeatedShellPollSteeringPolicy.cs" Link="Source\RepeatedShellPollSteeringPolicy.cs" />
     <Compile Include="..\SquadDash\WorkMetrics.cs" Link="Source\WorkMetrics.cs" />
+    <Compile Include="..\SquadDash\LongRunningPlanStepNotificationPolicy.cs" Link="Source\LongRunningPlanStepNotificationPolicy.cs" />
     <Compile Include="..\SquadDash\WorkMetricsWindow.cs" Link="Source\WorkMetricsWindow.cs" />
     <Compile Include="..\SquadDash\PlanDescriptionPresentation.cs" Link="Source\PlanDescriptionPresentation.cs" />
     <Compile Include="..\SquadDash\PlanDescriptionDocumentSession.cs" Link="Source\PlanDescriptionDocumentSession.cs" />

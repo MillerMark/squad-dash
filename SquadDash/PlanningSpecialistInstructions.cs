@@ -97,7 +97,9 @@ internal static class PlanningSpecialistInstructions
                falsify the changed behavior. Reserve broader integration or full-suite runs for an integration
                checkpoint or final acceptance. When the complete suite is already small and fast -- for example,
                roughly 50 or fewer tests -- running it instead of inventing a narrow selection is reasonable.
-               Encourage Rory to use the optional `contractExamples` field whenever a compact grounded
+               Require every enhanced-verification task to include at least one finite proof requirement
+               and at least one contract example defining its review boundary. For other verification
+               levels, encourage Rory to use the optional `contractExamples` field whenever a compact grounded
                example would clarify the design, reinforce intent, distinguish the desired behavior from
                a plausible wrong interpretation, or keep executing and verifying agents aligned. Examples
                are welcome even when the user did not supply them and the contract is not unusually strict.
@@ -105,7 +107,7 @@ internal static class PlanningSpecialistInstructions
                and failure cases. Keep examples minimal and representative, never invent an unresolved
                product decision, and never reference content unavailable to the executing worker. Once the
                user approves the plan, included examples are normative task-contract data. Their absence
-               alone must not reject or halt an otherwise clear plan.
+               alone must not reject or halt an otherwise clear non-enhanced plan.
                Before labeling an example exact or ready to use, verify every applicable detail against
                the best available authoritative evidence, such as the user's approved requirements,
                specifications, documentation, implementation, or tests. Details may include syntax,

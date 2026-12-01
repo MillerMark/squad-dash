@@ -95,6 +95,49 @@ internal sealed class PlanTaskExecutionPolicyTests
     }
 
     [Test]
+    public void EnhancedVerificationContract_RequiresProofAndExample_OnlyForNewOrRevisedCandidates()
+    {
+        var enhanced = MakeTask("Implement high-risk feature", PlanTaskExecutionMode.Implementation) with
+        {
+            VerificationLevel = PlanTaskVerificationLevel.Enhanced,
+            ProofRequirements = null,
+            ContractExamples = null,
+        };
+        var standard = enhanced with
+        {
+            Id = "VERIFY-20260813-002",
+            VerificationLevel = PlanTaskVerificationLevel.Standard,
+        };
+
+        var diagnostics = PlanTaskExecutionPolicy.ValidateEnhancedVerificationContracts(
+            MakeGroup(enhanced) with { Tasks = [enhanced, standard] });
+
+        Assert.That(diagnostics, Has.Count.EqualTo(2));
+        Assert.That(diagnostics[0], Does.Contain("finite proof requirement"));
+        Assert.That(diagnostics[1], Does.Contain("contract example"));
+
+        enhanced = enhanced with
+        {
+            ProofRequirements =
+            [
+                new DecomposedTaskProofRequirement(
+                    "bounded-proof", "automated-test", "The representative boundary passes."),
+            ],
+            ContractExamples =
+            [
+                new DecomposedTaskContractExample(
+                    "representative-boundary",
+                    "Representative review boundary",
+                    "A supported input",
+                    "The supported behavior occurs."),
+            ],
+        };
+        Assert.That(
+            PlanTaskExecutionPolicy.ValidateEnhancedVerificationContracts(MakeGroup(enhanced)),
+            Is.Empty);
+    }
+
+    [Test]
     public void Parser_RejectsUnknownVerificationLevel()
     {
         const string text = """
