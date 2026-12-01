@@ -66,8 +66,6 @@ internal sealed class WorkspaceUpgradeFileDiffWindow : ChromedWindow
     {
         if (!preview.IsAvailable)
             return preview.UnavailableReason ?? "A proposed-content preview is not available for this file.";
-        if (preview.IsApprovedRehearsal)
-            return "The current workspace snapshot is compared with the approved isolated ordinary-upgrade result, not a template estimate.";
 
         var meaning = preview.Category switch
         {
@@ -92,9 +90,7 @@ internal sealed class WorkspaceUpgradeFileDiffWindow : ChromedWindow
 
         if (string.IsNullOrWhiteSpace(preview.DiffText))
         {
-            AddMessage(panel, preview.IsApprovedRehearsal
-                ? "No text differences are visible; the approval still compares exact file bytes."
-                : "The current file already matches the incoming template.");
+            AddMessage(panel, "The current file already matches the incoming template.");
             return;
         }
 

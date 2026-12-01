@@ -61,7 +61,7 @@ internal static class SquadCliCommands {
     // v0.12.0 is the minimum supported baseline for upgrade dry-run preview policy.
     public const bool WorkspaceUpgradeDryRunSupported = true;
     public const string WorkspaceUpgradeDryRunUnsupportedMessage =
-        "Workspace upgrade requires a complete source-qualified isolated preview before Apply. Select a qualified CLI or use a reviewed manual upgrade.";
+        "Workspace upgrade dry-run requires Squad CLI v0.12.0 or later. Use Apply Workspace Update to proceed directly.";
 
     public static IReadOnlyList<string> WorkspaceUpgradeDryRunArguments { get; } =
         ["upgrade", "--dry-run"];

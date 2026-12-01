@@ -264,66 +264,6 @@ internal sealed class SquadCompatibilityFixtureTests {
         Assert.That(contract.GetProperty("authenticatedManual").GetProperty("defaultEnabled").GetBoolean(), Is.False);
     }
 
-    [Test]
-    public void UpgradeContract_SupersedesHistoricalDefectWithoutPromotingSyntheticEvidence() {
-        using var document = JsonDocument.Parse(File.ReadAllText(
-            Path.Combine(FixtureDirectory, "compatibility-fixture-contract.v1.json")));
-        using var evidence = JsonDocument.Parse(File.ReadAllText(
-            Path.Combine(FixtureDirectory, "offline-characterization.v1.json")));
-        var contract = document.RootElement;
-        var payloadPath = Path.Combine(FixtureDirectory, contract.GetProperty("upgradeOutputPayload").GetString()!);
-        var payload = File.ReadAllText(payloadPath).Replace("\r\n", "\n");
-        var hash = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(payload))).ToLowerInvariant();
-        Assert.That(hash, Is.EqualTo(contract.GetProperty("upgradeOutputPayloadSha256").GetString()));
-        using var output = JsonDocument.Parse(payload);
-        Assert.That(output.RootElement.GetProperty("producerCapture").ValueKind, Is.EqualTo(JsonValueKind.Null));
-        var capturedBytes = File.ReadAllBytes(Path.Combine(FixtureDirectory,
-            contract.GetProperty("capturedUpgradeOutput").GetString()!));
-        Assert.That(Convert.ToHexString(SHA256.HashData(capturedBytes)),
-            Is.EqualTo(contract.GetProperty("capturedUpgradeOutputSha256").GetString()));
-        Assert.That(output.RootElement.GetProperty("samples").EnumerateArray()
-            .Select(sample => sample.GetProperty("id").GetString()), Is.Unique);
-        var historical = contract.GetProperty("characterizedDefects").EnumerateArray()
-            .Single(defect => defect.GetProperty("id").GetString() == "UPGRADE-NO-ROLLBACK-OR-JOURNAL");
-        Assert.That(historical.GetProperty("supersededBy").GetString(), Is.EqualTo("step8UpgradeSafety"));
-        Assert.That(historical.GetProperty("status").GetString(), Does.StartWith("historical-superseded"));
-        Assert.That(contract.GetProperty("existingCoverage").GetProperty("upgradeRecovery").GetString(),
-            Does.Contain("QualifiedLocal_FailureJournalDeferReopenAndExplicitRecovery_PreservePending")
-                .And.Not.Contain("IsCharacterizedDefect"));
-        Assert.That(evidence.RootElement.GetProperty("upgradeLifecycleRework").GetProperty("status").GetString(),
-            Does.StartWith("historical-superseded"));
-        Assert.That(evidence.RootElement.GetProperty("final").GetProperty("evidenceScope").GetString(),
-            Does.StartWith("Historical"));
-        var current = evidence.RootElement.GetProperty("step8UpgradeSafety");
-        var safety = contract.GetProperty("step8UpgradeSafety");
-        Assert.That(safety.GetProperty("status").GetString(), Is.EqualTo(current.GetProperty("status").GetString()));
-        if (current.GetProperty("status").GetString() == "awaiting-parent-run") {
-            foreach (var section in new[] { "build", "focused", "full" })
-                foreach (var value in current.GetProperty(section).EnumerateObject())
-                    Assert.That(value.Value.ValueKind, Is.EqualTo(JsonValueKind.Null), section + "." + value.Name);
-            foreach (var section in new[] { "build", "tests" })
-                foreach (var value in safety.GetProperty(section).EnumerateObject())
-                    Assert.That(value.Value.ValueKind, Is.EqualTo(JsonValueKind.Null), section + "." + value.Name);
-        }
-        else {
-            Assert.That(current.GetProperty("status").GetString(), Is.EqualTo("focused-passed"));
-            foreach (var property in new[] { "exitCode", "warnings", "errors" })
-                Assert.That(safety.GetProperty("build").GetProperty(property).GetInt32(),
-                    Is.EqualTo(current.GetProperty("build").GetProperty(property).GetInt32()));
-            var focused = current.GetProperty("focused");
-            foreach (var property in new[] { "passed", "failed", "skipped", "total" })
-                Assert.That(safety.GetProperty("tests").GetProperty(property).GetInt32(),
-                    Is.EqualTo(focused.GetProperty(property).GetInt32()));
-            Assert.That(focused.GetProperty("exitCode").GetInt32(), Is.Zero);
-            Assert.That(focused.GetProperty("failed").GetInt32(), Is.Zero);
-            Assert.That(focused.GetProperty("total").GetInt32(),
-                Is.EqualTo(focused.GetProperty("passed").GetInt32() + focused.GetProperty("skipped").GetInt32()));
-            Assert.That(focused.GetProperty("trxSha256").GetString(), Does.Match("^[A-F0-9]{64}$"));
-            Assert.That(current.GetProperty("full").GetProperty("total").ValueKind, Is.EqualTo(JsonValueKind.Null),
-                "The focused Step8 suite must not claim a full repository run.");
-        }
-    }
-
     [TestCase("local", false)]
     [TestCase("local", true)]
     [TestCase("linked", false)]

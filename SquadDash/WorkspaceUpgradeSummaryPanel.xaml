@@ -24,7 +24,10 @@
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
@@ -35,234 +38,211 @@
                        FontWeight="SemiBold"
                        Margin="0,0,0,8" />
 
-            <ScrollViewer x:Name="SummaryDetailsScrollViewer"
-                          Grid.Row="1"
-                          VerticalScrollBarVisibility="Auto"
-                          HorizontalScrollBarVisibility="Disabled">
+            <Border Grid.Row="1"
+                    Background="{DynamicResource InputSurface}"
+                    BorderBrush="{DynamicResource InputBorder}"
+                    BorderThickness="1"
+                    CornerRadius="4"
+                    Padding="10"
+                    Margin="0,0,0,10">
                 <StackPanel>
-                    <Border Background="{DynamicResource InputSurface}"
-                            BorderBrush="{DynamicResource InputBorder}"
-                            BorderThickness="1"
-                            CornerRadius="4"
-                            Padding="10"
-                            Margin="0,0,0,10">
-                        <StackPanel>
-                            <TextBlock Text="{Binding StateMessage}"
-                                       Foreground="{DynamicResource LabelText}"
-                                       FontSize="{DynamicResource FontSizeBody}"
-                                       TextWrapping="Wrap" />
-                            <ProgressBar IsIndeterminate="True"
-                                         Height="6"
-                                         Margin="0,8,0,0"
-                                         Visibility="{Binding IsRunning, Converter={StaticResource BoolToVisibilityConverter}}" />
-                            <TextBlock Text="{Binding ErrorMessage}"
-                                       Foreground="{DynamicResource AlertBodyText}"
-                                       FontSize="{DynamicResource FontSizeBody}"
-                                       Margin="0,8,0,0"
-                                       TextWrapping="Wrap"
-                                       Visibility="{Binding HasErrorMessage, Converter={StaticResource BoolToVisibilityConverter}}" />
-                        </StackPanel>
-                    </Border>
-
-                    <TextBlock Text="Select a file to compare its original content with the exact proposed content from the approved isolated ordinary-upgrade rehearsal."
-                               Foreground="{DynamicResource BodyText}"
-                               TextWrapping="Wrap"
-                               Margin="0,0,0,10"
-                               Visibility="{Binding IsDryRunSummaryVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
-                    <Border Background="{DynamicResource CardSurface}"
-                            BorderBrush="{DynamicResource InputBorder}"
-                            BorderThickness="1"
-                            CornerRadius="4"
-                            Padding="10"
-                            Margin="0,0,0,10"
-                            Visibility="{Binding IsSucceeded, Converter={StaticResource BoolToVisibilityConverter}}">
-                        <TextBlock Text="The workspace-managed files were updated. This operation is complete; close this window when you are finished reviewing the applied changes."
-                                   Foreground="{DynamicResource BodyText}"
-                                   TextWrapping="Wrap" />
-                    </Border>
-                    <Border Style="{StaticResource SectionBorderStyle}"
-                            Visibility="{Binding IsRecoveryVisible, Converter={StaticResource BoolToVisibilityConverter}}">
-                        <StackPanel>
-                            <TextBlock Text="Recovery operation" FontWeight="SemiBold" Foreground="{DynamicResource LabelText}" />
-                            <TextBox x:Name="RecoveryOperationIdText" Text="{Binding RecoveryOperationId, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" Margin="0,0,0,6" />
-                            <TextBlock Text="Durable recovery stage" FontWeight="SemiBold" Foreground="{DynamicResource LabelText}" />
-                            <TextBlock x:Name="RecoveryStageText" Text="{Binding RecoveryStage}" TextWrapping="Wrap" Foreground="{DynamicResource BodyText}" />
-                            <TextBlock Text="{Binding RecoveryMessage}" TextWrapping="Wrap" Foreground="{DynamicResource BodyText}" Margin="0,6,0,0" />
-                            <TextBox Text="{Binding RecoveryJournalPath, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" Margin="0,6,0,0" />
-                            <TextBlock Text="Captured CLI identity" FontWeight="SemiBold" Foreground="{DynamicResource LabelText}" Margin="0,6,0,0" />
-                            <TextBox Text="{Binding RecoveryCandidateIdentity, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" />
-                            <TextBlock Text="Retained command diagnostics may be incomplete after interruption. Opening this panel does not retry commands or change workspace files." TextWrapping="Wrap" Foreground="{DynamicResource BodyText}" Margin="0,6,0,0" />
-                            <TextBlock Text="Warnings" FontWeight="SemiBold" Foreground="{DynamicResource LabelText}" Margin="0,6,0,0" />
-                            <TextBox x:Name="RecoveryWarningsText" Text="{Binding RecoveryWarnings, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="60" VerticalScrollBarVisibility="Auto" />
-                            <TextBlock Text="Raw stdout" FontWeight="SemiBold" Foreground="{DynamicResource LabelText}" Margin="0,6,0,0" />
-                            <TextBox x:Name="RecoveryStdoutText" Text="{Binding RecoveryStandardOutput, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="100" VerticalScrollBarVisibility="Auto" />
-                            <TextBlock Text="Raw stderr" FontWeight="SemiBold" Foreground="{DynamicResource LabelText}" Margin="0,6,0,0" />
-                            <TextBox x:Name="RecoveryStderrText" Text="{Binding RecoveryStandardError, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="80" VerticalScrollBarVisibility="Auto" />
-                        </StackPanel>
-                    </Border>
-
-                    <StackPanel Visibility="{Binding IsDryRunSummaryVisible, Converter={StaticResource BoolToVisibilityConverter}}">
-                        <Border Style="{StaticResource SectionBorderStyle}"
-                                Visibility="{Binding IsPreviewDiagnosticsVisible, Converter={StaticResource BoolToVisibilityConverter}}">
-                            <StackPanel>
-                                <TextBlock x:Name="PreviewCompletenessText" Text="{Binding PreviewCompleteness}" TextWrapping="Wrap" Foreground="{DynamicResource LabelText}" />
-                                <TextBlock Text="{Binding PreviewRuntime}" TextWrapping="Wrap" Foreground="{DynamicResource BodyText}" Margin="0,8,0,0" />
-                                <TextBlock Text="Warnings" FontWeight="SemiBold" Foreground="{DynamicResource LabelText}" Margin="0,8,0,0" />
-                                <TextBox x:Name="PreviewWarningsText" Text="{Binding PreviewWarnings, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" />
-                                <TextBlock Text="Raw stdout" FontWeight="SemiBold" Foreground="{DynamicResource LabelText}" Margin="0,8,0,0" />
-                                <TextBox x:Name="PreviewStdoutText" Text="{Binding PreviewStandardOutput, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="160" VerticalScrollBarVisibility="Auto" />
-                                <TextBlock Text="Raw stderr" FontWeight="SemiBold" Foreground="{DynamicResource LabelText}" Margin="0,8,0,0" />
-                                <TextBox x:Name="PreviewStderrText" Text="{Binding PreviewStandardError, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="120" VerticalScrollBarVisibility="Auto" />
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource SectionBorderStyle}"
-                                AutomationProperties.AutomationId="WorkspaceUpgradeSafeFilesSection"
-                                AutomationProperties.Name="Safe additions and refreshes section">
-                            <StackPanel>
-                                <TextBlock Text="Safe additions/refreshes (non-destructive files)"
-                                           Foreground="{DynamicResource LabelText}"
-                                           FontWeight="SemiBold"
-                                           Margin="0,0,0,6" />
-                                <ItemsControl ItemsSource="{Binding SafeAdditionsOrRefreshes}">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <TextBlock Foreground="{DynamicResource BodyText}"
-                                                       TextWrapping="Wrap"
-                                                       Margin="0,0,0,4">
-                                                <Hyperlink Click="SafeFileLink_Click"
-                                                           ToolTip="Preview current and proposed content">
-                                                    <Run Text="{Binding Path=., Mode=OneWay}" />
-                                                </Hyperlink>
-                                            </TextBlock>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                                <TextBlock Text="(none)"
-                                           Foreground="{DynamicResource SubtleText}"
-                                           Visibility="{Binding IsSafeAdditionsEmpty, Converter={StaticResource BoolToVisibilityConverter}}" />
-                            </StackPanel>
-                        </Border>
-
-                        <Border Style="{StaticResource SectionBorderStyle}"
-                                AutomationProperties.AutomationId="WorkspaceUpgradeTrackedChangesSection"
-                                AutomationProperties.Name="Tracked local changes at risk section">
-                            <StackPanel>
-                                <TextBlock Text="Tracked-local-changes at risk (would be overwritten)"
-                                           Foreground="{DynamicResource LabelText}"
-                                           FontWeight="SemiBold"
-                                           Margin="0,0,0,6" />
-                                <ItemsControl ItemsSource="{Binding TrackedLocalChangesAtRisk}">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <TextBlock Foreground="{DynamicResource BodyText}"
-                                                       TextWrapping="Wrap"
-                                                       Margin="0,0,0,4">
-                                                <Hyperlink Click="TrackedFileLink_Click"
-                                                           ToolTip="Preview changes that would overwrite this customized file">
-                                                    <Run Text="{Binding Path=., Mode=OneWay}" />
-                                                </Hyperlink>
-                                            </TextBlock>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                                <TextBlock Text="(none)"
-                                           Foreground="{DynamicResource SubtleText}"
-                                           Visibility="{Binding IsTrackedChangesEmpty, Converter={StaticResource BoolToVisibilityConverter}}" />
-                            </StackPanel>
-                        </Border>
-
-                        <Border Style="{StaticResource SectionBorderStyle}"
-                                AutomationProperties.AutomationId="WorkspaceUpgradeGeneratedFilesSection"
-                                AutomationProperties.Name="Generated files at risk section">
-                            <StackPanel>
-                                <TextBlock Text="Generated files at risk (would be replaced)"
-                                           Foreground="{DynamicResource LabelText}"
-                                           FontWeight="SemiBold"
-                                           Margin="0,0,0,6" />
-                                <ItemsControl ItemsSource="{Binding GeneratedFilesAtRisk}">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <TextBlock Foreground="{DynamicResource BodyText}"
-                                                       TextWrapping="Wrap"
-                                                       Margin="0,0,0,4">
-                                                <Hyperlink Click="GeneratedFileLink_Click"
-                                                           ToolTip="Preview generated content that would replace this file">
-                                                    <Run Text="{Binding Path=., Mode=OneWay}" />
-                                                </Hyperlink>
-                                            </TextBlock>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                                <TextBlock Text="(none)"
-                                           Foreground="{DynamicResource SubtleText}"
-                                           Visibility="{Binding IsGeneratedFilesEmpty, Converter={StaticResource BoolToVisibilityConverter}}" />
-                            </StackPanel>
-                        </Border>
-
-                        <Border Style="{StaticResource SectionBorderStyle}"
-                                Visibility="{Binding IsPartiallyApplied, Converter={StaticResource BoolToVisibilityConverter}}"
-                                AutomationProperties.AutomationId="WorkspaceUpgradePartialFilesSection"
-                                AutomationProperties.Name="Partially applied files section">
-                            <StackPanel>
-                                <TextBlock Text="Partially applied files"
-                                           Foreground="{DynamicResource LabelText}"
-                                           FontWeight="SemiBold"
-                                           Margin="0,0,0,6" />
-                                <ItemsControl ItemsSource="{Binding PartiallyAppliedFiles}">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <TextBlock Text="{Binding}"
-                                                       Foreground="{DynamicResource BodyText}"
-                                                       TextWrapping="Wrap"
-                                                       Margin="0,0,0,4" />
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                                <TextBlock Text="(none)"
-                                           Foreground="{DynamicResource SubtleText}"
-                                           Visibility="{Binding IsPartiallyAppliedFilesEmpty, Converter={StaticResource BoolToVisibilityConverter}}" />
-                            </StackPanel>
-                        </Border>
-                    </StackPanel>
-                    <TextBlock Text="{Binding ApplyUnavailableExplanation}"
+                    <TextBlock Text="{Binding StateMessage}"
+                               Foreground="{DynamicResource LabelText}"
+                               FontSize="{DynamicResource FontSizeBody}" />
+                    <ProgressBar IsIndeterminate="True"
+                                 Height="6"
+                                 Margin="0,8,0,0"
+                                 Visibility="{Binding IsRunning, Converter={StaticResource BoolToVisibilityConverter}}" />
+                    <TextBlock Text="{Binding ErrorMessage}"
                                Foreground="{DynamicResource AlertBodyText}"
+                               FontSize="{DynamicResource FontSizeBody}"
                                Margin="0,8,0,0"
                                TextWrapping="Wrap"
-                               Visibility="{Binding IsApplyUnavailable, Converter={StaticResource BoolToVisibilityConverter}}" />
+                               Visibility="{Binding IsFailed, Converter={StaticResource BoolToVisibilityConverter}}" />
+                    <TextBlock Text="{Binding PreviewNotice}"
+                               Foreground="{DynamicResource SubtleText}"
+                               FontSize="{DynamicResource FontSizeBody}"
+                               TextWrapping="Wrap">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Margin" Value="0,8,0,0" />
+                                <Style.Triggers>
+                                    <Trigger Property="Text" Value="">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Setter Property="Margin" Value="0" />
+                                    </Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </StackPanel>
+            </Border>
+
+            <Grid Grid.Row="2">
+                <TextBlock Text="Select a file to compare its current content with the incoming Squad template. Template-level previews are identified when Squad performs additional workspace-specific rendering during apply."
+                           Foreground="{DynamicResource BodyText}"
+                           TextWrapping="Wrap"
+                           Margin="0,0,0,10"
+                           Visibility="{Binding IsDryRunSummaryVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                <Border Background="{DynamicResource CardSurface}"
+                        BorderBrush="{DynamicResource InputBorder}"
+                        BorderThickness="1"
+                        CornerRadius="4"
+                        Padding="10"
+                        Margin="0,0,0,10"
+                        Visibility="{Binding IsSucceeded, Converter={StaticResource BoolToVisibilityConverter}}">
+                    <TextBlock Text="The workspace-managed files were updated. This operation is complete; close this window when you are finished reviewing the applied changes."
+                               Foreground="{DynamicResource BodyText}"
+                               TextWrapping="Wrap" />
+                </Border>
+            </Grid>
+
+            <ScrollViewer Grid.Row="3"
+                          VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled"
+                          Visibility="{Binding IsDryRunSummaryVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                <StackPanel>
+                    <Border Style="{StaticResource SectionBorderStyle}"
+                            AutomationProperties.AutomationId="WorkspaceUpgradeSafeFilesSection"
+                            AutomationProperties.Name="Safe additions and refreshes section">
+                        <StackPanel>
+                            <TextBlock Text="Safe additions/refreshes (non-destructive files)"
+                                       Foreground="{DynamicResource LabelText}"
+                                       FontWeight="SemiBold"
+                                       Margin="0,0,0,6" />
+                            <ItemsControl ItemsSource="{Binding SafeAdditionsOrRefreshes}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Foreground="{DynamicResource BodyText}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,0,0,4">
+                                            <Hyperlink Click="SafeFileLink_Click"
+                                                       ToolTip="Preview current and proposed content">
+                                                <Run Text="{Binding Path=., Mode=OneWay}" />
+                                            </Hyperlink>
+                                        </TextBlock>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock Text="(none)"
+                                       Foreground="{DynamicResource SubtleText}"
+                                       Visibility="{Binding IsSafeAdditionsEmpty, Converter={StaticResource BoolToVisibilityConverter}}" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource SectionBorderStyle}"
+                            AutomationProperties.AutomationId="WorkspaceUpgradeTrackedChangesSection"
+                            AutomationProperties.Name="Tracked local changes at risk section">
+                        <StackPanel>
+                            <TextBlock Text="Tracked-local-changes at risk (would be overwritten)"
+                                       Foreground="{DynamicResource LabelText}"
+                                       FontWeight="SemiBold"
+                                       Margin="0,0,0,6" />
+                            <ItemsControl ItemsSource="{Binding TrackedLocalChangesAtRisk}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Foreground="{DynamicResource BodyText}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,0,0,4">
+                                            <Hyperlink Click="TrackedFileLink_Click"
+                                                       ToolTip="Preview changes that would overwrite this customized file">
+                                                <Run Text="{Binding Path=., Mode=OneWay}" />
+                                            </Hyperlink>
+                                        </TextBlock>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock Text="(none)"
+                                       Foreground="{DynamicResource SubtleText}"
+                                       Visibility="{Binding IsTrackedChangesEmpty, Converter={StaticResource BoolToVisibilityConverter}}" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource SectionBorderStyle}"
+                            AutomationProperties.AutomationId="WorkspaceUpgradeGeneratedFilesSection"
+                            AutomationProperties.Name="Generated files at risk section">
+                        <StackPanel>
+                            <TextBlock Text="Generated files at risk (would be replaced)"
+                                       Foreground="{DynamicResource LabelText}"
+                                       FontWeight="SemiBold"
+                                       Margin="0,0,0,6" />
+                            <ItemsControl ItemsSource="{Binding GeneratedFilesAtRisk}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Foreground="{DynamicResource BodyText}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,0,0,4">
+                                            <Hyperlink Click="GeneratedFileLink_Click"
+                                                       ToolTip="Preview generated content that would replace this file">
+                                                <Run Text="{Binding Path=., Mode=OneWay}" />
+                                            </Hyperlink>
+                                        </TextBlock>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock Text="(none)"
+                                       Foreground="{DynamicResource SubtleText}"
+                                       Visibility="{Binding IsGeneratedFilesEmpty, Converter={StaticResource BoolToVisibilityConverter}}" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource SectionBorderStyle}"
+                            Visibility="{Binding IsPartiallyApplied, Converter={StaticResource BoolToVisibilityConverter}}"
+                            AutomationProperties.AutomationId="WorkspaceUpgradePartialFilesSection"
+                            AutomationProperties.Name="Partially applied files section">
+                        <StackPanel>
+                            <TextBlock Text="Partially applied files"
+                                       Foreground="{DynamicResource LabelText}"
+                                       FontWeight="SemiBold"
+                                       Margin="0,0,0,6" />
+                            <ItemsControl ItemsSource="{Binding PartiallyAppliedFiles}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding}"
+                                                   Foreground="{DynamicResource BodyText}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,0,0,4" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock Text="(none)"
+                                       Foreground="{DynamicResource SubtleText}"
+                                       Visibility="{Binding IsPartiallyAppliedFilesEmpty, Converter={StaticResource BoolToVisibilityConverter}}" />
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
             </ScrollViewer>
 
-            <StackPanel Grid.Row="2"
+            <StackPanel Grid.Row="4"
                         Orientation="Horizontal"
                         HorizontalAlignment="Right"
                         Margin="0,12,0,0">
                 <Button x:Name="ApplyWorkspaceUpdateButton"
                         Content="Apply Workspace Update"
-                        Style="{DynamicResource ThemedButtonStyle}"
+                        Style="{StaticResource ThemedButtonStyle}"
                         Margin="0,0,8,0"
                         TabIndex="0"
                         IsEnabled="{Binding IsApplyButtonEnabled}"
                         Visibility="{Binding IsApplyButtonVisible, Converter={StaticResource BoolToVisibilityConverter}}"
                         AutomationProperties.AutomationId="WorkspaceUpgradeApplyButton"
                         AutomationProperties.Name="Apply Workspace Update"
-                         Click="ApplyWorkspaceUpdateButton_Click" />
-                <Button x:Name="RecoverWorkspaceButton"
-                        Content="Recover Workspace"
-                        Style="{DynamicResource ThemedButtonStyle}"
-                        Margin="0,0,8,0"
-                        IsEnabled="{Binding IsRecoveryButtonEnabled}"
-                        Visibility="{Binding IsRecoveryVisible, Converter={StaticResource BoolToVisibilityConverter}}"
-                        AutomationProperties.AutomationId="WorkspaceUpgradeRecoverButton"
-                        Click="RecoverWorkspaceButton_Click" />
+                        Click="ApplyWorkspaceUpdateButton_Click" />
                 <Button x:Name="DismissButton"
                         Content="{Binding DismissButtonLabel}"
-                        Style="{DynamicResource ThemedButtonStyle}"
+                        Style="{StaticResource ThemedButtonStyle}"
                         TabIndex="1"
                         IsEnabled="{Binding IsActionButtonsEnabled}"
                         AutomationProperties.AutomationId="WorkspaceUpgradeLaterButton"
                         AutomationProperties.Name="{Binding DismissButtonLabel}"
                         Click="LaterButton_Click" />
             </StackPanel>
+            <TextBlock Grid.Row="5"
+                       Text="{Binding ApplyUnavailableExplanation}"
+                       Foreground="{DynamicResource AlertBodyText}"
+                       Margin="0,8,0,0"
+                       VerticalAlignment="Center"
+                       TextWrapping="Wrap"
+                       Visibility="{Binding IsApplyUnavailable, Converter={StaticResource BoolToVisibilityConverter}}" />
         </Grid>
     </Border>
 </UserControl>

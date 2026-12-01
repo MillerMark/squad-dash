@@ -8,11 +8,6 @@
   "embeddedSdk": "0.9.5-insider.1",
   "layoutPayload": "layouts.v1.json",
   "layoutPayloadSha256": "0f4ec04cccdd3602db9b2d6ad4e0812ccdef44973b2becc62ee04c9f33bdb0f4",
-  "upgradeOutputPayload": "upgrade-output.v1.json",
-  "upgradeOutputPayloadSha256": "4ed778c332de8af308bbc9a0043f750e1f5da1794490677190b4c05671af2198",
-  "capturedUpgradeOutput": "upgrade-capture-012.v1.json",
-  "capturedUpgradeOutputSha256": "CE9082370CDBF953C79CF29A834F13004628EDDE236C97C8F8F3E976135C38EB",
-  "capturedUpgradeHashEncoding": "SHA-256 over exact captured JSON file bytes, uppercase hexadecimal; no output or newline normalization.",
   "hashEncoding": "UTF-8, LF normalized text, no BOM; SHA-256 lowercase hex",
   "immutability": "Retain v1 and its producer provenance; new captures and approved SDK changes require a new manifest revision and requalification of every ordinary-session row.",
   "qualificationFloor": "0.12.0",
@@ -176,10 +171,6 @@
     },
     {
       "id": "UPGRADE-NO-ROLLBACK-OR-JOURNAL",
-      "status": "historical-superseded-by-step8UpgradeSafety-awaiting-parent-run",
-      "currentOwner": "Step8 production upgrade safety and automated lifecycle/binding coverage",
-      "supersededBy": "step8UpgradeSafety",
-      "currentContract": "The historical no-journal/full-retry observation below is no longer the current contract. Production service writes a verified backup and durable journal before apply; unfinished work blocks retry and requires explicit conflict-aware recovery. Linked/external/Git external scopes are blocked without mutation or backup. Current execution results are recorded in step8UpgradeSafety.",
       "ownerStep": "SQUADCOMPAT-20261124-009",
       "owner": "arjun-sen",
       "source": "SquadDash\\WorkspaceUpgradeService.cs:97-164; SquadDash\\MainWindow.xaml.cs:55922-56055; SquadDash\\WorkspacePendingUpgradeStore.cs",
@@ -196,44 +187,9 @@
     "fakeBridgeLifecycle": "SquadSdkProcessTests; authored cmd/PowerShell fake responders, not real SDK sessions",
     "installation": "SquadInstallerServiceTests; fake runner/resolver",
     "upgrade": "WorkspaceUpgradeServiceTests, WorkspacePendingUpgradeStoreTests, WorkspaceUpgradeLifecycleCharacterizationTests, WorkspaceUpgradeUiRegressionTests and binding tests",
-    "upgradeDefer": "WorkspaceUpgradeLifecycleCharacterizationTests.UnqualifiedScope_DeferBlockedApplyAndReadOnlyReopen_PreserveWholeTrees crosses linked/external/worktree/Git-include disposable trees with selected 0.12.0/0.13.1/1.0.0/2.0.0 and synthetic old state. Real pending store, no-command Later, blocked preview/apply, no backup/journal, fresh production opening/store/service readers and whole-tree equality.",
-    "upgradeRecovery": "WorkspaceUpgradeLifecycleCharacterizationTests.QualifiedLocal_FailureJournalDeferReopenAndExplicitRecovery_PreservePending and QualifiedLocal_RecoveryConflictPreservesWholeTreeAndPending use WorkspaceUpgradeSafetyFixture's exact locally installed 0.12 npm qualification with fake commands only. Nonzero/partial/zero-exit-failing-doctor/cancel/simulated persisted Applying restart, durable real journal, all declared-scope backup, no retry on reopen, explicit restoration and conflict preservation are asserted. QualifiedLocal_ConfirmedApplyAndDoctor_ResolveOnlyThroughExplicitStoreSeam covers explicit pending resolution after successful apply/doctor.",
-    "upgradeLimits": "Step8 owns automated production service/store/binding, journal recovery and UI regression behavior. Separate genuine 0.12.0 offline output capture and disposable production-service smoke now supplement synthetic fixtures and native containment tests. Missing later-version upgrade captures and all-version upgrade qualification remain incomplete and owned by Step8, not reassigned to 010. Broader release/network/session integration and native UI human checkpoints remain separate; no authenticated/runtime or release qualification is claimed."
-  },
-  "step8UpgradeSafety": {
-    "status": "focused-passed",
-    "completionStatus": "incomplete-all-version-upgrade-output-qualification-owned-Step8",
-    "executionEvidence": "offline-characterization.v1.json#step8UpgradeSafety",
-    "build": { "exitCode": 0, "warnings": 0, "errors": 0 },
-    "tests": { "passed": 733, "failed": 0, "skipped": 1, "total": 734 },
-    "historicalEvidence": "Preserve characterizedDefects.UPGRADE-NO-ROLLBACK-OR-JOURNAL and offline-characterization.v1.json historical counts as prior observations only; none are current Step8 results.",
-    "sourceQualification": "ONLY WorkspaceUpgradeSourceEvidence exact installed 0.12.0 npm CLI/adjacent SDK and executed jsonc-parser/ws/@opentelemetry/api dependency trees. Rejects nearer shadows, optional native addons and ambient Node/Git/Squad overrides; selected absolute executable bytes/path/version/source and workspace snapshot bind unbound as well as bound service calls. Version policy alone does not qualify a source. All unavailable 0.13/1.x/2.x, native and shim sources stay explicitly safety-blocked.",
-    "outputProvenance": "upgrade-output.v1.json retains synthetic source-derived examples and exact source/dependency hashes. Separate upgrade-capture-012.v1.json is genuine installed pinned 0.12.0 execution, preserving unnormalized stdout/stderr, logical/actual command arguments, version, Node/assembly/artifact hashes and denial-only network preload. Actual dry-run includes 52 owned destinations and the source-proven split header caused by bold() returning undefined. 0.13/1/2/mixed samples remain synthetic unqualified rejection examples, not captures.",
-    "blockedScopes": "Whole project/main-worktree/linked/external-profile/Git-external/absent-root snapshots cross selected versions 0.12.0, 0.13.1, 1.0.0, 2.0.0 with synthetic old state. Blocked external scopes require no backups because they never authorize mutation. Reopen is read-only and never retries.",
-    "authorizedScope": "Qualified local preview, isolated rehearsal and explicit apply in a fresh isolated copy. Output/snapshot must match approval before guarded materialization; doctor uses the exact selected CLI on the live workspace. Verified backup covers every declared scope. Existing-file writes compare original bytes under exclusive handles, additions use create-new and deletion is handle-validated/nonrecursive. Actual boundary conflicts preserve concurrent edits. No multi-file transaction atomicity. Exact pristine pinned 1.2 policy bytes are recognized only for preserving upgrade/doctor, not general casting writes or unknown schemas; existing casting/team bytes must remain unchanged.",
-    "recovery": "Real pending store and persisted journal cover isolated CLI failures without live mutation, interrupted materialization of creates/updates/deletes, diagnostic doctor failure, cancellation, restart, explicit restoration and concurrent/corrupt backup conflicts. The immutable backup GUID must match the displayed operation under the journal lock; stale A cannot restore B. Failure persistence retains the lock. Recovery is not successful application: Success=false, Stage=Recovered, pending remains pending.",
-    "journalHardening": "Strict required schema/stages, duplicate/unknown field rejection, independently validated original/expected fingerprints, canonical owned backup paths and exact backup-tree comparison. Paths reject traversal, ADS/device aliases, reparse points and hardlinks. Restore writes and deletion validate exact bytes under exclusive file handles; conflicts block rather than overwrite concurrent edits.",
-    "processContainment": "Atomic suspended-process JobList assignment, KILL_ON_JOB_CLOSE without breakaway, durable stdout/stderr and named-job receipts. Recovery proves quiescence under operation lock, never by PID. Absent name without receipt is not same-boot proof; v2 receipts record kernel boot GUID/session and allow explicit recovery after reboot. Legacy receipts persist a recovery-time boot observation and require a subsequent reboot. Actual disposable host termination is tested; boot transition is simulated after child exit. No physical reboot/power-loss guarantee is claimed.",
-    "doctorBoundary": "Mandatory source-bound helper guard keeps PATH empty and current-directory/ComSpec deterministic. Only exact git remote get-url origin is bridged from hash-rechecked strict local metadata with system/global Git config explicitly disabled. Includes, rewrites, duplicates, noncanonical fetch refspecs and worktree metadata are rejected; no default GitHub metadata is returned. Exact optional copilot --version receives ENOENT and produces a truthful warning. All other child_process calls exit 126. The qualified Node patcher is an in-process dynamic import under the same guard/Job Object. Complete doctor grammar remains mandatory.",
-    "uiBinding": "Recovery binds immutable operation GUID, CLI identity, stage/path and diagnostics. Changed recovery ID refreshes details without restoration; a fresh click is required and the service rechecks under lock. Details scroll with fixed action controls; STA 680x500 arrangement/hit-testing covers long diagnostics. Apply consumes the exact current preview. Equal versions, selection, defer, reopen and recovery never resolve pending; diffs use exact approved rehearsal bytes.",
-    "testEntrypoints": [
-      "WorkspaceUpgradeLifecycleCharacterizationTests.UnqualifiedScope_DeferBlockedApplyAndReadOnlyReopen_PreserveWholeTrees",
-      "WorkspaceUpgradeLifecycleCharacterizationTests.QualifiedLocal_FailureJournalDeferReopenAndExplicitRecovery_PreservePending",
-      "WorkspaceUpgradeLifecycleCharacterizationTests.QualifiedLocal_RecoveryConflictPreservesWholeTreeAndPending",
-      "WorkspaceUpgradeLifecycleCharacterizationTests.QualifiedLocal_ConfirmedApplyAndDoctor_ResolveOnlyThroughExplicitStoreSeam",
-      "WorkspaceUpgradeLifecycleCharacterizationTests.VersionedOutputFixtures_AreSyntheticAndFailClosedOutsidePinnedGrammar",
-      "WorkspaceUpgradeLifecycleCharacterizationTests.VersionedPreviewFixtures_ExerciseProductionAuthorization",
-      "WorkspaceUpgradeLifecycleCharacterizationTests.VersionedOutputProvenance_MatchesExactInstalledSourceNotProducerCapture",
-      "WorkspaceUpgradeSafetyTests",
-      "WorkspaceUpgradeBindingTests",
-      "WorkspaceUpgradeUiRegressionTests",
-      "WorkspacePendingUpgradeStoreTests",
-      "WorkspaceUpgradeJournalSafetyTests",
-      "WorkspaceUpgradeCommandRunnerTests",
-      "WorkspaceUpgradeRealArtifactSmokeTests"
-    ],
-    "downstream010": "Broader release/network/session integration and native UI human checkpoint. Limited real-artifact upgrade smoke and missing later-version upgrade captures remain Step8-owned.",
-    "limitations": "Focused results include a limited Windows offline installed-0.12.0 production-service smoke in disposable C:\\t fixtures, not all-version or release qualification. A denial-only preload prevents source network requests; CLI offline insider fallback is observed without fetch. Copilot remains unavailable with a warning. Later-version captures are incomplete and owned by Step8; unavailable sources/external scopes fail closed. No repository upgrade, package fetch, authentication, --help, physical reboot/power-loss, native human checkpoint, full repository suite or OS-wide sandbox guarantee is claimed."
+    "upgradeDefer": "WorkspaceUpgradeLifecycleCharacterizationTests.LaterStoreSeam_PersistsPendingWithoutCommandsOrTreeWrites_AndReopens (linked/external): executes real SavePendingAsync, asserts zero runner invocations, exact on-disk record, fresh settings/store reader and unchanged whole-tree snapshots.",
+    "upgradeRecovery": "WorkspaceUpgradeLifecycleCharacterizationTests.FailedApply_RetryAndReopen_NoRollbackOrJournal_IsCharacterizedDefect (linked/external, clean/partial failure): strict fake runner returns exit 23; asserts exact apply/apply/doctor arguments, candidate, directory and count, exact surviving two-file partial diff, unchanged settings after failure and service success, explicit SaveResolvedAsync transition, fresh-store and installation-reader reopen. Host helper files are seeded before snapshots; retry changes exactly two marker files.",
+    "upgradeLimits": "MainWindow.OpenWorkspaceUpgradeSummaryAsync privately composes WPF windows and callbacks. Tests invoke its real SavePendingAsync / UpgradeAsync / SaveResolvedAsync seams, NOT the private LaterRequested/ApplyWorkspaceUpdateRequested closures, candidate fallback, badge refresh, window close or passive diff viewer. Store-seam defer proves no commands at defer, not that opening the summary skips its separate dry-run command. No real CLI apply/doctor, process interruption, rollback or journal recovery is certified. Step 9 owns mutation flow, Step 10 composed qualification."
   },
   "offlineBoundary": {
     "node": "npm test first runs 11 negative guard probes in offline-test-guard.test.mjs. That harness intentionally launches only local Node children with the guard; invalid inputs make probes safe even if a guard regresses. Then guarded steeringProtocol.test.mjs, squadService.prompt.test.mjs and ollamaCompatProxy.test.mjs run. Preload denies child_process, worker threads, socket connect/listen, HTTP(S), fetch, TLS, DNS, datagrams and web sockets; even caught attempts fail exit. Profile is temporary, tokens/provider/Foundry ambient settings removed. No runprompt, conformance or live model refresh. This detects accidental escapes, not malicious native-code bypasses or ambient code executed before preload.",
@@ -275,7 +231,7 @@
     "006": "SDK compatibility spike; requalify all rows for replacement",
     "007": "Bridge compatibility",
     "008": "Source-aware exact acquisition",
-    "009": "Historical upgrade safety assignment; current production service/store/binding, recovery and limited real-artifact smoke are tracked by step8UpgradeSafety. Missing later-version output captures and all-version upgrade qualification remain incomplete and owned by Step8; parent acceptance remains separate.",
-    "010": "Broader release/network/session integration and native UI human checkpoint; not Step8 automated lifecycle, bounded real-artifact smoke or remaining versioned upgrade capture requirements."
+    "009": "Upgrade dry-run/apply/defer/failure/recovery safety",
+    "010": "Composed exact-artifact, ordinary-session and operator qualification"
   }
 }

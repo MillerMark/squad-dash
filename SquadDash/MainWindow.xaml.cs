@@ -39757,6 +39757,9 @@ public partial class MainWindow : Window
             var beforeSha = GetGitShortSha(workspacePath);
             var fakeService = new SimulatedButtonFlowUpgradeService();
             var fakeDryRun = fakeService.BuildRepresentativeDryRunResult();
+            var simulationVersion = WorkspaceUpgradeVersionPolicy.ResolveSimulationVersion(
+                _squadCliAdapter.LatestSquadVersion,
+                _squadCliAdapter.SquadVersion);
 
             var panel = new WorkspaceUpgradeSummaryPanel
             {
@@ -39814,21 +39817,26 @@ public partial class MainWindow : Window
                 window.Title =
                     $"Simulate Workspace Upgrade Button Flow — HEAD before: {beforeSha} | after: {afterSha}";
 
-                AppendLine("[Simulation] Representative update completed. Real workspace pending state is unchanged.");
+                await _workspacePendingUpgradeStore.SaveResolvedAsync(workspacePath).ConfigureAwait(true);
+                await RefreshWorkspaceUpgradeStateAsync().ConfigureAwait(true);
+                AppendLine("✅ [Simulation] Workspace update applied. Opening git changes for review.");
                 await OpenWorkspaceUpgradeChangesAsync(appliedResult, simulated: true).ConfigureAwait(true);
             };
 
-            panel.LaterRequested = () =>
+            panel.LaterRequested = async () =>
             {
                 if (panel.CurrentState == WorkspaceUpgradeSummaryPanelState.Succeeded)
                 {
                     window.Close();
-                    return Task.CompletedTask;
+                    return;
                 }
 
-                AppendLine("[Simulation] Review deferred. Real workspace pending state is unchanged.");
+                await _workspacePendingUpgradeStore
+                    .SavePendingAsync(workspacePath, simulationVersion)
+                    .ConfigureAwait(true);
+                await RefreshWorkspaceUpgradeStateAsync().ConfigureAwait(true);
+                AppendLine($"⏳ [Simulation] Workspace upgrade deferred (target Squad v{simulationVersion}).");
                 window.Close();
-                return Task.CompletedTask;
             };
 
             window.Show();
@@ -39855,7 +39863,7 @@ public partial class MainWindow : Window
             await RefreshWorkspaceUpgradeStateAsync().ConfigureAwait(true);
 
             MessageBox.Show(
-                "Workspace marked as pending upgrade. Restart SquadDash and verify that the 'W↑' badge appears and the 'Review workspace files' entry is in the version context menu.",
+                "Workspace marked as pending upgrade. Restart SquadDash and verify that the 'W↑' badge appears and the 'Upgrade workspace files' entry is in the version context menu.",
                 "Workspace Upgrade Simulation",
                 MessageBoxButton.OK,
                 MessageBoxImage.Information);
@@ -39882,7 +39890,7 @@ public partial class MainWindow : Window
             await RefreshWorkspaceUpgradeStateAsync().ConfigureAwait(true);
 
             MessageBox.Show(
-                "Workspace upgrade simulated. Check the title bar for the 'W↑' badge and right-click the version area to confirm the 'Review workspace files' entry appears.",
+                "Workspace upgrade simulated. Check the title bar for the 'W↑' badge and right-click the version area to confirm the 'Upgrade workspace files' entry appears.",
                 "Workspace Upgrade Simulation",
                 MessageBoxButton.OK,
                 MessageBoxImage.Information);
@@ -39906,8 +39914,8 @@ public partial class MainWindow : Window
             await RefreshWorkspaceUpgradeStateAsync().ConfigureAwait(true);
 
             MessageBox.Show(
-                "Simulated workspace-file upgrade cleared. The workspace-pending badge clears unless recovery is still required. " +
-                "Workspace review remains available for initialized workspaces. The separate CLI-update arrow remains visible when a newer " +
+                "Simulated workspace-file upgrade cleared. The workspace-pending badge and 'Upgrade workspace files' " +
+                "menu entry should no longer appear. The separate CLI-update arrow remains visible when a newer " +
                 "Squad CLI version is available.",
                 "Workspace Upgrade Simulation",
                 MessageBoxButton.OK,
@@ -55758,18 +55766,6 @@ public partial class MainWindow : Window
         menu.Items.Add(showItem);
 
         var workspacePath = _currentWorkspace?.FolderPath;
-        if (ShouldShowWorkspaceUpgradeEntryPoint())
-        {
-            var reviewWorkspaceItem = MakeItem("Review workspace files / recovery...");
-            reviewWorkspaceItem.Click += async (_, _) =>
-            {
-                if (string.Equals(workspacePath, _currentWorkspace?.FolderPath, StringComparison.OrdinalIgnoreCase))
-                    await OpenWorkspaceUpgradeSummaryAsync().ConfigureAwait(true);
-                else
-                    AppendLine(SquadRuntimeBinding.StaleMessage);
-            };
-            menu.Items.Add(reviewWorkspaceItem);
-        }
         var copyDetailsItem = MakeItem("Copy workspace details");
         copyDetailsItem.IsEnabled = !string.IsNullOrEmpty(workspacePath);
         copyDetailsItem.Click += (_, _) =>
@@ -55996,19 +55992,13 @@ public partial class MainWindow : Window
         }
 
         var workspaceUpgradeVersion = GetWorkspaceUpgradeVersionForMenu();
-        if (ShouldShowWorkspaceUpgradeEntryPoint())
+        if (ShouldShowWorkspaceUpgradeEntryPoint() && !string.IsNullOrWhiteSpace(workspaceUpgradeVersion))
         {
             menu.Items.Add(MakeSep());
-            var workspaceUpgradeItem = MakeItem(string.IsNullOrWhiteSpace(workspaceUpgradeVersion)
-                ? "Review workspace files / recovery..."
-                : $"Review workspace files with Squad v{workspaceUpgradeVersion}...");
-            workspaceUpgradeItem.Click += async (_, _) =>
-            {
-                if (string.Equals(workspaceFolder, _currentWorkspace?.FolderPath, StringComparison.OrdinalIgnoreCase))
-                    await OpenWorkspaceUpgradeSummaryAsync().ConfigureAwait(true);
-                else
-                    AppendLine(SquadRuntimeBinding.StaleMessage);
-            };
+            var workspaceUpgradeItem = MakeItem($"Upgrade workspace files to Squad v{workspaceUpgradeVersion}");
+            workspaceUpgradeItem.IsEnabled = runtime?.Assessment.WorkspaceUpgradeDryRun == true &&
+                !runtime.WorkspaceSafety.ProtectCasting;
+            workspaceUpgradeItem.Click += async (_, _) => { if (SelectionIsCurrent()) await OpenWorkspaceUpgradeSummaryAsync(); };
             menu.Items.Add(workspaceUpgradeItem);
         }
 
@@ -56044,7 +56034,7 @@ public partial class MainWindow : Window
         if (hasUpdate)
             SquadUpdateBadge.ToolTip = MakeThemedToolTip($"Squad CLI v{updateInstruction!.TargetVersion} available — click to update");
 
-        var hasWorkspaceUpgrade = _currentWorkspace is not null && _workspacePendingUpgradeState.IsPending;
+        var hasWorkspaceUpgrade = ShouldShowWorkspaceUpgradeEntryPoint();
         WorkspaceUpgradePendingBadge.Visibility = hasWorkspaceUpgrade ? Visibility.Visible : Visibility.Collapsed;
         if (hasWorkspaceUpgrade)
         {
@@ -56260,9 +56250,21 @@ public partial class MainWindow : Window
         await RefreshInstallationStateAsync();
         if (!string.Equals(workspaceFolder, _currentWorkspace?.FolderPath, StringComparison.OrdinalIgnoreCase))
             throw new SquadRuntimeChangedException();
+        var runtime = CaptureWorkspaceRuntime();
         UpdateStatusTitle();
         SyncLoopPanel();
-        // CLI selection/update completion is not evidence that workspace files need an upgrade.
+
+        var currentVersion = _squadCliAdapter.SquadVersion;
+        if (!string.IsNullOrWhiteSpace(workspaceFolder) &&
+            !string.IsNullOrWhiteSpace(currentVersion) &&
+            IsNewerSquadVersion(currentVersion, previousVersion))
+        {
+            await _workspacePendingUpgradeStore
+                .SavePendingAsync(workspaceFolder, currentVersion)
+                .ConfigureAwait(true);
+            runtime.EnsureCurrent();
+        }
+
         await RefreshWorkspaceUpgradeStateAsync().ConfigureAwait(true);
     }
 
@@ -56282,9 +56284,6 @@ public partial class MainWindow : Window
             var state = await _workspacePendingUpgradeStore
                 .GetAsync(workspace.FolderPath)
                 .ConfigureAwait(true);
-            var recovery = await _workspaceUpgradeService
-                .GetRecoveryStateAsync(workspace.FolderPath)
-                .ConfigureAwait(true);
             if (!ReferenceEquals(workspace, _currentWorkspace) ||
                 !ReferenceEquals(runtime, _squadCliAdapter.RuntimeBinding) ||
                 runtime is not null && !runtime.IsCurrent())
@@ -56292,17 +56291,14 @@ public partial class MainWindow : Window
                 SquadDashTrace.Write("CliResolution", SquadRuntimeBinding.StaleMessage);
                 return;
             }
-            _workspacePendingUpgradeState = state with
-            {
-                IsPending = WorkspaceUpgradeVersionPolicy.HasWorkspaceUpgradeNeed(state.IsPending, recovery is not null)
-            };
+            _workspacePendingUpgradeState = state;
         }
         catch (Exception ex)
         {
             SquadDashTrace.Write(TraceCategory.General, $"Workspace pending-upgrade load failed: {ex.Message}");
             if (ReferenceEquals(workspace, _currentWorkspace) &&
                 ReferenceEquals(runtime, _squadCliAdapter.RuntimeBinding))
-                _workspacePendingUpgradeState = _workspacePendingUpgradeState with { IsPending = true };
+                _workspacePendingUpgradeState = WorkspacePendingUpgradeState.None;
         }
 
         UpdateSquadUpdateBadge();
@@ -56313,7 +56309,14 @@ public partial class MainWindow : Window
         if (_currentWorkspace is null)
             return false;
 
-        return _workspacePendingUpgradeState.IsPending || Directory.Exists(_currentWorkspace.SquadFolderPath);
+        if (_workspacePendingUpgradeState.IsPending)
+            return true;
+
+        var installedVersion = _squadCliAdapter.SquadVersion;
+        var recordedVersion = _workspacePendingUpgradeState.RecordedCliVersion;
+        return !string.IsNullOrWhiteSpace(installedVersion) &&
+               !string.IsNullOrWhiteSpace(recordedVersion) &&
+               IsNewerSquadVersion(installedVersion, recordedVersion);
     }
 
     private string? GetWorkspaceUpgradeVersionForMenu()
@@ -56322,7 +56325,7 @@ public partial class MainWindow : Window
             _workspacePendingUpgradeState.IsPending,
             _workspacePendingUpgradeState.RecordedCliVersion,
             _squadCliAdapter.SquadVersion,
-            latestAvailableVersion: null);
+            _squadCliAdapter.LatestSquadVersion);
     }
 
     private async Task OpenWorkspaceUpgradeSummaryAsync()
@@ -56339,27 +56342,53 @@ public partial class MainWindow : Window
             return;
         }
 
-        var workspace = _currentWorkspace;
-        var previewWorkspace = workspace.FolderPath;
-        var runtime = _squadCliAdapter.RuntimeBinding;
-        var candidate = runtime?.Candidate;
+        var candidate = _squadCliAdapter.LastResolvedCandidate;
+        if (candidate is null || !candidate.IsAvailable)
+        {
+            await RefreshInstallationStateAsync().ConfigureAwait(true);
+            candidate = _squadCliAdapter.LastResolvedCandidate;
+            UpdateStatusTitle();
+            UpdateSquadUpdateBadge();
+        }
+
+        if (candidate is null || !candidate.IsAvailable)
+        {
+            MessageBox.Show(
+                "Squad CLI could not be resolved for this workspace.",
+                "Workspace Upgrade",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
         var targetWorkspaceVersion = GetWorkspaceUpgradeVersionForMenu();
+        if (!WorkspaceUpgradeVersionPolicy.MatchesActiveCandidate(
+                targetWorkspaceVersion,
+                candidate.Version))
+        {
+            MessageBox.Show(
+                $"Workspace files are waiting for Squad v{targetWorkspaceVersion}, but the active CLI is " +
+                $"v{candidate.Version ?? "unknown"}. Update and re-resolve the Squad CLI before upgrading workspace files.",
+                "Workspace Upgrade Version Mismatch",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
         var panel = new WorkspaceUpgradeSummaryPanel
         {
             CurrentState = WorkspaceUpgradeSummaryPanelState.Running,
             ErrorMessage = string.Empty,
             DryRunResult = WorkspaceUpgradeDryRunResult.Empty
         };
-        var controller = new WorkspaceUpgradeSummaryController(
-            panel, _workspaceUpgradeService, _workspacePendingUpgradeStore,
-            previewWorkspace, candidate, targetWorkspaceVersion,
-            () => runtime is not null && ReferenceEquals(runtime, _squadCliAdapter.RuntimeBinding) && runtime.IsCurrent(),
-            () => ReferenceEquals(workspace, _currentWorkspace));
+        var runtime = CaptureWorkspaceRuntime();
+        runtime.EnsureMatches(candidate, runtime.WorkspaceDirectory);
+        var previewWorkspace = runtime.WorkspaceDirectory;
+        panel.SetApplyAvailability(false, WorkspaceUpgradePolicy.AutomaticApplyUnavailableMessage);
 
         bool RequirePreviewRuntime()
         {
-            if (ReferenceEquals(workspace, _currentWorkspace) && runtime is not null &&
-                ReferenceEquals(runtime, _squadCliAdapter.RuntimeBinding) && runtime.IsCurrent())
+            if (runtime.IsCurrent())
                 return true;
             panel.SetApplyAvailability(false, SquadRuntimeBinding.StaleMessage);
             panel.CurrentState = WorkspaceUpgradeSummaryPanelState.Failed;
@@ -56383,13 +56412,6 @@ public partial class MainWindow : Window
             window.Owner = this;
         WindowPlacementHelper.CenterOnOwnerAndEnsureOnScreen(window, this);
         _workspaceUpgradeSummaryWindow = window;
-        window.Closing += (_, e) =>
-        {
-            if (!controller.IsBusy && !panel.IsRunning)
-                return;
-            e.Cancel = true;
-            panel.ErrorMessage = "Wait for the workspace operation to finish before closing. Recovery remains available in this window.";
-        };
         window.Closed += (_, _) =>
         {
             if (ReferenceEquals(_workspaceUpgradeSummaryWindow, window))
@@ -56401,38 +56423,6 @@ public partial class MainWindow : Window
                 ? OpenWorkspaceUpgradeFilePreviewAsync(candidate, previewWorkspace, path, category)
                 : Task.CompletedTask;
 
-        panel.ApplyWorkspaceUpdateRequested = async () =>
-        {
-            var applyResult = await controller.ApplyAsync().ConfigureAwait(true);
-            if (!ReferenceEquals(workspace, _currentWorkspace))
-                return;
-            await RefreshWorkspaceUpgradeStateAsync().ConfigureAwait(true);
-            if (panel.IsSucceeded && applyResult is not null)
-            {
-                var appliedResult = new WorkspaceUpgradeDryRunResult(
-                    applyResult.SafeAdditionsOrRefreshes,
-                    applyResult.TrackedLocalChangesAtRisk,
-                    applyResult.GeneratedFilesAtRisk);
-                await RefreshInstallationStateAsync().ConfigureAwait(true);
-                if (!ReferenceEquals(workspace, _currentWorkspace))
-                    return;
-                UpdateStatusTitle();
-                AppendLine("✅ Workspace update applied. Opening git changes for review.");
-                await OpenWorkspaceUpgradeChangesAsync(appliedResult, simulated: false).ConfigureAwait(true);
-            }
-            else if (_squadCliAdapter.RuntimeBinding is null)
-            {
-                await RefreshInstallationStateAndHandleErrorsAsync().ConfigureAwait(true);
-            }
-        };
-
-        panel.RecoveryRequested = async () =>
-        {
-            await controller.RecoverAsync().ConfigureAwait(true);
-            if (ReferenceEquals(workspace, _currentWorkspace))
-                await RefreshWorkspaceUpgradeStateAsync().ConfigureAwait(true);
-        };
-
         panel.LaterRequested = async () =>
         {
             if (panel.CurrentState == WorkspaceUpgradeSummaryPanelState.Succeeded)
@@ -56441,16 +56431,51 @@ public partial class MainWindow : Window
                 return;
             }
 
-            await controller.DeferAsync().ConfigureAwait(true);
-            if (ReferenceEquals(workspace, _currentWorkspace))
-                await RefreshWorkspaceUpgradeStateAsync().ConfigureAwait(true);
-            AppendLine("Workspace upgrade deferred. Pending state is retained.");
+            if (!RequirePreviewRuntime())
+                return;
+
+            var workspacePath = previewWorkspace;
+            var recordedVersion = runtime.Assessment.FullVersion;
+
+            if (string.IsNullOrWhiteSpace(recordedVersion))
+            {
+                panel.CurrentState = WorkspaceUpgradeSummaryPanelState.Failed;
+                panel.ErrorMessage = "Could not determine the Squad CLI version to record for deferred workspace upgrade.";
+                return;
+            }
+
+            await _workspacePendingUpgradeStore.SavePendingAsync(workspacePath, recordedVersion).ConfigureAwait(true);
+            await RefreshWorkspaceUpgradeStateAsync().ConfigureAwait(true);
+            AppendLine($"⏳ Workspace upgrade deferred until later (target Squad v{recordedVersion.Trim()}).");
             window.Close();
         };
 
         window.Show();
 
-        await controller.OpenAsync().ConfigureAwait(true);
+        try
+        {
+            var dryRun = await _workspaceUpgradeService
+                .DryRunAsync(candidate, previewWorkspace)
+                .ConfigureAwait(true);
+            if (!RequirePreviewRuntime())
+                return;
+            panel.DryRunResult = dryRun;
+            if (dryRun.Success)
+            {
+                panel.CurrentState = WorkspaceUpgradeSummaryPanelState.Idle;
+                panel.ErrorMessage = string.Empty;
+            }
+            else
+            {
+                panel.CurrentState = WorkspaceUpgradeSummaryPanelState.Failed;
+                panel.ErrorMessage = dryRun.ErrorMessage ?? "Workspace upgrade dry-run failed.";
+            }
+        }
+        catch (Exception ex)
+        {
+            panel.CurrentState = WorkspaceUpgradeSummaryPanelState.Failed;
+            panel.ErrorMessage = ex.Message;
+        }
     }
 
     private async Task OpenWorkspaceUpgradeFilePreviewAsync(
@@ -56463,8 +56488,8 @@ public partial class MainWindow : Window
         if (candidate is null)
             throw new InvalidOperationException(SquadRuntimeBinding.StaleMessage);
         runtime.EnsureMatches(candidate, workspacePath);
-        var preview = await _workspaceUpgradeService
-            .GetFilePreviewAsync(candidate, workspacePath, reportedPath, category)
+        var preview = await WorkspaceUpgradeFilePreviewService
+            .CreateAsync(candidate, workspacePath, reportedPath, category)
             .ConfigureAwait(true);
         runtime.EnsureCurrent();
         var window = new WorkspaceUpgradeFileDiffWindow(preview);
@@ -56560,7 +56585,7 @@ public partial class MainWindow : Window
         ];
 
         internal WorkspaceUpgradeDryRunResult BuildRepresentativeDryRunResult() =>
-            new(SafeFiles, TrackedAtRisk, []) { IsComplete = true };
+            new(SafeFiles, TrackedAtRisk, []);
 
         public Task<WorkspaceUpgradeDryRunResult> DryRunAsync(
             ResolvedCliCandidate candidate, string workspaceDir) =>

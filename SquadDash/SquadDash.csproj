@@ -78,6 +78,7 @@
     <EmbeddedResource Include="Assets\code-health.md" />
     <EmbeddedResource Include="Assets\guided-tours.json" />
     <EmbeddedResource Include="Assets\squad-acquisition-evidence.v1.json" LogicalName="SquadDash.Assets.squad-acquisition-evidence.v1.json" />
+    <EmbeddedResource Include="Assets\workspace-upgrade-reference-012.v1.json" LogicalName="SquadDash.Assets.workspace-upgrade-reference-012.v1.json" />
   </ItemGroup>
 
   <ItemGroup>

@@ -8,24 +8,20 @@ internal interface IWorkspaceUpgradeService
 {
     Task<WorkspaceUpgradeDryRunResult> DryRunAsync(ResolvedCliCandidate candidate, string workspaceDir);
     Task<WorkspaceUpgradeResult> UpgradeAsync(ResolvedCliCandidate candidate, string workspaceDir);
-    Task<WorkspaceUpgradeRecoveryState?> GetRecoveryStateAsync(string workspaceDir) =>
-        Task.FromResult<WorkspaceUpgradeRecoveryState?>(null);
-    Task<WorkspaceUpgradeResult> RecoverAsync(string workspaceDir, string expectedOperationId) =>
-        Task.FromResult(new WorkspaceUpgradeResult(false, false,
-            "Recovery is unavailable for this upgrade service.", [], [], []));
-    Task<WorkspaceUpgradeFilePreview> GetFilePreviewAsync(
-        ResolvedCliCandidate candidate, string workspaceDir, string path, WorkspaceUpgradeFileCategory category) =>
-        Task.FromResult(WorkspaceUpgradeFilePreviewService.Unavailable(
-            path, workspaceDir, category, "This service has no approved rehearsal bytes for this file."));
 }
 
-internal sealed record WorkspaceUpgradeRecoveryState(
-    string Stage, string Message, bool CanRecover, string JournalPath, string OperationId)
+internal static class WorkspaceUpgradePolicy
 {
-    public string CandidateIdentity { get; init; } = "";
-    public string StandardOutput { get; init; } = "";
-    public string StandardError { get; init; } = "";
-    public IReadOnlyList<string> Warnings { get; init; } = [];
+    internal const string AutomaticApplyUnavailableMessage =
+        "Automatic Apply is temporarily disabled while later Squad CLI upgrade contracts are being qualified. " +
+        "Commit or back up the workspace, open a terminal there, and run `squad upgrade` with the same Squad CLI " +
+        "installation selected in SquadDash, without " +
+        "directory or backend migration flags, then review the resulting Git changes before committing them. " +
+        "SquadDash will not run or recover that command for you.";
+
+    internal const string ReferencePreviewNotice =
+        "This is a non-executing reference preview for the qualified Squad CLI 0.12 file contract. " +
+        "Existing files are treated as at risk. No upgrade command was run.";
 }
 
 internal static class WorkspaceUpgradeVersionPolicy
@@ -37,7 +33,7 @@ internal static class WorkspaceUpgradeVersionPolicy
         string? latestAvailableVersion)
     {
         if (isPending && !string.IsNullOrWhiteSpace(recordedPendingVersion))
-            return recordedPendingVersion.Trim();
+            return SelectNewerVersion(recordedPendingVersion, latestAvailableVersion);
         return string.IsNullOrWhiteSpace(activeCliVersion) ? null : activeCliVersion.Trim();
     }
 
@@ -60,8 +56,34 @@ internal static class WorkspaceUpgradeVersionPolicy
             StringComparison.OrdinalIgnoreCase);
     }
 
-    internal static bool HasWorkspaceUpgradeNeed(bool isPending, bool hasRecoveryState) =>
-        isPending || hasRecoveryState;
+    private static string SelectNewerVersion(string recordedVersion, string? latestVersion)
+    {
+        var recorded = recordedVersion.Trim();
+        if (string.IsNullOrWhiteSpace(latestVersion))
+            return recorded;
+        var latest = latestVersion.Trim();
+        return TryParseVersion(latest, out var latestParsed) &&
+               TryParseVersion(recorded, out var recordedParsed) &&
+               latestParsed > recordedParsed
+            ? latest
+            : recorded;
+    }
+
+    private static bool TryParseVersion(string value, out Version version)
+    {
+        var normalized = value.Trim().TrimStart('v', 'V');
+        var suffixIndex = normalized.IndexOfAny(['-', '+']);
+        if (suffixIndex >= 0)
+            normalized = normalized[..suffixIndex];
+        if (Version.TryParse(normalized, out var parsed) && parsed is not null)
+        {
+            version = parsed;
+            return true;
+        }
+
+        version = new Version(0, 0);
+        return false;
+    }
 }
 
 internal sealed record WorkspaceUpgradeDryRunResult(
@@ -75,12 +97,14 @@ internal sealed record WorkspaceUpgradeDryRunResult(
         []);
 
     public bool Success { get; init; } = true;
+
     public bool IsComplete { get; init; }
+
     public string StandardOutput { get; init; } = string.Empty;
+
     public string StandardError { get; init; } = string.Empty;
-    public string RehearsalStandardOutput { get; init; } = string.Empty;
-    public string RehearsalStandardError { get; init; } = string.Empty;
-    public IReadOnlyList<string> Warnings { get; init; } = [];
+
+    public string PreviewNotice { get; init; } = string.Empty;
 
     public string? ErrorMessage { get; init; }
 
@@ -97,12 +121,5 @@ internal sealed record WorkspaceUpgradeResult(
     string? ErrorMessage,
     IReadOnlyList<string> SafeAdditionsOrRefreshes,
     IReadOnlyList<string> TrackedLocalChangesAtRisk,
-    IReadOnlyList<string> GeneratedFilesAtRisk)
-{
-    public string StandardOutput { get; init; } = string.Empty;
-    public string StandardError { get; init; } = string.Empty;
-    public IReadOnlyList<string> Warnings { get; init; } = [];
-    public WorkspaceUpgradeRecoveryState? RecoveryState { get; init; }
-    public bool RecoverySucceeded => RecoveryState?.Stage == "Recovered";
-}
+    IReadOnlyList<string> GeneratedFilesAtRisk);
 

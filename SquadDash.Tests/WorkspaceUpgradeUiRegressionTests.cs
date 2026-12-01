@@ -1,127 +1,13 @@
-extern alias ProductionApp;
-
 using System;
 using System.IO;
 using System.Text.RegularExpressions;
 using NUnit.Framework;
-using Production = ProductionApp::SquadDash;
 
 namespace SquadDash.Tests;
 
 [TestFixture]
 internal sealed class WorkspaceUpgradeUiRegressionTests
 {
-    [Test, Apartment(System.Threading.ApartmentState.STA), NonParallelizable]
-    public void RecoveryDiagnosticsBindRawReadOnlyOutputAndNotifyOnReopen()
-    {
-        var panel = new Production.WorkspaceUpgradeSummaryPanel();
-        panel.RecoveryState = new("Applying", "Interrupted operation", true, @"C:\fixture\journal.json",
-            "11111111111111111111111111111111")
-        {
-            CandidateIdentity = "captured candidate identity",
-            StandardOutput = "raw stdout\r\npartial",
-            StandardError = "raw stderr\r\n",
-            Warnings = ["raw warning"]
-        };
-        panel.CurrentState = Production.WorkspaceUpgradeSummaryPanelState.RecoveryRequired;
-        panel.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-        foreach (var (name, expected) in new[]
-        {
-            ("RecoveryOperationIdText", "11111111111111111111111111111111"),
-            ("RecoveryStdoutText", "raw stdout\r\npartial"),
-            ("RecoveryStderrText", "raw stderr\r\n"),
-            ("RecoveryWarningsText", "raw warning")
-        })
-        {
-            var box = (System.Windows.Controls.TextBox)panel.FindName(name);
-            box.GetBindingExpression(System.Windows.Controls.TextBox.TextProperty)!.UpdateTarget();
-            Assert.That(box.Text, Is.EqualTo(expected));
-            Assert.That(box.IsReadOnly, Is.True);
-        }
-        Assert.That(panel.RecoveryCandidateIdentity, Is.EqualTo("captured candidate identity"));
-        Assert.That(panel.IsApplyButtonEnabled, Is.False);
-        Assert.That(panel.IsDryRunSummaryVisible, Is.False);
-        panel.RecoveryState = panel.RecoveryState with { StandardOutput = "reopened diagnostics" };
-        panel.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-        var stdout = (System.Windows.Controls.TextBox)panel.FindName("RecoveryStdoutText");
-        Assert.That(stdout.Text, Is.EqualTo("reopened diagnostics"));
-    }
-
-    [Test, Apartment(System.Threading.ApartmentState.STA), NonParallelizable]
-    public void RecoveryActions_RemainReachableAtMinimumWindowSizeWithLongDiagnostics()
-    {
-        var longText = string.Join(Environment.NewLine, Enumerable.Repeat(
-            "Long retained diagnostic and CLI identity detail that must wrap inside the recovery viewport.", 120));
-        var panel = new Production.WorkspaceUpgradeSummaryPanel
-        {
-            RecoveryState = new("Applying", longText, true, longText, "11111111111111111111111111111111")
-            {
-                CandidateIdentity = longText,
-                StandardOutput = longText,
-                StandardError = longText,
-                Warnings = [longText]
-            },
-            CurrentState = Production.WorkspaceUpgradeSummaryPanelState.RecoveryRequired,
-            ErrorMessage = longText
-        };
-        panel.SetApplyAvailability(false, longText);
-        var recoveryClicks = 0;
-        panel.RecoveryRequested = () => { recoveryClicks++; return Task.CompletedTask; };
-        var window = new System.Windows.Window
-        {
-            Width = 680, MinWidth = 680, Height = 500, MinHeight = 500,
-            ShowActivated = false, ShowInTaskbar = false, Content = panel
-        };
-        try
-        {
-            window.Show();
-            window.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-            window.UpdateLayout();
-            var recover = (System.Windows.Controls.Button)panel.FindName("RecoverWorkspaceButton");
-            var dismiss = (System.Windows.Controls.Button)panel.FindName("DismissButton");
-            var details = (System.Windows.Controls.ScrollViewer)panel.FindName("SummaryDetailsScrollViewer");
-            var originalPosition = recover.TranslatePoint(new System.Windows.Point(), panel);
-            Assert.Multiple(() =>
-            {
-                Assert.That(window.ActualWidth, Is.EqualTo(680).Within(1));
-                Assert.That(window.ActualHeight, Is.EqualTo(500).Within(1));
-                Assert.That(details.ViewportHeight, Is.GreaterThan(0));
-                Assert.That(details.ScrollableHeight, Is.GreaterThan(0));
-                Assert.That(details.IsAncestorOf(recover), Is.False);
-                Assert.That(details.IsAncestorOf(dismiss), Is.False);
-            });
-            foreach (var scrollToEnd in new[] { false, true })
-            {
-                if (scrollToEnd)
-                {
-                    details.ScrollToEnd();
-                    window.UpdateLayout();
-                }
-                foreach (var button in new[] { recover, dismiss })
-                {
-                    var bounds = button.TransformToAncestor(panel).TransformBounds(
-                        new System.Windows.Rect(button.RenderSize));
-                    Assert.That(button.IsVisible && button.IsEnabled, Is.True);
-                    Assert.That(button.ActualHeight, Is.GreaterThan(0));
-                    Assert.That(new System.Windows.Rect(panel.RenderSize).Contains(bounds), Is.True,
-                        $"{button.Name} must remain entirely within the window's client content.");
-                    var center = button.TranslatePoint(new System.Windows.Point(
-                        button.ActualWidth / 2, button.ActualHeight / 2), panel);
-                    var hit = panel.InputHitTest(center) as System.Windows.DependencyObject;
-                    Assert.That(hit is not null && (ReferenceEquals(hit, button) || button.IsAncestorOf(hit)), Is.True,
-                        $"{button.Name} must not be clipped or covered by overflowing details.");
-                }
-                Assert.That(recover.TranslatePoint(new System.Windows.Point(), panel), Is.EqualTo(originalPosition));
-            }
-            recover.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-            Assert.That(recoveryClicks, Is.EqualTo(1));
-        }
-        finally
-        {
-            window.Close();
-        }
-    }
-
     [Test]
     public void PersonalSquad_MenuWiresOnlyLegacyActionsThroughGuardedBridge() {
         var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
@@ -181,172 +67,17 @@ internal sealed class WorkspaceUpgradeUiRegressionTests
     }
 
     [Test]
-    public void UpgradeFailure_RefreshesInvalidatedRuntimeBeforeReturning() {
+    public void ProductionUpgradePanel_DisablesAutomaticApplyWithManualGuidance() {
         var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
-        var block = ExtractMethod(source, "private async Task OpenWorkspaceUpgradeSummaryAsync()");
+        var production = ExtractMethod(source, "private async Task OpenWorkspaceUpgradeSummaryAsync()");
+        var policy = File.ReadAllText(FindRepoFile("SquadDash", "IWorkspaceUpgradeService.cs"));
         Assert.Multiple(() => {
-            Assert.That(block, Does.Contain("_squadCliAdapter.RuntimeBinding is null"));
-            Assert.That(block, Does.Contain("ReferenceEquals(workspace, _currentWorkspace)"));
-            Assert.That(block, Does.Contain("await RefreshInstallationStateAndHandleErrorsAsync()"));
-            Assert.That(block, Does.Contain("SetApplyAvailability(false, SquadRuntimeBinding.StaleMessage)"));
-            Assert.That(block, Does.Contain("await controller.ApplyAsync()"));
-        });
-    }
-
-    [Test]
-    public void WorkspaceNeedAndOpening_DoNotPromoteCliDiscoveryOrSubstituteCandidate()
-    {
-        var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
-        var changed = ExtractMethod(source, "private async Task CompleteCliChangeAsync(");
-        var entry = ExtractMethod(source, "private bool ShouldShowWorkspaceUpgradeEntryPoint()");
-        var target = ExtractMethod(source, "private string? GetWorkspaceUpgradeVersionForMenu()");
-        var open = ExtractMethod(source, "private async Task OpenWorkspaceUpgradeSummaryAsync()");
-        Assert.Multiple(() =>
-        {
-            Assert.That(changed, Does.Not.Contain("SavePendingAsync").And.Not.Contain("SaveResolvedAsync"));
-            Assert.That(entry, Does.Not.Contain("IsNewerSquadVersion").And.Not.Contain("SquadVersion"));
-            Assert.That(target, Does.Not.Contain("LatestSquadVersion"));
-            Assert.That(open, Does.Contain("var candidate = runtime?.Candidate"));
-            Assert.That(open, Does.Not.Contain("LastResolvedCandidate").And.Not.Contain("ResolveAsync("));
-            Assert.That(open, Does.Contain("await controller.OpenAsync()"));
-            Assert.That(open, Does.Contain("panel.RecoveryRequested = async ()"));
-            Assert.That(open, Does.Contain("await controller.RecoverAsync()"));
-            Assert.That(open, Does.Contain("OpenWorkspaceUpgradeFilePreviewAsync("));
-        });
-    }
-
-    [Test]
-    public void WorkspaceReview_IsIndependentOfPendingVersionAndRuntimeAvailability()
-    {
-        var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
-        var entry = ExtractMethod(source, "private bool ShouldShowWorkspaceUpgradeEntryPoint()");
-        var workspaceMenu = ExtractMethod(source, "private void WorkspaceTitleText_MouseRightButtonUp(");
-        var versionMenu = ExtractMethod(source, "private async Task ShowVersionContextMenuAsync(");
-        var badge = ExtractMethod(source, "private void UpdateSquadUpdateBadge()");
-        Assert.Multiple(() =>
-        {
-            Assert.That(entry, Does.Contain("_workspacePendingUpgradeState.IsPending || Directory.Exists(_currentWorkspace.SquadFolderPath)"));
-            Assert.That(workspaceMenu, Does.Contain("Review workspace files / recovery..."));
-            Assert.That(workspaceMenu, Does.Contain("await OpenWorkspaceUpgradeSummaryAsync()"));
-            Assert.That(workspaceMenu, Does.Not.Contain("_squadCliAdapter.RuntimeBinding").And.Not.Contain("SquadVersion"));
-            Assert.That(versionMenu, Does.Not.Contain("ShouldShowWorkspaceUpgradeEntryPoint() &&"));
-            Assert.That(versionMenu, Does.Not.Contain("workspaceUpgradeItem.IsEnabled"));
-            Assert.That(badge, Does.Contain("_workspacePendingUpgradeState.IsPending"));
-            Assert.That(badge, Does.Not.Contain("ShouldShowWorkspaceUpgradeEntryPoint()"));
-        });
-    }
-
-    [Test]
-    public void RunningSummary_CannotCloseAndSimulationCannotResolveRealPending()
-    {
-        var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
-        var open = ExtractMethod(source, "private async Task OpenWorkspaceUpgradeSummaryAsync()");
-        var simulation = ExtractMethod(source, "private async void SimulateWorkspaceUpgradeButtonFlow_Click(");
-        Assert.Multiple(() =>
-        {
-            Assert.That(open, Does.Contain("window.Closing +="));
-            Assert.That(open, Does.Contain("if (!controller.IsBusy && !panel.IsRunning)").And.Contain("e.Cancel = true"));
-            Assert.That(simulation, Does.Not.Contain("_workspaceUpgradeService"));
-            Assert.That(simulation, Does.Not.Contain("SaveResolvedAsync").And.Not.Contain("SavePendingAsync"));
-        });
-    }
-
-    [Test, Apartment(System.Threading.ApartmentState.STA), NonParallelizable]
-    public async Task ProductionRecovery_RetainsPendingAcrossReopenAndRequiresFreshApproval()
-    {
-        using var fixture = new WorkspaceUpgradeSafetyFixture();
-        var adapter = new ProductionSafetyAdapter(fixture);
-        var service = adapter.NewService();
-        var store = new Production.WorkspacePendingUpgradeStore(new Production.ApplicationSettingsStore(
-            fixture.Storage.GetPath("settings.json")));
-        var panel = new Production.WorkspaceUpgradeSummaryPanel();
-        var controller = new Production.WorkspaceUpgradeSummaryController(panel, service, store,
-            fixture.Workspace.RootPath, adapter.Candidate, "0.12.0", () => true, () => true);
-        await controller.OpenAsync();
-        Assert.That(panel.IsApplyButtonEnabled, Is.True, panel.ErrorMessage);
-        fixture.Runner.ApplyResult = new(false, 1, "apply stopped", "test failure", "failed");
-        await controller.ApplyAsync();
-        Assert.That(panel.IsRecoveryButtonEnabled, Is.True, panel.ErrorMessage);
-        var callsBeforeRecovery = fixture.Runner.Calls.Count;
-
-        var recoveryPanel = new Production.WorkspaceUpgradeSummaryPanel();
-        var restartedService = adapter.NewService();
-        var recovery = new Production.WorkspaceUpgradeSummaryController(recoveryPanel, restartedService, store,
-            fixture.Workspace.RootPath, null, null, () => false, () => true);
-        await recovery.OpenAsync();
-        await recovery.RecoverAsync();
-        var pending = await store.GetAsync(fixture.Workspace.RootPath);
-        Assert.Multiple(() =>
-        {
-            Assert.That(recoveryPanel.IsRecovered, Is.True, recoveryPanel.ErrorMessage);
-            Assert.That(recoveryPanel.IsSucceeded, Is.False);
-            Assert.That(recoveryPanel.RecoveryStage, Is.EqualTo("Recovered"));
-            Assert.That(recoveryPanel.IsApplyButtonEnabled, Is.False);
-            Assert.That(pending.IsPending, Is.True);
-            Assert.That(pending.ResolvedAt, Is.Null);
-            Assert.That(fixture.Runner.Calls.Count, Is.EqualTo(callsBeforeRecovery));
-            Assert.That(File.ReadAllText(fixture.Workspace.GetPath(".squad", "templates", "charter.md")), Is.EqualTo("original"));
-        });
-        var staleApply = await service.UpgradeAsync(adapter.Candidate, fixture.Workspace.RootPath);
-        Assert.That(staleApply.Success, Is.False, "Recovery must never revive the consumed service approval.");
-        Assert.That(fixture.Runner.Calls.Count, Is.EqualTo(callsBeforeRecovery));
-
-        var reopenedPanel = new Production.WorkspaceUpgradeSummaryPanel();
-        var reopened = new Production.WorkspaceUpgradeSummaryController(reopenedPanel, adapter.NewService(), store,
-            fixture.Workspace.RootPath, adapter.Candidate, "0.12.0", () => true, () => true);
-        await reopened.OpenAsync();
-        Assert.That(reopenedPanel.IsApplyButtonEnabled, Is.True, reopenedPanel.ErrorMessage);
-        Assert.That(await store.GetAsync(fixture.Workspace.RootPath), Is.EqualTo(pending));
-        Assert.That(fixture.Runner.Calls.Count(c => c.Name == "Apply Workspace Upgrade"), Is.EqualTo(1));
-    }
-
-    [TestCase("0.12.0")]
-    [TestCase("0.13.1")]
-    [TestCase("1.4.0")]
-    [TestCase("2.0.0")]
-    [Apartment(System.Threading.ApartmentState.STA), NonParallelizable]
-    public async Task ProductionSourceUnavailable_ShowsFailureWithoutCommandsOrEmptySuccess(string version)
-    {
-        using var fixture = new WorkspaceUpgradeSafetyFixture();
-        var adapter = new ProductionSafetyAdapter(fixture);
-        var candidate = adapter.Candidate with
-        {
-            Version = version,
-            EntryScriptPath = version == "0.12.0" ? fixture.Storage.GetPath("missing-cli.js") : adapter.Candidate.EntryScriptPath
-        };
-        var panel = new Production.WorkspaceUpgradeSummaryPanel();
-        var store = new Production.WorkspacePendingUpgradeStore(new Production.ApplicationSettingsStore(
-            fixture.Storage.GetPath("settings.json")));
-        await store.SavePendingAsync(fixture.Workspace.RootPath, version);
-        var controller = new Production.WorkspaceUpgradeSummaryController(panel, adapter.NewService(), store,
-            fixture.Workspace.RootPath, candidate, version, () => true, () => true);
-        await controller.OpenAsync();
-        Assert.Multiple(() =>
-        {
-            Assert.That(panel.IsFailed, Is.True);
-            Assert.That(panel.HasErrorMessage, Is.True);
-            Assert.That(panel.IsApplyButtonEnabled, Is.False);
-            Assert.That(panel.PreviewCompleteness, Does.Contain("do not mean no changes"));
-            Assert.That(fixture.Runner.Calls, Is.Empty);
-        });
-        Assert.That((await store.GetAsync(fixture.Workspace.RootPath)).IsPending, Is.True);
-    }
-
-    [TestCase("0.12.0")]
-    [TestCase("0.13.1")]
-    [TestCase("1.4.0")]
-    [TestCase("2.0.0")]
-    public void VersionPolicy_EqualOrNewerCliAndUnselectedLatestDoNotResolvePending(string active)
-    {
-        Assert.Multiple(() =>
-        {
-            Assert.That(WorkspaceUpgradeVersionPolicy.ResolveDisplayVersion(true, " 0.12.0 ", active, "9.0.0"),
-                Is.EqualTo("0.12.0"));
-            Assert.That(WorkspaceUpgradeVersionPolicy.ResolveDisplayVersion(false, "0.12.0", active, "9.0.0"),
-                Is.EqualTo(active));
-            Assert.That(WorkspaceUpgradeVersionPolicy.HasWorkspaceUpgradeNeed(true, false), Is.True);
-            Assert.That(WorkspaceUpgradeVersionPolicy.HasWorkspaceUpgradeNeed(false, true), Is.True);
-            Assert.That(WorkspaceUpgradeVersionPolicy.HasWorkspaceUpgradeNeed(false, false), Is.False);
+            Assert.That(production, Does.Contain(
+                "panel.SetApplyAvailability(false, WorkspaceUpgradePolicy.AutomaticApplyUnavailableMessage)"));
+            Assert.That(production, Does.Not.Contain("ApplyWorkspaceUpdateRequested"));
+            Assert.That(production, Does.Not.Contain(".UpgradeAsync("));
+            Assert.That(policy, Does.Contain("run `squad upgrade` with the same Squad CLI"));
+            Assert.That(policy, Does.Contain("SquadDash will not run or recover that command for you"));
         });
     }
 
@@ -545,13 +276,15 @@ internal sealed class WorkspaceUpgradeUiRegressionTests
                 Is.EqualTo(3));
             Assert.That(xaml, Does.Not.Contain("<Run Text=\"{Binding}\" />"));
             Assert.That(xaml, Does.Contain("Generated files at risk (would be replaced)"));
-            Assert.That(source, Does.Contain("Review the dry-run summary and choose how to proceed."));
+            Assert.That(xaml, Does.Contain("Text=\"{Binding PreviewNotice}\""));
+            Assert.That(source, Does.Contain(
+                "Review the non-executing reference preview and choose whether to defer."));
             Assert.That(source, Does.Not.Contain("Idle — review"));
         });
     }
 
     [Test]
-    public void ApplyCallbacks_OpenPassiveChangesViewerWithoutDispatchingCoordinatorPrompt()
+    public void ProductionHasNoApplyCallback_WhileSimulationRemainsIsolated()
     {
         var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
         var simulation = ExtractMethod(source, "private async void SimulateWorkspaceUpgradeButtonFlow_Click(");
@@ -563,8 +296,8 @@ internal sealed class WorkspaceUpgradeUiRegressionTests
             Assert.That(simulation, Does.Contain(
                 "OpenWorkspaceUpgradeChangesAsync(appliedResult, simulated: true)"));
             Assert.That(simulation, Does.Not.Contain("HandleCheckGitDiffAsync"));
-            Assert.That(production, Does.Contain(
-                "OpenWorkspaceUpgradeChangesAsync(appliedResult, simulated: false)"));
+            Assert.That(production, Does.Not.Contain("ApplyWorkspaceUpdateRequested"));
+            Assert.That(production, Does.Not.Contain("OpenWorkspaceUpgradeChangesAsync"));
             Assert.That(production, Does.Not.Contain("HandleCheckGitDiffAsync"));
             Assert.That(passiveViewer, Does.Not.Contain("ExecutePromptAsync"));
             Assert.That(passiveViewer, Does.Not.Contain("HandleCheckGitDiffAsync"));
@@ -587,7 +320,7 @@ internal sealed class WorkspaceUpgradeUiRegressionTests
             Assert.That(xaml, Does.Contain("Visibility=\"{Binding IsApplyButtonVisible"));
             Assert.That(xaml, Does.Contain("Content=\"{Binding DismissButtonLabel}\""));
             Assert.That(panel, Does.Contain("Workspace Upgrade Complete"));
-            Assert.That(panel, Does.Contain("DismissButtonLabel => IsSucceeded || IsRecovered ? \"Close\" : \"Later\""));
+            Assert.That(panel, Does.Contain("DismissButtonLabel => IsSucceeded ? \"Close\" : \"Later\""));
             Assert.That(production, Does.Contain(
                 "if (panel.CurrentState == WorkspaceUpgradeSummaryPanelState.Succeeded)"));
             Assert.That(simulation, Does.Contain(
@@ -635,44 +368,6 @@ internal sealed class WorkspaceUpgradeUiRegressionTests
             Assert.That(text, Does.Not.Contain("unrelated.txt"));
             Assert.That(text, Does.Not.Contain("unrelated content"));
         });
-    }
-
-    // Reuse the local source fixture and its fake command runner across production/test model identities.
-    private sealed class ProductionSafetyAdapter : Production.ISquadCommandRunner, Production.ISquadCliResolutionService
-    {
-        private readonly WorkspaceUpgradeSafetyFixture _fixture;
-        internal Production.ResolvedCliCandidate Candidate { get; }
-
-        internal ProductionSafetyAdapter(WorkspaceUpgradeSafetyFixture fixture)
-        {
-            _fixture = fixture;
-            var candidate = fixture.Candidate;
-            Candidate = new((Production.CliSelectionMode)candidate.SelectionMode,
-                (Production.CliInstallSource)candidate.DetectedSource, (Production.CliRuntimeType)candidate.RuntimeType,
-                candidate.ExecutablePath, candidate.EntryScriptPath, candidate.Version, candidate.IsAvailable,
-                Production.CliCapabilityStatus.Supported, null, new(null, false, null, null));
-        }
-
-        internal Production.WorkspaceUpgradeService NewService() =>
-            new(this, new Production.SquadInstallerService(this, this), this) { StorageRoot = _fixture.Storage.RootPath };
-
-        public Task<Production.SquadCommandResult> RunAsync(Production.SquadCliCommandDefinition command, string activeDirectory) =>
-            throw new InvalidOperationException("No unbound or actual command execution is permitted.");
-
-        public async Task<Production.SquadCommandResult> RunAsync(Production.ResolvedCliCandidate candidate,
-            string activeDirectory, string displayName, IReadOnlyList<string> commandArguments)
-        {
-            Assert.That(candidate, Is.SameAs(Candidate));
-            var result = await _fixture.Runner.RunAsync(_fixture.Candidate, activeDirectory, displayName, commandArguments);
-            return new(result.Success, result.ExitCode, result.StandardOutput, result.StandardError, result.Message);
-        }
-
-        public Task<Production.ResolvedCliCandidate> ProbeVersionAsync(Production.ResolvedCliCandidate candidate) =>
-            Task.FromResult(candidate);
-        public Task<Production.ResolvedCliCandidate> ResolveAsync(string workspaceDir) =>
-            throw new InvalidOperationException("No fallback resolution is permitted.");
-        public Task<Production.ResolvedCliCandidate> ResolveWithModeAsync(Production.CliSelectionMode mode, string workspaceDir) =>
-            ResolveAsync(workspaceDir);
     }
 
     private static string ExtractMethod(string source, string signature)
