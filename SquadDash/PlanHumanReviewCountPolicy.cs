@@ -6,7 +6,7 @@ namespace SquadDash;
 /// </summary>
 internal static class PlanHumanReviewCountPolicy
 {
-    internal const int CheckpointSplitThreshold = 25;
+    internal const int RecommendedMaximumChecksPerCheckpoint = 25;
 
     internal static IReadOnlyList<string> CollectDiagnostics(DecomposedTaskGroup group)
     {
@@ -42,12 +42,13 @@ internal static class PlanHumanReviewCountPolicy
     {
         var humanCheckCount = requirements.Count(requirement =>
             PlanProofCapabilityPolicy.IsHumanOnly(requirement.ProofType));
-        if (humanCheckCount < CheckpointSplitThreshold)
+        if (humanCheckCount <= RecommendedMaximumChecksPerCheckpoint)
             return;
 
         diagnostics.Add(
             $"oversized-human-review-checkpoint: {targetKind} '{targetId}' contains " +
-            $"{humanCheckCount} structured human checks. Split the producing step into smaller " +
+            $"{humanCheckCount} structured human checks; review guidance permits up to " +
+            $"{RecommendedMaximumChecksPerCheckpoint} in one checkpoint. Split the producing step into smaller " +
             "independently executable tasks with coherent dependent checkpoints; do not merge " +
             "proof items merely to reduce the count.");
     }

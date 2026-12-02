@@ -24,7 +24,10 @@ internal sealed record TasksJsonParseDiagnostic(
 internal static class TasksJsonParser
 {
     private const string Marker = "TASKS_JSON:";
-    private const int MaxHumanProofRequirementsPerCheckpoint = 7;
+    // Planning guidance keeps ordinary checkpoints much smaller and asks for a split above 25.
+    // This higher structural ceiling leaves bounded room for semantic repair instead of rejecting
+    // a slightly oversized but otherwise intelligible candidate before review can diagnose it.
+    private const int MaxHumanProofRequirementsPerCheckpoint = 32;
 
     private static readonly Regex GroupIdPattern =
         new(@"^[A-Z]+-\d{8}$", RegexOptions.Compiled);

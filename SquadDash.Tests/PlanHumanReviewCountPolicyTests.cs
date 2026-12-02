@@ -27,7 +27,8 @@ internal sealed class PlanHumanReviewCountPolicyTests
     [Test]
     public void CollectDiagnostics_ReturnsEveryOversizedCheckpointAcrossThePlan()
     {
-        var requirements = MakeHumanProofs(PlanHumanReviewCountPolicy.CheckpointSplitThreshold);
+        var requirements = MakeHumanProofs(
+            PlanHumanReviewCountPolicy.RecommendedMaximumChecksPerCheckpoint + 1);
         var task = new DecomposedSubTask(
             "PLAN-1-001",
             "Prepare the review fixtures.",
@@ -55,14 +56,16 @@ internal sealed class PlanHumanReviewCountPolicyTests
             Assert.That(diagnostics[0], Does.Contain("task 'PLAN-1-001'"));
             Assert.That(diagnostics[1], Does.Contain("approval gate 'PLAN-1-GATE-001'"));
             Assert.That(diagnostics[2], Does.Contain("approval gate 'PLAN-1-GATE-002'"));
-            Assert.That(diagnostics, Has.All.Contain("25 structured human checks"));
+            Assert.That(diagnostics, Has.All.Contain("26 structured human checks"));
+            Assert.That(diagnostics, Has.All.Contain("permits up to 25"));
         });
     }
 
     [Test]
-    public void CollectDiagnostics_BelowThresholdDoesNotRequestSplit()
+    public void CollectDiagnostics_AtRecommendedMaximumDoesNotRequestSplit()
     {
-        var requirements = MakeHumanProofs(PlanHumanReviewCountPolicy.CheckpointSplitThreshold - 1);
+        var requirements = MakeHumanProofs(
+            PlanHumanReviewCountPolicy.RecommendedMaximumChecksPerCheckpoint);
         var group = MakeGroup(gates: [MakeGate("PLAN-1-GATE-001", requirements)]);
 
         Assert.That(PlanHumanReviewCountPolicy.CollectDiagnostics(group), Is.Empty);
@@ -71,7 +74,9 @@ internal sealed class PlanHumanReviewCountPolicyTests
     [Test]
     public void CollectDiagnostics_DoesNotCountWorkerProofs()
     {
-        var requirements = Enumerable.Range(1, PlanHumanReviewCountPolicy.CheckpointSplitThreshold)
+        var requirements = Enumerable.Range(
+                1,
+                PlanHumanReviewCountPolicy.RecommendedMaximumChecksPerCheckpoint + 1)
             .Select(index => new DecomposedTaskProofRequirement(
                 $"test-{index}",
                 "test",

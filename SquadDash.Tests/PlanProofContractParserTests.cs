@@ -95,12 +95,12 @@ internal sealed class PlanProofContractParserTests
     }
 
     [Test]
-    public void HumanProofCheckpoint_WithSevenChecks_IsAccepted()
+    public void HumanProofCheckpoint_WithThirtyTwoChecks_IsAccepted()
     {
         var original = MakeGroup(false);
         var authored = original with
         {
-            Tasks = [original.Tasks[0] with { ProofRequirements = HumanProofs(7) }],
+            Tasks = [original.Tasks[0] with { ProofRequirements = HumanProofs(32) }],
         };
 
         var parsed = TasksJsonParser.TryParse(
@@ -111,17 +111,17 @@ internal sealed class PlanProofContractParserTests
         Assert.Multiple(() =>
         {
             Assert.That(parsed, Is.True, diagnostic?.Message);
-            Assert.That(routed?.ApprovalGates?.Single().ProofRequirements, Has.Count.EqualTo(7));
+            Assert.That(routed?.ApprovalGates?.Single().ProofRequirements, Has.Count.EqualTo(32));
         });
     }
 
     [Test]
-    public void TaskHumanProofCheckpoint_WithEightChecks_IsRejected()
+    public void TaskHumanProofCheckpoint_WithThirtyThreeChecks_IsRejected()
     {
         var original = MakeGroup(false);
         var authored = original with
         {
-            Tasks = [original.Tasks[0] with { ProofRequirements = HumanProofs(8) }],
+            Tasks = [original.Tasks[0] with { ProofRequirements = HumanProofs(33) }],
         };
 
         var parsed = TasksJsonParser.TryParse(
@@ -133,12 +133,12 @@ internal sealed class PlanProofContractParserTests
         {
             Assert.That(parsed, Is.False);
             Assert.That(diagnostic?.Code, Is.EqualTo("too-many-human-proof-requirements"));
-            Assert.That(diagnostic?.Message, Does.Contain("at most 7"));
+            Assert.That(diagnostic?.Message, Does.Contain("at most 32"));
         });
     }
 
     [Test]
-    public void ExplicitHumanProofGate_WithEightChecks_IsRejected()
+    public void ExplicitHumanProofGate_WithThirtyThreeChecks_IsRejected()
     {
         var original = MakeGroup(false);
         var task = original.Tasks[0] with { ProofRequirements = null };
@@ -152,7 +152,7 @@ internal sealed class PlanProofContractParserTests
                     "Review the acceptance outcomes.",
                     [task.Id],
                     [],
-                    HumanProofs(8),
+                    HumanProofs(33),
                     "Do all listed acceptance outcomes pass?"),
             ],
         };
@@ -166,7 +166,7 @@ internal sealed class PlanProofContractParserTests
         {
             Assert.That(parsed, Is.False);
             Assert.That(diagnostic?.Code, Is.EqualTo("too-many-human-proof-requirements"));
-            Assert.That(diagnostic?.Message, Does.Contain("at most 7"));
+            Assert.That(diagnostic?.Message, Does.Contain("at most 32"));
         });
     }
 

@@ -228,13 +228,17 @@ Before authoring a plan:
   disclose them in the initial proposal, and never repeat an observation that later work cannot
   invalidate. Create a separate proof item for each independently falsifiable human observation or
   setup-specific outcome. Shared setup and cleanup should appear once, with the related Yes/No checks
-  directly beneath them. Do not combine unrelated scenarios merely to reduce checkbox count. Prefer
-  roughly five to twelve checks in one checkpoint. Before submission, count the human-only
+  directly beneath them. Do not combine unrelated scenarios merely to reduce checkbox count. There
+  is no minimum: never invent checks to reach a target. About seven checks is a practical sweet spot
+  for a short review. When natural task, fixture, or action boundaries exist, prefer coherent
+  checkpoints grouped around that size; do not split tightly coupled observations merely to hit the
+  target. A checkpoint may contain up to twenty-five checks when it does not divide naturally. Before submission, count the human-only
   `proofRequirements` actually present on each task and gate; that structured array is the
-  authoritative review-item count, so do not invent a second prose count that can drift. If granular coverage would approach or exceed
+  authoritative review-item count, so do not invent a second prose count that can drift. If granular coverage exceeds
   twenty-five checks, treat that as strong evidence that the producing plan step is too broad: split
   it into smaller independently executable tasks with coherent dependent checkpoints. Never collapse
-  independent observations to keep one task or checkpoint under a numeric target.
+  independent observations to keep one task or checkpoint under a numeric target. Never author more
+  than thirty-two human checks in one checkpoint; the host rejects larger checkpoints.
 - When multiple human checkpoints share a task boundary, model their transition explicitly. Use
   `dependsOnGateIds` when one checkpoint must be completed before another; leave them independent
   only when they are one review phase that can be completed together. Never hide the sequence only

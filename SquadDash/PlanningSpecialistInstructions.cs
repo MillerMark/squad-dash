@@ -143,12 +143,16 @@ internal static class PlanningSpecialistInstructions
                validation boundaries, and any declared audit frontier. Confirm that completion proof reuses
                task-level evidence and that a final verification or audit is present only for a material
                remaining gap, never as overlapping ceremonial work. Create one proof item per independently
-               falsifiable human result while keeping shared setup and cleanup together. Prefer roughly five
-               to twelve checks per checkpoint. Count the human-only proofRequirements actually present on
+               falsifiable human result while keeping shared setup and cleanup together. There is no minimum:
+               never invent checks to reach a target. About seven checks is a practical sweet spot for a short
+               review. When natural task, fixture, or action boundaries exist, prefer coherent checkpoints
+               grouped around that size; do not split tightly coupled observations merely to hit the target.
+               A checkpoint may contain up to twenty-five checks when it does not divide naturally. Count the human-only proofRequirements actually present on
                each task and gate; those structured arrays are authoritative, so do not add a redundant prose
-               count that can drift. If granular coverage approaches or exceeds twenty-five checks,
+               count that can drift. If granular coverage exceeds twenty-five checks,
                split the producing step into smaller independently executable tasks with coherent dependent
-               checkpoints; never merge independent observations to satisfy a numeric target. For every
+               checkpoints; never merge independent observations to satisfy a numeric target. Never author
+               more than thirty-two human checks in one checkpoint; the host rejects larger checkpoints. For every
                human-only proof, declare accessMode as
                directly-reachable, recipe, or fixture. A recipe must tell the reviewer: Setup (how the
                required state is produced), Open (the exact menu, screen, command, or interaction), Observe

@@ -102,9 +102,13 @@ internal static class PlanHumanProofCoverageReview
         the reviewer to give one answer for multiple independently reportable scenarios, checks,
         observations, outcomes, workflows, or tests. Shared setup and cleanup should remain shared, but
         each independent expected result needs its own proof requirement and Yes/No/notes response.
-        If honest granular coverage would approach or exceed twenty-five checks, recommend splitting
+        There is no minimum human-proof count: do not request filler checks. About seven checks is a
+        practical sweet spot when natural task, fixture, or action boundaries permit coherent groups.
+        A checkpoint may contain up to twenty-five checks when it does not divide naturally. If honest
+        granular coverage exceeds twenty-five checks, recommend splitting
         the producing task into smaller independently executable tasks with coherent dependent
-        checkpoints instead of merging proof items. Inspect the complete plan and return every such
+        checkpoints instead of merging proof items. Never recommend merging or inventing proof items
+        merely to meet a numeric target. Inspect the complete plan and return every such
         issue in the same issues array; do not stop after the first finding.
 
         A task whose only meaningful outcome is one or more human observations is an invalid

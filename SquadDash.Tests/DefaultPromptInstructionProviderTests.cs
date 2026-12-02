@@ -56,8 +56,11 @@ internal sealed class DefaultPromptInstructionProviderTests
             Does.Contain("Never refer to content that is nonexistent or otherwise unavailable"));
         Assert.That(instruction, Does.Contain("prefer one focused clarifying question"));
         Assert.That(instruction, Does.Contain("absence of examples is never itself a validation error"));
-        Assert.That(instruction, Does.Match("roughly five to twelve Yes/No\\s+checks"));
-        Assert.That(instruction, Does.Contain("approach or exceed twenty-five checks"));
+        Assert.That(instruction, Does.Contain("There is no minimum"));
+        Assert.That(instruction, Does.Contain("About seven checks is a practical"));
+        Assert.That(instruction, Does.Contain("up to twenty-five checks"));
+        Assert.That(instruction, Does.Contain("exceeds twenty-five checks"));
+        Assert.That(instruction, Does.Contain("more than thirty-two human checks"));
         Assert.That(instruction, Does.Contain("An `audit` is optional"));
         Assert.That(instruction, Does.Contain("does **not** need a separate final"));
         Assert.That(instruction, Does.Contain("`tasks[].title`"));

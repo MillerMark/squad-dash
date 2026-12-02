@@ -386,15 +386,20 @@ not required. Use the exact property names below; do not substitute familiar sho
   If a human observation was already accepted at an earlier gate and no later work can invalidate it,
   do not ask for it again. Choose the smallest sufficient set of acceptance-level observations. Do
   not convert every implementation detail into a checkbox. The initial proposal must make the number
-  and placement of all generated human checkpoints obvious to the reviewer. Prefer roughly five to twelve Yes/No
-  checks in one checkpoint. Before submission, count the human-only `proofRequirements` actually
+  and placement of all generated human checkpoints obvious to the reviewer. There is no minimum:
+  one necessary Yes/No check is better than inventing extra checks. About seven checks is a practical
+  sweet spot for a short human review. When the work has natural task, fixture, or action boundaries,
+  prefer coherent checkpoints grouped around that size; do not split tightly coupled observations or
+  create artificial work merely to hit the target. A checkpoint may contain up to twenty-five checks
+  when the review does not divide naturally. Before submission, count the human-only `proofRequirements` actually
   present on each task and gate. Those arrays are the authoritative review-item counts; do not add a
-  redundant prose count that can disagree with the plan. If honest granular coverage would approach or exceed twenty-five checks, treat that as
+  redundant prose count that can disagree with the plan. If honest granular coverage exceeds twenty-five checks, treat that as
   strong evidence that the producing task is too broad. Split the implementation or preparation into
   smaller independently executable tasks and put coherent dependent checkpoints after them. Never
   merge independent observations merely to keep a task or checkpoint below a numeric target. Two or
   three tightly related observations may share one check only when they have the same setup, action
-  sequence, and pass/fail disposition.
+  sequence, and pass/fail disposition. Never author more than thirty-two human checks in one
+  checkpoint; the host rejects larger checkpoints as a structural safeguard.
 - Before submission, inspect every promised user-visible, interactive, live-UI, restart, focus,
   window-state, notification, timing, and other human-observable outcome that the requested work
   creates or materially changes. First inventory the executor's real tools and workspace-provided
