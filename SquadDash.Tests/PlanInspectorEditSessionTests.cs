@@ -22,7 +22,9 @@ using PendingDecomposePlanStore = ProductionApp::SquadDash.PendingDecomposePlanS
 using Plan = ProductionApp::SquadDash.Plan;
 using PlanDefinitionEditResult = ProductionApp::SquadDash.PlanDefinitionEditResult;
 using PlanApprovalGate = ProductionApp::SquadDash.PlanApprovalGate;
+using PlanGateManager = ProductionApp::SquadDash.PlanGateManager;
 using PlanGateStatus = ProductionApp::SquadDash.PlanGateStatus;
+using PlanTaskProofRequirement = ProductionApp::SquadDash.PlanTaskProofRequirement;
 using HumanCheckpointEditor = ProductionApp::SquadDash.HumanCheckpointEditor;
 using PlanLifecycleStatus = ProductionApp::SquadDash.PlanLifecycleStatus;
 using PlanTaskStatus = ProductionApp::SquadDash.PlanTaskStatus;
@@ -254,6 +256,184 @@ internal sealed class PlanInspectorEditSessionTests
             Assert.That(error, Is.Null);
             Assert.That(session.IsDirty, Is.False);
         });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void TryDiscard_FreshGateRollsBackEvenWhenClean_OnlyOnce(bool dirty)
+    {
+        var value = "Original";
+        var session = new PlanInspectorEditSession(() => new[] { value });
+        var discards = 0;
+        session.TrackGateCreation("fresh-gate", () => { discards++; return null; });
+        if (dirty)
+            value = "Draft";
+
+        Assert.That(session.FreshGateId, Is.EqualTo("fresh-gate"));
+        Assert.That(session.IsDirty, Is.EqualTo(dirty));
+        Assert.That(session.TryDiscard(out var error), Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(error, Is.Null);
+            Assert.That(discards, Is.EqualTo(1));
+            Assert.That(session.FreshGateId, Is.Null);
+        });
+        Assert.That(session.TryDiscard(out error), Is.True);
+        Assert.That(error, Is.Null);
+        Assert.That(discards, Is.EqualTo(1), "A successful rollback must release its callback.");
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void TryLeave_CleanFreshGateCommitsWithoutCallbacks(bool revertDraft)
+    {
+        var value = "Original";
+        var session = new PlanInspectorEditSession(() => new[] { value });
+        session.TrackGateCreation("fresh-gate",
+            () => throw new AssertionException("Clean navigation must retain the gate."));
+        if (revertDraft)
+        {
+            value = "Draft";
+            Assert.That(session.IsDirty, Is.True);
+            value = "Original";
+        }
+
+        Assert.That(session.IsDirty, Is.False, "Creation alone must not make a field draft dirty.");
+        Assert.That(session.TryLeave(
+            () => throw new AssertionException("Clean navigation must not prompt."),
+            () => throw new AssertionException("Clean navigation must not save."), out var error), Is.True);
+        Assert.That(error, Is.Null);
+        Assert.That(session.FreshGateId, Is.Null);
+        Assert.That(session.TryDiscard(out error), Is.True);
+        Assert.That(error, Is.Null);
+    }
+
+    [TestCase(PlanInspectorExitChoice.Discard)]
+    [TestCase(PlanInspectorExitChoice.Save)]
+    [TestCase(PlanInspectorExitChoice.Cancel)]
+    public void TryLeave_DirtyFreshGateHonorsNoYesAndCancel(PlanInspectorExitChoice choice)
+    {
+        var value = "Original";
+        var session = new PlanInspectorEditSession(() => new[] { value });
+        var calls = new List<string>();
+        session.TrackGateCreation("fresh-gate", () => { calls.Add("discard"); return null; });
+        value = "Draft";
+
+        var canLeave = session.TryLeave(
+            () => { calls.Add("confirm"); return choice; },
+            () => { calls.Add("save"); return null; }, out var error);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(canLeave, Is.EqualTo(choice != PlanInspectorExitChoice.Cancel));
+            Assert.That(error, Is.Null);
+            Assert.That(calls, Is.EqualTo(choice switch
+            {
+                PlanInspectorExitChoice.Discard => new[] { "confirm", "discard" },
+                PlanInspectorExitChoice.Save => new[] { "confirm", "save" },
+                _ => new[] { "confirm" },
+            }));
+            Assert.That(session.FreshGateId,
+                Is.EqualTo(choice == PlanInspectorExitChoice.Cancel ? "fresh-gate" : null));
+            Assert.That(value, Is.EqualTo("Draft"));
+        });
+
+        if (choice == PlanInspectorExitChoice.Cancel)
+            Assert.That(session.IsDirty, Is.True, "Cancel must leave the field draft open and dirty.");
+        calls.Clear();
+        Assert.That(session.TryDiscard(out error), Is.True);
+        Assert.That(error, Is.Null);
+        Assert.That(calls, Is.EqualTo(choice == PlanInspectorExitChoice.Cancel
+            ? new[] { "discard" } : Array.Empty<string>()));
+        Assert.That(session.FreshGateId, Is.Null);
+    }
+
+    [TestCase("Save failed")]
+    [TestCase("")]
+    public void TryLeave_FreshGateSaveFailureRetainsMarkerUntilSuccessfulRetry(string failure)
+    {
+        var value = "Original";
+        var session = new PlanInspectorEditSession(() => new[] { value });
+        session.TrackGateCreation("fresh-gate",
+            () => throw new AssertionException("Saving must not roll back the gate."));
+        value = "Draft";
+        var saves = 0;
+
+        Assert.That(session.TryLeave(() => PlanInspectorExitChoice.Save,
+            () => { saves++; return failure; }, out var error), Is.False);
+        Assert.Multiple(() =>
+        {
+            Assert.That(error, Is.EqualTo(failure));
+            Assert.That(session.FreshGateId, Is.EqualTo("fresh-gate"));
+            Assert.That(session.IsDirty, Is.True);
+            Assert.That(value, Is.EqualTo("Draft"));
+        });
+
+        Assert.That(session.TryLeave(() => PlanInspectorExitChoice.Save,
+            () => { saves++; return null; }, out error), Is.True);
+        Assert.That(error, Is.Null);
+        Assert.That(saves, Is.EqualTo(2));
+        Assert.That(session.FreshGateId, Is.Null);
+        Assert.That(session.TryDiscard(out error), Is.True);
+        Assert.That(error, Is.Null);
+    }
+
+    [TestCase(false, "Rollback failed")]
+    [TestCase(true, "Rollback failed")]
+    [TestCase(false, "")]
+    [TestCase(true, "")]
+    public void TryDiscard_FreshGateFailureRetainsMarkerAndCallbackForRetry(bool navigate, string failure)
+    {
+        var value = "Original";
+        var session = new PlanInspectorEditSession(() => new[] { value });
+        string? discardError = failure;
+        var discards = 0;
+        session.TrackGateCreation("fresh-gate", () => { discards++; return discardError; });
+        value = "Draft";
+
+        bool Discard(out string? error) => navigate
+            ? session.TryLeave(() => PlanInspectorExitChoice.Discard,
+                () => throw new AssertionException("No must not save."), out error)
+            : session.TryDiscard(out error);
+
+        Assert.That(Discard(out var error), Is.False);
+        Assert.Multiple(() =>
+        {
+            Assert.That(error, Is.EqualTo(failure));
+            Assert.That(discards, Is.EqualTo(1));
+            Assert.That(session.FreshGateId, Is.EqualTo("fresh-gate"));
+            Assert.That(session.IsDirty, Is.True);
+            Assert.That(value, Is.EqualTo("Draft"));
+        });
+
+        discardError = null;
+        Assert.That(Discard(out error), Is.True);
+        Assert.That(error, Is.Null);
+        Assert.That(discards, Is.EqualTo(2));
+        Assert.That(session.FreshGateId, Is.Null);
+        Assert.That(session.TryDiscard(out error), Is.True);
+        Assert.That(error, Is.Null);
+        Assert.That(discards, Is.EqualTo(2));
+    }
+
+    [Test]
+    public void AcceptChanges_FreshGateIsCommittedAndLaterDraftDiscardDoesNotRollBack()
+    {
+        var value = "Original";
+        var session = new PlanInspectorEditSession(() => new[] { value });
+        session.TrackGateCreation("fresh-gate",
+            () => throw new AssertionException("An accepted gate must not be rolled back."));
+        value = "Saved";
+
+        session.AcceptChanges();
+        Assert.That(session.IsDirty, Is.False);
+        Assert.That(session.FreshGateId, Is.Null);
+        value = "Later draft";
+        Assert.That(session.IsDirty, Is.True);
+        Assert.That(session.TryDiscard(out var error), Is.True);
+        Assert.That(error, Is.Null);
+        value = "Saved";
+        Assert.That(session.IsDirty, Is.False);
     }
 
     [Test]
@@ -777,6 +957,397 @@ internal sealed class PlanInspectorEditSessionTests
         });
     }
 
+    [TestCase(true, false, false)]
+    [TestCase(true, true, false)]
+    [TestCase(false, false, false)]
+    [TestCase(false, true, false)]
+    [TestCase(true, false, true)]
+    [TestCase(true, true, true)]
+    [TestCase(false, false, true)]
+    [TestCase(false, true, true)]
+    public void Viewer_FreshBeforeOrAfterGate_CancelEditRemovesPersistedCheckpoint(
+        bool before, bool dirty, bool publishDuringSave)
+    {
+        RunWithViewer(fixture =>
+        {
+            fixture.PublishDuringSave = publishDuringSave;
+            var original = PrepareGatePlan(fixture);
+            var session = BeginGateCreation(fixture, original, before);
+            var gateId = session.FreshGateId;
+            if (dirty)
+                GetField<TextBox>(fixture.Window, "_inspectorPrimaryEditor").Text = "Unsaved checkpoint title";
+            Assert.That(session.IsDirty, Is.EqualTo(dirty));
+            var created = ReadSavedPlan(fixture).ApprovalGates.Single();
+            Assert.Multiple(() =>
+            {
+                Assert.That(created.GateId, Is.EqualTo(gateId));
+                Assert.That(created.AfterTaskIds, Is.EqualTo(new[] { ViewerFixture.TaskId }));
+                Assert.That(created.BeforeTaskIds, Is.EqualTo(new[] { ViewerFixture.GroupId + "-002" }));
+                Assert.That(created.PresentationAnchor, Is.EqualTo(before
+                    ? "task-before:" + ViewerFixture.GroupId + "-002"
+                    : "task-after:" + ViewerFixture.TaskId));
+            });
+
+            ClickInspectorToolbar(fixture.Window, "Cancel edit");
+            DrainViewerDispatcher();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(ReadSavedPlan(fixture).ApprovalGates, Is.Empty);
+                Assert.That(ReadSavedPlan(fixture).SuppressedApprovalGates, Is.Null.Or.Empty);
+                Assert.That(GetField<Plan>(fixture.Window, "_durablePlan").ApprovalGates, Is.Empty);
+                Assert.That(GetField<Plan>(fixture.Window, "_durablePlan").SuppressedApprovalGates,
+                    Is.Null.Or.Empty);
+                Assert.That(GetField<PendingDecomposePlan>(fixture.Window, "_plan").Group.ApprovalGates,
+                    Is.Null.Or.Empty);
+                Assert.That(GetField<bool>(fixture.Window, "_isInspectorEditing"), Is.False);
+                Assert.That(GetField<PlanInspectorEditSession?>(fixture.Window, "_inspectorEditSession"), Is.Null);
+                Assert.That(session.FreshGateId, Is.Null);
+                Assert.That(fixture.SaveCalls, Is.EqualTo(2));
+            });
+        });
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void Viewer_ExpandedBeforeOrAfterGate_CancelEditRestoresPersistedBoundaryAndContract(bool before)
+    {
+        RunWithViewer(fixture =>
+        {
+            fixture.PublishDuringSave = true;
+            var original = PrepareGatePlan(fixture, existingGate: true);
+            var prior = original.ApprovalGates.Single();
+            var session = BeginGateCreation(fixture, original, before);
+            var expanded = ReadSavedPlan(fixture).ApprovalGates.Single();
+            Assert.Multiple(() =>
+            {
+                Assert.That(expanded.GateId, Is.EqualTo(prior.GateId));
+                Assert.That(expanded.BeforeTaskIds, Is.EquivalentTo(new[]
+                {
+                    ViewerFixture.GroupId + "-002", ViewerFixture.GroupId + "-003",
+                }));
+                Assert.That(expanded.BeforeTaskIds, Is.Not.EqualTo(prior.BeforeTaskIds));
+                Assert.That(expanded.PresentationAnchor, Is.Not.EqualTo(prior.PresentationAnchor));
+            });
+            var boxes = EditorDescendants(CheckpointPanel(fixture.Window)).OfType<TextBox>().ToArray();
+            boxes[0].Text = "Discard this title";
+            boxes[1].Text = "Discard this question?";
+            boxes[2].Text = "Discard these instructions.";
+            boxes[3].Text = "Discard this check?";
+            Assert.That(session.IsDirty, Is.True);
+
+            ClickInspectorToolbar(fixture.Window, "Cancel edit");
+            DrainViewerDispatcher();
+
+            AssertGateDefinition(ReadSavedPlan(fixture).ApprovalGates.Single(), prior);
+            AssertGateDefinition(GetField<Plan>(fixture.Window, "_durablePlan").ApprovalGates.Single(), prior);
+            Assert.Multiple(() =>
+            {
+                Assert.That(session.FreshGateId, Is.Null);
+                Assert.That(GetField<bool>(fixture.Window, "_isInspectorEditing"), Is.False);
+                Assert.That(GetField<PlanInspectorEditSession?>(fixture.Window, "_inspectorEditSession"), Is.Null);
+                Assert.That(fixture.SaveCalls, Is.EqualTo(2));
+            });
+        });
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void Viewer_FreshGate_CleanNavigationRetainsPersistedDefaultAndClearsTracking(bool before)
+    {
+        RunWithViewer(fixture =>
+        {
+            var original = PrepareGatePlan(fixture);
+            var session = BeginGateCreation(fixture, original, before);
+            var created = ReadSavedPlan(fixture).ApprovalGates.Single();
+            var selection = GetField<object>(fixture.Window, "_selectedElement");
+
+            InvokeViewer(fixture.Window, "SelectElement", "task", ViewerFixture.TaskId);
+            DrainViewerDispatcher();
+
+            AssertGateDefinition(ReadSavedPlan(fixture).ApprovalGates.Single(), created);
+            Assert.Multiple(() =>
+            {
+                Assert.That(fixture.SaveCalls, Is.EqualTo(1), "Clean navigation must not persist a rollback.");
+                Assert.That(session.FreshGateId, Is.Null);
+                Assert.That(GetField<bool>(fixture.Window, "_isInspectorEditing"), Is.False);
+                Assert.That(GetField<PlanInspectorEditSession?>(fixture.Window, "_inspectorEditSession"), Is.Null);
+                Assert.That(GetField<object>(fixture.Window, "_selectedElement"), Is.Not.EqualTo(selection));
+            });
+            Assert.That(session.TryDiscard(out var error), Is.True);
+            Assert.That(error, Is.Null);
+            Assert.That(fixture.SaveCalls, Is.EqualTo(1), "The abandoned session must not retain its rollback.");
+        });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Viewer_FreshGate_SaveCommitsThenLaterCancelOnlyDiscardsFieldDraft(bool editBeforeSave)
+    {
+        RunWithViewer(fixture =>
+        {
+            var original = PrepareGatePlan(fixture);
+            BeginGateCreation(fixture, original, before: true);
+            var created = ReadSavedPlan(fixture).ApprovalGates.Single();
+            if (editBeforeSave)
+                GetField<TextBox>(fixture.Window, "_inspectorPrimaryEditor").Text = "Committed checkpoint";
+
+            ClickInspectorToolbar(fixture.Window, "Save changes");
+            DrainViewerDispatcher();
+
+            var saved = ReadSavedPlan(fixture).ApprovalGates.Single();
+            Assert.Multiple(() =>
+            {
+                Assert.That(saved.GateId, Is.EqualTo(created.GateId));
+                Assert.That(saved.Title, Is.EqualTo(editBeforeSave ? "Committed checkpoint" : "Human checkpoint"));
+                Assert.That(fixture.SaveCalls, Is.EqualTo(2));
+                Assert.That(GetField<bool>(fixture.Window, "_isInspectorEditing"), Is.False);
+                Assert.That(GetField<PlanInspectorEditSession?>(fixture.Window, "_inspectorEditSession"), Is.Null);
+            });
+
+            ClickInspectorToolbar(fixture.Window, "Edit Approval");
+            var laterSession = GetField<PlanInspectorEditSession>(fixture.Window, "_inspectorEditSession");
+            Assert.That(laterSession.FreshGateId, Is.Null);
+            GetField<TextBox>(fixture.Window, "_inspectorPrimaryEditor").Text = "Discard only this later draft";
+            Assert.That(laterSession.IsDirty, Is.True);
+            ClickInspectorToolbar(fixture.Window, "Cancel edit");
+            DrainViewerDispatcher();
+
+            AssertGateDefinition(ReadSavedPlan(fixture).ApprovalGates.Single(), saved);
+            AssertGateDefinition(GetField<Plan>(fixture.Window, "_durablePlan").ApprovalGates.Single(), saved);
+            Assert.That(fixture.SaveCalls, Is.EqualTo(2));
+            Assert.That(GetField<bool>(fixture.Window, "_isInspectorEditing"), Is.False);
+        });
+    }
+
+    [Test]
+    public void Viewer_FreshGate_SaveFailurePreservesTrackingAndCancelStillRemovesCheckpoint()
+    {
+        RunWithViewer(fixture =>
+        {
+            var original = PrepareGatePlan(fixture);
+            var session = BeginGateCreation(fixture, original, before: true);
+            var created = ReadSavedPlan(fixture).ApprovalGates.Single();
+            var title = GetField<TextBox>(fixture.Window, "_inspectorPrimaryEditor");
+            title.Text = "Unsaved checkpoint";
+            fixture.SaveError = "Simulated checkpoint save failure";
+
+            ClickInspectorToolbar(fixture.Window, "Save changes");
+            DrainViewerDispatcher();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(GetField<PlanInspectorEditSession>(fixture.Window, "_inspectorEditSession"),
+                    Is.SameAs(session));
+                Assert.That(session.FreshGateId, Is.EqualTo(created.GateId));
+                Assert.That(session.IsDirty, Is.True);
+                Assert.That(title.Text, Is.EqualTo("Unsaved checkpoint"));
+                Assert.That(GetField<TextBlock>(fixture.Window, "_inspectorEditorStatus").Text,
+                    Is.EqualTo(fixture.SaveError));
+                Assert.That(GetField<bool>(fixture.Window, "_isInspectorEditing"), Is.True);
+            });
+            AssertGateDefinition(ReadSavedPlan(fixture).ApprovalGates.Single(), created);
+
+            fixture.SaveError = null;
+            ClickInspectorToolbar(fixture.Window, "Cancel edit");
+            DrainViewerDispatcher();
+
+            Assert.That(ReadSavedPlan(fixture).ApprovalGates, Is.Empty);
+            Assert.That(session.FreshGateId, Is.Null);
+            Assert.That(GetField<bool>(fixture.Window, "_isInspectorEditing"), Is.False);
+            Assert.That(fixture.SaveCalls, Is.EqualTo(3));
+        });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Viewer_GateRollbackFailurePreservesSessionDraftAndPersistedGateUntilRetry(bool expanded)
+    {
+        RunWithViewer(fixture =>
+        {
+            var original = PrepareGatePlan(fixture, existingGate: expanded);
+            var session = BeginGateCreation(fixture, original, before: false);
+            var created = ReadSavedPlan(fixture).ApprovalGates.Single();
+            var document = GetField<FlowDocument>(fixture.Window, "_detailDocument");
+            var title = GetField<TextBox>(fixture.Window, "_inspectorPrimaryEditor");
+            title.Text = "Keep this draft on failure";
+            fixture.SaveError = "Simulated checkpoint rollback failure";
+
+            ClickInspectorToolbar(fixture.Window, "Cancel edit");
+            DrainViewerDispatcher();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(GetField<PlanInspectorEditSession>(fixture.Window, "_inspectorEditSession"),
+                    Is.SameAs(session));
+                Assert.That(GetField<FlowDocument>(fixture.Window, "_detailDocument"), Is.SameAs(document));
+                Assert.That(GetField<TextBox>(fixture.Window, "_inspectorPrimaryEditor"), Is.SameAs(title));
+                Assert.That(title.Text, Is.EqualTo("Keep this draft on failure"));
+                Assert.That(session.IsDirty, Is.True);
+                Assert.That(session.FreshGateId, Is.EqualTo(created.GateId));
+                Assert.That(GetField<bool>(fixture.Window, "_isInspectorEditing"), Is.True);
+                Assert.That(GetField<bool>(fixture.Window, "_isSavingInspector"), Is.False);
+                Assert.That(GetField<TextBlock>(fixture.Window, "_inspectorEditorStatus").Text,
+                    Is.EqualTo(fixture.SaveError));
+                Assert.That(fixture.SaveCalls, Is.EqualTo(2));
+            });
+            AssertGateDefinition(ReadSavedPlan(fixture).ApprovalGates.Single(), created);
+            AssertGateDefinition(GetField<Plan>(fixture.Window, "_durablePlan").ApprovalGates.Single(), created);
+
+            fixture.SaveError = null;
+            ClickInspectorToolbar(fixture.Window, "Cancel edit");
+            DrainViewerDispatcher();
+
+            var saved = ReadSavedPlan(fixture);
+            if (expanded)
+                AssertGateDefinition(saved.ApprovalGates.Single(), original.ApprovalGates.Single());
+            else
+                Assert.That(saved.ApprovalGates, Is.Empty);
+            Assert.Multiple(() =>
+            {
+                Assert.That(fixture.SaveCalls, Is.EqualTo(3));
+                Assert.That(session.FreshGateId, Is.Null);
+                Assert.That(GetField<bool>(fixture.Window, "_isInspectorEditing"), Is.False);
+                Assert.That(GetField<bool>(fixture.Window, "_isSavingInspector"), Is.False);
+                Assert.That(GetField<PlanInspectorEditSession?>(fixture.Window, "_inspectorEditSession"), Is.Null);
+            });
+        });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Viewer_GateRollbackPreservesUnrelatedChangesInCurrentPersistedPlan(bool expanded)
+    {
+        RunWithViewer(fixture =>
+        {
+            var original = PrepareGatePlan(fixture, existingGate: expanded);
+            var session = BeginGateCreation(fixture, original, before: true);
+            var current = GetField<Plan>(fixture.Window, "_durablePlan");
+            var updated = current with
+            {
+                Summary = "Updated independently while the checkpoint editor was open.",
+                Tasks = current.Tasks.Select(task => task.TaskId == ViewerFixture.GroupId + "-002"
+                    ? task with { Title = "Independently renamed task", Priority = "high" }
+                    : task).ToArray(),
+            };
+            PublishGatePlan(fixture, updated);
+            Assert.That(GetField<PlanInspectorEditSession>(fixture.Window, "_inspectorEditSession"),
+                Is.SameAs(session));
+
+            ClickInspectorToolbar(fixture.Window, "Cancel edit");
+            DrainViewerDispatcher();
+
+            foreach (var plan in new[] { ReadSavedPlan(fixture), GetField<Plan>(fixture.Window, "_durablePlan") })
+            {
+                Assert.Multiple(() =>
+                {
+                    Assert.That(plan.Summary, Is.EqualTo(updated.Summary));
+                    Assert.That(plan.Tasks.Single(task => task.TaskId == ViewerFixture.GroupId + "-002").Title,
+                        Is.EqualTo("Independently renamed task"));
+                    Assert.That(plan.Tasks.Single(task => task.TaskId == ViewerFixture.GroupId + "-002").Priority,
+                        Is.EqualTo("high"));
+                });
+                if (expanded)
+                    AssertGateDefinition(plan.ApprovalGates.Single(), original.ApprovalGates.Single());
+                else
+                    Assert.That(plan.ApprovalGates, Is.Empty);
+            }
+            Assert.That(session.FreshGateId, Is.Null);
+            Assert.That(fixture.SaveCalls, Is.EqualTo(2));
+        });
+    }
+
+    private static Plan PrepareGatePlan(ViewerFixture fixture, bool existingGate = false)
+    {
+        var first = fixture.Durable.Tasks[0];
+        var second = fixture.Durable.Tasks[1] with { DependsOn = [first.TaskId] };
+        var plan = fixture.Durable with
+        {
+            Tasks = existingGate
+                ? [first, second, second with { TaskId = ViewerFixture.GroupId + "-003", Title = "Third" }]
+                : [first, second],
+            Progress = fixture.Durable.Progress with { TotalCount = existingGate ? 3 : 2 },
+            ApprovalGates = existingGate
+                ?
+                [
+                    new PlanApprovalGate("authored-checkpoint", "Keep the authored instructions.",
+                        [first.TaskId], [second.TaskId], PlanGateStatus.Pending,
+                        PresentationAnchor: "task-before:" + second.TaskId,
+                        ProofRequirements:
+                        [
+                            new PlanTaskProofRequirement("authored-check", "human-observation",
+                                "Inspect both themes.", Question: "Are both themes readable?",
+                                AccessMode: "directly-reachable", Title: "Theme review"),
+                        ],
+                        AfterTaskIdsSpecified: true, BeforeTaskIdsSpecified: true,
+                        Question: "Is the implementation ready?", Title: "Authored review"),
+                ]
+                : [],
+        };
+        return PublishGatePlan(fixture, plan);
+    }
+
+    private static Plan PublishGatePlan(ViewerFixture fixture, Plan plan)
+    {
+        var pending = fixture.Store.Save(PendingDecomposePlanAdapter.FromPlan(plan).Group);
+        var durable = PendingDecomposePlanAdapter.ToPlan(pending, pending.CreatedAt!.Value);
+        fixture.Window.RefreshPlan(pending, durable);
+        DrainViewerDispatcher();
+        return durable;
+    }
+
+    private static PlanInspectorEditSession BeginGateCreation(ViewerFixture fixture, Plan original, bool before)
+    {
+        var updated = before
+            ? PlanGateManager.AddGateBefore(original, original.Tasks.Last().TaskId, "Review before this task.")
+            : PlanGateManager.AddGateAfter(original, ViewerFixture.TaskId, "Review after this task.");
+        Assert.That(updated, Is.Not.SameAs(original), "The production gate manager must change the boundary.");
+        var gate = updated.ApprovalGates.Single();
+        updated = PlanGateManager.SetPresentationAnchor(updated, gate.GateId, before
+            ? "task-before:" + original.Tasks.Last().TaskId
+            : "task-after:" + ViewerFixture.TaskId);
+        Assert.That(InvokeViewer(fixture.Window, "ApplyStagedGateCreation", original, updated, gate.GateId),
+            Is.True);
+        DrainViewerDispatcher();
+        var session = GetField<PlanInspectorEditSession>(fixture.Window, "_inspectorEditSession");
+        Assert.Multiple(() =>
+        {
+            Assert.That(session, Is.Not.Null);
+            Assert.That(session.FreshGateId, Is.EqualTo(gate.GateId));
+            Assert.That(session.IsDirty, Is.False);
+            Assert.That(GetField<bool>(fixture.Window, "_isInspectorEditing"), Is.True);
+            Assert.That(ReadSavedPlan(fixture).ApprovalGates.Single().GateId, Is.EqualTo(gate.GateId));
+        });
+        return session;
+    }
+
+    private static Plan ReadSavedPlan(ViewerFixture fixture)
+    {
+        var pending = fixture.Store.Load(ViewerFixture.GroupId)!;
+        return PendingDecomposePlanAdapter.ToPlan(pending, pending.CreatedAt!.Value);
+    }
+
+    private static void AssertGateDefinition(PlanApprovalGate actual, PlanApprovalGate expected)
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(actual.GateId, Is.EqualTo(expected.GateId));
+            Assert.That(actual.Status, Is.EqualTo(expected.Status));
+            Assert.That(actual.AfterTaskIds, Is.EqualTo(expected.AfterTaskIds));
+            Assert.That(actual.BeforeTaskIds, Is.EqualTo(expected.BeforeTaskIds));
+            Assert.That(actual.AfterTaskIdsSpecified, Is.EqualTo(expected.AfterTaskIdsSpecified));
+            Assert.That(actual.BeforeTaskIdsSpecified, Is.EqualTo(expected.BeforeTaskIdsSpecified));
+            Assert.That(actual.PresentationAnchor, Is.EqualTo(expected.PresentationAnchor));
+            Assert.That(actual.Title, Is.EqualTo(expected.Title));
+            Assert.That(actual.Message, Is.EqualTo(expected.Message));
+            Assert.That(actual.Question, Is.EqualTo(expected.Question));
+            Assert.That(actual.ProofRequirements, Is.EqualTo(expected.ProofRequirements));
+        });
+    }
+
+    private static void ClickInspectorToolbar(PlanViewerWindow window, string caption) =>
+        ClickEditorButton(GetField<Panel>(window, "_inspectorToolbarPanel"), caption);
+
     private static StackPanel CheckpointPanel(PlanViewerWindow window) =>
         (StackPanel)GetField<FlowDocument>(window, "_detailDocument").Blocks
             .OfType<BlockUIContainer>().Single().Child;
@@ -1065,6 +1636,7 @@ internal sealed class PlanInspectorEditSessionTests
         internal Plan Durable { get; }
         internal PlanViewerWindow Window { get; }
         internal string? SaveError { get; set; }
+        internal bool PublishDuringSave { get; set; }
         internal int SaveCalls { get; private set; }
 
         private PlanDefinitionEditResult Save(DecomposedTaskGroup group)
@@ -1073,8 +1645,11 @@ internal sealed class PlanInspectorEditSessionTests
             if (SaveError is { } error)
                 throw new System.IO.IOException(error);
             var saved = Store.Save(group);
-            return new PlanDefinitionEditResult(
+            var result = new PlanDefinitionEditResult(
                 saved, PendingDecomposePlanAdapter.ToPlan(saved, saved.CreatedAt!.Value));
+            if (PublishDuringSave)
+                Window.RefreshPlan(result.DisplayedPlan, result.DurablePlan);
+            return result;
         }
 
         public void Dispose()

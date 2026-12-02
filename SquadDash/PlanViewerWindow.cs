@@ -3544,11 +3544,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
                                 existing.GateId == gate.GateId) is not { } existing ||
                             !Equals(existing, gate));
                         if (changedGate is not null)
-                            ApplyStagedMutation(
-                                PendingDecomposePlanAdapter.FromPlan(stagedGatePlan).Group,
-                                selectKind: "humanapproval",
-                                selectId: changedGate.GateId,
-                                beginEditingSelection: true);
+                            ApplyStagedGateCreation(durablePlan, stagedGatePlan, changedGate.GateId);
                         return;
                     }
                     var msg = SimpleInputDialog.Show(Window.GetWindow(border) ?? Application.Current!.MainWindow!,
@@ -3592,11 +3588,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
                                 existing.GateId == gate.GateId) is not { } existing ||
                             !Equals(existing, gate));
                         if (changedGate is not null)
-                            ApplyStagedMutation(
-                                PendingDecomposePlanAdapter.FromPlan(stagedGatePlan).Group,
-                                selectKind: "humanapproval",
-                                selectId: changedGate.GateId,
-                                beginEditingSelection: true);
+                            ApplyStagedGateCreation(durablePlan, stagedGatePlan, changedGate.GateId);
                         return;
                     }
                     var msg = SimpleInputDialog.Show(Window.GetWindow(border) ?? Application.Current!.MainWindow!,
@@ -4327,11 +4319,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
                                         // Expanded gates retain their old anchor unless explicitly moved.
                                         stagedGatePlan = PlanGateManager.SetPresentationAnchor(
                                             stagedGatePlan, changedGate.GateId, beforeAnchor);
-                                        ApplyStagedMutation(
-                                            PendingDecomposePlanAdapter.FromPlan(stagedGatePlan).Group,
-                                            selectKind: "humanapproval",
-                                            selectId: changedGate.GateId,
-                                            beginEditingSelection: true);
+                                        ApplyStagedGateCreation(durablePlan, stagedGatePlan, changedGate.GateId);
                                     }
                                     return;
                                 }
@@ -4519,11 +4507,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
                                         // Expanded gates retain their old anchor unless explicitly moved.
                                         stagedGatePlan = PlanGateManager.SetPresentationAnchor(
                                             stagedGatePlan, changedGate.GateId, afterAnchor);
-                                        ApplyStagedMutation(
-                                            PendingDecomposePlanAdapter.FromPlan(stagedGatePlan).Group,
-                                            selectKind: "humanapproval",
-                                            selectId: changedGate.GateId,
-                                            beginEditingSelection: true);
+                                        ApplyStagedGateCreation(durablePlan, stagedGatePlan, changedGate.GateId);
                                     }
                                     return;
                                 }
@@ -5086,6 +5070,52 @@ internal sealed class PlanViewerWindow : ChromedWindow
         RefreshPlan(PendingDecomposePlanAdapter.FromPlan(current), current);
     }
 
+    private bool ApplyStagedGateCreation(Plan original, Plan updated, string gateId)
+    {
+        var previousGate = original.ApprovalGates.FirstOrDefault(gate => gate.GateId == gateId);
+        if (!ApplyStagedMutation(
+                PendingDecomposePlanAdapter.FromPlan(updated).Group,
+                selectKind: "humanapproval", selectId: gateId, beginEditingSelection: true))
+            return false;
+
+        _inspectorEditSession?.TrackGateCreation(
+            gateId, () => DiscardInspectorGateCreation(gateId, previousGate));
+        return true;
+    }
+
+    private string? DiscardInspectorGateCreation(string gateId, PlanApprovalGate? previousGate)
+    {
+        if (_durablePlan is not { } current)
+            return "The plan is no longer available for editing.";
+        var gate = current.ApprovalGates.FirstOrDefault(value => value.GateId == gateId);
+        if (gate is null)
+            return null;
+        if (!PlanGateManager.CanEditGate(gate) ||
+            (previousGate is null && !PlanGateManager.CanRemoveGate(current, gate)))
+            return "This checkpoint can no longer be removed or restored because its work has started or it is required.";
+
+        // Expansion reuses an existing gate, including its identity and authored review contract.
+        var reverted = previousGate is null
+            ? PlanGateManager.RemoveGate(current, gateId)
+            : current with
+            {
+                ApprovalGates = current.ApprovalGates
+                    .Select(value => value.GateId == gateId ? previousGate : value).ToArray(),
+            };
+        _isSavingInspector = true;
+        try
+        {
+            return ApplyStagedMutation(
+                PendingDecomposePlanAdapter.FromPlan(reverted).Group, showFailureDialog: false)
+                ? null
+                : _lastStagedMutationError ?? "The checkpoint could not be discarded.";
+        }
+        finally
+        {
+            _isSavingInspector = false;
+        }
+    }
+
     private bool ApplyStagedMutation(
         DecomposedTaskGroup candidate,
         bool recordHistory = true,
@@ -5106,7 +5136,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
             // Never overwrite a just-saved draft with that stale candidate.
             if (!ReferenceEquals(originalPlan, _plan))
             {
-                _lastStagedMutationError = "Your inspector changes were saved. Please repeat this plan action against the updated plan.";
+                _lastStagedMutationError = "Your inspector changes updated the plan. Please repeat this plan action against the updated plan.";
                 ShowActionStatus("Edit Plan", _lastStagedMutationError);
                 return false;
             }
@@ -7182,7 +7212,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
             {
                 if (_isInspectorEditing)
                 {
-                    if (!TryLeaveInspectorEdit()) return;
+                    if (!TryCancelInspectorEdit()) return;
                 }
                 else
                     _isInspectorEditing = true;
@@ -8331,19 +8361,41 @@ internal sealed class PlanViewerWindow : ChromedWindow
                         MessageBoxResult.No => PlanInspectorExitChoice.Discard,
                         _ => PlanInspectorExitChoice.Cancel,
                     },
-                    SaveInspectorChanges, out _))
+                    SaveInspectorChanges, out var error))
+            {
+                if (_inspectorEditorStatus is not null)
+                    _inspectorEditorStatus.Text = error ?? string.Empty;
                 return false;
-            var wasEditing = _isInspectorEditing;
-            _inspectorEditSession = null;
-            _isInspectorEditing = false;
-            if (wasEditing)
-                RefreshDetailPanel();
+            }
+            EndInspectorEdit();
             return true;
         }
         finally
         {
             _isConfirmingInspectorExit = false;
         }
+    }
+
+    private bool TryCancelInspectorEdit()
+    {
+        if (_isConfirmingInspectorExit) return false;
+        if (_inspectorEditSession is not null && !_inspectorEditSession.TryDiscard(out var error))
+        {
+            if (_inspectorEditorStatus is not null)
+                _inspectorEditorStatus.Text = error ?? string.Empty;
+            return false;
+        }
+        EndInspectorEdit();
+        return true;
+    }
+
+    private void EndInspectorEdit()
+    {
+        var wasEditing = _isInspectorEditing;
+        _inspectorEditSession = null;
+        _isInspectorEditing = false;
+        if (wasEditing)
+            RefreshDetailPanel();
     }
 
     private static IReadOnlyList<string> ParseEditorList(string value) =>
