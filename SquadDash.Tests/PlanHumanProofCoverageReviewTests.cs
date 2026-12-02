@@ -17,6 +17,10 @@ internal sealed class PlanHumanProofCoverageReviewTests
             Assert.That(normalized, Does.Contain(PlanHumanProofCoverageReview.Marker));
             Assert.That(normalized, Does.Contain("human-observable promise"));
             Assert.That(normalized, Does.Contain("headless tests do not establish direct human observation"));
+            Assert.That(normalized, Does.Contain("granularity of every human-only proof contract"));
+            Assert.That(normalized, Does.Contain("multiple independently reportable scenarios"));
+            Assert.That(normalized, Does.Contain("approach or exceed twenty-five checks"));
+            Assert.That(normalized, Does.Contain("return every such issue in the same issues array"));
             Assert.That(normalized, Does.Contain("invalid human-only task shell"));
             Assert.That(normalized, Does.Contain("must not create a separate operator runbook"));
             Assert.That(normalized, Does.Contain("durable approval Inbox message"));

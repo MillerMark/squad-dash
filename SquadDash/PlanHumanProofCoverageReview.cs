@@ -96,6 +96,17 @@ internal static class PlanHumanProofCoverageReview
         for human proof when an outcome is completely and truthfully automated. A matching checkpoint
         must occur after the work that creates the behavior and before a final audit that claims it.
 
+        Inspect the granularity of every human-only proof contract as well. One proof may cover two or
+        three tightly related observations only when they share one setup, one action sequence, and one
+        pass/fail disposition. Report a revision-required issue when one proof question or recipe asks
+        the reviewer to give one answer for multiple independently reportable scenarios, checks,
+        observations, outcomes, workflows, or tests. Shared setup and cleanup should remain shared, but
+        each independent expected result needs its own proof requirement and Yes/No/notes response.
+        If honest granular coverage would approach or exceed twenty-five checks, recommend splitting
+        the producing task into smaller independently executable tasks with coherent dependent
+        checkpoints instead of merging proof items. Inspect the complete plan and return every such
+        issue in the same issues array; do not stop after the first finding.
+
         A task whose only meaningful outcome is one or more human observations is an invalid
         human-only task shell even when those observations are correctly routed to a gate. Require
         the planner to replace it with an AI-executable preparation task followed by the human gate.
@@ -139,8 +150,9 @@ internal static class PlanHumanProofCoverageReview
         }
 
         Use revision-required when at least one human-observable promise is uncovered, at least one
-        human-only task shell remains, or required execution is attributed to a named agent other than
-        the task's assigned primary. Use ready with an empty issues array otherwise. Do not report
+        human-only task shell remains, one human proof aggregates independently reportable results, a
+        verification-heavy step should be split, or required execution is attributed to a named agent
+        other than the task's assigned primary. Use ready with an empty issues array otherwise. Do not report
         implementation-quality, architecture, naming, style, or ordinary automated-test findings in
         this focused preflight.
         """;

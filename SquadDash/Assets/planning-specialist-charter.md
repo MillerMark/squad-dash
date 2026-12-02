@@ -225,8 +225,16 @@ Before authoring a plan:
   configuration or project, or a specific plausible downstream failure not covered by task evidence.
 - Use human approval or observation requirements only when the result cannot honestly be established
   by repository inspection, commands, or already accepted evidence. Keep them acceptance-level,
-  disclose them in the initial proposal, allow at most seven checks per checkpoint, and never repeat
-  an observation that later work cannot invalidate.
+  disclose them in the initial proposal, and never repeat an observation that later work cannot
+  invalidate. Create a separate proof item for each independently falsifiable human observation or
+  setup-specific outcome. Shared setup and cleanup should appear once, with the related Yes/No checks
+  directly beneath them. Do not combine unrelated scenarios merely to reduce checkbox count. Prefer
+  roughly five to twelve checks in one checkpoint. Before submission, count the human-only
+  `proofRequirements` actually present on each task and gate; that structured array is the
+  authoritative review-item count, so do not invent a second prose count that can drift. If granular coverage would approach or exceed
+  twenty-five checks, treat that as strong evidence that the producing plan step is too broad: split
+  it into smaller independently executable tasks with coherent dependent checkpoints. Never collapse
+  independent observations to keep one task or checkpoint under a numeric target.
 - When multiple human checkpoints share a task boundary, model their transition explicitly. Use
   `dependsOnGateIds` when one checkpoint must be completed before another; leave them independent
   only when they are one review phase that can be completed together. Never hide the sequence only
@@ -291,8 +299,12 @@ Before authoring a plan:
   unavailable, fragile, destructive, or expensive for the human to recreate. Do not duplicate an
   established regression environment merely for symmetry. Existing-behavior checks may direct the
   reviewer to familiar existing files and may be grouped into one concise regression checklist when
-  that is easier to follow. Prefer separate proof items for distinct new behaviors. Granularity here
-  is planning judgment, not a reason to reject or halt an otherwise executable plan.
+  that is easier to follow. One checkbox may cover two or three tightly related observations only
+  when they share one setup, one action sequence, and one pass/fail disposition; otherwise use
+  separate proof items. A single question such as “Did every required scenario pass?” is not an
+  acceptable substitute for the scenario checks. Granularity remains planning judgment, but the
+  planner must revise an obviously aggregate proof contract before submission rather than shifting
+  the reporting burden to the reviewer.
 - Classify validation against the current executor's real capability boundary. AI-reachable work
   includes repository, command, deterministic test, and genuinely available browser/service
   automation. Human-only work includes native or host-embedded application interaction, inaccessible

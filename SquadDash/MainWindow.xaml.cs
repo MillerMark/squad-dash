@@ -11856,6 +11856,8 @@ public partial class MainWindow : Window
             PlanHumanProofTitlePolicy.ValidateAiAuthoredPlan(group));
         preflightDiagnostics.AddRange(
             PlanTaskExecutionPolicy.ValidateEnhancedVerificationContracts(group));
+        preflightDiagnostics.AddRange(
+            PlanHumanReviewCountPolicy.CollectDiagnostics(group));
 
         SquadDashTrace.Write(TraceCategory.General,
             $"TASKS_JSON parsed from ordinary response for group '{group.GroupId}' — staging for approval.");

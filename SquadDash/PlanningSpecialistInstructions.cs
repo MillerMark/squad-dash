@@ -142,8 +142,14 @@ internal static class PlanningSpecialistInstructions
                provide a concise scenario `title` distinct from its atomic checkbox `question`. Also check dependency references,
                validation boundaries, and any declared audit frontier. Confirm that completion proof reuses
                task-level evidence and that a final verification or audit is present only for a material
-               remaining gap, never as overlapping ceremonial work. Limit each human review checkpoint to
-               at most seven atomic checks. For every human-only proof, declare accessMode as
+               remaining gap, never as overlapping ceremonial work. Create one proof item per independently
+               falsifiable human result while keeping shared setup and cleanup together. Prefer roughly five
+               to twelve checks per checkpoint. Count the human-only proofRequirements actually present on
+               each task and gate; those structured arrays are authoritative, so do not add a redundant prose
+               count that can drift. If granular coverage approaches or exceeds twenty-five checks,
+               split the producing step into smaller independently executable tasks with coherent dependent
+               checkpoints; never merge independent observations to satisfy a numeric target. For every
+               human-only proof, declare accessMode as
                directly-reachable, recipe, or fixture. A recipe must tell the reviewer: Setup (how the
                required state is produced), Open (the exact menu, screen, command, or interaction), Observe
                (what to confirm), and Cleanup (how the verification state is removed). Fixture access must

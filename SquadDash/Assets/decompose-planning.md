@@ -377,14 +377,24 @@ not required. Use the exact property names below; do not substitute familiar sho
   every human-review question as an affirmative pass condition: the reviewer choosing Yes must mean
   the requirement is satisfied, and choosing No or leaving it unanswered must mean the item is not
   approved. Never write a question whose desired passing answer is No, such as "Did you see any
-  bugs?"; rewrite it as "Does the reviewed result appear free of bugs or regressions?". If a
-  reviewer must check three outcomes, emit three proof requirements with three stable IDs; never
-  bundle them into one question. Example: `Does clicking an item show a selection highlight?`.
+  bugs?"; rewrite it as "Does the reviewed result appear free of bugs or regressions?". A
+  grammatically singular question is still non-atomic when it asks whether all, every, or each
+  required scenario, check, observation, outcome, workflow, or test passed. If a reviewer must check
+  three independently reportable outcomes, emit three proof requirements with three stable IDs;
+  never bundle them into one question. Shared setup and cleanup belong once in the operator procedure,
+  not duplicated into every proof. Example: `Does clicking an item show a selection highlight?`.
   If a human observation was already accepted at an earlier gate and no later work can invalidate it,
-  do not ask for it again. Choose the smallest sufficient set of acceptance-level observations, with
-  at most seven human checks in one checkpoint. Do not convert every implementation detail into a
-  checkbox. The initial proposal must make the number and placement of all generated human
-  checkpoints obvious to the reviewer.
+  do not ask for it again. Choose the smallest sufficient set of acceptance-level observations. Do
+  not convert every implementation detail into a checkbox. The initial proposal must make the number
+  and placement of all generated human checkpoints obvious to the reviewer. Prefer roughly five to twelve Yes/No
+  checks in one checkpoint. Before submission, count the human-only `proofRequirements` actually
+  present on each task and gate. Those arrays are the authoritative review-item counts; do not add a
+  redundant prose count that can disagree with the plan. If honest granular coverage would approach or exceed twenty-five checks, treat that as
+  strong evidence that the producing task is too broad. Split the implementation or preparation into
+  smaller independently executable tasks and put coherent dependent checkpoints after them. Never
+  merge independent observations merely to keep a task or checkpoint below a numeric target. Two or
+  three tightly related observations may share one check only when they have the same setup, action
+  sequence, and pass/fail disposition.
 - Before submission, inspect every promised user-visible, interactive, live-UI, restart, focus,
   window-state, notification, timing, and other human-observable outcome that the requested work
   creates or materially changes. First inventory the executor's real tools and workspace-provided
@@ -469,8 +479,9 @@ not required. Use the exact property names below; do not substitute familiar sho
   or environment. A
   compact instruction such as “using the existing files you normally use, confirm the listed behavior
   still works as expected” is acceptable for ordinary regression coverage. Related existing-behavior
-  checks may share one checklist item; prefer separate proof items for distinct new behaviors. Treat
-  this as planning guidance, not a deterministic rejection or plan-execution stop.
+  checks may share one checklist item; prefer separate proof items for distinct new behaviors. The
+  host may return an obviously aggregate contract for one automatic planning correction before
+  staging, but this guidance never stops an already approved plan during execution.
 
 - Model validation work in three capability domains based on the tools actually available to the
   executor, not on a generic assumption that "AI can test it":

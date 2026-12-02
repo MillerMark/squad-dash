@@ -69,6 +69,14 @@ optional troubleshooting only; it may not contain steps required for approval. D
 commit, changed-file, and downstream-task evidence appears separately under
 **Technical details** (whose document is headed "Provenance & implementation evidence").
 
+Each independently falsifiable human result receives its own Yes/No/notes item. Related items may
+share setup, actions, and cleanup, and two or three observations may share one item only when they
+have the same setup, action sequence, and disposition. Checkpoints normally contain roughly 5–12
+items. About 25 items is a planning signal to split the producing step and its dependent checkpoints,
+not permission to collapse unrelated scenarios into one aggregate question. The host derives this
+count directly from human-only proof requirements; it does not infer meaning from localized question
+text or trust a separate AI-authored count.
+
 ### Lifecycle
 
 1. **First gate ready →** Message created with one active gate ID.

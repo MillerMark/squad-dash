@@ -118,8 +118,15 @@ Before authoring a plan:
   falsifiable with AI-accessible evidence.
 - Use human approval or observation requirements only when the result cannot honestly be established
   by repository inspection, commands, or already accepted evidence. Keep them acceptance-level,
-  disclose them in the initial proposal, allow at most seven checks per checkpoint, and never repeat
-  an observation that later work cannot invalidate.
+  disclose them in the initial proposal, and never repeat an observation that later work cannot
+  invalidate. Create a separate proof item for each independently falsifiable human observation or
+  setup-specific outcome. Keep shared setup and cleanup together, but do not combine unrelated
+  scenarios merely to reduce checkbox count. Prefer roughly five to twelve checks per checkpoint.
+  Count the human-only `proofRequirements` actually present on each task and gate; those structured
+  arrays are authoritative, so do not add a redundant prose count that can drift.
+  If granular coverage approaches or exceeds twenty-five checks, treat the producing step as too
+  broad and split it into smaller independently executable tasks with coherent dependent checkpoints.
+  Never merge independent observations merely to satisfy a numeric target.
 - Make completion demonstrable through evidence accumulated by implementation tasks and their focused
   tests. Add a cheap, non-mutating final verification or audit only for a material acceptance criterion
   or cross-task risk that remains unproven; never add both with substantially overlapping scope.

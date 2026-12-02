@@ -53,7 +53,10 @@ internal sealed class PlanningSpecialistInstructionsTests
             Assert.That(charter, Does.Contain("Never implement source changes"));
             Assert.That(charter, Does.Contain("cheap, non-mutating final verification or audit"));
             Assert.That(charter, Does.Contain("never add both with substantially overlapping scope"));
-            Assert.That(charter, Does.Contain("at most seven checks per checkpoint"));
+            Assert.That(charter, Does.Contain("roughly five to twelve checks in one checkpoint"));
+            Assert.That(charter, Does.Contain("approach or exceed\n  twenty-five checks"));
+            Assert.That(charter, Does.Contain("producing plan step is too broad"));
+            Assert.That(charter, Does.Contain("Did every required scenario pass?"));
             Assert.That(charter, Does.Contain("## Protocol Conformance Preflight"));
             Assert.That(charter, Does.Contain("Read the live host-owned planning or revision protocol directly"));
             Assert.That(charter, Does.Contain("Never treat a Coordinator-authored schema summary"));
@@ -108,6 +111,8 @@ internal sealed class PlanningSpecialistInstructionsTests
             Assert.That(charter, Does.Contain("only meaningful outcome is a human observation"));
             Assert.That(charter, Does.Contain("Do not create a separate operator runbook"));
             Assert.That(charter, Does.Contain("group proofs that share setup, actions, and cleanup"));
+            Assert.That(charter, Does.Contain("separate proof item for each independently falsifiable human observation"));
+            Assert.That(charter, Does.Contain("Shared setup and cleanup should appear once"));
             Assert.That(charter, Does.Contain("SquadDash Inbox"));
             Assert.That(charter, Does.Contain("chronologically in\n  the durable approval Inbox message"));
             Assert.That(charter, Does.Contain("source kit is internal staging"));
@@ -121,6 +126,23 @@ internal sealed class PlanningSpecialistInstructionsTests
             Assert.That(charter, Does.Contain("Omission means\n  lightweight verification"));
             Assert.That(charter, Does.Contain("Select standard only when the plan names a concrete"));
             Assert.That(charter, Does.Contain("Select enhanced only when the plan names a high-risk failure"));
+        });
+    }
+
+    [Test]
+    public void LivePlanningProtocol_ExplainsGranularHumanChecksAndTaskSplittingThreshold()
+    {
+        var protocol = DecomposePlanningInstructions.LoadSpecification().ReplaceLineEndings("\n");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(protocol, Does.Contain("grammatically singular question is still non-atomic"));
+            Assert.That(protocol, Does.Contain("three independently reportable outcomes"));
+            Assert.That(protocol, Does.Contain("Shared setup and cleanup belong once"));
+            Assert.That(protocol, Does.Match("roughly five to twelve Yes/No\\s+checks"));
+            Assert.That(protocol, Does.Contain("approach or exceed twenty-five checks"));
+            Assert.That(protocol, Does.Contain("producing task is too broad"));
+            Assert.That(protocol, Does.Contain("smaller independently executable tasks"));
         });
     }
 
@@ -159,6 +181,10 @@ internal sealed class PlanningSpecialistInstructionsTests
             Assert.That(guidance, Does.Contain("`{groupId}-VAL-NNN`"));
             Assert.That(guidance, Does.Contain("`validationId` field"));
             Assert.That(guidance, Does.Contain("`requirementId`, `proofType`, and `description`"));
+            Assert.That(guidance, Does.Contain("one proof item per independently"));
+            Assert.That(guidance, Does.Contain("five\n   to twelve checks per checkpoint"));
+            Assert.That(guidance, Does.Contain("approaches or exceeds twenty-five checks"));
+            Assert.That(guidance, Does.Contain("split the producing step"));
             Assert.That(guidance, Does.Contain("rejected candidate"));
             Assert.That(guidance, Does.Contain("one complete corrected payload"));
             Assert.That(guidance, Does.Contain("Never claim that the plan"));
