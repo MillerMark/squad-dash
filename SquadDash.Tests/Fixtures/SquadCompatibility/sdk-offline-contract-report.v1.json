@@ -327,7 +327,41 @@
     "path": ".squad\\tmp\\agent-artifacts\\sdk-live-checkpoint-kit.json",
     "generator": "tools\\New-SdkLiveApproval.ps1",
     "prepare": "tools\\Invoke-SdkLiveQualification.ps1 -Mode Prepare",
-    "marker": "{{approval-check:sdk-live-disposition}}",
+    "outputId": "sdk-manual-review-kit",
+    "markers": [
+      "{{approval-check:sdk-live-preparation}}",
+      "{{approval-check:sdk-live-consent}}",
+      "{{approval-check:sdk-live-build-identity}}",
+      "{{approval-check:sdk-live-models}}",
+      "{{approval-check:sdk-live-streaming}}",
+      "{{approval-check:sdk-live-tools}}",
+      "{{approval-check:sdk-live-delegation}}",
+      "{{approval-check:sdk-live-steering}}",
+      "{{approval-check:sdk-live-abort-shutdown}}",
+      "{{approval-check:sdk-live-resume}}",
+      "{{approval-check:sdk-live-remote}}",
+      "{{approval-check:sdk-live-native-continuation}}",
+      "{{approval-check:sdk-live-outcomes}}",
+      "{{approval-check:sdk-live-cleanup}}"
+    ],
+    "kitOnlyRevision": {
+      "startingHead": "ef42d5c",
+      "provenance": "artifacts\\sdk-live-spike\\revisions\\granular-approvals-68f8ada17dc94a10b79cdb5b4e23b8fc\\revision.json",
+      "refreshedInputs": [
+        {
+          "path": "tools\\New-SdkLiveApproval.ps1",
+          "priorSha256": "93091055badf070223fac540dcb992dca75a1b3fdd5efb4bb94ef88d88b4772f",
+          "sha256": "2aa510521acfe9a09ec969caa9b8442f4f921292fae46db5872be9ab10975bc8"
+        },
+        {
+          "path": "tools\\Invoke-SdkLiveQualification.ps1",
+          "priorSha256": "221b6c11bc7d763efb6a2dc5a2e3b27f8d732221eebc1c8dd70d726b32d27df1",
+          "sha256": "da6c73e44de7803b22e8ae8db9cdedeeedb912889b73b9fb43ba6d1761e4f757"
+        }
+      ],
+      "preservation": "Historical verification entries above remain historical, including their original aggregate-marker counts. Prior kit and manifest archived byte-for-byte; only two script pins refreshed. No other pin, fixture, snapshot, consent, event or outcome was changed.",
+      "approvalSemantics": "Each Yes approves complete and accurate scenario evidence, including reasoned failures or BLOCKED/unexecuted results, not SDK success or execution permission. GATE-003 alone owns the overall retain-or-specifically-identified-smallest-remedy question."
+    },
     "attachments": [],
     "qualification": "blocked; approval records diagnostic disposition rather than demanding a failing SDK pass",
     "manualLimitations": [
@@ -357,7 +391,7 @@
       "14. Existing authorized remote-control scenario",
       "15. Exact native retained-worker continuation scenario",
       "16. Re-select and verify CLI identity on every lane/layout change before observations; additive per-lane/layout identity outcomes, stage-specific enum observations, STOP/blocked on mismatch or unavailable selection, and one safe failure-reporting line",
-      "17. Close owned app, preserve reviewed evidence, bounded cleanup, final observation and standalone approval marker"
+      "17. Close owned app, preserve reviewed evidence, bounded cleanup and the final cleanup evidence marker; all 14 controls follow their own scenario observations"
     ],
     "verifiedTargets": [
       "artifacts\\sdk-live-spike\\state",

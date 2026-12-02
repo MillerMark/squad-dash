@@ -174,6 +174,65 @@ function Get-Row {
     Assert-True ($Layout -cin @($manifest.layoutIds)) 'Unknown layout.'
     [ordered]@{ lane = $Lane; layout = $Layout; scenario = $Scenario }
 }
+function Get-ApprovalRequirements {
+    @(
+        @{ id = 'sdk-live-preparation'; title = 'Preparation and isolation'; heading = 'Preparation and isolation'; after = '-Mode Launch' },
+        @{ id = 'sdk-live-consent'; title = 'Billable consent'; heading = 'Billable consent'; after = '-Mode Consent -BillableOptIn' },
+        @{ id = 'sdk-live-build-identity'; title = 'Build and CLI identity'; heading = 'Build and CLI identity'; after = 'Only after this gate passes, record lane startup observations' },
+        @{ id = 'sdk-live-models'; title = 'Model list'; heading = 'Model list'; after = '-Scenario models -Event models-listed' },
+        @{ id = 'sdk-live-streaming'; title = 'Session streaming'; heading = 'Session streaming'; after = '-Scenario coordinator-stream -Event delta' },
+        @{ id = 'sdk-live-tools'; title = 'Tool lifecycle'; heading = 'Tool lifecycle'; after = '-Scenario tool-lifecycle -Event tool-end' },
+        @{ id = 'sdk-live-delegation'; title = 'Named delegation'; heading = 'Named delegation'; after = '-Scenario named-delegation -Event delegation' },
+        @{ id = 'sdk-live-steering'; title = 'Active-turn steering'; heading = 'Active-turn workflow'; after = 'Change the remaining response to exactly SDK-LIVE-AFTER and then finish.' },
+        @{ id = 'sdk-live-abort-shutdown'; title = 'Abort and shutdown'; heading = 'Active-turn workflow'; after = 'Do not terminate unrelated processes.' },
+        @{ id = 'sdk-live-resume'; title = 'Persistence and resume'; heading = 'Persistence and resume'; after = '-Scenario reopen-resume -Event resume' },
+        @{ id = 'sdk-live-remote'; title = 'Existing remote control'; heading = 'Existing remote control'; after = '-Scenario remote-control -Event remote' },
+        @{ id = 'sdk-live-native-continuation'; title = 'Native continuation'; heading = 'Native continuation'; after = '-Scenario native-write-agent -Event native-write-agent' },
+        @{ id = 'sdk-live-outcomes'; title = 'Outcome records and disposition'; heading = 'Outcome records and disposition'; after = 'Run that second command ONLY for a real attempted failure.' },
+        @{ id = 'sdk-live-cleanup'; title = 'Closure and cleanup'; heading = 'Closure and cleanup'; after = '-ConfirmCleanup -Closed' }
+    )
+}
+function Assert-ApprovalMarkers([string]$Body) {
+    $requirements = @(Get-ApprovalRequirements)
+    $markers = [regex]::Matches($Body, '\{\{approval-check:([^}\r\n]*)\}\}')
+    Assert-True ($markers.Count -eq $requirements.Count -and
+        [regex]::Matches($Body, '\{\{approval-check:').Count -eq $requirements.Count) 'Approval markers must contain exactly the 14 known requirements, without unknown, duplicate or obsolete markers.'
+    for ($index = 0; $index -lt $requirements.Count; $index++) {
+        Assert-True ($markers[$index].Groups[1].Value -ceq $requirements[$index].id) 'Approval markers are missing, duplicated, unknown, obsolete or out of order.'
+    }
+    $lines = $Body -split '\r?\n'
+    $detailDepth = 0
+    $inFence = $false
+    $heading = ''
+    $headingLine = -1
+    $index = 0
+    for ($lineIndex = 0; $lineIndex -lt $lines.Count; $lineIndex++) {
+        $line = $lines[$lineIndex]
+        if ($line -match '^\s*```') { $inFence = -not $inFence }
+        if (-not $inFence) {
+            if ($line -match '^\s*:::detail(?:\s|$)') { $detailDepth++ }
+            elseif ($line -match '^\s*:::\s*$') { $detailDepth-- }
+            if ($detailDepth -eq 0 -and $line -cmatch '^## (.+)$') {
+                $heading = $Matches[1]
+                $headingLine = $lineIndex
+            }
+        }
+        if (-not $line.Contains('{{approval-check:')) { continue }
+        $requirement = $requirements[$index]
+        $marker = '{{approval-check:' + $requirement.id + '}}'
+        Assert-True ($line -ceq $marker -and -not $inFence -and $detailDepth -eq 0) 'Approval markers must be standalone and outside detail/code blocks.'
+        $observation = 'Expected observation (' + $requirement.title + '):'
+        Assert-True ($heading -ceq $requirement.heading -and $lineIndex -gt $headingLine + 1 -and
+            $lines[$lineIndex - 1].StartsWith($observation + ' ', [StringComparison]::Ordinal) -and
+            $lines[$lineIndex - 1].Length -gt $observation.Length + 1) "Approval markers must immediately follow their scenario observation under the correct heading: $($requirement.id)"
+        $section = $lines[($headingLine + 1)..($lineIndex - 2)] -join "`n"
+        Assert-True ($section.Contains($requirement.after, [StringComparison]::Ordinal)) "Approval markers must follow their scenario action: $($requirement.id)"
+        Assert-True ([regex]::Matches($Body, '(?m)^' + [regex]::Escape($observation)).Count -eq 1) "Approval markers require one corresponding observation: $($requirement.id)"
+        $index++
+    }
+    Assert-True ($index -eq $requirements.Count -and $detailDepth -eq 0 -and -not $inFence) 'Approval markers require balanced detail/code blocks and all scenario controls.'
+    $index
+}
 function Assert-ManualProcedure([string]$Body) {
     Assert-True ($Body -notmatch '(?i)(?:separate(?:ly)?|future|unspecified)\s+(?:(?:approved|verified|isolated|launch|startup|health|live|safe|manual|operator)\s*(?:[/&-]\s*)?){0,6}procedure') 'Manual procedure defers required actions.'
     $required = [ordered]@{
@@ -222,7 +281,7 @@ function Assert-ManualProcedure([string]$Body) {
     foreach ($command in $eventCommands) {
         Assert-True ($command.Value.Contains('-Lane $lane -Layout $layout ')) 'Manual procedure event labels must match the selected fixture.'
     }
-    Assert-True ($Body -match '(?m)^Final expected observation:.*\r?\n\{\{approval-check:sdk-live-disposition\}\}\r?$') 'Approval marker must be alone immediately after the final observation.'
+    $approvalMarkers = Assert-ApprovalMarkers $Body
     $blocks = [regex]::Matches($Body, '(?ms)^```powershell\r?\n(.*?)^```')
     Assert-True ($blocks.Count -gt 0) 'Copy-ready PowerShell commands missing.'
     foreach ($block in $blocks) {
@@ -231,7 +290,7 @@ function Assert-ManualProcedure([string]$Body) {
         $null = [Management.Automation.Language.Parser]::ParseInput($block.Groups[1].Value, [ref]$tokens, [ref]$parseErrors)
         Assert-True ($parseErrors.Count -eq 0) 'An inline PowerShell command is not syntactically copy-ready.'
     }
-    [ordered]@{ requiredStages = $required.Count; cliIdentityGates = $identityGates.Count; powershellBlocks = $blocks.Count; result = 'passed' }
+    [ordered]@{ requiredStages = $required.Count; cliIdentityGates = $identityGates.Count; powershellBlocks = $blocks.Count; approvalMarkers = $approvalMarkers; result = 'passed' }
 }
 function Assert-Kit {
     $owned = Get-Owner
@@ -267,7 +326,6 @@ function Assert-Kit {
     }
     $message = Read-Json $inbox
     Assert-True ($message.from -ceq 'coordinator' -and @($message.attachments).Count -eq 0 -and $message.subject -and $message.priority -and $message.body) 'Incomplete Inbox object.'
-    Assert-True (([regex]::Matches($message.body, '\{\{approval-check:sdk-live-disposition\}\}')).Count -eq 1) 'Approval marker must occur once.'
     Assert-True ($message.body -notmatch '(?m)^\s*[-*]\s+\[[ xX]\]') 'Markdown checkboxes are forbidden.'
     $procedure = Assert-ManualProcedure $message.body
     $generated = & (Join-Path $PSScriptRoot 'New-SdkLiveApproval.ps1')
@@ -543,6 +601,32 @@ if ($Mode -eq 'SelfTest') {
         catch { $refused = $_.Exception.Message -like 'Manual procedure*' }
         Assert-True $refused 'Missing, late or incomplete CLI identity gate was accepted.'
     }
+    $markerInvalidBodies = [Collections.Generic.List[string]]::new()
+    foreach ($requirement in Get-ApprovalRequirements) {
+        $marker = '{{approval-check:' + $requirement.id + '}}'
+        $markerInvalidBodies.Add($body.Replace($marker, ''))
+        $markerInvalidBodies.Add($body.Replace($marker, "$marker`n$marker"))
+        $observation = [regex]::Match($body, '(?m)^Expected observation \(' + [regex]::Escape($requirement.title) + '\):[^\r\n]+').Value
+        Assert-True ($observation.Length -gt 0) 'Approval marker mutation target missing.'
+        $markerInvalidBodies.Add($body.Replace($observation, ":::detail Hidden proof`n$observation").Replace($marker, "$marker`n:::"))
+        $markerInvalidBodies.Add($body.Replace($marker, "Inline $marker"))
+        $markerInvalidBodies.Add($body.Replace($marker, "`n$marker"))
+        $markerInvalidBodies.Add($body.Replace($observation, '```text' + "`n$observation").Replace($marker, $marker + "`n" + '```'))
+        $removed = $body.Replace($observation, '').Replace($marker, '')
+        $heading = '## ' + $requirement.heading
+        $markerInvalidBodies.Add($removed.Replace($heading, "$heading`n`n$observation`n$marker"))
+    }
+    $markerInvalidBodies.Add($body.Replace('{{approval-check:sdk-live-cleanup}}', '{{approval-check:sdk-live-unknown}}'))
+    $markerInvalidBodies.Add($body.Replace('{{approval-check:sdk-live-cleanup}}', '{{approval-check:sdk-live-disposition}}'))
+    $markerInvalidBodies.Add($body.Replace('{{approval-check:sdk-live-steering}}', '{{approval-check:swap}}').
+        Replace('{{approval-check:sdk-live-abort-shutdown}}', '{{approval-check:sdk-live-steering}}').
+        Replace('{{approval-check:swap}}', '{{approval-check:sdk-live-abort-shutdown}}'))
+    foreach ($invalid in $markerInvalidBodies) {
+        $refused = $false
+        try { Assert-ApprovalMarkers $invalid | Out-Null }
+        catch { $refused = $_.Exception.Message -like 'Approval markers*' }
+        Assert-True $refused 'Missing, duplicate, unknown, obsolete or misplaced approval marker was accepted.'
+    }
     [ordered]@{
         mode = 'SelfTest'; result = 'passed'; prepareIdempotence = 'passed'
         cleanupOutsideRoot = 'refused'; cleanupWrongOwner = 'refused'
@@ -550,6 +634,8 @@ if ($Mode -eq 'SelfTest') {
         links = $validation.links; launch = 'blocked-even-with-consent'
         manualProcedureNegativeChecks = $invalidBodies.Count
         cliIdentityNegativeChecks = $identityInvalidBodies.Count
+        approvalMarkers = $validation.procedure.approvalMarkers
+        approvalMarkerNegativeChecks = $markerInvalidBodies.Count
     } | ConvertTo-Json
     return
 }

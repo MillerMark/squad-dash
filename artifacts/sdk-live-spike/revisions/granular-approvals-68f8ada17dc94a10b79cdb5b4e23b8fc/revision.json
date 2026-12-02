@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "kind": "kit-only-revision",
+  "taskId": "SQUADCOMPAT-20261124-006",
+  "attemptId": "68f8ada17dc94a10b79cdb5b4e23b8fc",
+  "startingHead": "ef42d5c",
+  "outputId": "sdk-manual-review-kit",
+  "ownershipId": "9a09184a-8436-4c4a-9c41-f452c1b05e83",
+  "source": ".squad\\tmp\\agent-artifacts\\sdk-live-checkpoint-kit.json",
+  "priorManifest": {
+    "path": "manifest.before.json",
+    "sha256": "8f051ed37135e16f7fcbd272d5f84bb69c00a78be056d4feb54fe54038c3ebf6"
+  },
+  "priorInbox": {
+    "path": "inbox.before.json",
+    "sha256": "ad8151564f86eab5f5fde5b2ee3ed5f10e94d8058248cd108d7a7bfecf1227ca"
+  },
+  "refreshedInputs": [
+    {
+      "path": "tools\\New-SdkLiveApproval.ps1",
+      "priorSha256": "93091055badf070223fac540dcb992dca75a1b3fdd5efb4bb94ef88d88b4772f",
+      "sha256": "2aa510521acfe9a09ec969caa9b8442f4f921292fae46db5872be9ab10975bc8"
+    },
+    {
+      "path": "tools\\Invoke-SdkLiveQualification.ps1",
+      "priorSha256": "221b6c11bc7d763efb6a2dc5a2e3b27f8d732221eebc1c8dd70d726b32d27df1",
+      "sha256": "da6c73e44de7803b22e8ae8db9cdedeeedb912889b73b9fb43ba6d1761e4f757"
+    }
+  ],
+  "scope": "Replace the aggregate approval with 14 ordered scenario evidence controls across GATE-001 and GATE-003 in the same durable Inbox. Only generator and validator input hashes are refreshed.",
+  "preservation": "Prior Inbox and manifest archived byte-for-byte. Original ownership, all other pins, copied artifacts, fixtures, seed hashes, snapshots, outcome matrices, consent, events, records and prior revisions are unchanged. No fixture reseeding or historical result relabeling.",
+  "executionBoundary": "Offline kit revision only. No live execution, provisioning, authentication, downloads, billing, CLI execution or SDK/dependency/production changes."
+}
