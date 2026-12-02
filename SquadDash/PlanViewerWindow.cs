@@ -137,6 +137,9 @@ internal sealed class PlanViewerWindow : ChromedWindow
     private bool _windowGeometryRestored;
     private StagedPlanEditHistory? _editHistory;
     private bool _isInspectorEditing;
+    private PlanInspectorEditSession? _inspectorEditSession;
+    private bool _isSavingInspector;
+    private bool _isConfirmingInspectorExit;
     private bool _focusPrimaryEditorAfterRebuild;
     private PlanVisualizerReviewPayload? _review;
     private int _reviewIndex = -1;
@@ -400,7 +403,15 @@ internal sealed class PlanViewerWindow : ChromedWindow
         ContentRendered += OnInitialContentRendered;
 
         BuildContent(plan, durablePlan);
-        Closing += (_, _) => SaveGraphViewport();
+        Closing += (_, e) =>
+        {
+            if (!TryLeaveInspectorEdit())
+            {
+                e.Cancel = true;
+                return;
+            }
+            SaveGraphViewport();
+        };
         Closed += (_, _) =>
         {
             _isViewerClosed = true;
@@ -786,7 +797,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
         _plan = updatedDefinition;
         _durablePlan = displayedPlan;
         _editHistory?.ReplaceCurrent(updatedDefinition.Group);
-        if (!CanEditSelectedElement())
+        if (!CanEditSelectedElement() && _inspectorEditSession is null)
             _isInspectorEditing = false;
         RebuildPreservingScroll(updatedDefinition, displayedPlan, autoScrollForPlanProgress);
         Title = $"Plan — {displayedPlan.DisplayName}";
@@ -820,7 +831,12 @@ internal sealed class PlanViewerWindow : ChromedWindow
 
     private void BuildContent(PendingDecomposePlan plan, Plan? durablePlan)
     {
-        DetachDescriptionDocuments();
+        var editorDocument = _isInspectorEditing && _inspectorEditSession is not null
+            ? _detailDocument
+            : null;
+        if (editorDocument is not null && _detailViewer is not null)
+            _detailViewer.Document = null;
+        DetachDescriptionDocuments(preserveEditor: editorDocument is not null);
         _descriptionPresentation = new PlanDescriptionPresentation(
             _squadFolderPath is null ? null : System.IO.Path.GetDirectoryName(
                 System.IO.Path.TrimEndingDirectorySeparator(_squadFolderPath)),
@@ -838,8 +854,11 @@ internal sealed class PlanViewerWindow : ChromedWindow
         _durablePlan = durablePlan;
         _borderByTask = new Dictionary<string, Border>(StringComparer.Ordinal);
         _taskOrdinalById = new Dictionary<string, string>(StringComparer.Ordinal);
-        _inspectorHistory.Clear();
-        _inspectorHistoryIndex = -1;
+        if (editorDocument is null)
+        {
+            _inspectorHistory.Clear();
+            _inspectorHistoryIndex = -1;
+        }
         var activeBranch       = _activeBranch;
         var quickReplyFontSize = _quickReplyFontSize;
         var applyAction        = _applyAction;
@@ -938,8 +957,9 @@ internal sealed class PlanViewerWindow : ChromedWindow
                     capturedAction.Hint,
                     async () =>
                     {
+                        if (!TryLeaveInspectorEdit()) return;
                         if (await _resolvePlanDecision(
-                                durablePlan,
+                                _durablePlan ?? durablePlan,
                                 capturedAction.DecisionId!,
                                 capturedAction.DecisionChoiceId!))
                             Close();
@@ -959,7 +979,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
                         AddPrimaryButton(
                             PlanLoopTranscriptPresentation.KeepPlanRunningLabel,
                             "Cancel the pause request. The current task continues and the next task may start normally.",
-                            () => onResumePlan(durablePlan));
+                            () => RunAfterInspectorEdit(onResumePlan, durablePlan));
                     AddPrimaryButton(
                         PlanLoopTranscriptPresentation.ViewActiveWorkLabel,
                         "Center the plan on the task that is still running.",
@@ -971,16 +991,16 @@ internal sealed class PlanViewerWindow : ChromedWindow
                     AddPrimaryButton(
                         "Resume Plan",
                         "Resume this paused plan because it currently has no active runner.",
-                        () => onResumePlan(durablePlan));
+                        () => RunAfterInspectorEdit(onResumePlan, durablePlan));
                 }
                 else if (onResumePlan is not null)
                     AddPrimaryButton("Resume", "Release this plan's durable pause. Work proceeds only when its current boundary allows it.",
-                        () => onResumePlan(durablePlan));
+                        () => RunAfterInspectorEdit(onResumePlan, durablePlan));
             }
             else if (durablePlan.LifecycleStatus == PlanLifecycleStatus.Approved && onStartPlan is not null)
             {
                 AddPrimaryButton("Start", "Begin executing this approved plan.",
-                    () => onStartPlan(durablePlan));
+                    () => RunAfterInspectorEdit(onStartPlan, durablePlan));
             }
             else if (durablePlan.LifecycleStatus == PlanLifecycleStatus.Executing &&
                      planRunnerActive && onPausePlan is not null)
@@ -994,7 +1014,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
                 AddPrimaryButton(
                     "Resume Plan",
                     "Resume this executing plan because it currently has no active runner.",
-                    () => onResumePlan(durablePlan));
+                    () => RunAfterInspectorEdit(onResumePlan, durablePlan));
             }
             else if (PlanRecoveryControlPolicy.HasActionableInterruption(durablePlan) &&
                      !PlanRecoveryResumePolicy.IsSafelyResumable(durablePlan) &&
@@ -1094,6 +1114,18 @@ internal sealed class PlanViewerWindow : ChromedWindow
                 foreach (var action in DecomposePlanInbox.BuildActionDefinitions(plan, activeBranch))
                 {
                     var capturedAction = action;
+                    async Task<bool> ApplyCurrentAction()
+                    {
+                        if (!TryLeaveInspectorEdit()) return false;
+                        var currentAction = DecomposePlanInbox.BuildActionDefinitions(_plan ?? plan, activeBranch)
+                            .FirstOrDefault(candidate => candidate.Action == capturedAction.Action);
+                        if (currentAction is null)
+                        {
+                            ShowActionStatus("Plan action changed", "Choose an action from the updated plan.");
+                            return false;
+                        }
+                        return await applyAction(currentAction);
+                    }
                     var button = TranscriptQuickReplyFactory.CreateButton(
                         action.Label,
                         quickReplyFontSize,
@@ -1101,11 +1133,12 @@ internal sealed class PlanViewerWindow : ChromedWindow
                     button.Focusable = false;
                     button.Click += async (_, _) =>
                     {
+                        if (!TryLeaveInspectorEdit()) return;
                         ClearActionStatus();
                         actionsPanel.IsEnabled = false;
                         try
                         {
-                            if (await applyAction(capturedAction))
+                            if (await ApplyCurrentAction())
                                 Close();
                             else
                             {
@@ -1124,7 +1157,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
                                     if (blocked.RequiresRepositoryInitialization &&
                                         (_initializeRepository is null || !await _initializeRepository()))
                                         return false;
-                                    if (!await applyAction(capturedAction)) return false;
+                                    if (!await ApplyCurrentAction()) return false;
                                     Close();
                                     return true;
                                 });
@@ -1165,8 +1198,9 @@ internal sealed class PlanViewerWindow : ChromedWindow
                 fixValidationButton.Focusable = false;
                 fixValidationButton.Click += (_, _) =>
                 {
+                    if (!TryLeaveInspectorEdit()) return;
                     validationPanel.IsEnabled = false;
-                    onFixValidation(durablePlan, failedValidation.ValidationId);
+                    onFixValidation(_durablePlan ?? durablePlan, failedValidation.ValidationId);
                     Close();
                 };
                 validationPanel.Children.Add(fixValidationButton);
@@ -1338,11 +1372,12 @@ internal sealed class PlanViewerWindow : ChromedWindow
                             $"Enabled after every review item is checked. {primaryAction.Hint}"));
                     completeReviewButton.Click += async (_, _) =>
                     {
+                        if (!TryLeaveInspectorEdit()) return;
                         ClearActionStatus();
                         reviewActions.IsEnabled = false;
                         try
                         {
-                            if (await onAdoptVerifiedCommitRange(capturedPlan)) Close();
+                            if (await onAdoptVerifiedCommitRange(_durablePlan ?? capturedPlan)) Close();
                             else
                             {
                                 reviewActions.IsEnabled = true;
@@ -1427,11 +1462,12 @@ internal sealed class PlanViewerWindow : ChromedWindow
                 acceptButton.Focusable = false;
                 acceptButton.Click += async (_, _) =>
                 {
+                    if (!TryLeaveInspectorEdit()) return;
                     ClearActionStatus();
                     assessmentPanel.IsEnabled = false;
                     try
                     {
-                        if (await onAdoptVerifiedCommitRange(durablePlan)) Close();
+                        if (await onAdoptVerifiedCommitRange(_durablePlan ?? durablePlan)) Close();
                         else
                         {
                             assessmentPanel.IsEnabled = true;
@@ -1456,7 +1492,12 @@ internal sealed class PlanViewerWindow : ChromedWindow
                         currentContinueAction.Hint),
                     tone: currentContinueAction.Tone);
                 continueButton.Focusable = false;
-                continueButton.Click += (_, _) => { onContinueInterruptedTask(durablePlan); Close(); };
+                continueButton.Click += (_, _) =>
+                {
+                    if (!TryLeaveInspectorEdit()) return;
+                    onContinueInterruptedTask(_durablePlan ?? durablePlan);
+                    Close();
+                };
                 assessmentPanel.Children.Add(continueButton);
             }
             header.Children.Add(assessmentPanel);
@@ -1565,11 +1606,12 @@ internal sealed class PlanViewerWindow : ChromedWindow
                 adoptButton.Focusable = false;
                 adoptButton.Click += async (_, _) =>
                 {
+                    if (!TryLeaveInspectorEdit()) return;
                     ClearActionStatus();
                     interruptedPanel.IsEnabled = false;
                     try
                     {
-                        if (await capturedAction(capturedPlan))
+                        if (await capturedAction(_durablePlan ?? capturedPlan))
                             Close();
                         else
                         {
@@ -1612,7 +1654,8 @@ internal sealed class PlanViewerWindow : ChromedWindow
                 continueButton.Focusable = false;
                 continueButton.Click += (_, _) =>
                 {
-                    onContinueInterruptedTask(capturedPlan);
+                    if (!TryLeaveInspectorEdit()) return;
+                    onContinueInterruptedTask(_durablePlan ?? capturedPlan);
                     Close();
                 };
                 interruptedPanel.Children.Add(continueButton);
@@ -1630,7 +1673,8 @@ internal sealed class PlanViewerWindow : ChromedWindow
                 resumeButton.Focusable = false;
                 resumeButton.Click += (_, _) =>
                 {
-                    capturedAction(capturedPlan);
+                    if (!TryLeaveInspectorEdit()) return;
+                    capturedAction(_durablePlan ?? capturedPlan);
                     Close();
                 };
                 interruptedPanel.Children.Add(resumeButton);
@@ -1895,7 +1939,8 @@ internal sealed class PlanViewerWindow : ChromedWindow
                 approveButton.Focusable = false;
                 approveButton.Click += (_, _) =>
                 {
-                    capturedApprove(capturedApprPlan, capturedApprGate.GateId);
+                    if (!TryLeaveInspectorEdit()) return;
+                    capturedApprove(_durablePlan ?? capturedApprPlan, capturedApprGate.GateId);
                     Close();
                 };
                 approvePanel.Children.Add(gateMsg);
@@ -1919,6 +1964,11 @@ internal sealed class PlanViewerWindow : ChromedWindow
         {
             if (e.OriginalSource == canvas)
             {
+                if (!TryLeaveInspectorEdit())
+                {
+                    e.Handled = true;
+                    return;
+                }
                 _selectedElement = null;
                 ClearSelectionVisual();
                 RefreshDetailPanel();
@@ -1986,15 +2036,18 @@ internal sealed class PlanViewerWindow : ChromedWindow
         Grid.SetColumn(splitter, 1);
         splitGrid.Children.Add(splitter);
 
-        var detailDocument = new FlowDocument
+        var detailDocument = editorDocument ?? new FlowDocument
         {
             FontFamily    = new FontFamily("Segoe UI, Segoe UI Emoji"),
             TextAlignment = TextAlignment.Left,
         };
         detailDocument.SetResourceReference(FlowDocument.FontSizeProperty, "FontSizeMedium");
-        var placeholder = new Paragraph(new Run("Click an element to view details"));
-        placeholder.SetResourceReference(Paragraph.ForegroundProperty, "SubtleText");
-        detailDocument.Blocks.Add(placeholder);
+        if (editorDocument is null)
+        {
+            var placeholder = new Paragraph(new Run("Click an element to view details"));
+            placeholder.SetResourceReference(Paragraph.ForegroundProperty, "SubtleText");
+            detailDocument.Blocks.Add(placeholder);
+        }
 
         var detailViewer = new FlowDocumentScrollViewer
         {
@@ -2553,6 +2606,8 @@ internal sealed class PlanViewerWindow : ChromedWindow
                     ? null
                     : () =>
                 {
+                    if (!TryLeaveInspectorEdit()) return;
+                    durablePlan = _durablePlan ?? durablePlan;
                     Plan updated;
                     if (isLocked && existingGate is not null)
                     {
@@ -2587,7 +2642,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
                         ? "Remove this approval requirement"
                         : "Make this the primary approval control",
                     approveAction: milestoneAwaiting && existingGate is not null && onApproveGate is not null
-                        ? () => { onApproveGate(durablePlan!, existingGate.GateId); }
+                        ? () => RunAfterInspectorEdit(current => onApproveGate(current, existingGate.GateId), durablePlan!)
                         : null,
                     unapproveAction: milestoneApproved && existingGate is not null && onUnapproveGate is not null
                         ? () => { onUnapproveGate(durablePlan!, existingGate.GateId); }
@@ -2722,6 +2777,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
                     var edit = CreateThemedMenuItem("Edit validation", definitionEditable);
                     edit.Click += (_, _) =>
                     {
+                        if (!TryLeaveInspectorEdit()) return;
                         _selectedElement = new SelectedElementIdentity("validation", capturedValidationId);
                         _isInspectorEditing = true;
                         ApplySelectionVisual();
@@ -3068,6 +3124,8 @@ internal sealed class PlanViewerWindow : ChromedWindow
                         ? null
                         : () =>
                     {
+                        if (!TryLeaveInspectorEdit()) return;
+                        durablePlan = _durablePlan ?? durablePlan;
                         if (coveringJoinGate is not null)
                         {
                             var coveringUpdated = joinIsPrimary &&
@@ -3114,7 +3172,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
                         ? "Remove this approval requirement"
                         : "Make this the primary approval control",
                     approveAction: joinAwaiting && existingJoinGate is not null && onApproveGate is not null
-                        ? () => { onApproveGate(durablePlan!, existingJoinGate.GateId); }
+                        ? () => RunAfterInspectorEdit(current => onApproveGate(current, existingJoinGate.GateId), durablePlan!)
                         : null,
                     unapproveAction: joinApproved && existingJoinGate is not null && onUnapproveGate is not null
                         ? () => { onUnapproveGate(durablePlan!, existingJoinGate.GateId); }
@@ -3453,6 +3511,8 @@ internal sealed class PlanViewerWindow : ChromedWindow
                         PlanApprovalControlLockPolicy.LockedTooltip("Step entry"));
                 addBeforeItem.Click += (_, _) =>
                 {
+                    if (!TryLeaveInspectorEdit()) return;
+                    durablePlan = _durablePlan ?? durablePlan;
                     if (_saveDefinitionEdit is not null)
                     {
                         var stagedGatePlan = PlanGateManager.AddGateBefore(
@@ -3499,6 +3559,8 @@ internal sealed class PlanViewerWindow : ChromedWindow
                         PlanApprovalControlLockPolicy.LockedTooltip("Step exit"));
                 addAfterItem.Click += (_, _) =>
                 {
+                    if (!TryLeaveInspectorEdit()) return;
+                    durablePlan = _durablePlan ?? durablePlan;
                     if (_saveDefinitionEdit is not null)
                     {
                         var stagedGatePlan = PlanGateManager.AddGateAfter(
@@ -4203,6 +4265,8 @@ internal sealed class PlanViewerWindow : ChromedWindow
                             : "Require human approval before this step begins.",
                         entryExecutionLocked || onGatesChanged is null ? null : () =>
                         {
+                            if (!TryLeaveInspectorEdit()) return;
+                            durablePlan = _durablePlan ?? durablePlan;
                             if (collectivelyCoveredEntry)
                             {
                                 if (collectiveEntryController is not null)
@@ -4275,7 +4339,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
                                 ? "Remove this approval requirement"
                                 : "Make this the primary approval control",
                             approveAction: beforeAwaiting && existingBeforeGate is not null && onApproveGate is not null
-                                ? () => { onApproveGate(durablePlan, existingBeforeGate.GateId); }
+                                ? () => RunAfterInspectorEdit(current => onApproveGate(current, existingBeforeGate.GateId), durablePlan)
                                 : null,
                             unapproveAction: beforeApproved && existingBeforeGate is not null && onUnapproveGate is not null
                                 ? () => { onUnapproveGate(durablePlan, existingBeforeGate.GateId); }
@@ -4393,6 +4457,8 @@ internal sealed class PlanViewerWindow : ChromedWindow
                             : "Require human approval after this step completes.",
                         exitExecutionLocked || onGatesChanged is null || afterRemovalBlocked ? null : () =>
                         {
+                            if (!TryLeaveInspectorEdit()) return;
+                            durablePlan = _durablePlan ?? durablePlan;
                             if (collectivelyCoveredByAllJoins)
                             {
                                 if (collectiveController is not null)
@@ -4465,7 +4531,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
                                 ? "Remove this approval requirement"
                                 : "Make this the primary approval control",
                             approveAction: afterAwaiting && existingAfterGate is not null && onApproveGate is not null
-                                ? () => { onApproveGate(durablePlan, existingAfterGate.GateId); }
+                                ? () => RunAfterInspectorEdit(current => onApproveGate(current, existingAfterGate.GateId), durablePlan)
                                 : null,
                             unapproveAction: afterApproved && existingAfterGate is not null && onUnapproveGate is not null
                                 ? () => { onUnapproveGate(durablePlan, existingAfterGate.GateId); }
@@ -4964,6 +5030,8 @@ internal sealed class PlanViewerWindow : ChromedWindow
         var displayedPlan = _lastCommittedColumnOrder is null
             ? plan
             : PendingDecomposePlanAdapter.FromPlan(displayedDurablePlan);
+        _plan = displayedPlan;
+        _durablePlan = displayedDurablePlan;
         _editHistory?.ReplaceCurrent(displayedPlan.Group);
         RebuildPreservingScroll(displayedPlan, displayedDurablePlan);
         Title = $"Plan — {displayedDurablePlan.DisplayName}";
@@ -4980,6 +5048,20 @@ internal sealed class PlanViewerWindow : ChromedWindow
         bool showFailureDialog = true)
     {
         _lastStagedMutationError = null;
+        if (!_isSavingInspector && _inspectorEditSession is not null)
+        {
+            var originalPlan = _plan;
+            if (!TryLeaveInspectorEdit())
+                return false;
+            // Callers may have computed their candidate before the save prompt.
+            // Never overwrite a just-saved draft with that stale candidate.
+            if (!ReferenceEquals(originalPlan, _plan))
+            {
+                _lastStagedMutationError = "Your inspector changes were saved. Please repeat this plan action against the updated plan.";
+                ShowActionStatus("Edit Plan", _lastStagedMutationError);
+                return false;
+            }
+        }
         if (_saveDefinitionEdit is null || _plan is null)
         {
             _lastStagedMutationError = "The plan is no longer available for editing.";
@@ -5020,6 +5102,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
                 _review = null;
                 _reviewIndex = -1;
             }
+            _inspectorEditSession = null;
             _isInspectorEditing = beginEditingSelection;
             if (beginEditingSelection)
                 _focusPrimaryEditorAfterRebuild = true;
@@ -5125,6 +5208,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
 
     private void UndoStagedEdit()
     {
+        if (!TryLeaveInspectorEdit()) return;
         if (!CanApplyHistoryCandidate(_editHistory?.PeekUndo, out var error))
         {
             if (!string.IsNullOrWhiteSpace(error))
@@ -5138,6 +5222,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
 
     private void RedoStagedEdit()
     {
+        if (!TryLeaveInspectorEdit()) return;
         if (!CanApplyHistoryCandidate(_editHistory?.PeekRedo, out var error))
         {
             if (!string.IsNullOrWhiteSpace(error))
@@ -6499,6 +6584,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
 
     private void SelectElement(string kind, string id)
     {
+        if (!TryLeaveInspectorEdit()) return;
         var identity = new SelectedElementIdentity(kind, id);
         _isInspectorEditing = false;
         if (_selectedElement == identity)
@@ -6531,6 +6617,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
     private void NavigateBack()
     {
         if (_inspectorHistoryIndex <= 0) return;
+        if (!TryLeaveInspectorEdit()) return;
         _inspectorHistoryIndex--;
         var target = _inspectorHistory[_inspectorHistoryIndex];
         _suppressHistoryPush = true;
@@ -6726,6 +6813,11 @@ internal sealed class PlanViewerWindow : ChromedWindow
     {
         if (_detailDocument is null)
             return;
+        if (_isInspectorEditing && _inspectorEditSession is not null)
+        {
+            PrependInspectorToolbar();
+            return;
+        }
 
         // Before swapping to a different element, remember the outgoing element's scroll position.
         if (_inspectorRenderedElement is not null && !Equals(_inspectorRenderedElement, _selectedElement))
@@ -7027,7 +7119,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
             backBtn.Margin = new Thickness(0, 0, 6, 4);
         }
 
-        if (CanEditSelectedElement())
+        if (_isInspectorEditing || CanEditSelectedElement())
         {
             var editLabel = _selectedElement?.Kind switch
             {
@@ -7039,7 +7131,12 @@ internal sealed class PlanViewerWindow : ChromedWindow
             };
             AddButton(_isInspectorEditing ? "Cancel edit" : editLabel, () =>
             {
-                _isInspectorEditing = !_isInspectorEditing;
+                if (_isInspectorEditing)
+                {
+                    if (!TryLeaveInspectorEdit()) return;
+                }
+                else
+                    _isInspectorEditing = true;
                 if (_isInspectorEditing)
                     _focusPrimaryEditorAfterRebuild = true;
                 RefreshDetailPanel();
@@ -7050,9 +7147,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
             {
                 AddButton("Save changes", () =>
                 {
-                    var error = _inspectorEditorSaveAction();
-                    if (_inspectorEditorStatus is not null)
-                        _inspectorEditorStatus.Text = error ?? string.Empty;
+                    SaveInspectorChanges();
                 });
             }
         }
@@ -7157,10 +7252,12 @@ internal sealed class PlanViewerWindow : ChromedWindow
         }
     }
 
-    private bool CanEditSelectedElement() =>
-        (_saveDefinitionEdit is not null && IsSelectedDefinitionEditable()) ||
+    private bool CanEditSelectedElement() => CanEditElement(_selectedElement);
+
+    private bool CanEditElement(SelectedElementIdentity? element) =>
+        (_saveDefinitionEdit is not null && IsDefinitionEditable(element)) ||
         (_saveDefinitionEdit is null && _onGatesChanged is not null &&
-         _selectedElement?.Kind is "gate" or "humanapproval");
+         element?.Kind is "gate" or "humanapproval");
 
     private bool CanApplyHistoryCandidate(
         DecomposedTaskGroup? candidate,
@@ -7173,14 +7270,14 @@ internal sealed class PlanViewerWindow : ChromedWindow
         return StagedPlanEditor.TryValidateUnlockedChanges(_durablePlan, candidate, out error);
     }
 
-    private bool IsSelectedDefinitionEditable()
+    private bool IsDefinitionEditable(SelectedElementIdentity? element)
     {
-        if (_selectedElement is null) return DefinitionEditingAvailable;
-        return _selectedElement.Kind switch
+        if (element is null) return DefinitionEditingAvailable;
+        return element.Kind switch
         {
-            "task" => IsTaskDefinitionEditable(_selectedElement.Id),
-            "validation" => IsValidationDefinitionEditable(_selectedElement.Id),
-            "gate" or "humanapproval" => IsGateDefinitionEditable(_selectedElement.Id),
+            "task" => IsTaskDefinitionEditable(element.Id),
+            "validation" => IsValidationDefinitionEditable(element.Id),
+            "gate" or "humanapproval" => IsGateDefinitionEditable(element.Id),
             _ => false,
         };
     }
@@ -7253,7 +7350,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
             ? review
             : review with { Annotations = review.Annotations.Concat(humanVerificationAnnotations).ToArray() };
         _reviewIndex = _review.Annotations.Count > 0 ? 0 : -1;
-        if (_reviewIndex >= 0)
+        if (_reviewIndex >= 0 && !_isInspectorEditing)
             NavigateReview(_reviewIndex);
         else
             RefreshDetailPanel();
@@ -7278,6 +7375,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
 
     internal void SelectPlanDescriptionForHostAction()
     {
+        if (!TryLeaveInspectorEdit()) return;
         _isInspectorEditing = false;
         _selectedElement = null;
         ClearSelectionVisual();
@@ -7341,6 +7439,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
     private void NavigateReview(int requestedIndex)
     {
         if (_review?.Annotations is not { Count: > 0 } annotations) return;
+        if (!TryLeaveInspectorEdit()) return;
         var index = Math.Clamp(requestedIndex, 0, annotations.Count - 1);
         var annotation = annotations[index];
         _reviewIndex = index;
@@ -7461,7 +7560,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
     private bool TryPopulateStagedEditor()
     {
         if (_detailDocument is null || _plan is null || _saveDefinitionEdit is null ||
-            !IsSelectedDefinitionEditable())
+            !IsDefinitionEditable(_selectedElement))
             return false;
 
         // An active checkpoint exposes only its review contract. Falling through to the regular
@@ -7563,14 +7662,15 @@ internal sealed class PlanViewerWindow : ChromedWindow
             var descriptionText = description.GetText();
             if (string.IsNullOrWhiteSpace(title.Text) || string.IsNullOrWhiteSpace(descriptionText))
                 return "Title and description are required.";
+            var currentTask = _plan!.Group.Tasks.First(value => value.Id == taskId);
             var updated = StagedPlanEditor.UpdateTask(
-                _plan!.Group, taskId, title.Text, descriptionText, task.Priority, task.DependsOn,
+                _plan.Group, taskId, title.Text, descriptionText, currentTask.Priority, currentTask.DependsOn,
                 BuildContractExamples(contractExamples));
             if (parallel is not null)
             {
                 updated = StagedPlanEditor.UpdateTaskAdvanced(
-                    updated, taskId, task.AgentAssignments, task.AgentRoutingMode, parallel.IsChecked,
-                    task.GenericAgentReason, task.ExecutionMode);
+                    updated, taskId, currentTask.AgentAssignments, currentTask.AgentRoutingMode, parallel.IsChecked,
+                    currentTask.GenericAgentReason, currentTask.ExecutionMode);
             }
             return ApplyStagedMutation(updated, showFailureDialog: false)
                 ? null
@@ -7674,6 +7774,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
 
         var card = new Border
         {
+            Tag = exampleId,
             Child = content,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(6),
@@ -7873,9 +7974,106 @@ internal sealed class PlanViewerWindow : ChromedWindow
 
     private void AddEditorActions(StackPanel panel, TextBlock status, Func<string?> save)
     {
-        _inspectorEditorSaveAction = save;
+        var target = _selectedElement;
+        // Gate canvas identities can be indices; retain the actual gate across live updates.
+        if (target?.Kind is "gate" or "humanapproval" &&
+            int.TryParse(target.Id, out var gateIndex) &&
+            gateIndex >= 0 && gateIndex < (_plan?.Group.ApprovalGates?.Count ?? 0))
+            target = target with { Id = _plan!.Group.ApprovalGates![gateIndex].GateId };
+        _inspectorEditorSaveAction = () =>
+            _plan is null ||
+            (target is not null && !ElementStillExists(_plan.Group, _durablePlan, target)) ||
+            !CanEditElement(target)
+                ? "This definition is no longer editable. Your draft has been kept; copy your changes before discarding it."
+                : save();
         _inspectorEditorStatus = status;
+        _inspectorEditSession = new PlanInspectorEditSession(() => ReadInspectorEditorValues(panel));
         panel.Children.Add(status);
+    }
+
+    private static IEnumerable<string?> ReadInspectorEditorValues(UIElement element)
+    {
+        switch (element)
+        {
+            case TextBox text:
+                yield return text.Text;
+                break;
+            case AvalonEditMarkdownEditor markdown:
+                yield return markdown.GetText();
+                break;
+            case CheckBox check:
+                yield return check.IsChecked?.ToString();
+                break;
+            case Border border:
+                if (border.Tag is string id)
+                    yield return id;
+                if (border.Child is not null)
+                    foreach (var value in ReadInspectorEditorValues(border.Child))
+                        yield return value;
+                break;
+            case Panel panel:
+                foreach (UIElement child in panel.Children)
+                    foreach (var value in ReadInspectorEditorValues(child))
+                        yield return value;
+                break;
+        }
+    }
+
+    private string? SaveInspectorChanges()
+    {
+        _isSavingInspector = true;
+        try
+        {
+            var error = _inspectorEditorSaveAction is null
+                ? "This inspector draft cannot currently be saved."
+                : _inspectorEditorSaveAction();
+            if (_inspectorEditorStatus is not null)
+                _inspectorEditorStatus.Text = error ?? string.Empty;
+            if (error is null)
+                _inspectorEditSession?.AcceptChanges();
+            return error;
+        }
+        finally
+        {
+            _isSavingInspector = false;
+        }
+    }
+
+    private void RunAfterInspectorEdit(Action<Plan> action, Plan displayedPlan)
+    {
+        if (TryLeaveInspectorEdit())
+            action(_durablePlan ?? displayedPlan);
+    }
+
+    private bool TryLeaveInspectorEdit()
+    {
+        if (_isConfirmingInspectorExit) return false;
+        _isConfirmingInspectorExit = true;
+        try
+        {
+            if (_inspectorEditSession is not null &&
+                !_inspectorEditSession.TryLeave(
+                    () => MessageBox.Show(this, "Do you want to save your changes?",
+                        "Unsaved changes", MessageBoxButton.YesNoCancel,
+                        MessageBoxImage.Question, MessageBoxResult.Yes) switch
+                    {
+                        MessageBoxResult.Yes => PlanInspectorExitChoice.Save,
+                        MessageBoxResult.No => PlanInspectorExitChoice.Discard,
+                        _ => PlanInspectorExitChoice.Cancel,
+                    },
+                    SaveInspectorChanges, out _))
+                return false;
+            var wasEditing = _isInspectorEditing;
+            _inspectorEditSession = null;
+            _isInspectorEditing = false;
+            if (wasEditing)
+                RefreshDetailPanel();
+            return true;
+        }
+        finally
+        {
+            _isConfirmingInspectorExit = false;
+        }
     }
 
     private static IReadOnlyList<string> ParseEditorList(string value) =>
@@ -8501,10 +8699,13 @@ internal sealed class PlanViewerWindow : ChromedWindow
         Refresh();
     }
 
-    private void DetachDescriptionDocuments()
+    private void DetachDescriptionDocuments(bool preserveEditor = false)
     {
-        _taskDescriptionEditor?.Dispose();
-        _taskDescriptionEditor = null;
+        if (!preserveEditor)
+        {
+            _taskDescriptionEditor?.Dispose();
+            _taskDescriptionEditor = null;
+        }
         _descriptionSession?.Dispose();
         _descriptionSession = null;
         if (_detailDocument is not null) MarkdownVisibleContent.Detach(_detailDocument);
@@ -9741,14 +9942,12 @@ internal sealed class PlanViewerWindow : ChromedWindow
         var save = TranscriptQuickReplyFactory.CreateButton("Save review guidance", _quickReplyFontSize);
         save.HorizontalAlignment = HorizontalAlignment.Left;
         save.Margin = new Thickness(0, 10, 0, 0);
-        save.Click += (_, _) =>
+        string? SaveReviewGuidance()
         {
             if (string.IsNullOrWhiteSpace(messageEditor.Text) ||
                 string.IsNullOrWhiteSpace(questionEditor.Text))
             {
-                status.Text = "Message and approval question are required.";
-                status.SetResourceReference(TextBlock.ForegroundProperty, "PriorityHigh");
-                return;
+                return "Message and approval question are required.";
             }
 
             var latestPlan = _durablePlan;
@@ -9757,9 +9956,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
             if (latestPlan is null || !PlanGateManager.CanEditReviewContract(latestGate) ||
                 !(_canEditReviewGuidance?.Invoke() ?? true))
             {
-                status.Text = "This checkpoint changed or a plan revision started while you were editing it; guidance was not changed.";
-                status.SetResourceReference(TextBlock.ForegroundProperty, "PriorityHigh");
-                return;
+                return "This checkpoint changed or a plan revision started while you were editing it; guidance was not changed.";
             }
 
             var proofs = proofEditors
@@ -9780,11 +9977,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
                 questionEditor.Text,
                 proofs);
             if (ReferenceEquals(updated, latestPlan))
-            {
-                status.Text = "No review-guidance changes to save.";
-                status.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
-                return;
-            }
+                return null;
 
             _onGatesChanged(updated);
             var persistedGate = _durablePlan?.ApprovalGates.FirstOrDefault(candidate =>
@@ -9793,15 +9986,19 @@ internal sealed class PlanViewerWindow : ChromedWindow
                 string.Equals(candidate.GateId, gate.GateId, StringComparison.Ordinal));
             if (!PlanGateManager.ReviewContractDeltaWasApplied(latestGate, requestedGate, persistedGate))
             {
-                status.Text = "Review guidance could not be saved. The durable checkpoint was left unchanged.";
-                status.SetResourceReference(TextBlock.ForegroundProperty, "PriorityHigh");
-                return;
+                return "Review guidance could not be saved. The durable checkpoint was left unchanged.";
             }
-            status.Text = "Review guidance saved.";
-            status.SetResourceReference(TextBlock.ForegroundProperty, "PriorityLow");
+            return null;
+        }
+        save.Click += (_, _) =>
+        {
+            var error = SaveInspectorChanges();
+            status.Text = error ?? "Review guidance saved.";
+            status.SetResourceReference(TextBlock.ForegroundProperty, error is null ? "PriorityLow" : "PriorityHigh");
         };
+        status.SetResourceReference(TextBlock.ForegroundProperty, "PriorityHigh");
         editor.Children.Add(save);
-        editor.Children.Add(status);
+        AddEditorActions(editor, status, SaveReviewGuidance);
 
         _detailDocument.Blocks.Add(new BlockUIContainer(editor) { Margin = new Thickness(0) });
     }
