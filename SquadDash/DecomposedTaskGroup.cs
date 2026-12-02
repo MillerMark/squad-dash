@@ -23,7 +23,10 @@ internal sealed record DecomposedGate(
                                                   string? PresentationAnchor = null,
     [property: JsonPropertyName("dependsOnGateIds")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-                                                  IReadOnlyList<string>? DependsOnGateIds = null);
+                                                  IReadOnlyList<string>? DependsOnGateIds = null,
+    [property: JsonPropertyName("title")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+                                                  string? Title = null);
 
 /// <summary>
 /// A first-class, non-mutating validation node in a decomposed plan. It becomes eligible after

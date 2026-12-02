@@ -266,13 +266,15 @@ internal static class StagedPlanEditor
         string? question,
         IReadOnlyList<string> afterTaskIds,
         IReadOnlyList<string> beforeTaskIds,
-        IReadOnlyList<DecomposedTaskProofRequirement>? proofRequirements = null)
+        IReadOnlyList<DecomposedTaskProofRequirement>? proofRequirements = null,
+        string? title = null)
     {
         var gates = (group.ApprovalGates ?? []).Select(gate =>
             string.Equals(gate.GateId, gateId, StringComparison.Ordinal)
                 ? gate with
                 {
                     Message = message.Trim(),
+                    Title = title?.Trim() ?? gate.Title,
                     Question = string.IsNullOrWhiteSpace(question) ? null : question.Trim(),
                     AfterTaskIds = afterTaskIds.Distinct(StringComparer.Ordinal).ToArray(),
                     BeforeTaskIds = beforeTaskIds.Distinct(StringComparer.Ordinal).ToArray(),

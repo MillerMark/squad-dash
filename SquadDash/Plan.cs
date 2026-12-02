@@ -504,7 +504,10 @@ internal sealed record PlanApprovalGate(
                                                   IReadOnlyList<PlanHumanReviewRequirementDisposition>? HumanReviewDispositions = null,
     [property: JsonPropertyName("dependsOnGateIds")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-                                                  IReadOnlyList<string>? DependsOnGateIds = null);
+                                                  IReadOnlyList<string>? DependsOnGateIds = null,
+    [property: JsonPropertyName("title")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+                                                  string? Title = null);
 
 /// <summary>
 /// Durable cross-task validation node. Unlike a human approval gate, this is executable plan

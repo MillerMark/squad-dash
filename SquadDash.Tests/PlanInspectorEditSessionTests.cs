@@ -23,6 +23,7 @@ using Plan = ProductionApp::SquadDash.Plan;
 using PlanDefinitionEditResult = ProductionApp::SquadDash.PlanDefinitionEditResult;
 using PlanApprovalGate = ProductionApp::SquadDash.PlanApprovalGate;
 using PlanGateStatus = ProductionApp::SquadDash.PlanGateStatus;
+using HumanCheckpointEditor = ProductionApp::SquadDash.HumanCheckpointEditor;
 using PlanLifecycleStatus = ProductionApp::SquadDash.PlanLifecycleStatus;
 using PlanTaskStatus = ProductionApp::SquadDash.PlanTaskStatus;
 using SquadDashPaths = ProductionApp::SquadDash.SquadDashPaths;
@@ -540,9 +541,11 @@ internal sealed class PlanInspectorEditSessionTests
         });
     }
 
-    [TestCase(true)]
-    [TestCase(false)]
-    public void Viewer_ReviewGuidanceSave_UsesSynchronousPublishedState(bool publishChanges)
+    [TestCase(true, false)]
+    [TestCase(false, false)]
+    [TestCase(true, true)]
+    [TestCase(false, true)]
+    public void Viewer_ReviewGuidanceSave_UsesSynchronousPublishedState(bool publishChanges, bool titleOnly)
     {
         RunWithViewer(fixture =>
         {
@@ -575,7 +578,7 @@ internal sealed class PlanInspectorEditSessionTests
                 var document = GetField<FlowDocument>(window, "_detailDocument");
                 var editor = document.Blocks.OfType<BlockUIContainer>()
                     .SelectMany(block => EditorDescendants(block.Child)).OfType<TextBox>()
-                    .Single(text => text.Text == "Original guidance");
+                    .Single(text => text.Text == (titleOnly ? "Human checkpoint" : "Original guidance"));
                 var session = GetField<PlanInspectorEditSession>(window, "_inspectorEditSession");
                 editor.Text = "Dictated review guidance";
 
@@ -585,7 +588,8 @@ internal sealed class PlanInspectorEditSessionTests
                 {
                     Assert.That(error, Is.Null);
                     Assert.That(session.IsDirty, Is.False);
-                    Assert.That(GetField<Plan>(window, "_durablePlan").ApprovalGates[0].Message,
+                    var savedGate = GetField<Plan>(window, "_durablePlan").ApprovalGates[0];
+                    Assert.That(titleOnly ? savedGate.Title : savedGate.Message,
                         Is.EqualTo(editor.Text));
                 }
                 else
@@ -596,6 +600,228 @@ internal sealed class PlanInspectorEditSessionTests
                 DrainViewerDispatcher();
                 Assert.That(GetField<FlowDocument>(window, "_detailDocument"), Is.SameAs(document));
                 Assert.That(editor.Text, Is.EqualTo("Dictated review guidance"));
+            }
+            finally
+            {
+                ViewerField("_inspectorEditSession").SetValue(window, null);
+                ViewerField("_isInspectorEditing").SetValue(window, false);
+                window.Close();
+                DrainViewerDispatcher();
+            }
+        });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Viewer_CheckpointFields_HideSchemaAndTrackEveryDraftField(bool active)
+    {
+        RunWithCheckpoint(active, (window, readPlan) =>
+        {
+            var panel = CheckpointPanel(window);
+            var boxes = EditorDescendants(panel).OfType<TextBox>().ToArray();
+            var labels = EditorDescendants(panel).OfType<TextBlock>().Select(text => text.Text).ToArray();
+            var session = GetField<PlanInspectorEditSession>(window, "_inspectorEditSession");
+            Assert.Multiple(() =>
+            {
+                Assert.That(boxes.Select(box => box.Text),
+                    Is.EqualTo(new[] { "Preview review", "Does it render?", "Check both themes." }));
+                Assert.That(labels, Does.Contain("After Step 1 \u00b7 before Step 2"));
+                Assert.That(labels.Any(text => text.Contains("ID") || text.Contains("proofType") ||
+                    text.Contains("accessMode")), Is.False);
+                Assert.That(boxes[0].AcceptsReturn, Is.False);
+                Assert.That(boxes[2].AcceptsReturn, Is.True);
+                Assert.That(session.IsDirty, Is.False);
+            });
+            foreach (var box in boxes)
+            {
+                var original = box.Text;
+                box.Text += " Edited";
+                Assert.That(session.IsDirty, Is.True);
+                Assert.That(session.TryLeave(() => PlanInspectorExitChoice.Cancel,
+                    () => throw new AssertionException("Cancel must not save."), out _), Is.False);
+                box.Text = original;
+                Assert.That(session.IsDirty, Is.False);
+            }
+            boxes[0].Text = "Renamed preview";
+            boxes[2].Text = "";
+            Assert.That(InvokeViewer(window, "SaveInspectorChanges"), Is.Null);
+            var gate = readPlan().ApprovalGates.Single();
+            Assert.Multiple(() =>
+            {
+                Assert.That(gate.Title, Is.EqualTo("Renamed preview"));
+                Assert.That(gate.Message, Is.Empty);
+                Assert.That(gate.ProofRequirements, Is.Null.Or.Empty);
+                Assert.That(gate.GateId, Is.EqualTo("checkpoint-one"));
+                Assert.That(gate.AfterTaskIds, Is.EqualTo(new[] { ViewerFixture.TaskId }));
+                Assert.That(gate.BeforeTaskIds, Is.EqualTo(new[] { ViewerFixture.GroupId + "-002" }));
+            });
+        });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Viewer_CheckpointRows_DefaultGenerateRemoveAndPreserveDraftOnInvalidSave(bool active)
+    {
+        RunWithCheckpoint(active, (window, readPlan) =>
+        {
+            var panel = CheckpointPanel(window);
+            var session = GetField<PlanInspectorEditSession>(window, "_inspectorEditSession");
+            ClickEditorButton(panel, "+ Add check");
+            Assert.That(session.IsDirty, Is.True);
+            var error = InvokeViewer(window, "SaveInspectorChanges");
+            Assert.That(error, Is.TypeOf<string>().And.Contains("Check 1"));
+            Assert.That(session.IsDirty, Is.True);
+            Assert.That(readPlan().ApprovalGates[0].ProofRequirements, Is.Null.Or.Empty);
+            var boxes = EditorDescendants(panel).OfType<TextBox>().ToArray();
+            boxes[3].Text = "Is dark mode readable?";
+            var document = GetField<FlowDocument>(window, "_detailDocument");
+            window.RefreshPlan(PendingDecomposePlanAdapter.FromPlan(readPlan()), readPlan());
+            DrainViewerDispatcher();
+            Assert.That(GetField<FlowDocument>(window, "_detailDocument"), Is.SameAs(document));
+            Assert.That(boxes[3].Text, Is.EqualTo("Is dark mode readable?"));
+            Assert.That(InvokeViewer(window, "SaveInspectorChanges"), Is.Null);
+            var proof = readPlan().ApprovalGates.Single().ProofRequirements!.Single();
+            Assert.Multiple(() =>
+            {
+                Assert.That(proof.RequirementId, Does.Match("^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"));
+                Assert.That(proof.ProofType, Is.EqualTo("human-observation"));
+                Assert.That(proof.AccessMode, Is.EqualTo("directly-reachable"));
+                Assert.That(proof.Description, Is.EqualTo("Is dark mode readable?"));
+                Assert.That(proof.Question, Is.EqualTo(proof.Description));
+            });
+            if (!active)
+            {
+                DrainViewerDispatcher();
+                InvokeViewer(window, "SelectElement", "gate", "checkpoint-one");
+                ViewerField("_isInspectorEditing").SetValue(window, true);
+                InvokeViewer(window, "RefreshDetailPanel");
+            }
+            panel = CheckpointPanel(window);
+            session = GetField<PlanInspectorEditSession>(window, "_inspectorEditSession");
+            ClickEditorButton(panel, "\u2715");
+            Assert.That(session.IsDirty, Is.True);
+            Assert.That(InvokeViewer(window, "SaveInspectorChanges"), Is.Null);
+            Assert.That(readPlan().ApprovalGates.Single().ProofRequirements, Is.Null.Or.Empty);
+        });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Viewer_CheckpointSplit_ConvertsQuestionsAndRetainsTrailingInstructions(bool active)
+    {
+        RunWithCheckpoint(active, (window, readPlan) =>
+        {
+            var panel = CheckpointPanel(window);
+            var boxes = EditorDescendants(panel).OfType<TextBox>().ToArray();
+            boxes[1].Text = "Does it render? Does it persist? Restart to check.";
+            Assert.That(InvokeViewer(window, "SaveInspectorChanges"),
+                Is.TypeOf<string>().And.Contains("one Yes/No"));
+            ClickEditorButton(panel, "Split into separate checks");
+            boxes = EditorDescendants(panel).OfType<TextBox>().ToArray();
+            Assert.Multiple(() =>
+            {
+                Assert.That(boxes[1].Text, Is.EqualTo("Are all individual checks satisfied?"));
+                Assert.That(boxes[2].Text, Does.Contain("Check both themes.").And.Contains("Restart to check."));
+                Assert.That(boxes[3].Text, Is.EqualTo("Does it render?"));
+                Assert.That(boxes[5].Text, Is.EqualTo("Does it persist?"));
+            });
+            boxes[3].Text = "Is light mode readable? Is dark mode readable? Check contrast.";
+            ClickEditorButton(panel, "Split into separate checks");
+            Assert.That(InvokeViewer(window, "SaveInspectorChanges"), Is.Null);
+            var checks = readPlan().ApprovalGates.Single().ProofRequirements!;
+            Assert.Multiple(() =>
+            {
+                Assert.That(checks.Select(check => check.Question), Is.EqualTo(new[]
+                {
+                    "Is light mode readable?", "Is dark mode readable?", "Does it persist?",
+                }));
+                Assert.That(checks.Take(2).Select(check => check.Description),
+                    Is.All.EqualTo("Check contrast."));
+                Assert.That(checks.Select(check => check.RequirementId).Distinct().Count(), Is.EqualTo(3));
+            });
+        });
+    }
+
+    [Test]
+    public void Viewer_CheckpointChecks_EnforceLimitForAddingAndSplitting()
+    {
+        RunWithCheckpoint(false, (window, _) =>
+        {
+            var panel = CheckpointPanel(window);
+            for (var index = 0; index < HumanCheckpointEditor.MaxChecks; index++)
+                ClickEditorButton(panel, "+ Add check");
+            var add = EditorDescendants(panel).OfType<Button>()
+                .Single(button => Equals(button.Content, "+ Add check"));
+            Assert.That(add.IsEnabled, Is.False);
+            var boxes = EditorDescendants(panel).OfType<TextBox>().ToArray();
+            boxes[1].Text = "Does it render? Does it persist?";
+            var split = EditorDescendants(panel).OfType<Button>()
+                .Single(button => Equals(button.Content, "Split into separate checks") &&
+                    button.Visibility == Visibility.Visible);
+            Assert.That(split.IsEnabled, Is.False);
+            Assert.That(EditorDescendants(panel).OfType<TextBlock>().Any(text =>
+                text.Text.Contains("Remove some checks first")), Is.True);
+            split.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.That(EditorDescendants(panel).OfType<TextBox>().Count(),
+                Is.EqualTo(3 + 2 * HumanCheckpointEditor.MaxChecks));
+            var removes = EditorDescendants(panel).OfType<Button>()
+                .Where(button => Equals(button.Content, "\u2715")).Take(2).ToArray();
+            foreach (var remove in removes)
+                remove.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.That(add.IsEnabled, Is.True);
+            Assert.That(split.IsEnabled, Is.True);
+            split.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.That(add.IsEnabled, Is.False);
+            Assert.That(EditorDescendants(panel).OfType<TextBox>().Count(),
+                Is.EqualTo(3 + 2 * HumanCheckpointEditor.MaxChecks));
+        });
+    }
+
+    private static StackPanel CheckpointPanel(PlanViewerWindow window) =>
+        (StackPanel)GetField<FlowDocument>(window, "_detailDocument").Blocks
+            .OfType<BlockUIContainer>().Single().Child;
+
+    private static void ClickEditorButton(Panel panel, string caption) =>
+        EditorDescendants(panel).OfType<Button>()
+            .Single(button => Equals(button.Content, caption) && button.Visibility == Visibility.Visible)
+            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+    private static void RunWithCheckpoint(bool active, Action<PlanViewerWindow, Func<Plan>> action)
+    {
+        RunWithViewer(fixture =>
+        {
+            var plan = fixture.Durable with
+            {
+                LifecycleStatus = active ? PlanLifecycleStatus.AwaitingApproval : fixture.Durable.LifecycleStatus,
+                ApprovalGates =
+                [
+                    new PlanApprovalGate("checkpoint-one", "Check both themes.", [ViewerFixture.TaskId],
+                        [ViewerFixture.GroupId + "-002"],
+                        active ? PlanGateStatus.AwaitingApproval : PlanGateStatus.Pending,
+                        Question: "Does it render?", Title: "Preview review"),
+                ],
+            };
+            PlanViewerWindow? window = null;
+            window = new PlanViewerWindow(
+                PendingDecomposePlanAdapter.FromPlan(plan), plan.Branch, 12,
+                durablePlan: plan, isReadOnlyFixture: true,
+                saveDefinitionEdit: group =>
+                {
+                    var saved = fixture.Store.Save(group);
+                    plan = PendingDecomposePlanAdapter.ToPlan(saved, saved.CreatedAt!.Value);
+                    return new PlanDefinitionEditResult(saved, plan);
+                },
+                onGatesChanged: updated =>
+                {
+                    plan = updated;
+                    window!.RefreshPlan(PendingDecomposePlanAdapter.FromPlan(plan), plan);
+                });
+            try
+            {
+                InvokeViewer(window, "SelectElement", "gate", "0");
+                ViewerField("_isInspectorEditing").SetValue(window, true);
+                InvokeViewer(window, "RefreshDetailPanel");
+                action(window, () => plan);
             }
             finally
             {

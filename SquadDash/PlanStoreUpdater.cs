@@ -38,9 +38,7 @@ internal static class PlanStoreUpdater
                 {
                     PlanRevision = revision,
                     HumanReviewDispositions = RebaseCurrentHumanReviewDispositions(
-                        previousDefinition,
                         previousGates.GetValueOrDefault(gate.GateId),
-                        plan,
                         gate,
                         previousRevision,
                         revision),
@@ -55,11 +53,9 @@ internal static class PlanStoreUpdater
     /// supersedes the old interpretation; the disposition remains in history at its old revision
     /// instead of hiding or overriding the newly authored wording.
     /// </summary>
-    private static IReadOnlyList<PlanHumanReviewRequirementDisposition>?
+    internal static IReadOnlyList<PlanHumanReviewRequirementDisposition>?
         RebaseCurrentHumanReviewDispositions(
-            Plan previousPlan,
             PlanApprovalGate? previousGate,
-            Plan updatedPlan,
             PlanApprovalGate updatedGate,
             string previousRevision,
             string revision)
@@ -68,8 +64,9 @@ internal static class PlanStoreUpdater
             previousGate is null)
             return updatedGate.HumanReviewDispositions;
 
-        var previousSourceText = BuildHumanReviewSourceTextByItemId(previousPlan, previousGate);
-        var updatedSourceText = BuildHumanReviewSourceTextByItemId(updatedPlan, updatedGate);
+        // Ignore presentation overlays, but retain disposition history used by legacy item IDs.
+        var previousSourceText = PlanHumanReviewChecklist.BuildSourceTextByItemId(previousGate);
+        var updatedSourceText = PlanHumanReviewChecklist.BuildSourceTextByItemId(updatedGate);
         return dispositions
             .Select(disposition => string.Equals(
                     disposition.PlanRevision,
@@ -82,21 +79,6 @@ internal static class PlanStoreUpdater
                     ? disposition with { PlanRevision = revision }
                     : disposition)
             .ToArray();
-    }
-
-    private static IReadOnlyDictionary<string, string> BuildHumanReviewSourceTextByItemId(
-        Plan plan,
-        PlanApprovalGate gate)
-    {
-        // Build the checklist without overlays so stacked Reword/Split dispositions do not hide
-        // whether the underlying authored question itself changed.
-        var sourceGate = gate with { HumanReviewDispositions = null };
-        return PlanHumanReviewChecklist.Build(plan, [sourceGate])
-            .GroupBy(item => item.ItemId, StringComparer.Ordinal)
-            .ToDictionary(
-                group => group.Key,
-                group => group.Last().Text,
-                StringComparer.Ordinal);
     }
 
     private static bool DispositionTargetsUnchanged(

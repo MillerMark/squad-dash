@@ -123,10 +123,10 @@ internal static class StagedPlanRevisionOutlineStore
         var gates = (group.ApprovalGates ?? []).Select((gate, index) =>
             new StagedPlanBoundaryOutline(
                 $"G{index + 1}",
-                Preview(gate.Question ?? gate.Message, 100),
+                Preview(gate.Title ?? gate.Question ?? gate.Message, 100),
                 MapTaskRefs(gate.AfterTaskIds ?? [], taskRefs),
                 MapTaskRefs(gate.BeforeTaskIds ?? [], taskRefs),
-                (gate.Message?.Length ?? 0) + (gate.Question?.Length ?? 0),
+                (gate.Title?.Length ?? 0) + (gate.Message?.Length ?? 0) + (gate.Question?.Length ?? 0),
                 $"Group.approvalGates[{index}]"
             )).ToArray();
         var validations = (group.Validations ?? []).Select((validation, index) =>

@@ -96,6 +96,9 @@ internal static class PlanGateManager
     {
         if (baseline is null || requested is null || actual is null)
             return false;
+        if (!string.Equals(baseline.Title, requested.Title, StringComparison.Ordinal) &&
+            !string.Equals(actual.Title, requested.Title, StringComparison.Ordinal))
+            return false;
         if (!string.Equals(baseline.Message, requested.Message, StringComparison.Ordinal) &&
             !string.Equals(actual.Message, requested.Message, StringComparison.Ordinal))
             return false;
@@ -189,11 +192,12 @@ internal static class PlanGateManager
         string gateId,
         string message,
         string question,
-        IReadOnlyList<PlanTaskProofRequirement>? proofRequirements)
+        IReadOnlyList<PlanTaskProofRequirement>? proofRequirements,
+        string? title = null)
     {
         var normalizedMessage = message.Trim();
         var normalizedQuestion = question.Trim();
-        if (normalizedMessage.Length == 0 || normalizedQuestion.Length == 0)
+        if (normalizedQuestion.Length == 0)
             return plan;
 
         var changed = false;
@@ -202,6 +206,16 @@ internal static class PlanGateManager
             if (!string.Equals(gate.GateId, gateId, StringComparison.Ordinal) ||
                 !CanEditReviewContract(gate))
                 return gate;
+
+            var normalizedTitle = title?.Trim() ?? gate.Title;
+            if (normalizedMessage.Length == 0 &&
+                (string.IsNullOrWhiteSpace(normalizedTitle) ||
+                 HumanCheckpointEditor.ValidateQuestion(normalizedQuestion) is not null))
+            {
+                SquadDashTrace.Write(TraceCategory.General,
+                    $"PlanGateManager: gate '{gateId}' requires instructions or a title and one review question.");
+                return gate;
+            }
 
             var normalizedProofs = (proofRequirements ?? [])
                 .Where(requirement => !string.IsNullOrWhiteSpace(requirement.Description))
@@ -217,6 +231,7 @@ internal static class PlanGateManager
                 ? null
                 : normalizedProofs;
             if (string.Equals(gate.Message, normalizedMessage, StringComparison.Ordinal) &&
+                string.Equals(gate.Title, normalizedTitle, StringComparison.Ordinal) &&
                 string.Equals(gate.Question, normalizedQuestion, StringComparison.Ordinal) &&
                 (gate.ProofRequirements ?? []).SequenceEqual(proofs ?? []))
                 return gate;
@@ -225,6 +240,7 @@ internal static class PlanGateManager
             return gate with
             {
                 Message = normalizedMessage,
+                Title = normalizedTitle,
                 Question = normalizedQuestion,
                 ProofRequirements = proofs,
             };
@@ -750,7 +766,8 @@ internal static class PlanGateManager
                 currentGate.GateId,
                 proposedGuidance.Message,
                 proposedGuidance.Question ?? string.Empty,
-                proposedGuidance.ProofRequirements);
+                proposedGuidance.ProofRequirements,
+                proposedGuidance.Title);
         }
 
         var currentById = current.ApprovalGates.ToDictionary(gate => gate.GateId, StringComparer.Ordinal);
@@ -823,6 +840,10 @@ internal static class PlanGateManager
                 currentGate.Status != PlanGateStatus.AwaitingApproval)
                 continue;
 
+            var titleChanged = !string.Equals(
+                baselineGate.Title,
+                proposedGate.Title,
+                StringComparison.Ordinal);
             var messageChanged = !string.Equals(
                 baselineGate.Message,
                 proposedGate.Message,
@@ -833,7 +854,7 @@ internal static class PlanGateManager
                 StringComparison.Ordinal);
             var proofsChanged = !(baselineGate.ProofRequirements ?? [])
                 .SequenceEqual(proposedGate.ProofRequirements ?? []);
-            if (!messageChanged && !questionChanged && !proofsChanged)
+            if (!titleChanged && !messageChanged && !questionChanged && !proofsChanged)
                 continue;
 
             current = UpdateReviewContract(
@@ -846,7 +867,8 @@ internal static class PlanGateManager
                         currentGate.ProofRequirements,
                         proposedGate.ProofRequirements,
                         baselineGate.ProofRequirements)
-                    : currentGate.ProofRequirements);
+                    : currentGate.ProofRequirements,
+                titleChanged ? proposedGate.Title : currentGate.Title);
             currentById = current.ApprovalGates.ToDictionary(gate => gate.GateId, StringComparer.Ordinal);
             appliedReviewDelta = true;
         }

@@ -332,6 +332,12 @@ internal static class PlanHumanReviewChecklist
                     var itemId = parts.Count == 1
                         ? requirement.RequirementId
                         : $"{requirement.RequirementId}#{index + 1}";
+                    // Older splitters treated trailing instructions as a second item. Retain the
+                    // first question's persisted identity, including any clarification responses.
+                    if (parts.Count == 1 &&
+                        !HasItemHistory(gate, itemId) &&
+                        HasItemHistory(gate, $"{itemId}#1"))
+                        itemId += "#1";
                     definitions.Add((itemId, requirement.RequirementId, parts[index], requirement.Title));
                 }
             }
@@ -346,6 +352,18 @@ internal static class PlanHumanReviewChecklist
         }
         return definitions;
     }
+
+    internal static IReadOnlyDictionary<string, string> BuildSourceTextByItemId(PlanApprovalGate gate) =>
+        BuildDefinitions(gate)
+            .GroupBy(item => item.ItemId, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.Last().Text, StringComparer.Ordinal);
+
+    private static bool HasItemHistory(PlanApprovalGate gate, string itemId) =>
+        (gate.HumanReviewSelections ?? []).Any(selection =>
+            string.Equals(selection.ItemId, itemId, StringComparison.Ordinal) ||
+            selection.ItemId.StartsWith(itemId + "::clarified#", StringComparison.Ordinal)) ||
+        (gate.HumanReviewDispositions ?? []).Any(disposition =>
+            disposition.TargetItemIds.Contains(itemId, StringComparer.Ordinal));
 
     /// <summary>
     /// Uses the AI-authored title when present. Legacy proof contracts have no semantic title,
@@ -376,7 +394,7 @@ internal static class PlanHumanReviewChecklist
 
         var matches = Regex.Matches(
             normalized,
-            @"[^?]+(?:\?|$)",
+            normalized.Contains('?') ? @"[^?]+\?" : @"[^?]+$",
             RegexOptions.CultureInvariant);
         var parts = matches
             .Select(match => match.Value.Trim())

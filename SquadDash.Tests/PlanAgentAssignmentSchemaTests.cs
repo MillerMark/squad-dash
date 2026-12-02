@@ -103,7 +103,7 @@ internal sealed class PlanAgentAssignmentSchemaTests
     }
 
     [Test]
-    public void TasksJsonParser_NormalizesUnambiguousAssignmentAndGateAliases()
+    public void TasksJsonParser_NormalizesAssignmentAliasAndPreservesGateTitleWithoutInstructions()
     {
         const string text = """
             TASKS_JSON:
@@ -150,7 +150,8 @@ internal sealed class PlanAgentAssignmentSchemaTests
             Assert.That(group!.Tasks[0].AgentAssignments, Has.Count.EqualTo(1));
             Assert.That(group.Tasks[0].AgentAssignments![0].AgentHandle, Is.EqualTo("talia-rune"));
             Assert.That(group.Tasks[0].AgentAssignments![0].Role, Is.EqualTo("Implement routing"));
-            Assert.That(group.ApprovalGates![0].Message, Is.EqualTo("Review routing"));
+            Assert.That(group.ApprovalGates![0].Title, Is.EqualTo("Review routing"));
+            Assert.That(group.ApprovalGates[0].Message, Is.Empty);
         });
     }
 

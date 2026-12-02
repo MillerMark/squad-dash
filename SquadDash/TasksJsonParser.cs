@@ -27,7 +27,11 @@ internal static class TasksJsonParser
     // Planning guidance keeps ordinary checkpoints much smaller and asks for a split above 25.
     // This higher structural ceiling leaves bounded room for semantic repair instead of rejecting
     // a slightly oversized but otherwise intelligible candidate before review can diagnose it.
-    private const int MaxHumanProofRequirementsPerCheckpoint = 32;
+    internal const int MaxHumanProofRequirementsPerCheckpoint = 32;
+
+    private static bool HasOptionalGateInstructions(string? title, string? question) =>
+        !string.IsNullOrWhiteSpace(title) &&
+        HumanCheckpointEditor.ValidateQuestion(question) is null;
 
     private static readonly Regex GroupIdPattern =
         new(@"^[A-Z]+-\d{8}$", RegexOptions.Compiled);
@@ -397,7 +401,8 @@ internal static class TasksJsonParser
                     return Fail("missing-gate-id", "a gate has a null or empty gateId");
                 }
 
-                if (string.IsNullOrWhiteSpace(gate.Message))
+                if (string.IsNullOrWhiteSpace(gate.Message) &&
+                    !HasOptionalGateInstructions(gate.Title, gate.Question))
                 {
                     return Fail("missing-gate-message", $"gate '{gate.GateId}' has an empty message");
                 }
@@ -722,7 +727,15 @@ internal static class TasksJsonParser
                     continue;
 
                 var gateId = ReadString(gate, "gateId") ?? "(unknown gate)";
-                if (string.IsNullOrWhiteSpace(ReadString(gate, "message")))
+                if (HasOptionalGateInstructions(ReadString(gate, "title"), ReadString(gate, "question")))
+                {
+                    if (ReadString(gate, "message") is null)
+                    {
+                        gate["message"] = string.Empty;
+                        changed = true;
+                    }
+                }
+                else if (string.IsNullOrWhiteSpace(ReadString(gate, "message")))
                 {
                     var fallback = ReadString(gate, "title") ?? ReadString(gate, "question");
                     if (!string.IsNullOrWhiteSpace(fallback))
@@ -964,7 +977,8 @@ internal static class TasksJsonParser
                 Add("missing-gate-id", "a gate has a null or empty gateId");
             else if (!gateIds.Add(gate.GateId))
                 Add("duplicate-gate-id", $"duplicate gate id '{gate.GateId}'");
-            if (string.IsNullOrWhiteSpace(gate.Message))
+            if (string.IsNullOrWhiteSpace(gate.Message) &&
+                !HasOptionalGateInstructions(gate.Title, gate.Question))
                 Add("missing-gate-message", $"gate '{gateId}' has an empty message");
             if (string.IsNullOrWhiteSpace(gate.Question))
                 Add("missing-gate-question", $"gate '{gateId}' must tell the reviewer exactly what to verify or decide");

@@ -271,7 +271,8 @@ internal static class DependencyEditRecomputer
                 gate.AfterTaskIds ?? [],
                 gate.BeforeTaskIds ?? [],
                 PlanGateStatus.Pending,
-                PresentationAnchor: gate.PresentationAnchor);
+                PresentationAnchor: gate.PresentationAnchor,
+                Title: gate.Title);
             var anchor = PlanApprovalPresentationAnchorResolver.Resolve(planGate, planTasks, levels);
             if (anchor is not null)
                 result[gate.GateId] = anchor;

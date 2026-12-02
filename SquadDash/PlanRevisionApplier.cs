@@ -203,8 +203,8 @@ internal static class PlanRevisionApplier
         mergedTasks = PlanStoreUpdater.AssignDisplayStepLabels(current, mergedTasks).ToArray();
 
         var mergedGates = MergeGates(
-            current.ApprovalGates,
-            projected.ApprovalGates,
+            current,
+            projected,
             reopenedIds,
             preservedOmittedGateIds);
         var mergedValidations = MergeValidations(current.Validations ?? [], projected.Validations ?? [], reopenedIds);
@@ -315,21 +315,33 @@ internal static class PlanRevisionApplier
     }
 
     private static IReadOnlyList<PlanApprovalGate> MergeGates(
-        IReadOnlyList<PlanApprovalGate> existing,
-        IReadOnlyList<PlanApprovalGate> projected,
+        Plan existingPlan,
+        Plan projectedPlan,
         IReadOnlySet<string> reopenedTaskIds,
         IReadOnlySet<string> preservedOmittedGateIds)
     {
-        var merged = projected.Select(gate =>
+        var merged = projectedPlan.ApprovalGates.Select(gate =>
         {
-            var current = existing.FirstOrDefault(candidate => string.Equals(candidate.GateId, gate.GateId, StringComparison.Ordinal));
+            var current = existingPlan.ApprovalGates.FirstOrDefault(candidate => string.Equals(candidate.GateId, gate.GateId, StringComparison.Ordinal));
             if (current is not null && preservedOmittedGateIds.Contains(gate.GateId))
                 return current;
             if (current is null ||
                 !SameGateDefinition(current, gate) ||
                 gate.AfterTaskIds.Any(reopenedTaskIds.Contains))
                 return gate;
-            return current.Status != PlanGateStatus.Pending ? current : gate;
+            // A title-only edit must not discard runtime state or response IDs. Also retain
+            // unchanged clarifications on other checkpoints when this edit advances the revision.
+            var retained = !string.Equals(current.Title, gate.Title, StringComparison.Ordinal)
+                ? current with { Title = gate.Title, PlanRevision = projectedPlan.Revision }
+                : current.Status != PlanGateStatus.Pending ? current : gate;
+            if (retained.HumanReviewDispositions is not { Count: > 0 })
+                return retained;
+            return retained with
+            {
+                HumanReviewDispositions = PlanStoreUpdater.RebaseCurrentHumanReviewDispositions(
+                    current, retained,
+                    existingPlan.Revision, projectedPlan.Revision),
+            };
         }).ToList();
         return merged;
     }

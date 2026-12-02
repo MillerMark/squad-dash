@@ -2915,7 +2915,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
         var visualizationGates = durablePlan?.ApprovalGates ?? (group.ApprovalGates ?? [])
             .Select(gate => new PlanApprovalGate(
                 gate.GateId, gate.Message, gate.AfterTaskIds ?? [], gate.BeforeTaskIds ?? [],
-                PlanGateStatus.Pending, Question: gate.Question)).ToArray();
+                PlanGateStatus.Pending, Question: gate.Question, Title: gate.Title)).ToArray();
         var dashedTaskEdges = PlanGateVisualizationPolicy.DashedEdges(
             visualizationTasks,
             visualizationGates,
@@ -7612,9 +7612,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
             !IsDefinitionEditable(_selectedElement))
             return false;
 
-        // An active checkpoint exposes only its review contract. Falling through to the regular
-        // inspector renders AppendApprovalContractEditor; the staged editor would also expose
-        // structural boundary fields that are immutable after execution reaches the gate.
+        // Active checkpoints use the review-contract save path, not a staged definition mutation.
         if (_selectedElement?.Kind is "gate" or "humanapproval" &&
             ResolveDurableGate(_selectedElement.Id) is { Status: PlanGateStatus.AwaitingApproval })
             return false;
@@ -7929,33 +7927,256 @@ internal sealed class PlanViewerWindow : ChromedWindow
         if (gate is null) return false;
 
         _detailDocument.Blocks.Clear();
-        var panel = CreateEditorPanel("Edit human approval", out var status);
-        var message = AddEditorField(panel, "Message", gate.Message, 75);
-        _inspectorPrimaryEditor = message;
-        var question = AddEditorField(panel, "Approval question", gate.Question, 75);
-        var after = AddEditorField(panel, "After step IDs", string.Join(Environment.NewLine, gate.AfterTaskIds ?? []), 64);
-        var before = AddEditorField(panel, "Before step IDs", string.Join(Environment.NewLine, gate.BeforeTaskIds ?? []), 64);
-        var proofs = AddEditorField(
-            panel,
-            "Proof requirements (ID | type | title | description | question)",
-            string.Join(Environment.NewLine, (gate.ProofRequirements ?? []).Select(value =>
-                $"{value.RequirementId} | {value.ProofType} | {value.Title} | {value.Description} | {value.Question}")),
-            100);
+        var panel = CreateEditorPanel("Edit human checkpoint", out var status);
+        var fields = CreateHumanCheckpointFields(panel, gate);
         var gateId = gate.GateId;
         AddEditorActions(panel, status, () =>
         {
-            if (string.IsNullOrWhiteSpace(message.Text)) return "Message is required.";
-            if (!TryParseProofRequirements(proofs.Text, out var parsedProofs, out var proofError))
-                return proofError;
+            if (fields.Validate() is { } error) return error;
+            var currentGate = _plan!.Group.ApprovalGates!.First(value => value.GateId == gateId);
             return ApplyStagedMutation(StagedPlanEditor.UpdateGate(
-                    _plan!.Group, gateId, message.Text, question.Text,
-                    ParseEditorList(after.Text), ParseEditorList(before.Text), parsedProofs),
+                    _plan.Group, gateId, fields.Instructions.Text, fields.Question.Text,
+                    currentGate.AfterTaskIds ?? [], currentGate.BeforeTaskIds ?? [],
+                    fields.ReadChecks(), fields.Title.Text),
                     showFailureDialog: false)
                 ? null
                 : _lastStagedMutationError;
         });
         _detailDocument.Blocks.Add(new BlockUIContainer(panel));
         return true;
+    }
+
+    private sealed record HumanCheckpointFields(
+        TextBox Title,
+        TextBox Question,
+        TextBox Instructions,
+        Func<IReadOnlyList<DecomposedTaskProofRequirement>> ReadChecks,
+        Func<string?> Validate);
+
+    private sealed record HumanCheckpointCheckRow(
+        Border Card,
+        TextBox Question,
+        TextBox Description,
+        string RequirementId,
+        DecomposedTaskProofRequirement? Original,
+        Action RefreshValidation);
+
+    private HumanCheckpointFields CreateHumanCheckpointFields(StackPanel panel, DecomposedGate gate)
+    {
+        var placement = new TextBlock
+        {
+            Text = ResolveCheckpointPlacement(gate),
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 8, 0, 4),
+        };
+        placement.SetResourceReference(TextBlock.ForegroundProperty, "LabelText");
+        placement.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeBody");
+        panel.Children.Add(placement);
+        var title = AddEditorField(panel, "Title", HumanCheckpointEditor.ResolveTitle(gate.Title), 34);
+        _inspectorPrimaryEditor = title;
+        var titleError = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        titleError.SetResourceReference(TextBlock.ForegroundProperty, "PriorityHigh");
+        titleError.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeSmall");
+        panel.Children.Add(titleError);
+        var question = AddEditorField(panel, "Question (Yes/No)", gate.Question, 64);
+        var mainFeedback = new StackPanel();
+        panel.Children.Add(mainFeedback);
+        var instructions = AddEditorField(panel, "Instructions (optional)", gate.Message, 90);
+        var heading = new TextBlock
+        {
+            Text = "Individual checks",
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 12, 0, 4),
+        };
+        heading.SetResourceReference(TextBlock.ForegroundProperty, "LabelText");
+        heading.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeBody");
+        panel.Children.Add(heading);
+        var help = new TextBlock
+        {
+            Text = $"Optional: add up to {HumanCheckpointEditor.MaxChecks} Yes/No checks. " +
+                   "With no individual checks, the reviewer answers the main question.",
+            TextWrapping = TextWrapping.Wrap,
+        };
+        help.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
+        help.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeSmall");
+        panel.Children.Add(help);
+        var cards = new StackPanel();
+        panel.Children.Add(cards);
+        var rows = new List<HumanCheckpointCheckRow>();
+        var reservedIds = (_plan?.Group.Tasks.SelectMany(task => task.ProofRequirements ?? [])
+            .Concat((_plan.Group.ApprovalGates ?? []).SelectMany(value => value.ProofRequirements ?? []))
+            .Select(value => value.RequirementId) ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var add = TranscriptQuickReplyFactory.CreateButton("+ Add check", _quickReplyFontSize);
+        add.SetResourceReference(Control.FontSizeProperty, "FontSizeBody");
+        add.HorizontalAlignment = HorizontalAlignment.Left;
+        add.Margin = new Thickness(0, 6, 0, 2);
+        panel.Children.Add(add);
+        Action refreshMain = () => { };
+
+        void Refresh()
+        {
+            add.IsEnabled = rows.Count < HumanCheckpointEditor.MaxChecks;
+            refreshMain();
+            foreach (var row in rows)
+                row.RefreshValidation();
+        }
+
+        Action AddQuestionFeedback(StackPanel host, TextBox input, Func<int> addedCount, Action split)
+        {
+            var error = new TextBlock { TextWrapping = TextWrapping.Wrap };
+            error.SetResourceReference(TextBlock.ForegroundProperty, "PriorityHigh");
+            error.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeSmall");
+            host.Children.Add(error);
+            var button = TranscriptQuickReplyFactory.CreateButton(
+                "Split into separate checks", _quickReplyFontSize);
+            button.SetResourceReference(Control.FontSizeProperty, "FontSizeBody");
+            button.HorizontalAlignment = HorizontalAlignment.Left;
+            button.Margin = new Thickness(0, 4, 0, 4);
+            host.Children.Add(button);
+            void Update()
+            {
+                var multiple = PlanHumanReviewChecklist.SplitLegacyQuestions(input.Text).Count > 1;
+                var hasRoom = rows.Count + addedCount() <= HumanCheckpointEditor.MaxChecks;
+                error.Text = HumanCheckpointEditor.ValidateQuestion(input.Text) ?? string.Empty;
+                if (multiple && !hasRoom)
+                    error.Text += $" Remove some checks first; a checkpoint can contain at most {HumanCheckpointEditor.MaxChecks}.";
+                error.Visibility = error.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+                button.Visibility = multiple ? Visibility.Visible : Visibility.Collapsed;
+                button.IsEnabled = multiple && hasRoom;
+            }
+            input.TextChanged += (_, _) => Update();
+            button.Click += (_, _) =>
+            {
+                if (!button.IsEnabled) return;
+                split();
+                Refresh();
+            };
+            Update();
+            return Update;
+        }
+
+        HumanCheckpointCheckRow AddRow(
+            string questionText = "", string descriptionText = "",
+            DecomposedTaskProofRequirement? original = null, int? insertAt = null)
+        {
+            var id = original?.RequirementId ?? HumanCheckpointEditor.NewRequirementId(reservedIds);
+            reservedIds.Add(id);
+            var content = new StackPanel();
+            var remove = TranscriptQuickReplyFactory.CreateButton(
+                "\u2715", _quickReplyFontSize,
+                toolTip: ToolTipHelper.MakeThemedToolTip("Remove this check."),
+                tone: QuickReplyTone.Destructive);
+            System.Windows.Automation.AutomationProperties.SetName(remove, "Remove check");
+            remove.HorizontalAlignment = HorizontalAlignment.Right;
+            remove.Padding = new Thickness(8, 2, 8, 2);
+            content.Children.Add(remove);
+            var rowQuestion = AddEditorField(content, "Question", questionText, 64);
+            var feedback = new StackPanel();
+            content.Children.Add(feedback);
+            var description = AddEditorField(content, "How to check (optional)", descriptionText, 64);
+            var card = new Border
+            {
+                Tag = id,
+                Child = content,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(8),
+                Margin = new Thickness(0, 6, 0, 2),
+            };
+            card.SetResourceReference(Border.BackgroundProperty, "PanelBackground");
+            card.SetResourceReference(Border.BorderBrushProperty, "LineColor");
+            HumanCheckpointCheckRow? row = null;
+            var refreshValidation = AddQuestionFeedback(feedback, rowQuestion,
+                () => PlanHumanReviewChecklist.SplitLegacyQuestions(rowQuestion.Text).Count - 1,
+                () =>
+                {
+                    var parts = PlanHumanReviewChecklist.SplitLegacyQuestions(rowQuestion.Text);
+                    AppendTrailingInstructions(rowQuestion.Text, description);
+                    rowQuestion.Text = parts[0];
+                    var position = rows.IndexOf(row!) + 1;
+                    foreach (var part in parts.Skip(1))
+                    {
+                        var splitOriginal = original is null ? null : original with
+                        {
+                            RequirementId = HumanCheckpointEditor.NewRequirementId(reservedIds),
+                        };
+                        AddRow(part, description.Text, splitOriginal, position++);
+                    }
+                });
+            row = new HumanCheckpointCheckRow(card, rowQuestion, description, id, original, refreshValidation);
+            var index = insertAt ?? rows.Count;
+            rows.Insert(index, row);
+            cards.Children.Insert(index, card);
+            remove.Click += (_, _) =>
+            {
+                rows.Remove(row);
+                cards.Children.Remove(card);
+                Refresh();
+            };
+            return row;
+        }
+
+        refreshMain = AddQuestionFeedback(mainFeedback, question,
+            () => PlanHumanReviewChecklist.SplitLegacyQuestions(question.Text).Count,
+            () =>
+            {
+                var parts = PlanHumanReviewChecklist.SplitLegacyQuestions(question.Text);
+                AppendTrailingInstructions(question.Text, instructions);
+                foreach (var part in parts)
+                    AddRow(part);
+                question.Text = "Are all individual checks satisfied?";
+            });
+        foreach (var proof in gate.ProofRequirements ?? [])
+            AddRow(proof.Question ?? (gate.ProofRequirements?.Count == 1 ? gate.Question : null)
+                ?? proof.Description, proof.Description, proof);
+        add.Click += (_, _) =>
+        {
+            if (rows.Count >= HumanCheckpointEditor.MaxChecks) return;
+            var row = AddRow();
+            Refresh();
+            row.Card.BringIntoView();
+            row.Question.Focus();
+            Keyboard.Focus(row.Question);
+        };
+        title.TextChanged += (_, _) =>
+            titleError.Text = string.IsNullOrWhiteSpace(title.Text) ? "Enter a short title for this human checkpoint." : "";
+        Refresh();
+
+        IReadOnlyList<DecomposedTaskProofRequirement> ReadChecks() =>
+            rows.Select(row => HumanCheckpointEditor.BuildRequirement(
+                row.RequirementId, row.Question.Text, row.Description.Text, row.Original)).ToArray();
+        return new HumanCheckpointFields(title, question, instructions, ReadChecks, () =>
+        {
+            Refresh();
+            titleError.Text = string.IsNullOrWhiteSpace(title.Text) ? "Enter a short title for this human checkpoint." : "";
+            return HumanCheckpointEditor.Validate(title.Text, question.Text, ReadChecks());
+        });
+    }
+
+    private static void AppendTrailingInstructions(string question, TextBox instructions)
+    {
+        var lastQuestion = question.LastIndexOf('?');
+        if (lastQuestion < 0) return;
+        var trailing = question[(lastQuestion + 1)..].Trim();
+        if (trailing.Length > 0)
+            instructions.Text = string.IsNullOrWhiteSpace(instructions.Text)
+                ? trailing
+                : instructions.Text.TrimEnd() + Environment.NewLine + trailing;
+    }
+
+    private string ResolveCheckpointPlacement(DecomposedGate gate)
+    {
+        var labels = (_plan?.Group.Tasks ?? []).Select((task, index) => (task.Id, Label:
+                _durablePlan?.Tasks.FirstOrDefault(value => value.TaskId == task.Id)?.DisplayStepLabel
+                ?? (index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)))
+            .ToDictionary(value => value.Id, value => "Step " + value.Label, StringComparer.Ordinal);
+        string Steps(IReadOnlyList<string> ids) =>
+            string.Join(", ", ids.Select(id => labels.GetValueOrDefault(id, "unavailable step")));
+        var after = gate.AfterTaskIds ?? [];
+        var before = gate.BeforeTaskIds ?? [];
+        if (after.Count == 0 && before.Count == 0) return "At the end of the plan";
+        return (after.Count > 0 ? "After " + Steps(after) : "At the start of the plan") +
+               (before.Count > 0 ? " \u00b7 before " + Steps(before) : " \u00b7 end of plan");
     }
 
     private StackPanel CreateEditorPanel(string heading, out TextBlock status)
@@ -8134,31 +8355,6 @@ internal sealed class PlanViewerWindow : ChromedWindow
         value.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n')
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .ToArray();
-
-    private static bool TryParseProofRequirements(
-        string value,
-        out IReadOnlyList<DecomposedTaskProofRequirement> requirements,
-        out string? error)
-    {
-        var result = new List<DecomposedTaskProofRequirement>();
-        foreach (var line in ParseEditorLines(value))
-        {
-            var parts = line.Split('|', 5, StringSplitOptions.TrimEntries);
-            if (parts.Length < 3 || parts.Take(3).Any(string.IsNullOrWhiteSpace))
-            {
-                requirements = [];
-                error = "Each proof requirement must be: ID | type | title | description | optional question.";
-                return false;
-            }
-            result.Add(new DecomposedTaskProofRequirement(
-                parts[0], parts[1], parts.Length >= 4 ? parts[3] : string.Empty,
-                parts.Length == 5 && !string.IsNullOrWhiteSpace(parts[4]) ? parts[4] : null,
-                Title: parts[2]));
-        }
-        requirements = result;
-        error = null;
-        return true;
-    }
 
     private void PopulateTaskDetail(PlanTask task, Plan? plan)
     {
@@ -9463,22 +9659,15 @@ internal sealed class PlanViewerWindow : ChromedWindow
             return;
 
         _detailDocument.Blocks.Clear();
+        if (_isInspectorEditing && AppendApprovalContractEditor(gate))
+            return;
 
         // Title
-        var titlePara = new Paragraph(new Run("Approval Gate") { FontWeight = FontWeights.Bold });
+        var titlePara = new Paragraph(new Run(HumanCheckpointEditor.ResolveTitle(gate.Title)) { FontWeight = FontWeights.Bold });
         titlePara.SetResourceReference(TextElement.ForegroundProperty, "ImportantText");
         titlePara.SetResourceReference(TextElement.FontSizeProperty, "FontSizeLarge");
         titlePara.Margin = new Thickness(0, 0, 0, 4);
         _detailDocument.Blocks.Add(titlePara);
-
-        if (_isInspectorEditing)
-        {
-            var idPara = new Paragraph(new Run(gate.GateId) { FontFamily = new FontFamily("Consolas") });
-            idPara.SetResourceReference(TextElement.ForegroundProperty, "SubtleText");
-            idPara.SetResourceReference(TextElement.FontSizeProperty, "FontSizeSmall");
-            idPara.Margin = new Thickness(0, 0, 0, 4);
-            _detailDocument.Blocks.Add(idPara);
-        }
 
         // Message
         if (!string.IsNullOrWhiteSpace(gate.Message))
@@ -9588,8 +9777,11 @@ internal sealed class PlanViewerWindow : ChromedWindow
             return;
         }
 
+        if (_isInspectorEditing && AppendApprovalContractEditor(gate))
+            return;
+
         // Title
-        var titlePara = new Paragraph(new Run("Approval Required") { FontWeight = FontWeights.Bold });
+        var titlePara = new Paragraph(new Run(gate.Title ?? "Approval Required") { FontWeight = FontWeights.Bold });
         titlePara.SetResourceReference(TextElement.ForegroundProperty, "ImportantText");
         titlePara.SetResourceReference(TextElement.FontSizeProperty, "FontSizeLarge");
         titlePara.Margin = new Thickness(0, 0, 0, 4);
@@ -9897,107 +10089,20 @@ internal sealed class PlanViewerWindow : ChromedWindow
         return string.IsNullOrWhiteSpace(question) ? [] : [question];
     }
 
-    private void AppendApprovalContractEditor(PlanApprovalGate gate)
+    private bool AppendApprovalContractEditor(PlanApprovalGate gate)
     {
         if (_detailDocument is null || _durablePlan is null || _onGatesChanged is null ||
             !_isInspectorEditing || !PlanGateManager.CanEditReviewContract(gate) ||
             !(_canEditReviewGuidance?.Invoke() ?? true))
-            return;
+            return false;
 
-        var editor = new StackPanel { Margin = new Thickness(0, 0, 0, 14) };
-
-        void AddLabel(string text)
-        {
-            var label = new TextBlock
-            {
-                Text = text,
-                FontWeight = FontWeights.SemiBold,
-                Margin = new Thickness(0, 6, 0, 3),
-            };
-            label.SetResourceReference(TextBlock.ForegroundProperty, "LabelText");
-            label.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeSmall");
-            editor.Children.Add(label);
-        }
-
-        TextBox AddEditor(string label, string? value, double minHeight)
-        {
-            AddLabel(label);
-            var textBox = new TextBox
-            {
-                Text = value ?? string.Empty,
-                TextWrapping = TextWrapping.Wrap,
-                AcceptsReturn = true,
-                MinHeight = minHeight,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                Padding = new Thickness(6, 4, 6, 4),
-            };
-            textBox.SetResourceReference(TextBox.ForegroundProperty, "BodyText");
-            textBox.SetResourceReference(TextBox.BackgroundProperty, "PanelBackground");
-            textBox.SetResourceReference(TextBox.BorderBrushProperty, "LineColor");
-            textBox.SetResourceReference(TextBox.FontSizeProperty, "FontSizeBody");
-            textBox.SetResourceReference(TextBox.CaretBrushProperty, "BodyText");
-            editor.Children.Add(textBox);
-            return textBox;
-        }
-
-        AddSectionHeader("Edit Review Guidance");
-        var messageEditor = AddEditor("Message", gate.Message, 54);
-        var questionEditor = AddEditor("Approval question", gate.Question, 54);
-
-        var proofEditors = new System.Collections.Generic.List<(
-            PlanTaskProofRequirement Requirement,
-            TextBox Title,
-            TextBox Description,
-            TextBox Question)>();
-        var proofRequirements = gate.ProofRequirements?.ToArray() ?? [];
-        if (proofRequirements.Length == 0)
-        {
-            proofRequirements =
-            [
-                new PlanTaskProofRequirement(
-                    "human-review", "human-observation", string.Empty),
-            ];
-        }
-
-        for (var index = 0; index < proofRequirements.Length; index++)
-        {
-            var requirement = proofRequirements[index];
-            var suffix = proofRequirements.Length == 1 ? string.Empty : $" {index + 1}";
-            var proofTitle = AddEditor(
-                $"Scenario title{suffix}",
-                PlanHumanReviewChecklist.ResolveDisplayTitle(
-                    requirement.Title,
-                    requirement.RequirementId),
-                36);
-            var description = AddEditor(
-                $"Human proof requirement{suffix} ({requirement.ProofType})",
-                requirement.Description,
-                48);
-            var proofQuestion = AddEditor(
-                $"Proof-specific question{suffix} (optional)",
-                requirement.Question,
-                42);
-            proofEditors.Add((requirement, proofTitle, description, proofQuestion));
-        }
-
-        var status = new TextBlock
-        {
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 6, 0, 0),
-        };
-        status.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
-        status.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeSmall");
-
-        var save = TranscriptQuickReplyFactory.CreateButton("Save review guidance", _quickReplyFontSize);
-        save.HorizontalAlignment = HorizontalAlignment.Left;
-        save.Margin = new Thickness(0, 10, 0, 0);
+        var editor = CreateEditorPanel("Edit human checkpoint", out var status);
+        var definition = PendingDecomposePlanAdapter.FromPlan(_durablePlan).Group
+            .ApprovalGates!.First(value => value.GateId == gate.GateId);
+        var fields = CreateHumanCheckpointFields(editor, definition);
         string? SaveReviewGuidance()
         {
-            if (string.IsNullOrWhiteSpace(messageEditor.Text) ||
-                string.IsNullOrWhiteSpace(questionEditor.Text))
-            {
-                return "Message and approval question are required.";
-            }
+            if (fields.Validate() is { } error) return error;
 
             var latestPlan = _durablePlan;
             var latestGate = latestPlan?.ApprovalGates.FirstOrDefault(candidate =>
@@ -10008,23 +10113,18 @@ internal sealed class PlanViewerWindow : ChromedWindow
                 return "This checkpoint changed or a plan revision started while you were editing it; guidance was not changed.";
             }
 
-            var proofs = proofEditors
-                .Where(item => !string.IsNullOrWhiteSpace(item.Description.Text))
-                .Select(item => item.Requirement with
-                {
-                    Title = item.Title.Text,
-                    Description = item.Description.Text,
-                    Question = string.IsNullOrWhiteSpace(item.Question.Text)
-                        ? null
-                        : item.Question.Text,
-                })
+            var proofs = fields.ReadChecks()
+                .Select(item => new PlanTaskProofRequirement(
+                    item.RequirementId, item.ProofType, item.Description, item.Question,
+                    item.AccessMode, item.VerificationRecipe, item.FixtureTaskId, item.FixtureOutputId, item.Title))
                 .ToArray();
             var updated = PlanGateManager.UpdateReviewContract(
                 latestPlan,
                 gate.GateId,
-                messageEditor.Text,
-                questionEditor.Text,
-                proofs);
+                fields.Instructions.Text,
+                fields.Question.Text,
+                proofs,
+                fields.Title.Text);
             if (ReferenceEquals(updated, latestPlan))
                 return null;
 
@@ -10039,17 +10139,10 @@ internal sealed class PlanViewerWindow : ChromedWindow
             }
             return null;
         }
-        save.Click += (_, _) =>
-        {
-            var error = SaveInspectorChanges();
-            status.Text = error ?? "Review guidance saved.";
-            status.SetResourceReference(TextBlock.ForegroundProperty, error is null ? "PriorityLow" : "PriorityHigh");
-        };
-        status.SetResourceReference(TextBlock.ForegroundProperty, "PriorityHigh");
-        editor.Children.Add(save);
         AddEditorActions(editor, status, SaveReviewGuidance);
 
         _detailDocument.Blocks.Add(new BlockUIContainer(editor) { Margin = new Thickness(0) });
+        return true;
     }
 
     private (IReadOnlyList<PlanTask>? Tasks, Dictionary<string, int> Levels) ResolveTasksAndLevels()
@@ -10467,7 +10560,8 @@ internal sealed class PlanViewerWindow : ChromedWindow
                 gate.AfterTaskIds ?? [],
                 gate.BeforeTaskIds ?? [],
                 PlanGateStatus.Pending,
-                Question: gate.Question))
+                Question: gate.Question,
+                Title: gate.Title))
             .ToArray();
         var dashedTaskEdges = PlanGateVisualizationPolicy.DashedEdges(
             tasks,

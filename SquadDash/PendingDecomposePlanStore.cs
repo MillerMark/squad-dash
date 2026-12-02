@@ -124,6 +124,8 @@ internal sealed class PendingDecomposePlanStore(string squadFolderPath)
         // Plans saved before task titles existed must retain their original revision. New plans
         // include titles in the approval contract because the title is user-visible work data.
         // Plans with approval gates use V3 so gate boundaries are included in the revision.
+        // V3/V4 serialize complete gate definitions, including optional titles. Omitting null
+        // titles on DecomposedGate preserves the serialized payload and hash of legacy plans.
         object payload;
         if (group.Validations is { Count: > 0 })
         {

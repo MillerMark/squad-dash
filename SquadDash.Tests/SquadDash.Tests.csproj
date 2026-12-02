@@ -632,6 +632,7 @@
     <Compile Include="..\SquadDash\DecomposedTaskGroup.cs" Link="Source\DecomposedTaskGroup.cs" />
     <Compile Include="..\SquadDash\DecomposedSubTaskJsonConverter.cs" Link="Source\DecomposedSubTaskJsonConverter.cs" />
     <Compile Include="..\SquadDash\TasksJsonParser.cs" Link="Source\TasksJsonParser.cs" />
+    <Compile Include="..\SquadDash\HumanCheckpointEditor.cs" Link="Source\HumanCheckpointEditor.cs" />
     <Compile Include="..\SquadDash\HumanVerificationReadinessPolicy.cs" Link="Source\HumanVerificationReadinessPolicy.cs" />
     <Compile Include="..\SquadDash\TaskPlanRepairPromptBuilder.cs" Link="Source\TaskPlanRepairPromptBuilder.cs" />
     <Compile Include="..\SquadDash\TaskPlanRepairRetryPolicy.cs" Link="Source\TaskPlanRepairRetryPolicy.cs" />

@@ -29,7 +29,7 @@ internal static class PlanRevisionDeltaApplier
         "proofRequirements", "amendmentGateId", "executionMode", "verificationLevel",
         "contractExamples");
     private static readonly IReadOnlySet<string> GatePatchFields = Set(
-        "message", "afterTaskIds", "beforeTaskIds", "proofRequirements", "question");
+        "message", "afterTaskIds", "beforeTaskIds", "proofRequirements", "question", "title");
     private static readonly IReadOnlySet<string> ValidationPatchFields = Set(
         "title", "description", "afterTaskIds", "beforeTaskIds", "assertions", "outputIds",
         "mode", "commands", "revalidateAtCompletion");

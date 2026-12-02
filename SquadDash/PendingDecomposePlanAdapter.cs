@@ -116,7 +116,8 @@ internal static class PendingDecomposePlanAdapter
                         requirement.Title)).ToArray(),
                 AfterTaskIdsSpecified: g.AfterTaskIds is not null,
                 BeforeTaskIdsSpecified: g.BeforeTaskIds is not null,
-                DependsOnGateIds: g.DependsOnGateIds)).ToArray()
+                DependsOnGateIds: g.DependsOnGateIds,
+                Title: g.Title)).ToArray()
             : [];
 
     internal static IReadOnlyList<PlanValidationNode> MapValidations(DecomposedTaskGroup group) =>
@@ -203,7 +204,8 @@ internal static class PendingDecomposePlanAdapter
                             requirement.VerificationRecipe,
                             requirement.FixtureTaskId,
                             requirement.FixtureOutputId,
-                            requirement.Title)).ToArray()))
+                            requirement.Title)).ToArray(),
+                    Title: g.Title))
                 .ToArray()
             : null;
 
