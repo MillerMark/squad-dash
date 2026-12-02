@@ -282,6 +282,85 @@ internal sealed class TranscriptQuickReplyFactoryTests
     }
 
     [Test]
+    public void RefreshPendingDecomposeApprovalSurface_RebindsRevisionAtOriginalPosition()
+    {
+        var document = new FlowDocument();
+        var planTurn = new Section();
+        var historicalLink = new Paragraph(new Run("Historical plan receipt"))
+        {
+            Tag = new PendingDecomposePlanLinkTag("PLAN-EDITED", "revision-1"),
+        };
+        var historicalActions = TranscriptQuickReplyFactory.CreateContainer(
+            new WrapPanel(),
+            new PendingDecomposeApprovalTag("PLAN-EDITED", "revision-1"));
+        planTurn.Blocks.Add(historicalLink);
+        planTurn.Blocks.Add(historicalActions);
+        document.Blocks.Add(planTurn);
+        var laterTurn = new Section(new Paragraph(new Run("Later transcript content")));
+        document.Blocks.Add(laterTurn);
+
+        var refreshedLink = new Paragraph(new Run("Current plan receipt"))
+        {
+            Tag = new PendingDecomposePlanLinkTag("PLAN-EDITED", "revision-2"),
+        };
+        var refreshedActions = TranscriptQuickReplyFactory.CreateContainer(
+            new WrapPanel(),
+            new PendingDecomposeApprovalTag("PLAN-EDITED", "revision-2"));
+
+        var refreshed = TranscriptQuickReplyFactory.RefreshPendingDecomposeApprovalSurface(
+            document.Blocks,
+            "PLAN-EDITED",
+            refreshedLink,
+            refreshedActions);
+
+        var allBlocks = EnumerateBlocks(document.Blocks).ToArray();
+        Assert.Multiple(() =>
+        {
+            Assert.That(refreshed, Is.True);
+            Assert.That(planTurn.Blocks.FirstBlock, Is.SameAs(refreshedLink));
+            Assert.That(refreshedLink.NextBlock, Is.SameAs(refreshedActions));
+            Assert.That(document.Blocks.LastBlock, Is.SameAs(laterTurn));
+            Assert.That(allBlocks.Count(block => block.Tag is PendingDecomposePlanLinkTag), Is.EqualTo(1));
+            Assert.That(allBlocks.Count(block => block.Tag is PendingDecomposeApprovalTag), Is.EqualTo(1));
+            Assert.That(
+                TranscriptQuickReplyFactory.ContainsPendingDecomposeApprovalSurface(
+                    document.Blocks, "PLAN-EDITED", "revision-2"),
+                Is.True);
+            Assert.That(
+                TranscriptQuickReplyFactory.ContainsPendingDecomposeApprovalSurface(
+                    document.Blocks, "PLAN-EDITED", "revision-1"),
+                Is.False);
+        });
+    }
+
+    [Test]
+    public void RefreshPendingDecomposeApprovalSurface_WithoutAnchorDoesNotInventTranscriptPosition()
+    {
+        var document = new FlowDocument(new Paragraph(new Run("Ordinary transcript content")));
+        var refreshedLink = new Paragraph(new Run("Current plan receipt"))
+        {
+            Tag = new PendingDecomposePlanLinkTag("PLAN-HIDDEN", "revision-2"),
+        };
+        var refreshedActions = TranscriptQuickReplyFactory.CreateContainer(
+            new WrapPanel(),
+            new PendingDecomposeApprovalTag("PLAN-HIDDEN", "revision-2"));
+
+        var refreshed = TranscriptQuickReplyFactory.RefreshPendingDecomposeApprovalSurface(
+            document.Blocks,
+            "PLAN-HIDDEN",
+            refreshedLink,
+            refreshedActions);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refreshed, Is.False);
+            Assert.That(document.Blocks, Has.Count.EqualTo(1));
+            Assert.That(document.Blocks.Contains(refreshedLink), Is.False);
+            Assert.That(document.Blocks.Contains(refreshedActions), Is.False);
+        });
+    }
+
+    [Test]
     public void ContainsPlanPreflightRecovery_MatchesRevisionAndAction()
     {
         var document = new FlowDocument();

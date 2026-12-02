@@ -369,6 +369,63 @@ internal static class TranscriptQuickReplyFactory
     }
 
     /// <summary>
+    /// Rebinds an existing pending-plan receipt and its actions to a newer revision while
+    /// preserving the position of the first historical surface. Returns false when the
+    /// transcript has no surface for that plan, so a background revision change cannot make
+    /// an Inbox-owned or otherwise hidden decision look like a new transcript response.
+    /// </summary>
+    internal static bool RefreshPendingDecomposeApprovalSurface(
+        BlockCollection blocks,
+        string groupId,
+        Block planLink,
+        BlockUIContainer actions)
+    {
+        var inserted = false;
+        RefreshPendingDecomposeApprovalSurfaceCore(
+            blocks,
+            groupId,
+            planLink,
+            actions,
+            ref inserted);
+        return inserted;
+    }
+
+    private static void RefreshPendingDecomposeApprovalSurfaceCore(
+        BlockCollection blocks,
+        string groupId,
+        Block planLink,
+        BlockUIContainer actions,
+        ref bool inserted)
+    {
+        foreach (var block in blocks.ToArray())
+        {
+            var isMatchingLink = block.Tag is PendingDecomposePlanLinkTag linkTag &&
+                                 string.Equals(linkTag.GroupId, groupId, StringComparison.Ordinal);
+            var isMatchingActions = block.Tag is PendingDecomposeApprovalTag approvalTag &&
+                                    string.Equals(approvalTag.GroupId, groupId, StringComparison.Ordinal);
+            if (isMatchingLink || isMatchingActions)
+            {
+                if (!inserted)
+                {
+                    blocks.InsertBefore(block, planLink);
+                    blocks.InsertAfter(planLink, actions);
+                    inserted = true;
+                }
+                blocks.Remove(block);
+                continue;
+            }
+
+            if (block is Section section)
+                RefreshPendingDecomposeApprovalSurfaceCore(
+                    section.Blocks,
+                    groupId,
+                    planLink,
+                    actions,
+                    ref inserted);
+        }
+    }
+
+    /// <summary>
     /// Replaces a pending plan's historical receipt and action card with one compact Inbox
     /// receipt at the position of the first historical surface. Returns false when no surface
     /// survived transcript hydration; callers should not invent a new transcript position.
