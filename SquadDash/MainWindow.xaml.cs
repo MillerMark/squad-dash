@@ -55778,7 +55778,7 @@ public partial class MainWindow : Window
                 {
                     var folderName = Path.GetFileName(workspacePath);
                     var projectName = _currentWorkspace.SolutionName ?? folderName;
-                    var details = $"Project Name: {projectName}\nFolder: {folderName}";
+                    var details = $"Project Name: {projectName}\nFolder: {workspacePath}";
                     Clipboard.SetText(details);
                 }
             }
