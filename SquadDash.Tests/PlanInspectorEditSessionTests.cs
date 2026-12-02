@@ -607,6 +607,63 @@ internal sealed class PlanInspectorEditSessionTests
         });
     }
 
+    [Test]
+    public void Viewer_StartClick_DisablesUntilExecutingStateArrives()
+    {
+        RunWithViewer(fixture =>
+        {
+            var approved = fixture.Durable with { LifecycleStatus = PlanLifecycleStatus.Approved };
+            var startCalls = 0;
+            var window = new PlanViewerWindow(
+                PendingDecomposePlanAdapter.FromPlan(approved), approved.Branch, 12,
+                durablePlan: approved,
+                onStartPlan: _ => startCalls++,
+                onPausePlan: _ => { },
+                isReadOnlyFixture: true);
+            try
+            {
+                var holder = GetField<Border>(window, "_contentHolder");
+                var start = EditorDescendants(holder).OfType<Button>()
+                    .Single(button => Equals(button.Content, "Start"));
+
+                start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.That(start.IsEnabled, Is.False,
+                    "The clicked control must disable before the asynchronous start can yield.");
+                DrainViewerDispatcher();
+
+                holder = GetField<Border>(window, "_contentHolder");
+                var starting = EditorDescendants(holder).OfType<Button>()
+                    .Single(button => Equals(button.Content, "Starting…"));
+                Assert.That(starting.IsEnabled, Is.False);
+                starting.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.Multiple(() =>
+                {
+                    Assert.That(startCalls, Is.EqualTo(1));
+                    Assert.That(starting.IsEnabled, Is.False);
+                    Assert.That(GetField<bool>(window, "_isStartActionPending"), Is.True);
+                });
+
+                var executing = approved with { LifecycleStatus = PlanLifecycleStatus.Executing };
+                InvokeViewer(window, "ApplyLiveUpdate", executing);
+                DrainViewerDispatcher();
+
+                holder = GetField<Border>(window, "_contentHolder");
+                var pause = EditorDescendants(holder).OfType<Button>()
+                    .Single(button => Equals(button.Content, "Pause"));
+                Assert.Multiple(() =>
+                {
+                    Assert.That(pause.IsEnabled, Is.True);
+                    Assert.That(GetField<bool>(window, "_isStartActionPending"), Is.False);
+                });
+            }
+            finally
+            {
+                window.Close();
+                DrainViewerDispatcher();
+            }
+        });
+    }
+
     private static void RunWithEditorResources(Action action)
     {
         WpfTestContext.Run(() =>

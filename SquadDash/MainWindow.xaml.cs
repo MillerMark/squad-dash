@@ -17155,8 +17155,24 @@ public partial class MainWindow : Window
                   }
             : null;
         Action<Plan>? onStartPlan = allowDurableMutations && durablePlan?.LifecycleStatus == PlanLifecycleStatus.Approved
-            ? p => _ = QueueOrStartDurablePlanAsync(p)
+            ? p => _ = StartPlanFromViewerAsync(p)
             : null;
+        async Task StartPlanFromViewerAsync(Plan planToStart)
+        {
+            try
+            {
+                await QueueOrStartDurablePlanAsync(planToStart);
+            }
+            catch (Exception ex)
+            {
+                var current = _planStore?.Load(planToStart.PlanId) ?? planToStart;
+                win?.SetStartActionFailed(current, ex.Message);
+                ReportPlanActionIssue(
+                    planToStart.PlanId,
+                    "Plan did not start",
+                    ex.Message);
+            }
+        }
         var isSafelyResumable = durablePlan is not null &&
                                 PlanRecoveryResumePolicy.IsSafelyResumable(durablePlan);
         Action<Plan>? onResumePlan = allowDurableMutations && durablePlan is not null &&
@@ -17176,7 +17192,10 @@ public partial class MainWindow : Window
                       executingWithoutRunner)
                   {
                       if (_isPromptRunning || IsLoopRunning || _queueDrainActive)
+                      {
+                          RemovePlanPauseRequestedEntries(current.PlanId);
                           ScheduleApprovalResumeWhenIdle(current.PlanId);
+                      }
                       else
                           await StartOrResumeDurablePlanAsync(current);
                   }
@@ -23356,6 +23375,9 @@ public partial class MainWindow : Window
         if (plan is null || PlanLifecycleStatus.IsTerminal(plan.LifecycleStatus))
             return;
 
+        // Once continuation has been accepted, pause-request actions are historical. Retire
+        // them even when an equivalent resume command is already queued.
+        RemovePlanPauseRequestedEntries(planId);
         var existingCommands = _promptQueue.Items.Where(item =>
             string.Equals(item.SourceTag, QueuedPlanRuntimeCommandTag, StringComparison.Ordinal) &&
             string.Equals(item.PlanScopeId, planId, StringComparison.Ordinal)).ToArray();
@@ -65461,7 +65483,10 @@ public partial class MainWindow : Window
             throw new InvalidOperationException(
                 decision.RejectionReason ?? "The plan runtime rejected the start or resume command.");
         if (!(_planStore.Load(plan.PlanId) ?? decision.Plan).IsPaused)
+        {
+            RemovePlanPauseRequestedEntries(plan.PlanId);
             RestorePendingPlanRevisionApprovalCards();
+        }
     }
 
     private async Task<PlanRuntimeDecision> RunWorkspacePreflightHostAsync(
@@ -66088,6 +66113,7 @@ public partial class MainWindow : Window
         }
 
         ClearPlanActionIssue(plan.PlanId);
+        RemovePlanPauseRequestedEntries(plan.PlanId);
         ScheduleApprovalResumeWhenIdle(current.PlanId);
         ShowSystemTranscriptEntry(
             "Resume requested. SquadDash will run branch and worktree preflight after the current task reaches its boundary.");
@@ -66132,18 +66158,9 @@ public partial class MainWindow : Window
     }
 
     private void RemovePlanPauseRequestedEntries(string planId)
-    {
-        var entries = CoordinatorThread.Document.Blocks
-            .OfType<BlockUIContainer>()
-            .Where(container =>
-                container.Tag is PlanPauseRequestedTag tag &&
-                string.Equals(tag.PlanId, planId, StringComparison.Ordinal))
-            .ToArray();
-        foreach (var entry in entries)
-            CoordinatorThread.Document.Blocks.Remove(entry);
-    }
-
-    private sealed record PlanPauseRequestedTag(string PlanId, string Revision);
+        => TranscriptQuickReplyFactory.RemovePlanPauseRequestedContainers(
+            CoordinatorThread.Document.Blocks,
+            planId);
 
     private async void AbortCurrentPlanWork(Plan plan)
     {

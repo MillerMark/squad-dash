@@ -15,6 +15,7 @@ internal enum QuickReplyTone
 
 internal sealed record PendingDecomposeApprovalTag(string GroupId, string Revision);
 internal sealed record PendingDecomposePlanLinkTag(string GroupId, string Revision);
+internal sealed record PlanPauseRequestedTag(string PlanId, string Revision);
 internal sealed record PendingDecomposeInboxBannerTag(string GroupId, string Revision);
 internal sealed record PlanStagingFailureTag(string? GroupId);
 internal sealed record DecomposeRecoveryTag(string GroupId, string Revision, string TaskId);
@@ -349,6 +350,30 @@ internal static class TranscriptQuickReplyFactory
             if (block is Section section)
                 RemovePendingDecomposeApprovalContainers(section.Blocks, createMissingPlanLink);
         }
+    }
+
+    /// <summary>
+    /// Removes every live pause-request action card for one plan, including cards nested in a
+    /// materialized transcript turn. The explanatory transcript message remains as history.
+    /// </summary>
+    internal static int RemovePlanPauseRequestedContainers(BlockCollection blocks, string planId)
+    {
+        var removed = 0;
+        foreach (var block in blocks.ToArray())
+        {
+            if (block is BlockUIContainer { Tag: PlanPauseRequestedTag tag } &&
+                string.Equals(tag.PlanId, planId, StringComparison.Ordinal))
+            {
+                blocks.Remove(block);
+                removed++;
+                continue;
+            }
+
+            if (block is Section section)
+                removed += RemovePlanPauseRequestedContainers(section.Blocks, planId);
+        }
+
+        return removed;
     }
 
     /// <summary>

@@ -148,6 +148,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
     private string? _reviewStatusMessage;
     private TextBlock? _actionStatusText;
     private string? _actionStatusMessage;
+    private bool _isStartActionPending;
     private (Dictionary<string, Point> OldPositions, IReadOnlyList<string> AffectedTaskIds)? _pendingAnimation;
     private int _buildSeq;
     private readonly PlanGraphEdgeRenderingContract _graphEdgeRenderingContract;
@@ -790,6 +791,12 @@ internal sealed class PlanViewerWindow : ChromedWindow
     private void ApplyLiveUpdate(Plan updatedPlan)
     {
         if (_plan is null) return;
+        if (updatedPlan.LifecycleStatus != PlanLifecycleStatus.Approved)
+        {
+            _isStartActionPending = false;
+            if (_actionStatusMessage?.StartsWith("Starting plan:", StringComparison.Ordinal) == true)
+                _actionStatusMessage = null;
+        }
         var autoScrollForPlanProgress = HasNewActiveTask(_durablePlan, updatedPlan) ||
                                         HasJustCompleted(_durablePlan, updatedPlan);
         var displayedPlan = ApplyCommittedColumnReorder(updatedPlan);
@@ -999,8 +1006,21 @@ internal sealed class PlanViewerWindow : ChromedWindow
             }
             else if (durablePlan.LifecycleStatus == PlanLifecycleStatus.Approved && onStartPlan is not null)
             {
-                AddPrimaryButton("Start", "Begin executing this approved plan.",
-                    () => RunAfterInspectorEdit(onStartPlan, durablePlan));
+                Button? startButton = null;
+                startButton = AddPrimaryButton(
+                    _isStartActionPending ? "Starting…" : "Start",
+                    _isStartActionPending
+                        ? "SquadDash is starting this plan and waiting for its durable execution state."
+                        : "Begin executing this approved plan.",
+                    () =>
+                    {
+                        // Disable the exact control synchronously, before any host preflight or
+                        // dispatcher-rendered rebuild can allow a second physical click through.
+                        startButton!.IsEnabled = false;
+                        if (!BeginStartPlan(onStartPlan, durablePlan) && !_isStartActionPending)
+                            startButton.IsEnabled = true;
+                    },
+                    enabled: !_isStartActionPending);
             }
             else if (durablePlan.LifecycleStatus == PlanLifecycleStatus.Executing &&
                      planRunnerActive && onPausePlan is not null)
@@ -5026,6 +5046,8 @@ internal sealed class PlanViewerWindow : ChromedWindow
 
     internal void RefreshPlan(PendingDecomposePlan plan, Plan durablePlan)
     {
+        if (durablePlan.LifecycleStatus != PlanLifecycleStatus.Approved)
+            _isStartActionPending = false;
         var displayedDurablePlan = ApplyCommittedColumnReorder(durablePlan);
         var displayedPlan = _lastCommittedColumnOrder is null
             ? plan
@@ -5035,6 +5057,33 @@ internal sealed class PlanViewerWindow : ChromedWindow
         _editHistory?.ReplaceCurrent(displayedPlan.Group);
         RebuildPreservingScroll(displayedPlan, displayedDurablePlan);
         Title = $"Plan — {displayedDurablePlan.DisplayName}";
+    }
+
+    private bool BeginStartPlan(Action<Plan> action, Plan displayedPlan)
+    {
+        if (_isStartActionPending || !TryLeaveInspectorEdit())
+            return false;
+
+        var current = _durablePlan ?? displayedPlan;
+        _isStartActionPending = true;
+        _actionStatusMessage = "Starting plan: waiting for durable execution state…";
+        RebuildPreservingScroll(_plan ?? PendingDecomposePlanAdapter.FromPlan(current), current);
+        try
+        {
+            action(current);
+        }
+        catch (Exception ex)
+        {
+            SetStartActionFailed(current, ex.Message);
+        }
+        return true;
+    }
+
+    internal void SetStartActionFailed(Plan current, string message)
+    {
+        _isStartActionPending = false;
+        _actionStatusMessage = "Plan did not start: " + message;
+        RefreshPlan(PendingDecomposePlanAdapter.FromPlan(current), current);
     }
 
     private bool ApplyStagedMutation(

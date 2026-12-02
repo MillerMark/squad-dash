@@ -234,6 +234,33 @@ internal sealed class TranscriptQuickReplyFactoryTests
     }
 
     [Test]
+    public void RemovePlanPauseRequestedContainers_RemovesNestedCardsForOnlyRequestedPlan()
+    {
+        var document = new FlowDocument();
+        var nested = new Section();
+        var target = TranscriptQuickReplyFactory.CreateContainer(
+            new WrapPanel(),
+            new PlanPauseRequestedTag("PLAN-A", "revision-1"));
+        var unrelated = TranscriptQuickReplyFactory.CreateContainer(
+            new WrapPanel(),
+            new PlanPauseRequestedTag("PLAN-B", "revision-1"));
+        nested.Blocks.Add(target);
+        nested.Blocks.Add(unrelated);
+        document.Blocks.Add(nested);
+
+        var removed = TranscriptQuickReplyFactory.RemovePlanPauseRequestedContainers(
+            document.Blocks,
+            "PLAN-A");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(removed, Is.EqualTo(1));
+            Assert.That(nested.Blocks.Contains(target), Is.False);
+            Assert.That(nested.Blocks.Contains(unrelated), Is.True);
+        });
+    }
+
+    [Test]
     public void ReplacePendingDecomposeApprovalSurface_PlanTurnThenEmptySystemTurn_RestoresOneActionCardAtEnd()
     {
         var document = new FlowDocument();
