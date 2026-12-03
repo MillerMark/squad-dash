@@ -45832,6 +45832,12 @@ public partial class MainWindow : Window
         // only after every saved queue ID has been restored, and before dispatch is released.
         ReconcileRestoredPlanRevisionWorkflow(readOnly: true);
 
+        // A repaired result may have been persisted immediately before restart while an older
+        // held repair for the same plan was still in the queue. That stale item can never become
+        // ready, and a queued loop waits for complete drain. Remove it before startup decides
+        // whether to drain the queue or reclaim the durable result.
+        RemoveObsoletePlanResultRepairQueueItems("startup-restore");
+
         // All queue-owned startup state is now coherent. Publish one canonical
         // snapshot before queued dispatcher work or loop/plan resume callbacks run.
         CompleteQueueStateHydration();

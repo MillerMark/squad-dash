@@ -21,6 +21,36 @@ internal static class PlanRepairReplayPolicy
         IsRepairForPlan(item, planId) &&
         string.Equals(item.HoldReason, BuildPausedPlanHoldReason(planId), StringComparison.Ordinal);
 
+    /// <summary>
+    /// Once a terminal repair result has been durably captured, every older unclaimed repair
+    /// prompt for that plan is obsolete. Leaving one held across restart prevents the queue from
+    /// ever becoming drained, which in turn strands the loop before it can reclaim the result.
+    /// The currently claimed repair remains owned by normal dispatch cleanup.
+    /// </summary>
+    internal static IReadOnlyList<string> FindObsoleteRepairQueueItemIds(
+        ActiveLoopExecutionState? execution,
+        IReadOnlyList<PromptQueueItem> items)
+    {
+        if (execution is null ||
+            string.IsNullOrWhiteSpace(execution.DecomposeGroupId) ||
+            string.IsNullOrWhiteSpace(execution.DecomposeRevision) ||
+            string.IsNullOrWhiteSpace(execution.RecoveryTaskId) ||
+            !HasMatchingTerminalResult(
+                execution,
+                execution.DecomposeGroupId,
+                execution.DecomposeRevision,
+                execution.RecoveryTaskId,
+                capturedResult: null))
+            return Array.Empty<string>();
+
+        return items
+            .Where(item =>
+                !item.IsClaimed &&
+                IsRepairForPlan(item, execution.DecomposeGroupId))
+            .Select(item => item.Id)
+            .ToArray();
+    }
+
     internal static string BuildQueueDescription(string repairPrompt) =>
         repairPrompt.Contains(
             "each implementation step must produce exactly one atomic commit",

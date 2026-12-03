@@ -74,11 +74,52 @@ internal sealed class PlanProviderResponseCaptureHostTests
         });
     }
 
+    [Test]
+    public void ValidTaskRepair_NotifiesQueueCleanupOnlyAfterPendingResultIsPersisted()
+    {
+        PendingRepairResult? persisted = null;
+        var host = CreateHost(
+            dispatch: new PlanProviderDispatchContext(
+                true,
+                true,
+                PlanRepairReplayPolicy.TaskResultRepairSourceTag),
+            activePlanId: null,
+            configureExecution: execution => execution with
+            {
+                ActiveVerificationTaskId = null,
+                RecoveryTaskId = "PLAN-001-001",
+            },
+            pendingRepairPersisted: value => persisted = value);
+        var result = new DecomposeStepResult(
+            "PLAN-001",
+            "PLAN-001-001",
+            "revision-1",
+            "complete",
+            "abc1234",
+            "done",
+            [],
+            new DecomposeStepVerification("passed", "dotnet test", "passed"),
+            null,
+            null);
+        var raw = DecomposeStepResultParser.Marker + "\n" + JsonSerializer.Serialize(result);
+
+        var captured = host.Capture(raw);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(captured, Is.True);
+            Assert.That(persisted, Is.Not.Null);
+            Assert.That(persisted!.TaskId, Is.EqualTo("PLAN-001-001"));
+        });
+    }
+
     private static PlanProviderResponseCaptureHost CreateHost(
         PlanProviderDispatchContext? dispatch = null,
         Action<PlanProviderResponseCaptureSnapshot>? apply = null,
         string executionPlanId = "PLAN-001",
-        string? activePlanId = "PLAN-001")
+        string? activePlanId = "PLAN-001",
+        Func<ActiveLoopExecutionState, ActiveLoopExecutionState>? configureExecution = null,
+        Action<PendingRepairResult>? pendingRepairPersisted = null)
     {
         ActiveLoopExecutionState? execution = new(
             "loop.md",
@@ -87,6 +128,7 @@ internal sealed class PlanProviderResponseCaptureHostTests
             "revision-1",
             RecoveryTaskId: "PLAN-001-001",
             ActiveVerificationTaskId: "PLAN-001-001");
+        execution = configureExecution?.Invoke(execution) ?? execution;
         return new PlanProviderResponseCaptureHost(new PlanProviderResponseCapturePorts(
             () => execution,
             value => execution = value,
@@ -96,6 +138,7 @@ internal sealed class PlanProviderResponseCaptureHostTests
             () => "revision-1",
             _ => (false, null),
             () => new PlanTaskVerificationResponseCaptureState(null, null, null),
-            apply ?? (_ => { })));
+            apply ?? (_ => { }),
+            pendingRepairPersisted));
     }
 }

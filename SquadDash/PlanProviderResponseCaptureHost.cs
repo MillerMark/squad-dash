@@ -25,7 +25,8 @@ internal sealed record PlanProviderResponseCapturePorts(
     Func<string?> GetCurrentRevision,
     Func<string?, (bool HasInboxDelivery, string? Error)> ValidateInboxDelivery,
     Func<PlanTaskVerificationResponseCaptureState> GetVerificationCapture,
-    Action<PlanProviderResponseCaptureSnapshot> ApplySnapshot);
+    Action<PlanProviderResponseCaptureSnapshot> ApplySnapshot,
+    Action<PendingRepairResult>? PendingRepairPersisted = null);
 
 /// <summary>
 /// Captures one provider completion into the plan protocol projections. This host boundary owns
@@ -145,6 +146,7 @@ internal sealed class PlanProviderResponseCaptureHost
             }
 
             _ports.SetActiveExecution(activeExecution with { PendingRepairResult = pending });
+            _ports.PendingRepairPersisted?.Invoke(pending!);
             SquadDashTrace.Write(
                 "PlanRepair",
                 $"Persisted repaired task result plan={pending!.GroupId} task={pending.TaskId} " +

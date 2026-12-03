@@ -37,7 +37,29 @@ public partial class MainWindow
                 _capturedDecomposeStepResult = snapshot.StepResult;
                 _capturedDecomposeStepResultError = snapshot.StepResultError;
                 _capturedDecomposeStepResultViolations = snapshot.StepResultViolations;
-            }));
+            },
+            _ => RemoveObsoletePlanResultRepairQueueItems("repair-result-captured")));
+
+    private int RemoveObsoletePlanResultRepairQueueItems(string reason)
+    {
+        var execution = _conversationManager.ConversationState.ActiveLoopExecution;
+        var obsoleteIds = PlanRepairReplayPolicy.FindObsoleteRepairQueueItemIds(
+            execution,
+            _promptQueue.Items);
+        foreach (var id in obsoleteIds)
+            _promptQueue.Remove(id);
+
+        if (obsoleteIds.Count > 0)
+        {
+            SquadDashTrace.Write(
+                "PlanRepair",
+                $"Removed {obsoleteIds.Count} obsolete result repair queue item(s) " +
+                $"plan={execution?.DecomposeGroupId ?? "(none)"} reason={reason}.");
+            SyncQueuePanel();
+        }
+
+        return obsoleteIds.Count;
+    }
 
     /// <summary>
     /// Composes WPF operations into the plan engine's host boundary. Durable effect routing and

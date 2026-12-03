@@ -131,6 +131,107 @@ internal sealed class PendingRepairResultTests
         });
     }
 
+    [Test]
+    public void RestartWithPersistedTerminalResult_RemovesStaleHeldRepairWithoutRemovingClaimedTurn()
+    {
+        var result = CreateValidResult(attemptId: "attempt-1");
+        var execution = CreateExecution(pendingResult: CreatePending(result: result));
+        var reloaded = JsonSerializer.Deserialize<ActiveLoopExecutionState>(
+            JsonSerializer.Serialize(execution));
+        var staleHeldRepair = new PromptQueueItem
+        {
+            Text = "old repair",
+            IsSystemInjected = true,
+            IsLocked = true,
+            IsHeld = true,
+            HoldReason = PlanRepairReplayPolicy.BuildPausedPlanHoldReason("group-1"),
+            SourceTag = PlanRepairReplayPolicy.TaskResultRepairSourceTag,
+            PlanScopeId = "group-1",
+        };
+        var claimedCurrentRepair = new PromptQueueItem
+        {
+            Text = "current repair",
+            IsSystemInjected = true,
+            IsLocked = true,
+            IsClaimed = true,
+            SourceTag = PlanRepairReplayPolicy.TaskResultRepairSourceTag,
+            PlanScopeId = "group-1",
+        };
+        var unrelatedRepair = new PromptQueueItem
+        {
+            Text = "other plan repair",
+            IsSystemInjected = true,
+            IsLocked = true,
+            SourceTag = PlanRepairReplayPolicy.TaskResultRepairSourceTag,
+            PlanScopeId = "group-2",
+        };
+
+        var obsolete = PlanRepairReplayPolicy.FindObsoleteRepairQueueItemIds(
+            reloaded,
+            [staleHeldRepair, claimedCurrentRepair, unrelatedRepair]);
+
+        Assert.That(obsolete, Is.EqualTo(new[] { staleHeldRepair.Id }));
+    }
+
+    [Test]
+    public void RestartWithOnlyStaleHeldRepair_ReconciliationDrainsQueueAndResumesLoopImmediately()
+    {
+        var result = CreateValidResult(attemptId: "attempt-1");
+        var reloaded = JsonSerializer.Deserialize<ActiveLoopExecutionState>(
+            JsonSerializer.Serialize(CreateExecution(
+                pendingResult: CreatePending(result: result))));
+        var queue = new PromptQueue();
+        queue.EnqueueItem(new PromptQueueItem
+        {
+            Text = "repair from an earlier step",
+            IsSystemInjected = true,
+            IsLocked = true,
+            IsHeld = true,
+            HoldReason = PlanRepairReplayPolicy.BuildPausedPlanHoldReason("group-1"),
+            SourceTag = PlanRepairReplayPolicy.TaskResultRepairSourceTag,
+            PlanScopeId = "group-1",
+        });
+
+        var obsolete = PlanRepairReplayPolicy.FindObsoleteRepairQueueItemIds(
+            reloaded,
+            queue.Items);
+        foreach (var id in obsolete)
+            queue.Remove(id);
+        var startupAction = LoopStartupResumePolicy.Resolve(
+            reloaded,
+            loopAlreadyQueued: false,
+            queueHasReadyItems: queue.HasReadyItems,
+            startupShiftHeld: false,
+            hasPendingQuickReplies: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(queue.IsDrained, Is.True);
+            Assert.That(startupAction, Is.EqualTo(LoopStartupResumeAction.StartImmediately));
+        });
+    }
+
+    [Test]
+    public void RestartWithMalformedPendingResult_PreservesRepairQueueForAnotherCorrection()
+    {
+        var execution = CreateExecution(pendingResult: CreatePending(
+            result: null,
+            errorText: "result envelope is malformed"));
+        var heldRepair = new PromptQueueItem
+        {
+            Text = "repair again",
+            IsHeld = true,
+            SourceTag = PlanRepairReplayPolicy.TaskResultRepairSourceTag,
+            PlanScopeId = "group-1",
+        };
+
+        var obsolete = PlanRepairReplayPolicy.FindObsoleteRepairQueueItemIds(
+            execution,
+            [heldRepair]);
+
+        Assert.That(obsolete, Is.Empty);
+    }
+
     // ── 1. Normal consumption ──────────────────────────────────────────────────
 
     [Test]
