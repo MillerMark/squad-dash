@@ -616,6 +616,28 @@ internal sealed class PlanStateMachineTests
     }
 
     [Test]
+    public void ProviderSendSuccess_AfterRetryingFailure_RestoresExecutingPhase()
+    {
+        var plan = BeginSend(MakePlan(PlanLifecycleStatus.Executing));
+        plan = _machine.Decide(plan, Failure(plan, "failure-1", "send-1")).Plan;
+
+        var recovered = _machine.Decide(plan, new ProviderSendSucceededEvent(
+            "success-1", "operation-1", plan.PlanId, plan.Revision,
+            Now.AddSeconds(4), "send-1"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(recovered.Plan.RuntimeState!.Phase,
+                Is.EqualTo(PlanRuntimePhase.Executing));
+            Assert.That(recovered.Plan.RuntimeState.CurrentSend!.Status,
+                Is.EqualTo(PlanRuntimeSendStatus.Succeeded));
+            Assert.That(recovered.Plan.RuntimeState.CurrentFailure!.Disposition,
+                Is.EqualTo(PlanRuntimeFailureDisposition.Recovered));
+            Assert.That(PlanAggregateInvariantValidator.Validate(recovered.Plan), Is.Empty);
+        });
+    }
+
+    [Test]
     public void ProviderFailure_SecondCurrentFailure_StopsBeforePublishingTerminalDiagnostics()
     {
         var plan = BeginSend(MakePlan(PlanLifecycleStatus.Executing));
@@ -748,6 +770,43 @@ internal sealed class PlanStateMachineTests
                 Is.EqualTo(PlanRuntimePhase.PauseRequested));
             Assert.That(applied.Plan.RuntimeState.Pause!.Status,
                 Is.EqualTo(PlanRuntimePauseStatus.Requested));
+        });
+    }
+
+    [Test]
+    public void ProviderSendSuccess_OnPausedInterruptedPlan_PreservesInterruptionBoundary()
+    {
+        var executing = BeginSend(MakePlan(PlanLifecycleStatus.Executing));
+        var interrupted = executing with
+        {
+            LifecycleStatus = PlanLifecycleStatus.Interrupted,
+            IsPaused = true,
+            InterruptionData = new PlanInterruptionData(
+                "Execution stopped.", PlanRecoveryState.PendingRecovery, 1,
+                InterruptedTaskId: "PLAN-001-001"),
+            RuntimeState = executing.RuntimeState! with
+            {
+                Phase = PlanRuntimePhase.Interrupted,
+                CurrentOperation = executing.RuntimeState.CurrentOperation! with
+                {
+                    Status = PlanRuntimeOperationStatus.Failed,
+                    CompletedAt = Now.AddSeconds(2),
+                },
+            },
+        };
+
+        var completed = _machine.Decide(interrupted, new ProviderSendSucceededEvent(
+            "success-1", "operation-1", interrupted.PlanId, interrupted.Revision,
+            Now.AddSeconds(3), "send-1"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(completed.Plan.IsPaused, Is.True);
+            Assert.That(completed.Plan.RuntimeState!.Phase,
+                Is.EqualTo(PlanRuntimePhase.Interrupted));
+            Assert.That(completed.Plan.RuntimeState.CurrentSend!.Status,
+                Is.EqualTo(PlanRuntimeSendStatus.Succeeded));
+            Assert.That(PlanAggregateInvariantValidator.Validate(completed.Plan), Is.Empty);
         });
     }
 

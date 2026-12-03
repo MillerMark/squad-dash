@@ -1417,7 +1417,21 @@ internal sealed class PlanStateMachine
             };
         var updatedState = state with
         {
-            Phase = plan.IsPaused ? PlanRuntimePhase.Paused : PlanRuntimePhase.Executing,
+            // Response handlers can establish a durable decision, approval, or interruption
+            // boundary before the enclosing provider dispatch reports success. Completing the
+            // send must settle its bookkeeping without reopening execution across that boundary.
+            Phase = plan.LifecycleStatus switch
+            {
+                PlanLifecycleStatus.WaitingForCleanWorktree => PlanRuntimePhase.WaitingForCleanWorktree,
+                PlanLifecycleStatus.AwaitingApproval => PlanRuntimePhase.AwaitingApproval,
+                PlanLifecycleStatus.Interrupted or PlanLifecycleStatus.Blocked =>
+                    PlanRuntimePhase.Interrupted,
+                PlanLifecycleStatus.Completed => PlanRuntimePhase.Completed,
+                PlanLifecycleStatus.Stopped or PlanLifecycleStatus.Archived =>
+                    PlanRuntimePhase.Stopped,
+                _ when plan.IsPaused => PlanRuntimePhase.Paused,
+                _ => PlanRuntimePhase.Executing,
+            },
             CurrentSend = state.CurrentSend! with
             {
                 Status = PlanRuntimeSendStatus.Succeeded,

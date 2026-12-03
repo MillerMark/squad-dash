@@ -292,6 +292,66 @@ internal sealed class PlanDecisionRequestTests
     }
 
     [Test]
+    public async Task ProviderSendSuccess_AfterDecisionBoundary_DoesNotReopenExecution()
+    {
+        var now = new DateTimeOffset(2026, 11, 27, 12, 0, 0, TimeSpan.Zero);
+        using var workspace = new TestWorkspace();
+        var store = new PlanStore(workspace.GetPath(".squad"));
+        var engine = new PlanExecutionEngine(store);
+        var executing = MakePlan() with
+        {
+            RuntimeState = new PlanRuntimeState(
+                12,
+                PlanRuntimePhase.Executing,
+                new PlanRuntimeOperation(
+                    "operation-1",
+                    PlanRuntimeOperationKind.ExecuteStep,
+                    PlanRuntimeOperationStatus.Active,
+                    now.AddMinutes(-1),
+                    "PLAN-003"),
+                new PlanRuntimeSend(
+                    "send-1",
+                    "operation-1",
+                    1,
+                    PlanRuntimeSendStatus.Pending,
+                    now.AddMinutes(-1)),
+                Recovery: new PlanRuntimeRecoveryState(),
+                ProcessedCommandIds: [],
+                PendingEffects: []),
+        };
+        store.Save(executing);
+        PlanDecisionRequestPolicy.TryCreate(
+            executing, MakeProposal(), now,
+            out var request, out _);
+        var requested = engine.ApplyDecisionRequested(executing, request!);
+        var persisted = engine.PersistProjection(requested);
+
+        var completed = await engine.HandleAsync(new ProviderSendSucceededEvent(
+            "provider-send-succeeded:send-1",
+            "operation-1",
+            executing.PlanId,
+            executing.Revision,
+            now.AddSeconds(1),
+            "send-1"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(persisted.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Interrupted));
+            Assert.That(persisted.RuntimeState!.Phase, Is.EqualTo(PlanRuntimePhase.Interrupted));
+            Assert.That(persisted.RuntimeState.CurrentOperation!.Status,
+                Is.EqualTo(PlanRuntimeOperationStatus.Failed));
+            Assert.That(persisted.RuntimeState.CurrentSend!.Status,
+                Is.EqualTo(PlanRuntimeSendStatus.Pending));
+            Assert.That(completed.Applied, Is.True, completed.RejectionReason);
+            Assert.That(completed.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Interrupted));
+            Assert.That(completed.Plan.RuntimeState!.Phase, Is.EqualTo(PlanRuntimePhase.Interrupted));
+            Assert.That(completed.Plan.RuntimeState.CurrentSend!.Status,
+                Is.EqualTo(PlanRuntimeSendStatus.Succeeded));
+            Assert.That(PlanAggregateInvariantValidator.Validate(completed.Plan), Is.Empty);
+        });
+    }
+
+    [Test]
     public void TranscriptSanitizer_RemovesConsumedDecisionEnvelopeButKeepsVisibleProse()
     {
         var raw = "I found a policy choice.\n\n" + PlanDecisionRequestParser.Marker + "\n" +
