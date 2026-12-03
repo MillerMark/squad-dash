@@ -557,11 +557,13 @@ internal static class PlanTaskVerificationResultParser
                 .Where(item => !string.IsNullOrWhiteSpace(item))
                 .Select(item => item.Trim())
                 .ToArray(),
-            OutOfScopeObservations = (parsed.OutOfScopeObservations ?? [])
-                .Where(item => !string.IsNullOrWhiteSpace(item))
-                .Select(item => item.Trim())
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToArray(),
+            OutOfScopeObservations = parsed.OutOfScopeObservations is null
+                ? null
+                : parsed.OutOfScopeObservations
+                    .Where(item => !string.IsNullOrWhiteSpace(item))
+                    .Select(item => item.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray(),
             HumanReview = parsed.HumanReview is null
                 ? null
                 : parsed.HumanReview with

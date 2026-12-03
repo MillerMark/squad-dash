@@ -532,6 +532,8 @@ not required. Use the exact property names below; do not substitute familiar sho
   `{groupId}-GATE-NNN` for newly-authored plans.
 - `approvalGates[].message`: required concise user-facing reason for the checkpoint, such as
   `Review the dry-run summary before applying workspace changes`. This is not a title property.
+- `approvalGates[].title`: optional short user-facing label for the checkpoint. Omit it when the
+  checkpoint question already supplies a useful title; the host derives a display title in that case.
 - `approvalGates[].afterTaskIds`: required array of task IDs that must all complete before the gate
   becomes ready; use `[]` only when the boundary is expressed entirely by `beforeTaskIds` and is
   not before every root task.
