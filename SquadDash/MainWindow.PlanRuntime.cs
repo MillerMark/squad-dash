@@ -47,7 +47,10 @@ public partial class MainWindow
             execution,
             _promptQueue.Items);
         foreach (var id in obsoleteIds)
+        {
             _promptQueue.Remove(id);
+            _followUpAttachments.Remove(id);
+        }
 
         if (obsoleteIds.Count > 0)
         {
