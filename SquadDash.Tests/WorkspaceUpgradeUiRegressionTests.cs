@@ -82,6 +82,53 @@ internal sealed class WorkspaceUpgradeUiRegressionTests
     }
 
     [Test]
+    public void CompleteCliChange_ObservesWorkspaceStateWithoutInferringMigrationOrCompletion() {
+        var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        var changed = ExtractMethod(source, "private async Task CompleteCliChangeAsync(");
+        var entry = ExtractMethod(source, "private bool ShouldShowWorkspaceUpgradeEntryPoint()");
+        Assert.Multiple(() => {
+            Assert.That(changed, Does.Contain("_invalidateWorkspaceUpgradePreview?.Invoke()"));
+            Assert.That(changed, Does.Contain("RefreshInstallationStateAsync()"));
+            Assert.That(changed, Does.Contain("RefreshWorkspaceUpgradeStateAsync()"));
+            Assert.That(changed, Does.Not.Contain("SavePendingAsync").And.Not.Contain("SaveResolvedAsync"));
+            Assert.That(changed, Does.Not.Contain("IsNewerSquadVersion").And.Not.Contain("currentVersion"));
+            Assert.That(entry, Does.Contain("return _workspacePendingUpgradeState.IsPending;"));
+            Assert.That(entry, Does.Not.Contain("SquadVersion").And.Not.Contain("IsNewerSquadVersion"));
+            var target = ExtractMethod(source, "private string? GetWorkspaceUpgradeVersionForMenu()");
+            Assert.That(target, Does.Not.Contain("LatestSquadVersion").And.Not.Contain("UpdateDiscovery"));
+        });
+    }
+
+    [Test]
+    public void ReferencePreview_RemainsReachableWithoutPendingWorkspaceUpgrade() {
+        var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        var menu = ExtractMethod(source, "private async Task ShowVersionContextMenuAsync(");
+        Assert.That(menu, Does.Contain(
+            "ShouldShowWorkspaceUpgradeEntryPoint() || runtime?.Assessment.WorkspaceUpgradeDryRun == true"));
+        Assert.That(menu, Does.Contain("Preview workspace files for Squad v"));
+    }
+
+    [Test]
+    public void ProductionPreview_InvalidatesOnSelectionAndStateChangesAndGuardsDefer() {
+        var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        var selection = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.RuntimeCompatibility.cs"));
+        var preview = ExtractMethod(source, "private async Task OpenWorkspaceUpgradeSummaryAsync()");
+        Assert.Multiple(() => {
+            Assert.That(selection, Does.Contain("_invalidateWorkspaceUpgradePreview?.Invoke()"));
+            Assert.That(preview, Does.Contain("panel.DryRunResult.Approval.Validate(candidate, previewWorkspace)"));
+            Assert.That(preview, Does.Contain("panel.DryRunResult.Approval?.Invalidate()"));
+            Assert.That(preview, Does.Contain("stateWatcher.Changed +=").And.Contain("stateWatcher.Created +=")
+                .And.Contain("stateWatcher.Deleted +=").And.Contain("stateWatcher.Renamed +=")
+                .And.Contain("stateWatcher.Error +="));
+            Assert.That(preview, Does.Contain("stateWatcher.Dispose()"));
+            Assert.That(preview, Does.Contain("window.Activated +="));
+            Assert.That(preview, Does.Contain("!panel.DryRunResult.Success || !panel.DryRunResult.IsComplete"));
+            Assert.That(preview, Does.Contain("SavePendingAsync(workspacePath, recordedVersion)"));
+            Assert.That(preview, Does.Not.Contain("SaveResolvedAsync"));
+        });
+    }
+
+    [Test]
     public void StaleLoopErrors_RetainLocalCleanupWithoutSuccessPublication() {
         var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
         var cleanup = ExtractMethod(source, "private void HandleLoopError(");

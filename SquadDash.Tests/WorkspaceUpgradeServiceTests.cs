@@ -7,16 +7,16 @@ internal sealed class WorkspaceUpgradeServiceTests
     public void VersionPolicy_PendingTargetWinsOverOlderActiveCli()
     {
         var version = WorkspaceUpgradeVersionPolicy.ResolveDisplayVersion(
-            true, "0.12.0", "0.10.0", null);
+            true, "0.12.0", "0.10.0");
 
         Assert.That(version, Is.EqualTo("0.12.0"));
     }
 
     [Test]
-    public void VersionPolicy_NewerAvailableVersionSupersedesStalePendingTarget()
+    public void VersionPolicy_Selected2xDoesNotSupersedeRecordedWorkspaceTarget()
     {
         var version = WorkspaceUpgradeVersionPolicy.ResolveDisplayVersion(
-            true, "0.10.0", "0.10.0", "0.12.0");
+            true, "0.12.0", "2.0.0");
 
         Assert.That(version, Is.EqualTo("0.12.0"));
     }
@@ -187,6 +187,228 @@ internal sealed class WorkspaceUpgradeServiceTests
             Assert.That(contract.Paths, Has.None.Matches<string>(path => Path.IsPathRooted(path)));
             Assert.That(contract.Paths, Has.None.Contains(@"C:\"));
             Assert.That(contract.Paths, Has.None.Contains("node_modules"));
+        });
+    }
+
+    [TestCase("executable")]
+    [TestCase("entry")]
+    [TestCase("version")]
+    [TestCase("source")]
+    [TestCase("selection")]
+    public async Task PreviewApproval_StaleIdentityRejectsApprovalAndCannotBeReused(string change)
+    {
+        using var workspace = CreateLocalWorkspace();
+        var candidate = CreateCandidate();
+        var runner = new RecordingCommandRunner();
+        var preview = await CreateService(runner).DryRunAsync(candidate, workspace.RootPath);
+        var changed = change switch
+        {
+            "executable" => candidate with { ExecutablePath = @"C:\other\node.exe" },
+            "entry" => candidate with { EntryScriptPath = @"C:\other\cli-entry.js" },
+            "version" => candidate with { Version = "2.0.0" },
+            "source" => candidate with { DetectedSource = CliInstallSource.GlobalNpm },
+            _ => candidate with { SelectionMode = CliSelectionMode.GlobalNpm }
+        };
+
+        Assert.That(preview.Approval, Is.Not.Null);
+        Assert.Multiple(() =>
+        {
+            Assert.That(preview.Approval!.Binding.CliIdentity, Is.EqualTo(SquadRuntimeCompatibility.Assess(candidate)));
+            Assert.That(preview.Approval.TryApprove(changed, workspace.RootPath), Is.False);
+            Assert.That(preview.Approval.TryApprove(candidate, workspace.RootPath), Is.False,
+                "Returning to the original identity must not revive stale evidence.");
+            Assert.That(preview.Approval.ErrorMessage, Does.Contain("fresh preview"));
+            Assert.That(runner.InvocationCount, Is.Zero);
+        });
+    }
+
+    [Test]
+    public async Task UpgradeAsync_CliSwitchAfterApprovalInvalidatesAndRequiresFreshPreview()
+    {
+        using var workspace = CreateLocalWorkspace();
+        var candidate = CreateCandidate();
+        var runner = new RecordingCommandRunner();
+        var service = CreateService(runner);
+        var preview = await service.DryRunAsync(candidate, workspace.RootPath);
+        Assert.That(preview.Approval!.TryApprove(candidate, workspace.RootPath), Is.True);
+
+        var result = await service.UpgradeAsync(
+            candidate with { DetectedSource = CliInstallSource.GlobalNpm }, workspace.RootPath);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.False);
+            Assert.That(result.ErrorMessage, Does.Contain("fresh preview"));
+            Assert.That(preview.Approval.IsApproved, Is.False);
+            Assert.That(preview.Approval.TryApprove(candidate, workspace.RootPath), Is.False);
+            Assert.That(runner.InvocationCount, Is.Zero);
+        });
+        var fresh = await service.DryRunAsync(candidate, workspace.RootPath);
+        Assert.That(fresh.Approval!.TryApprove(candidate, workspace.RootPath), Is.True);
+        Assert.That((await service.UpgradeAsync(candidate, workspace.RootPath)).ErrorMessage,
+            Is.EqualTo(WorkspaceUpgradePolicy.AutomaticApplyUnavailableMessage));
+    }
+
+    [Test]
+    public async Task PreviewApproval_RuntimeSelectionChangedEvenToSameIdentityRequiresFreshPreview()
+    {
+        using var workspace = CreateLocalWorkspace();
+        var candidate = CreateCandidate();
+        var isCurrent = true;
+        var service = CreateService(new RecordingCommandRunner());
+        service.RuntimeBindingProvider = () => new SquadRuntimeBinding(
+            workspace.RootPath, 1, candidate, SquadRuntimeCompatibility.Assess(candidate),
+            SquadWorkspaceMutationSafety.Observe(workspace.RootPath), () => isCurrent);
+        var preview = await service.DryRunAsync(candidate, workspace.RootPath);
+        Assert.That(preview.Approval!.TryApprove(candidate, workspace.RootPath), Is.True);
+        isCurrent = false;
+
+        var result = await service.UpgradeAsync(candidate, workspace.RootPath);
+
+        Assert.That(result.ErrorMessage, Does.Contain("fresh preview"));
+        Assert.That(preview.Approval.IsApproved, Is.False);
+    }
+
+    [TestCase("edit")]
+    [TestCase("add")]
+    [TestCase("delete")]
+    [TestCase("rename")]
+    [TestCase("coordinator")]
+    public async Task UpgradeAsync_StateChangeInvalidatesApproval(string change)
+    {
+        using var workspace = CreateLocalWorkspace();
+        var candidate = CreateCandidate();
+        var runner = new RecordingCommandRunner();
+        var service = CreateService(runner);
+        var preview = await service.DryRunAsync(candidate, workspace.RootPath);
+        Assert.That(preview.Approval!.TryApprove(candidate, workspace.RootPath), Is.True);
+        var teamPath = Path.Combine(workspace.RootPath, @".squad\team.md");
+        switch (change)
+        {
+            case "edit":
+                var timestamp = File.GetLastWriteTimeUtc(teamPath);
+                File.WriteAllText(teamPath, "# Different one"); // Same length and timestamp; content hash must differ.
+                File.SetLastWriteTimeUtc(teamPath, timestamp);
+                break;
+            case "add": workspace.CreateFile(@".squad\new-state.json", "{}"); break;
+            case "delete": File.Delete(teamPath); break;
+            case "rename": File.Move(teamPath, teamPath + ".old"); break;
+            case "coordinator": workspace.CreateFile(@".github\agents\squad.agent.md", "# Added"); break;
+        }
+
+        var result = await service.UpgradeAsync(candidate, workspace.RootPath);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.ErrorMessage, Does.Contain("fresh preview"));
+            Assert.That(preview.Approval.IsApproved, Is.False);
+            Assert.That(preview.Approval.TryApprove(candidate, workspace.RootPath), Is.False);
+            Assert.That(runner.InvocationCount, Is.Zero);
+        });
+    }
+
+    [Test]
+    public async Task PreviewApproval_UnreadableStateFailsClosed()
+    {
+        using var workspace = CreateLocalWorkspace();
+        var candidate = CreateCandidate();
+        var preview = await CreateService(new RecordingCommandRunner()).DryRunAsync(candidate, workspace.RootPath);
+        using var locked = File.Open(Path.Combine(workspace.RootPath, @".squad\team.md"),
+            FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        Assert.That(preview.Approval!.TryApprove(candidate, workspace.RootPath), Is.False);
+        Assert.That(preview.Approval.ErrorMessage, Does.Contain("fresh preview"));
+    }
+
+    [Test]
+    public async Task PreviewApproval_WorkspaceSwitchRequiresFreshPreview()
+    {
+        using var workspace = CreateLocalWorkspace();
+        using var other = CreateLocalWorkspace();
+        var candidate = CreateCandidate();
+        var preview = await CreateService(new RecordingCommandRunner()).DryRunAsync(candidate, workspace.RootPath);
+        Assert.That(preview.Approval!.TryApprove(candidate, other.RootPath), Is.False);
+        Assert.That(preview.Approval.TryApprove(candidate, workspace.RootPath), Is.False);
+    }
+
+    [Test]
+    public async Task PreviewApproval_UnchangedStateAndCliUpdateDiscoveryRetainBinding()
+    {
+        using var workspace = CreateLocalWorkspace();
+        var candidate = CreateCandidate();
+        var preview = await CreateService(new RecordingCommandRunner()).DryRunAsync(candidate, workspace.RootPath);
+        workspace.CreateFile("unrelated.txt", "Not managed state");
+        var withUpdate = candidate with
+        {
+            UpdateInstruction = new CliUpdateInstruction(null, true, null, TargetVersion: "2.0.0")
+        };
+        Assert.That(preview.Approval!.TryApprove(withUpdate, workspace.RootPath), Is.True);
+        Assert.That(preview.Approval.Binding.StateFingerprint,
+            Is.EqualTo(WorkspaceUpgradePreviewBinding.Capture(candidate, workspace.RootPath).StateFingerprint));
+    }
+
+    [Test]
+    public async Task PreviewApproval_NewPreviewInvalidatesPreviousApproval()
+    {
+        using var workspace = CreateLocalWorkspace();
+        var candidate = CreateCandidate();
+        var service = CreateService(new RecordingCommandRunner());
+        var previous = await service.DryRunAsync(candidate, workspace.RootPath);
+        Assert.That(previous.Approval!.TryApprove(candidate, workspace.RootPath), Is.True);
+        var current = await service.DryRunAsync(candidate, workspace.RootPath);
+        Assert.That(previous.Approval.IsApproved, Is.False);
+        Assert.That(previous.Approval.TryApprove(candidate, workspace.RootPath), Is.False);
+        Assert.That(current.Approval!.TryApprove(candidate, workspace.RootPath), Is.True);
+    }
+
+    [Test]
+    public async Task UpgradeAsync_UnapprovedPreviewCannotApply()
+    {
+        using var workspace = CreateLocalWorkspace();
+        var candidate = CreateCandidate();
+        var service = CreateService(new RecordingCommandRunner());
+        await service.DryRunAsync(candidate, workspace.RootPath);
+        var result = await service.UpgradeAsync(candidate, workspace.RootPath);
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Does.StartWith("Approve a fresh"));
+    }
+
+    [Test]
+    public void Snapshot_ResolvedLinkedTeamStateIsIncluded()
+    {
+        using var workspace = CreateLocalWorkspace();
+        using var team = CreateLocalWorkspace();
+        workspace.CreateFile(@".squad\config.json", System.Text.Json.JsonSerializer.Serialize(new
+        {
+            version = 1, teamRoot = team.RootPath
+        }));
+        var before = WorkspaceUpgradePreviewBinding.Capture(CreateCandidate(), workspace.RootPath);
+        team.CreateFile(@".squad\team.md", "# Changed external team");
+        var after = WorkspaceUpgradePreviewBinding.Capture(CreateCandidate(), workspace.RootPath);
+        Assert.That(after.StateFingerprint, Is.Not.EqualTo(before.StateFingerprint));
+    }
+
+    [Test]
+    public async Task OldWorkspace_Selected2xNeitherUpgradesNorInfersMigration()
+    {
+        using var workspace = CreateLocalWorkspace();
+        workspace.CreateFile(@".squad\casting-registry.json", """{"version":"0.12.0","agents":[]}""");
+        var roots = new Dictionary<string, string> { ["workspace"] = workspace.RootPath };
+        var before = CompatibilityTreeSnapshot.Capture(roots);
+        var runner = new RecordingCommandRunner();
+        var service = CreateService(runner);
+        var candidate = CreateCandidate() with { Version = "2.0.0" };
+        var preview = await service.DryRunAsync(candidate, workspace.RootPath);
+        var result = await service.UpgradeAsync(candidate, workspace.RootPath);
+        Assert.Multiple(() =>
+        {
+            Assert.That(preview.Success, Is.False);
+            Assert.That(preview.Approval, Is.Null);
+            Assert.That(preview.SafeAdditionsOrRefreshes, Is.Empty);
+            Assert.That(preview.TrackedLocalChangesAtRisk, Is.Empty);
+            Assert.That(result.Success, Is.False);
+            Assert.That(result.IsPartial, Is.False);
+            Assert.That(CompatibilityTreeSnapshot.Capture(roots), Is.EqualTo(before));
+            Assert.That(runner.InvocationCount, Is.Zero);
         });
     }
 

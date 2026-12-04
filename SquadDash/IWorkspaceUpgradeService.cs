@@ -29,11 +29,10 @@ internal static class WorkspaceUpgradeVersionPolicy
     internal static string? ResolveDisplayVersion(
         bool isPending,
         string? recordedPendingVersion,
-        string? activeCliVersion,
-        string? latestAvailableVersion)
+        string? activeCliVersion)
     {
         if (isPending && !string.IsNullOrWhiteSpace(recordedPendingVersion))
-            return SelectNewerVersion(recordedPendingVersion, latestAvailableVersion);
+            return recordedPendingVersion.Trim();
         return string.IsNullOrWhiteSpace(activeCliVersion) ? null : activeCliVersion.Trim();
     }
 
@@ -56,34 +55,6 @@ internal static class WorkspaceUpgradeVersionPolicy
             StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string SelectNewerVersion(string recordedVersion, string? latestVersion)
-    {
-        var recorded = recordedVersion.Trim();
-        if (string.IsNullOrWhiteSpace(latestVersion))
-            return recorded;
-        var latest = latestVersion.Trim();
-        return TryParseVersion(latest, out var latestParsed) &&
-               TryParseVersion(recorded, out var recordedParsed) &&
-               latestParsed > recordedParsed
-            ? latest
-            : recorded;
-    }
-
-    private static bool TryParseVersion(string value, out Version version)
-    {
-        var normalized = value.Trim().TrimStart('v', 'V');
-        var suffixIndex = normalized.IndexOfAny(['-', '+']);
-        if (suffixIndex >= 0)
-            normalized = normalized[..suffixIndex];
-        if (Version.TryParse(normalized, out var parsed) && parsed is not null)
-        {
-            version = parsed;
-            return true;
-        }
-
-        version = new Version(0, 0);
-        return false;
-    }
 }
 
 internal sealed record WorkspaceUpgradeDryRunResult(
@@ -107,6 +78,8 @@ internal sealed record WorkspaceUpgradeDryRunResult(
     public string PreviewNotice { get; init; } = string.Empty;
 
     public string? ErrorMessage { get; init; }
+
+    public WorkspaceUpgradePreviewApproval? Approval { get; init; }
 
     public static WorkspaceUpgradeDryRunResult Failed(string? errorMessage) =>
         new([], [], []) {

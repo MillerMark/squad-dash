@@ -664,6 +664,7 @@ public partial class MainWindow : Window
     private readonly ScreenshotRefreshOptions _screenshotRefreshOptions;
     private WorkspacePendingUpgradeState _workspacePendingUpgradeState = WorkspacePendingUpgradeState.None;
     private Window? _workspaceUpgradeSummaryWindow;
+    private Action? _invalidateWorkspaceUpgradePreview;
     private WorkspaceUpgradeChangesWindow? _workspaceUpgradeChangesWindow;
     private string? _lastHandledRestartRequestId;
     private TranscriptThreadState? _coordinatorThread;
@@ -56102,10 +56103,11 @@ public partial class MainWindow : Window
         }
 
         var workspaceUpgradeVersion = GetWorkspaceUpgradeVersionForMenu();
-        if (ShouldShowWorkspaceUpgradeEntryPoint() && !string.IsNullOrWhiteSpace(workspaceUpgradeVersion))
+        if ((ShouldShowWorkspaceUpgradeEntryPoint() || runtime?.Assessment.WorkspaceUpgradeDryRun == true) &&
+            !string.IsNullOrWhiteSpace(workspaceUpgradeVersion))
         {
             menu.Items.Add(MakeSep());
-            var workspaceUpgradeItem = MakeItem($"Upgrade workspace files to Squad v{workspaceUpgradeVersion}");
+            var workspaceUpgradeItem = MakeItem($"Preview workspace files for Squad v{workspaceUpgradeVersion}");
             workspaceUpgradeItem.IsEnabled = runtime?.Assessment.WorkspaceUpgradeDryRun == true &&
                 !runtime.WorkspaceSafety.ProtectCasting;
             workspaceUpgradeItem.Click += async (_, _) => { if (SelectionIsCurrent()) await OpenWorkspaceUpgradeSummaryAsync(); };
@@ -56357,23 +56359,13 @@ public partial class MainWindow : Window
     {
         if (!string.Equals(workspaceFolder, _currentWorkspace?.FolderPath, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException(SquadRuntimeBinding.StaleMessage);
+        _invalidateWorkspaceUpgradePreview?.Invoke();
         await RefreshInstallationStateAsync();
         if (!string.Equals(workspaceFolder, _currentWorkspace?.FolderPath, StringComparison.OrdinalIgnoreCase))
             throw new SquadRuntimeChangedException();
-        var runtime = CaptureWorkspaceRuntime();
+        CaptureWorkspaceRuntime();
         UpdateStatusTitle();
         SyncLoopPanel();
-
-        var currentVersion = _squadCliAdapter.SquadVersion;
-        if (!string.IsNullOrWhiteSpace(workspaceFolder) &&
-            !string.IsNullOrWhiteSpace(currentVersion) &&
-            IsNewerSquadVersion(currentVersion, previousVersion))
-        {
-            await _workspacePendingUpgradeStore
-                .SavePendingAsync(workspaceFolder, currentVersion)
-                .ConfigureAwait(true);
-            runtime.EnsureCurrent();
-        }
 
         await RefreshWorkspaceUpgradeStateAsync().ConfigureAwait(true);
     }
@@ -56419,14 +56411,7 @@ public partial class MainWindow : Window
         if (_currentWorkspace is null)
             return false;
 
-        if (_workspacePendingUpgradeState.IsPending)
-            return true;
-
-        var installedVersion = _squadCliAdapter.SquadVersion;
-        var recordedVersion = _workspacePendingUpgradeState.RecordedCliVersion;
-        return !string.IsNullOrWhiteSpace(installedVersion) &&
-               !string.IsNullOrWhiteSpace(recordedVersion) &&
-               IsNewerSquadVersion(installedVersion, recordedVersion);
+        return _workspacePendingUpgradeState.IsPending;
     }
 
     private string? GetWorkspaceUpgradeVersionForMenu()
@@ -56434,8 +56419,7 @@ public partial class MainWindow : Window
         return WorkspaceUpgradeVersionPolicy.ResolveDisplayVersion(
             _workspacePendingUpgradeState.IsPending,
             _workspacePendingUpgradeState.RecordedCliVersion,
-            _squadCliAdapter.SquadVersion,
-            _squadCliAdapter.LatestSquadVersion);
+            _squadCliAdapter.SquadVersion);
     }
 
     private async Task OpenWorkspaceUpgradeSummaryAsync()
@@ -56495,17 +56479,72 @@ public partial class MainWindow : Window
         runtime.EnsureMatches(candidate, runtime.WorkspaceDirectory);
         var previewWorkspace = runtime.WorkspaceDirectory;
         panel.SetApplyAvailability(false, WorkspaceUpgradePolicy.AutomaticApplyUnavailableMessage);
+        var previewInvalidated = 0;
+
+        void InvalidatePreview()
+        {
+            panel.DryRunResult.Approval?.Invalidate();
+            if (Interlocked.Exchange(ref previewInvalidated, 1) != 0)
+                return;
+            if (!Dispatcher.CheckAccess())
+            {
+                Dispatcher.BeginInvoke(new Action(ShowInvalidPreview));
+                return;
+            }
+            ShowInvalidPreview();
+        }
+
+        void ShowInvalidPreview()
+        {
+            panel.SetApplyAvailability(false, WorkspaceUpgradePreviewApproval.StaleMessage);
+            panel.CurrentState = WorkspaceUpgradeSummaryPanelState.Failed;
+            panel.ErrorMessage = WorkspaceUpgradePreviewApproval.StaleMessage;
+        }
 
         bool RequirePreviewRuntime()
         {
-            if (runtime.IsCurrent())
+            if (Volatile.Read(ref previewInvalidated) == 0 && runtime.IsCurrent() &&
+                (panel.DryRunResult.Approval is null ||
+                 panel.DryRunResult.Approval.Validate(candidate, previewWorkspace)))
                 return true;
-            panel.SetApplyAvailability(false, SquadRuntimeBinding.StaleMessage);
-            panel.CurrentState = WorkspaceUpgradeSummaryPanelState.Failed;
-            panel.ErrorMessage = SquadRuntimeBinding.StaleMessage;
-            SquadDashTrace.Write("CliResolution", SquadRuntimeBinding.StaleMessage);
+            InvalidatePreview();
+            SquadDashTrace.Write("CliResolution", WorkspaceUpgradePreviewApproval.StaleMessage);
             return false;
         }
+
+        bool IsWorkspaceStatePath(string path)
+        {
+            var relative = Path.GetRelativePath(previewWorkspace, path);
+            return new[] { ".squad", ".ai-team", ".github" }.Any(root =>
+                relative.Equals(root, StringComparison.OrdinalIgnoreCase) ||
+                relative.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var stateWatcher = new FileSystemWatcher(previewWorkspace)
+        {
+            IncludeSubdirectories = true,
+            NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size
+        };
+        FileSystemEventHandler onStateChanged = (_, args) =>
+        {
+            if (IsWorkspaceStatePath(args.FullPath))
+                InvalidatePreview();
+        };
+        stateWatcher.Changed += onStateChanged;
+        stateWatcher.Created += onStateChanged;
+        stateWatcher.Deleted += onStateChanged;
+        stateWatcher.Renamed += (_, args) =>
+        {
+            if (IsWorkspaceStatePath(args.FullPath) || IsWorkspaceStatePath(args.OldFullPath))
+                InvalidatePreview();
+        };
+        stateWatcher.Error += (_, args) =>
+        {
+            SquadDashTrace.Write("Workspace", $"Upgrade state monitoring failed: {args.GetException().Message}");
+            InvalidatePreview();
+        };
+        stateWatcher.EnableRaisingEvents = true;
+        _invalidateWorkspaceUpgradePreview = InvalidatePreview;
 
         var window = new Window
         {
@@ -56524,9 +56563,15 @@ public partial class MainWindow : Window
         _workspaceUpgradeSummaryWindow = window;
         window.Closed += (_, _) =>
         {
+            stateWatcher.Dispose();
+            panel.DryRunResult.Approval?.Invalidate();
             if (ReferenceEquals(_workspaceUpgradeSummaryWindow, window))
+            {
                 _workspaceUpgradeSummaryWindow = null;
+                _invalidateWorkspaceUpgradePreview = null;
+            }
         };
+        window.Activated += (_, _) => RequirePreviewRuntime();
 
         panel.FilePreviewRequested = (path, category) =>
             RequirePreviewRuntime()
@@ -56543,6 +56588,13 @@ public partial class MainWindow : Window
 
             if (!RequirePreviewRuntime())
                 return;
+
+            if (!panel.DryRunResult.Success || !panel.DryRunResult.IsComplete ||
+                panel.DryRunResult.Approval is null)
+            {
+                window.Close();
+                return;
+            }
 
             var workspacePath = previewWorkspace;
             var recordedVersion = runtime.Assessment.FullVersion;
@@ -56567,9 +56619,9 @@ public partial class MainWindow : Window
             var dryRun = await _workspaceUpgradeService
                 .DryRunAsync(candidate, previewWorkspace)
                 .ConfigureAwait(true);
+            panel.DryRunResult = dryRun;
             if (!RequirePreviewRuntime())
                 return;
-            panel.DryRunResult = dryRun;
             if (dryRun.Success)
             {
                 panel.CurrentState = WorkspaceUpgradeSummaryPanelState.Idle;

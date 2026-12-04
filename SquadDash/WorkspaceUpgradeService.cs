@@ -1,4 +1,6 @@
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -9,6 +11,8 @@ internal sealed partial class WorkspaceUpgradeService : IWorkspaceUpgradeService
     private readonly bool _workspaceUpgradeDryRunSupported;
     private readonly IReadOnlyList<string> _workspaceUpgradeDryRunArguments;
     private readonly string _workspaceUpgradeDryRunUnsupportedMessage;
+    private readonly object _previewGate = new();
+    private WorkspaceUpgradePreviewApproval? _previewApproval;
 
     internal Func<SquadRuntimeBinding?>? RuntimeBindingProvider { get; set; }
 
@@ -57,46 +61,67 @@ internal sealed partial class WorkspaceUpgradeService : IWorkspaceUpgradeService
         ResolvedCliCandidate candidate,
         string workspaceDir)
     {
+        lock (_previewGate)
+        {
+            _previewApproval?.Invalidate();
+            _previewApproval = null;
+            var result = BuildPreview(candidate, workspaceDir);
+            _previewApproval = result.Approval;
+            return Task.FromResult(result);
+        }
+    }
+
+    private WorkspaceUpgradeDryRunResult BuildPreview(
+        ResolvedCliCandidate candidate,
+        string workspaceDir)
+    {
         ArgumentNullException.ThrowIfNull(candidate);
         ArgumentException.ThrowIfNullOrWhiteSpace(workspaceDir);
         var binding = CaptureRuntime(candidate, workspaceDir);
         var assessment = binding?.Assessment ?? SquadRuntimeCompatibility.Assess(candidate);
         if (!candidate.IsAvailable)
-            return Task.FromResult(WorkspaceUpgradeDryRunResult.Failed(BuildCliUnavailableMessage(candidate)));
+            return WorkspaceUpgradeDryRunResult.Failed(BuildCliUnavailableMessage(candidate));
 
         if (!_workspaceUpgradeDryRunSupported ||
             _workspaceUpgradeDryRunArguments.Count == 0 ||
             !assessment.WorkspaceUpgradeDryRun)
-            return Task.FromResult(WorkspaceUpgradeDryRunResult.Failed(
-                _workspaceUpgradeDryRunUnsupportedMessage + " " + assessment.Diagnostic));
+            return WorkspaceUpgradeDryRunResult.Failed(
+                _workspaceUpgradeDryRunUnsupportedMessage + " " + assessment.Diagnostic);
 
         binding?.EnsureCurrent();
         try
         {
-            var result = WorkspaceUpgradeReferencePreview.Build(candidate, workspaceDir);
+            var result = WorkspaceUpgradeReferencePreview.Build(candidate, workspaceDir, binding?.IsCurrent);
             binding?.EnsureCurrent();
-            return Task.FromResult(result);
+            return result;
         }
         catch (Exception ex) when (ex is not SquadRuntimeChangedException &&
                                    ex is IOException or UnauthorizedAccessException or
                                        JsonException or InvalidDataException or InvalidOperationException or
                                        ArgumentException or NotSupportedException or System.Security.SecurityException)
         {
-            return Task.FromResult(WorkspaceUpgradeDryRunResult.Failed(
-                "The non-executing workspace-upgrade reference preview is unavailable: " + ex.Message));
+            return WorkspaceUpgradeDryRunResult.Failed(
+                "The non-executing workspace-upgrade reference preview is unavailable: " + ex.Message);
         }
     }
 
     public Task<WorkspaceUpgradeResult> UpgradeAsync(
         ResolvedCliCandidate candidate,
-        string workspaceDir) =>
-        Task.FromResult(new WorkspaceUpgradeResult(
-            Success: false,
-            IsPartial: false,
-            ErrorMessage: WorkspaceUpgradePolicy.AutomaticApplyUnavailableMessage,
-            SafeAdditionsOrRefreshes: [],
-            TrackedLocalChangesAtRisk: [],
-            GeneratedFilesAtRisk: []));
+        string workspaceDir)
+    {
+        lock (_previewGate)
+        {
+            var message = _previewApproval?.ValidateForApply(candidate, workspaceDir)
+                ?? WorkspaceUpgradePolicy.AutomaticApplyUnavailableMessage;
+            return Task.FromResult(new WorkspaceUpgradeResult(
+                Success: false,
+                IsPartial: false,
+                ErrorMessage: message,
+                SafeAdditionsOrRefreshes: [],
+                TrackedLocalChangesAtRisk: [],
+                GeneratedFilesAtRisk: []));
+        }
+    }
 
     private SquadRuntimeBinding? CaptureRuntime(ResolvedCliCandidate candidate, string workspaceDir)
     {
@@ -273,7 +298,8 @@ internal static class WorkspaceUpgradeReferencePreview
 
     internal static WorkspaceUpgradeDryRunResult Build(
         ResolvedCliCandidate candidate,
-        string workspaceDirectory)
+        string workspaceDirectory,
+        Func<bool>? runtimeIsCurrent = null)
     {
         if (!string.Equals(
                 candidate.Version?.Trim().TrimStart('v', 'V'),
@@ -295,6 +321,8 @@ internal static class WorkspaceUpgradeReferencePreview
                 "ambiguous, and read-only layouts remain blocked. No upgrade command was run.");
 
         var contract = Load();
+        var approval = new WorkspaceUpgradePreviewApproval(
+            WorkspaceUpgradePreviewBinding.Capture(candidate, workspaceRoot), runtimeIsCurrent);
         var safe = new List<string>();
         var atRisk = new List<string>();
         foreach (var reportedPath in contract.Paths)
@@ -309,6 +337,9 @@ internal static class WorkspaceUpgradeReferencePreview
                 safe.Add(reportedPath.Replace('/', '\\'));
         }
 
+        if (!approval.Validate(candidate, workspaceRoot))
+            return WorkspaceUpgradeDryRunResult.Failed(approval.ErrorMessage);
+
         return new WorkspaceUpgradeDryRunResult(
             safe.Order(StringComparer.OrdinalIgnoreCase).ToArray(),
             atRisk.Order(StringComparer.OrdinalIgnoreCase).ToArray(),
@@ -316,7 +347,8 @@ internal static class WorkspaceUpgradeReferencePreview
         {
             Success = true,
             IsComplete = true,
-            PreviewNotice = WorkspaceUpgradePolicy.ReferencePreviewNotice
+            PreviewNotice = WorkspaceUpgradePolicy.ReferencePreviewNotice,
+            Approval = approval
         };
     }
 
@@ -344,3 +376,140 @@ internal sealed record WorkspaceUpgradeReferenceContract(
     string CliVersion,
     string Provenance,
     IReadOnlyList<string> Paths);
+
+internal sealed record WorkspaceUpgradePreviewBinding(
+    SquadRuntimeAssessment CliIdentity,
+    string WorkspaceDirectory,
+    string StateFingerprint)
+{
+    internal static WorkspaceUpgradePreviewBinding Capture(ResolvedCliCandidate candidate, string workspaceDirectory)
+    {
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspaceDirectory));
+        var layout = SquadWorkspaceLayoutResolver.Resolve(root);
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            Path.Combine(root, ".squad"),
+            Path.Combine(root, ".ai-team")
+        };
+        if (layout is not null)
+        {
+            paths.Add(layout.ProjectSquadFolderPath);
+            paths.Add(layout.TeamSquadFolderPath);
+        }
+        foreach (var path in WorkspaceUpgradeReferencePreview.Load().Paths)
+            paths.Add(WorkspaceUpgradeFilePreviewService.ResolveCurrentPath(root, path)
+                ?? throw new InvalidDataException($"Upgrade reference path is outside the workspace: {path}"));
+
+        using var manifest = new MemoryStream();
+        using var writer = new BinaryWriter(manifest, Encoding.UTF8, leaveOpen: true);
+        foreach (var path in paths.Order(StringComparer.OrdinalIgnoreCase))
+        {
+            // Do not follow unqualified junctions/symlinks, including a linked parent of a file.
+            for (var parent = Directory.GetParent(path); parent is not null; parent = parent.Parent)
+                if (ReadAttributes(parent.FullName) is { } parentAttributes &&
+                    (parentAttributes & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException($"Upgrade snapshot cannot follow linked state: {parent.FullName}");
+            WriteState(writer, path);
+        }
+        writer.Flush();
+        return new(SquadRuntimeCompatibility.Assess(candidate), root,
+            Convert.ToHexString(SHA256.HashData(manifest.ToArray())));
+    }
+
+    private static void WriteState(BinaryWriter writer, string path)
+    {
+        writer.Write(Path.GetFullPath(path));
+        var attributes = ReadAttributes(path);
+        if (attributes is null) { writer.Write("missing"); return; }
+        if ((attributes & FileAttributes.ReparsePoint) != 0)
+            throw new IOException($"Upgrade snapshot cannot follow linked state: {path}");
+        if ((attributes & FileAttributes.Directory) != 0)
+        {
+            writer.Write("directory");
+            foreach (var child in Directory.EnumerateFileSystemEntries(path).Order(StringComparer.OrdinalIgnoreCase))
+                WriteState(writer, child);
+        }
+        else
+        {
+            using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            writer.Write("file");
+            writer.Write(stream.Length);
+            writer.Write(Convert.ToHexString(SHA256.HashData(stream)));
+        }
+    }
+
+    private static FileAttributes? ReadAttributes(string path)
+    {
+        try { return File.GetAttributes(path); }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+    }
+}
+
+internal sealed class WorkspaceUpgradePreviewApproval(
+    WorkspaceUpgradePreviewBinding binding,
+    Func<bool>? runtimeIsCurrent = null)
+{
+    internal const string StaleMessage =
+        "The selected Squad CLI or workspace state changed. Close this preview and generate a fresh preview before approval.";
+    private readonly object _gate = new();
+    private bool _invalidated;
+    private bool _approved;
+    internal WorkspaceUpgradePreviewBinding Binding { get; } = binding;
+    internal string? ErrorMessage { get; private set; }
+    internal bool IsApproved { get { lock (_gate) return _approved; } }
+
+    internal void Invalidate(string? reason = null)
+    {
+        lock (_gate)
+        {
+            _invalidated = true;
+            _approved = false;
+            ErrorMessage = reason is null ? StaleMessage : StaleMessage + " " + reason;
+        }
+    }
+
+    internal bool Validate(ResolvedCliCandidate candidate, string workspaceDirectory)
+    {
+        lock (_gate)
+        {
+            if (_invalidated)
+                return false;
+            try
+            {
+                if (runtimeIsCurrent?.Invoke() != false &&
+                    Binding.CliIdentity == SquadRuntimeCompatibility.Assess(candidate) &&
+                    Binding == WorkspaceUpgradePreviewBinding.Capture(candidate, workspaceDirectory) &&
+                    runtimeIsCurrent?.Invoke() != false)
+                    return true;
+                Invalidate();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
+                                      InvalidOperationException or ArgumentException or NotSupportedException or
+                                      System.Security.SecurityException)
+            {
+                Invalidate(ex.Message);
+            }
+            return false;
+        }
+    }
+
+    internal bool TryApprove(ResolvedCliCandidate candidate, string workspaceDirectory)
+    {
+        lock (_gate)
+        {
+            _approved = Validate(candidate, workspaceDirectory);
+            return _approved;
+        }
+    }
+
+    internal string? ValidateForApply(ResolvedCliCandidate candidate, string workspaceDirectory)
+    {
+        lock (_gate)
+        {
+            if (!Validate(candidate, workspaceDirectory))
+                return ErrorMessage;
+            return _approved ? null : "Approve a fresh workspace upgrade preview before applying.";
+        }
+    }
+}
