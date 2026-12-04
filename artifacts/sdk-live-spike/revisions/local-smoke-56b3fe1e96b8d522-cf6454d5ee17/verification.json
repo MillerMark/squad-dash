@@ -1,0 +1,137 @@
+{
+  "taskId": "SQUADCOMPAT-20261124-006",
+  "planRevision": "56b3fe1e96b8d522",
+  "startingHead": "667f3444def07232fd5ee3384307dcd31507827c",
+  "canonicalBranch": "compatibility/squad-012-through-2x",
+  "scope": "Offline preparation only. No smoke app/session launch, authentication request, provider request or billable token usage by the executor.",
+  "sdk-offline-contracts": {
+    "status": "passed",
+    "commands": [
+      {
+        "command": "npm --prefix .\\Squad.SDK run build",
+        "exitCode": 0
+      },
+      {
+        "command": "npm --prefix .\\Squad.SDK test",
+        "exitCode": 0,
+        "guardTests": { "passed": 17, "failed": 0, "skipped": 0 },
+        "guardedOfflineTests": { "passed": 413, "failed": 0, "skipped": 0 },
+        "totalPassed": 430,
+        "environment": "npm offline=true, audit=false, fund=false; existing offline guard denies network/provider/child-process escape and isolates profile state"
+      },
+      {
+        "command": "dotnet build squad-dash.slnx -p:EnableRunSlotDeployment=false --no-restore --verbosity quiet",
+        "exitCode": 0,
+        "warnings": 36,
+        "errors": 0,
+        "note": "Existing dependency advisories; no running-slot deployment or package upgrades."
+      },
+      {
+        "command": "pwsh -NoProfile -NonInteractive -File .\\tools\\New-SdkSmokeApproval.ps1 -Mode Prepare",
+        "exitCode": 0,
+        "repeatPrepare": "passed without reseeding workspace or rewriting immutable provenance"
+      },
+      {
+        "command": "pwsh -NoProfile -NonInteractive -File .\\tools\\New-SdkSmokeApproval.ps1 -Mode Validate",
+        "exitCode": 0,
+        "markers": 7,
+        "gateRequirements": 7,
+        "externalLinks": 2,
+        "copyReadyPrompts": 3,
+        "parsedPowerShellBlocks": 3,
+        "fixtureFiles": 5,
+        "byteMatchedBuildFiles": 147,
+        "installedSdkRuntimeFiles": 148
+      },
+      {
+        "command": "pwsh -NoProfile -NonInteractive -File .\\tools\\New-SdkSmokeApproval.ps1 -Mode SelfTest",
+        "exitCode": 0,
+        "negativeChecks": 59,
+        "markerMutations": 35,
+        "requiredContentRemovals": 10,
+        "invalidLinkTargets": 4,
+        "hiddenMarkers": 2,
+        "cleanupRefusals": 8
+      },
+      {
+        "command": "pwsh -NoProfile -NonInteractive -File .\\tools\\Invoke-SdkLiveQualification.ps1 -Mode Validate",
+        "exitCode": 0,
+        "archivedOutcomes": 1404,
+        "links": 21,
+        "markers": 14,
+        "requiredStages": 7,
+        "cliIdentityGates": 3,
+        "powerShellBlocks": 21,
+        "liveLaunch": "blocked"
+      },
+      {
+        "command": "pwsh -NoProfile -NonInteractive -File .\\tools\\Invoke-SdkLiveQualification.ps1 -Mode SelfTest",
+        "exitCode": 0,
+        "manualProcedureNegativeChecks": 8,
+        "cliIdentityNegativeChecks": 30,
+        "approvalMarkerNegativeChecks": 101,
+        "emptyDirectories": 108,
+        "prepareIdempotence": "passed",
+        "absentPaths": "preserved",
+        "liveLaunch": "blocked even with consent"
+      }
+    ],
+    "pinChanges": 0,
+    "fixedPinSpike": "Not rerun or extended. Historical 12 pass / 1 fail / 4 unexecuted retained."
+  },
+  "sdk-review-preparation": {
+    "status": "passed",
+    "outputId": "sdk-manual-review-kit",
+    "inboxFile": "D:\\Drive\\Source\\SquadDash-public\\.squad\\tmp\\agent-artifacts\\squadcompat-step7-smoke-kit.json",
+    "inboxBytes": 10635,
+    "delivery": "INBOX_MESSAGE_JSON_FILE; one durable approval message, no separate required runbook or authored approval bindings",
+    "workspace": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\workspace",
+    "ownershipId": "95f142bd-ed95-4f70-b2e0-124716ed6a55",
+    "build": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\SquadDash.App.exe",
+    "buildVersion": "1.0.0+667f3444def07232fd5ee3384307dcd31507827c",
+    "buildExeSha256": "7fc0b9507e249efa3acbd538b19c1032cf25708395bd24c55c43571586ef49cc",
+    "selectedCli": "GlobalNpm @bradygaster/squad-cli 0.13.0",
+    "installedSdk": "@bradygaster/squad-sdk 0.9.5-insider.1",
+    "bridgeNode": "C:\\Program Files\\nodejs\\node.exe",
+    "bridgeNodeSha256": "923a41f268ab49ede2e3363fbdd9e790609e385c6f3ca880b4ee9a56a8133e5a",
+    "sourceVerifiedActions": [
+      "File > Open Folder...; explicit --app-root resource root and --folder external test target",
+      "File > Options... > General > Squad CLI Selection; Global npm without updating installation",
+      "Tools > Workstreams; New workstream... and same named viewed workstream after restart",
+      "Host delegate_roster_agent, agent_handle fixture-agent; normalized copied roster charter path accepted by both readers",
+      "Single-click Fixture Agent card to inspect full completed transcript, then Coordinator card",
+      "File > Exit; captured owned process must exit normally before relaunch or optional disposal",
+      "Tools > Inbox; single-click message; URI-decoded absolute app://open-path targets open Explorer"
+    ],
+    "reviewCorrections": [
+      "Narrow obsolete-marker rejection so historical provenance and explicit non-isolation disclosure are allowed.",
+      "Fingerprint bridge Node resolution precedence, steeringProtocol.js and 148 installed SDK executable payload files.",
+      "Explicit full named-agent transcript navigation and asynchronous shutdown wait before relaunch/cleanup."
+    ],
+    "boundaries": [
+      "Mark's normal-account and potentially billable-token consent is recorded in GATE-001 and leads the message; human confirms before launch.",
+      "Only five allowlisted nonsecret synthetic fixture files copied; source fixtures unchanged.",
+      "Seven exact gate IDs/titles, standalone markers immediately after observations, correct order; no obsolete markers.",
+      "All required actions inline; three fenced harmless prompts; two existing external folder links; diagnostic provenance confined to final detail block.",
+      "No VM, separate account, isolated authentication, denied-egress or multi-version installation prerequisite.",
+      "Yes means observed success; No/unavailable prerequisite requires safe notes and leaves dependent observations unapproved.",
+      "Transcript persistence is not native SDK identity, retained-worker behavior or full resume proof.",
+      "Single shared closure/cleanup: owned work idle, normal process exit, evidence retained; workspace retained by default or exact ownership-checked removal.",
+      "No profile, credential, Personal Squad or unrelated state deletion; normal-profile history may remain.",
+      "No model refresh, steering, cancellation, remote-control exercise, listener/token-policy change, wider exposure, migration or upgrade.",
+      "Generator AST rejects automatic process/network execution; app commands occur only inside human-facing text."
+    ],
+    "authentication": "Not inspected or provisioned. Existing authentication and live named delegation remain human prerequisites.",
+    "liveObservationStatus": "unexecuted",
+    "currentDisposition": "Preparation complete; smoke remains blocked/unexecuted pending human observations.",
+    "permittedDispositionAfterAffirmativeSmoke": "smoke-verified on the currently pinned SDK; full cross-version qualification deferred/blocked"
+  },
+  "preservation": {
+    "historicalApprovalGeneratorSha256": "2aa510521acfe9a09ec969caa9b8442f4f921292fae46db5872be9ab10975bc8",
+    "historicalQualificationHarnessSha256": "da6c73e44de7803b22e8ae8db9cdedeeedb912889b73b9fb43ba6d1761e4f757",
+    "precedingSmokeRevision": "local-smoke-56b3fe1e96b8d522-ecaaa47302ab",
+    "currentSmokeRevision": "local-smoke-56b3fe1e96b8d522-cf6454d5ee17",
+    "rollback": "Restore the retained preceding generator.ps1 to tools\\New-SdkSmokeApproval.ps1 and its inbox.json to the Inbox artifact; preserve both revision directories and accumulated evidence. For pre-smoke rollback restore the original New-SdkLiveApproval-based kit from its retained Git revision. Do not reset profile/workspace state or reinterpret old results.",
+    "bytePreservation": "Scoped Git attributes keep the new generator and revision/Inbox artifacts byte-exact on Windows checkouts."
+  }
+}

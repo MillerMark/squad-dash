@@ -1,0 +1,2303 @@
+{
+  "schemaVersion": 1,
+  "outputId": "sdk-manual-review-kit",
+  "planRevision": "56b3fe1e96b8d522",
+  "ownershipId": "95f142bd-ed95-4f70-b2e0-124716ed6a55",
+  "workspace": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\workspace",
+  "buildRoot": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build",
+  "buildVersion": "1.0.0+667f3444def07232fd5ee3384307dcd31507827c",
+  "embeddedSdk": "0.9.5-insider.1",
+  "generatedUtc": "2026-12-04T19:59:16.6139967Z",
+  "preparation": "offline-files-only",
+  "liveStatus": "unexecuted",
+  "fullQualification": "deferred-blocked",
+  "consent": "Mark explicitly accepts normal-profile and potentially billable tokens for the bounded HUMAN smoke, as recorded in GATE-001; confirm before launch/prompts. Not executor permission.",
+  "authentication": "not-inspected; human must use existing authentication or record blocked",
+  "cli": {
+    "selection": "GlobalNpm",
+    "version": "0.13.0",
+    "shim": {
+      "path": "C:\\Users\\Mark\\AppData\\Roaming\\npm\\squad.cmd",
+      "sha256": "5b57558ea548b904d03cab1d204c40c5697e60a3462d103801943ae71d38199d"
+    },
+    "entry": {
+      "path": "C:\\Users\\Mark\\AppData\\Roaming\\npm\\node_modules\\@bradygaster\\squad-cli\\dist\\cli-entry.js",
+      "sha256": "e5d255ad2c30bb58e4b14c7335e07f8cde32d0f8595c14f035d3ece9d09349b9"
+    },
+    "package": {
+      "path": "C:\\Users\\Mark\\AppData\\Roaming\\npm\\node_modules\\@bradygaster\\squad-cli\\package.json",
+      "sha256": "e9a319555d8672ceb8aa5e0889e5e7cee40e433ff755da5b90351086f2df4848"
+    }
+  },
+  "node": {
+    "path": "C:\\Program Files\\nodejs\\node.exe",
+    "sha256": "923a41f268ab49ede2e3363fbdd9e790609e385c6f3ca880b4ee9a56a8133e5a"
+  },
+  "installedSdk": {
+    "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\package.json",
+    "sha256": "f8736f0ff79ab2e476c0e1861ef843dce8500e17b062159499d25ad62e26efbf"
+  },
+  "sdkRuntime": [
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\index.js",
+      "sha256": "0990fd4a21661adee4eac917e2c31468c404c62ab197eaf2f7ea33f4f8d14ee9"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\multi-squad.js",
+      "sha256": "71669ef34f0c71cef2c2cfb481f4daec165ad59e3223f738e62ac2ba018d717c"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\parsers.js",
+      "sha256": "e9ea10d2c0a02bc477d2e4a80ab862a786ff2069bdf8153a7925de709faac642"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\resolution.js",
+      "sha256": "23a1dd5d5b67193482b2a525f298ea19f55ea0e38ff20c70126d665a15817617"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\state-backend.js",
+      "sha256": "b1c1d6bef13b2f6f13d9ac94f40fd8956e38787016e4316bd868859eb36390cf"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\types.js",
+      "sha256": "955e54f9acd5f5b89b053359c5aa3c95270253c7e991598ef38b9d7824d7813d"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\utils\\normalize-eol.js",
+      "sha256": "fed9a84bc17431129440631c64a58ee1fd112ae842649db10d631cd780382100"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\utils\\safe-timestamp.js",
+      "sha256": "323ed2a8b19b2ffcb0cc51116185b5de0fae9bf58f8700fe500a41f96e1b908b"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\utils\\slugify.js",
+      "sha256": "1aa7e583fb97e0d2c43cce41a815ae06574008fcf1142b7e3ac9e29d360f8ba1"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\upstream\\index.js",
+      "sha256": "29055f4047c6d2f460c669e6959920538c9eef7b6c424e254a4dfff122a8074d"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\upstream\\resolver.js",
+      "sha256": "a3493e5424bc233a374cd59313db69d282e4968174d851b1a263319a384bae5a"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\upstream\\types.js",
+      "sha256": "668f6ba10bb9d4b6aff6387456b8dfd8d3b7d9d6bfbaf7005a5ce2beab2d39ac"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\tools\\index.js",
+      "sha256": "76d08c3bdae1314ca0a03c7ef9dbe8cc71b2e78f50a9e3c62c661448735e4bfd"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\streams\\filter.js",
+      "sha256": "784408dee1b6ee97b4d01a6c05eb2164c36d404118da28e8ec929fde786e6fce"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\streams\\index.js",
+      "sha256": "48d93fef416f7c2883cd6da473c76c899da6bb49a24a3d3a8cab9d191fbfcc35"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\streams\\resolver.js",
+      "sha256": "8f340b15d73446b6b6dd491d6461ebea58af120ec55c547009b8c622de0eaa15"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\streams\\types.js",
+      "sha256": "85ce8223eac3f4a473908c5136155709bba7c8ba1337e3c3222155b8f4272c92"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\storage\\fs-storage-provider.js",
+      "sha256": "955234a64b11113d61f9d836ad4930429e88e9c2dfb03b1dca7c195729d83d56"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\storage\\in-memory-storage-provider.js",
+      "sha256": "175e878df4fbce5b01e5e19527063db1b1459f92f88f729b288fc1c86c7fc283"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\storage\\index.js",
+      "sha256": "dde20f54a580c8e137e2b17071a85fa84c9cce3fcadcab82d51dc47d02e8f196"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\storage\\sqlite-storage-provider.js",
+      "sha256": "efa38a7a14283dea35f73d4c8361bc8bc11ebb6b8454346f9a76b4878b950665"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\storage\\storage-error.js",
+      "sha256": "34bb8b9ae2210e0900184bcf61638c18e271293f4115aacc8760d0eba0ecb213"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\storage\\storage-provider.js",
+      "sha256": "e84d074bdfe0367ed24644bbc55cfd2cda1440ff9476fa78b33f8667b3733df5"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\state\\collection-map.js",
+      "sha256": "de87992ccd4cc457d3c6db532f47ab05f46f854d81f63be2987fcf106af486f6"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\state\\collections.js",
+      "sha256": "de0306b5b428ed977bdf0b7e72fa5c04fe2cd3887ebb563e06f74914e832354a"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\state\\domain-types.js",
+      "sha256": "01bd98d3ee2adb1c4d87f4338c832355b7bbf30f3ea967fc303f81bb083d44c1"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\state\\handles.js",
+      "sha256": "12a07f8c8f14a34600092c66abab2418fd545593ade8c268cf8bcfe560a07744"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\state\\index.js",
+      "sha256": "958c4f1f790a3a0bb19ff1e6aaa08bb5676f23b8f421a885e579e77bb2d59930"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\state\\schema.js",
+      "sha256": "2caf288831dbc737dc57d2b2e28ebf19eeedb0af64fd2f9d0aa093a8932744d6"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\state\\squad-state.js",
+      "sha256": "91a2088c12095985f1b8afa83275b8ef8fd86067267c153c6bcddc1d152c8b14"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\state\\io\\charter-io.js",
+      "sha256": "2ebefe34e9bd3bfcb1f4e92b1e08fd7d7c51ef25cc2255860c6038dd7227cd13"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\state\\io\\decisions-io.js",
+      "sha256": "6b24918a825d86cc164e10b4ebea9b4205c663385d8811d0f7b676b7f5b88870"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\state\\io\\history-io.js",
+      "sha256": "8ae16818abd83ac47c971100f58950c6f2298354b89fa785fb2fd1a47b4f6438"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\state\\io\\index.js",
+      "sha256": "cc03199ae2c622469be95b6a5b5fbada2c1b5de814d959985360a58db2ac6de3"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\state\\io\\routing-io.js",
+      "sha256": "ed7b48dcba90bbc2978cf0d2f31206017b48457447061968724f3b22888277ea"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\state\\io\\team-io.js",
+      "sha256": "c95e7102b5a2d9917074c640c56cfc0a3262a42d5063a29d06ad2bdeb115f961"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\skills\\handler-types.js",
+      "sha256": "ccab29dee1f946f2449cdc1d67a91620c7ab8b6041a4704eb6c11303e226c1b1"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\skills\\index.js",
+      "sha256": "9160fecc615ce42c112e0defe261396d1fbd4db048788721ab87e3eef98705a1"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\skills\\skill-loader.js",
+      "sha256": "bd74650cf8b46da7d512abdb5098899c5a7cf1f1f6bcb58cf880d1a5cecbf471"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\skills\\skill-script-loader.js",
+      "sha256": "cef2a04b302c3aab8d8d179fd204a53706157e6f90a727ce6d29673658958d86"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\skills\\skill-source.js",
+      "sha256": "317938030920bc38b6f5fef40ce44c11f34969fd64b996a4fa7d559eee85ee2a"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\sharing\\agent-repo.js",
+      "sha256": "cc2f30f83ee689b74c8ccc7d0466dbe1d19f6e2eb8d46e2f6f1dede77f87e542"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\sharing\\cache.js",
+      "sha256": "8b3fa1b364c9ba01698425b1b8c578e9e72f7bd536157640fa4408c6d61c0328"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\sharing\\conflicts.js",
+      "sha256": "29db1dc4aa3cc74322ac78acd03e22aab6800ff3a3b214c9166a3e8570b70598"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\sharing\\consult.js",
+      "sha256": "69749c8b64811f24a47ea38e4266e06adaacc6b8a0daf7081eb4379f729c1bec"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\sharing\\export.js",
+      "sha256": "28c86d4a164d477c0edf856c0ee88b643da5779bb86debc61f88065e9c2353be"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\sharing\\history-split.js",
+      "sha256": "7360622d21cd6c625ebf1560c54b095cf7368c90db3d6e56373fd17074a2bd96"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\sharing\\import.js",
+      "sha256": "943449d03ffe78d89390317f222e024fefa412faa38ad5a6144e2e1a7713d47c"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\sharing\\index.js",
+      "sha256": "6ee9df1eae8ec71be99dbf4baa07433d4a779df1d9241cefac044d8cfbd1242d"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\sharing\\versioning.js",
+      "sha256": "4af6dd0f6f65f98562c4d7643859a8e872335c0ed5094cf10802733b27f903b4"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\runtime\\benchmarks.js",
+      "sha256": "7fc53ff5f8da2ad584caa145eebd2f3f804233122257e9c013c8c8f90e3eaafe"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\runtime\\config.js",
+      "sha256": "7c664c2928072f24313434503b63c510a7171cdad4ff0fae2a294ffecfebd4c7"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\runtime\\constants.js",
+      "sha256": "191530f013d5ea6306fbb9033f40e0da585cf4794408a8fc9cce21eb180a6dca"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\runtime\\cost-tracker.js",
+      "sha256": "a6737ac51f386cdddb2f1df2dea5f3c2dd71a7de8c60eee36fa96f8409c92f13"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\runtime\\cross-squad.js",
+      "sha256": "4f2f5dd68c44d68232d3778b6961c84f692dfba9b5a6555c015cf306b13681d5"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\runtime\\event-bus-ws-bridge.js",
+      "sha256": "6ac1db3e9699293e2fc12457fbbb3d26e7421a9a2375223b252150c1691aa941"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\runtime\\event-bus.js",
+      "sha256": "f8ac09f3d92ab1f4dd6d1d5a30df5ff5a0a7279580fc7205adc2e4f34ad48f97"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\runtime\\event-payloads.js",
+      "sha256": "cba5edb64421ae1c8a0d8c8665b2d7ecd5dd2a5b7f46dca3ea9cb243dd79dabb"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\runtime\\health.js",
+      "sha256": "4a680832c520c664b6a693d47406e4950f4e58ff230154c3a2cf58bd0de927aa"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\runtime\\i18n.js",
+      "sha256": "ee4fb121caee05295d127d269b163bcf66058a996ad5d635bab2b8b196729ba2"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\runtime\\offline.js",
+      "sha256": "456a71b6dc31e6dd4aea133c5ce441b0813a4d64d4cb5de2b445acb867a19350"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\runtime\\otel-api.js",
+      "sha256": "94a23159fdbc54590b581068f133e1f487c91bba59bfbbbb8f9e6ed06494e1f0"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\runtime\\otel-bridge.js",
+      "sha256": "ab91c40f950e4d817f7bd59f0d23c9a281d5805eaaa03e9cef276f164606f0ac"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\runtime\\otel-init.js",
+      "sha256": "ce4a9378243e9805fababeb04aed27525956072ecc26dd2cf82050ec9a74d1d8"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\runtime\\otel-metrics.js",
+      "sha256": "9f906ad99cea81854c601235cba8e0d2abe551389165f79804d08eaad129f9d0"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\runtime\\otel.js",
+      "sha256": "99f6cce4b069f605fbe12eab5f815226548f9ac618be0f4d3a8e750694680911"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\runtime\\rework.js",
+      "sha256": "46fa03ccebf6fb434fd4cb5454c94acc9287d67cf4d4607af70d9f9316ba0a0f"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\runtime\\scheduler.js",
+      "sha256": "92842a47c9fa65dec47f72e5d8b255753729e4354e393fc64a5b0f88fcb0a11b"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\runtime\\squad-observer.js",
+      "sha256": "cb72ae204554aa6513d4b8a18c01f96612968d91b25395f2158ccb50bc78119f"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\runtime\\streaming.js",
+      "sha256": "2372f064dc427c8887109c471a0927b7a8481896328f5c9a85c5e0a9b8cf979e"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\runtime\\telemetry.js",
+      "sha256": "bcac8745cb0fb8fe7edcfa0c11a6654167df3b19b1882acd8011feaab823943b"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\roles\\catalog-categories.js",
+      "sha256": "c7204cbd129763ef2b4ab8ddd66652b61017f9a8890701192fe44ce7cec38b08"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\roles\\catalog-engineering.js",
+      "sha256": "c74783b4ab67d2c008321e92a40183ca7369dcb7516db489fc2c5efb6a5a70df"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\roles\\catalog.js",
+      "sha256": "97d5c08301cd2d832a1d033ff61131ee2d1b82114f76e9e23747fde8b52b3cea"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\roles\\index.js",
+      "sha256": "8c81b410717d025d5168bcea44be64023a70f2bd344e21b0d590104753c5b9b5"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\roles\\types.js",
+      "sha256": "a9f225115027c4973ab5c7f745ce52d1c2e83ab6c378564636c73418c6483813"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\remote\\bridge.js",
+      "sha256": "7b8d8bdcf50b551961b79c1618dfbdc02a42315d256606cec78446433e219a3e"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\remote\\index.js",
+      "sha256": "f31e32a0d3828dde09051d6982d9270a039e45927808ee23a190ab3ffbce97e0"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\remote\\protocol.js",
+      "sha256": "186cfe3590a6b485ad7af592494bafa58c033e6d065fd513afa52a6c0a747f07"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\remote\\types.js",
+      "sha256": "6215a6db560298fcd3835ebc1c6b21b559bfa45237fe30739f4241d2300b35e1"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\ralph\\capabilities.js",
+      "sha256": "617bca121747dc3918e0766af2b7825d3893a03606791b75243d09a45050fd90"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\ralph\\index.js",
+      "sha256": "e028437086c229eb657519f47b59e3ab0c32ce27fb7bd38ac3d8172e76aac6d1"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\ralph\\rate-limiting.js",
+      "sha256": "971aff15130e4af8a44bf9a6f0396b05d3e60bd9f979f515e2b337c9a253b970"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\ralph\\triage.js",
+      "sha256": "293c18e60be0cc77dfa451f96a4381693b0668952fb529da1b3f517a6df6884c"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\platform\\azure-devops.js",
+      "sha256": "082e9c30379d2abf6a345045c534f71fbd3f7146c6fe7e6285ff855ec2807ccc"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\platform\\comms-ado-discussions.js",
+      "sha256": "bf82c813321c7f8cc3e0f0be0c34ad1650dbec078a2995886b14c98ac87e3314"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\platform\\comms-file-log.js",
+      "sha256": "287f2fe57567f31704afa1543cb84385552ba558bbbe0604ef7f41876200f6b4"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\platform\\comms-github-discussions.js",
+      "sha256": "f7a87ec00404bbfe8bb189d604c4061c166890bf9d57e0447c8bbb26275073c4"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\platform\\comms-teams.js",
+      "sha256": "c56ec0c866552411027980c9b1d2ac01de12e9311376e3fad29d5ae4a9a9ca42"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\platform\\comms.js",
+      "sha256": "d09e058f022bf5478c5d0c935177556a48028814e8f672d45f54d3c2b3ce8f6e"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\platform\\detect.js",
+      "sha256": "099fa5801a9ed453ac4064798d4fc54ce221fa07f22af6d97f1909ca0d606cfd"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\platform\\github.js",
+      "sha256": "691f9eb42d427bf352c8c8092c7fdcb57199e9e061795e71f4e9e0135ae2821e"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\platform\\index.js",
+      "sha256": "da57eeb32965eb3c41a13a868c7e662608ec77df14a412785e7acaccdf1de876"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\platform\\planner.js",
+      "sha256": "12815e6217939475d20f406b27b10eaaeed9fab311138bc6acafa5559f804f7d"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\platform\\ralph-commands.js",
+      "sha256": "c391d6fba7734b22f517e007720e6d99ea290666eea8b55af3232c2ade406fd1"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\platform\\types.js",
+      "sha256": "31781dacdde359f4d86e1f60335dc882c5de84cd4189e750358d28523ce01179"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\marketplace\\backend.js",
+      "sha256": "2c85ec26b4c0268508c4f7af924919a255bacd94435e4357226dac6344df2c83"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\marketplace\\browser.js",
+      "sha256": "4d86d06f6e6e7c5fc5b4666810901a3d790644e65cbf09fd534f268f3532539c"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\marketplace\\extension-adapter.js",
+      "sha256": "dcd3bb67c3ec6d75aa8523140eab0a7a3ab677136406956f55be12fd62ba6a04"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\marketplace\\index.js",
+      "sha256": "aa433984868427854e5f471cafeb6c525998e91e17f7c9c735cdab22c3303084"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\marketplace\\packaging.js",
+      "sha256": "1ecca13d84ccfcf54dc9e085c4b5a2e64170ebf6fa9fb56407295d99c2da3d51"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\marketplace\\schema.js",
+      "sha256": "81ffd3cfd3f5c0b900baed86973b8285b39b3eada0dda5cceaf3cf48b12ba8ee"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\marketplace\\security.js",
+      "sha256": "d7138929d46aaa55b66312153f1eea13063d01b77d9ba5f0b60f662d5c9a2ccc"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\hooks\\index.js",
+      "sha256": "560bfc3de11bbdd0cf648392195c6a6d99a756c856dc7fc0edd60df85affdb9c"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\coordinator\\coordinator.js",
+      "sha256": "f20f59ce5a55f11f18c6a8bb60eb4fc0d2b484a7c5982b022cb1001a854de094"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\coordinator\\direct-response.js",
+      "sha256": "ad18459f3e466d0354b2134e8c72cd355321ce9c4f92b3bc16b0aade6a6e2b9a"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\coordinator\\fan-out.js",
+      "sha256": "7b57221b87c34e198fe5397191506701620950e1d960470697c24c10eebfb5b5"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\coordinator\\index.js",
+      "sha256": "dbd82bc86aac0a8393734c861ca5c4fd482915136386e67a813ac3ef55203358"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\coordinator\\response-tiers.js",
+      "sha256": "e9e2fa131712e1c83f27ea08a0e7784f69ac9139bafccadbeb72e88908d5c3bc"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\config\\agent-doc.js",
+      "sha256": "88bc694809e0850428fb2c408abda317c0a7145bdf48104505b0306a30ddfc99"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\config\\agent-source.js",
+      "sha256": "cf44e94bf8e4b06f3146e69119774bb3bf4faa6fa5559e2acb60852162a0fab2"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\config\\doc-sync.js",
+      "sha256": "9bae1f4112c32e88543fadd5e899ee337edc4fd2128994a2c5125510a7c0dff6"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\config\\feature-audit.js",
+      "sha256": "1f39eff58c4efecf69aba8bfdd6c170157b105407680577874c8f9156bb214e5"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\config\\index.js",
+      "sha256": "0868b8d6e537d0e6e09fef22e08c348c32184251af253ea79b7c3c07535d78ac"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\config\\init.js",
+      "sha256": "c52361eb19353c0f4bdf65b6010c5cb62ed7aa062f052eef09b3c72dcfcb965c"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\config\\legacy-fallback.js",
+      "sha256": "e0ffa4c381dba8c4cb94c2c62b78a505fef7360b088420249b842c336d7a6e02"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\config\\markdown-migration.js",
+      "sha256": "c291ca1cebca3ae430e2a002f9d99a4386510cafdee9817711f958a16dbdaf0a"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\config\\migration.js",
+      "sha256": "a7268d540fdb5fc0a100a3ea1820bd64725d8684e74f17bd34514d04d631cff6"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\config\\models.js",
+      "sha256": "4d00143a56fa8de2f46215dfff8ec8b4e366dbd29354ffae5cb0a7c6556e002d"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\config\\routing.js",
+      "sha256": "25ad62391157838ac8a20246ab1bf3f3b3c2e969b02e578b1a251aa7f9fd6349"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\config\\schema.js",
+      "sha256": "15bdb5115b7f395aeb78073fe73c2362a672bf723e39dc233023aaa78b8594f2"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\config\\migrations\\index.js",
+      "sha256": "09c85d5420eea0e8b1f5e861111f1cd12682dee4b67dad716fc80fe52392db00"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\client\\event-bus.js",
+      "sha256": "1d64dd219b3790e210f504aa95082ce14cbb6a30ec5e341adbcb226240763894"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\client\\index.js",
+      "sha256": "1812408a0381495162535e92d76ff48683cf71bcd451585179f9b5fe6b459f26"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\client\\session-pool.js",
+      "sha256": "f0cb53f83415164ee6103454eb7042233cb5d9b22805a107bea1c156326e8edb"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\casting\\casting-engine.js",
+      "sha256": "49626ba93329c100a6c3fec7d9eef3d2a5f8211ca9766f5cb66eabd0a16981c0"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\casting\\casting-history.js",
+      "sha256": "e6c01b5607ab060d87b10f2e77add7b6ec7bd19fd8afdab91d41d4b81b61b46f"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\casting\\index.js",
+      "sha256": "25829d1fd38761cb00209b5ca80234f5f4574e45a1df7f7947a27f0972ddf16f"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\builders\\index.js",
+      "sha256": "7027c8d318ec78330ab28b59cf3e253d3c68df9fbccebf3632f0465b14ce9eff"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\builders\\types.js",
+      "sha256": "0080849d889f563b8a1332f210d71a5e7976f349ada5d5570634ed7b465c15a7"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\build\\bundle.js",
+      "sha256": "7094524b942b2a91b3b8e842e37bf6ca9fb077a2ff41b828163871eaccb77175"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\build\\ci-pipeline.js",
+      "sha256": "8f4e9f8d4d2b1136f6fda0c7c84b2a9ebfed34e09b38f07ee2de7db37c8be9a9"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\build\\github-dist.js",
+      "sha256": "19b12f54e6fc956d1eafc4d339935dfd53365e95c74f6e0be663d1b36538d562"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\build\\index.js",
+      "sha256": "9b0a775d322ca05e3454c9645ee9b91fcd826f3d8b30a44198d366cbebeda202"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\build\\install-migration.js",
+      "sha256": "e961964afdb53d4b81ef563f361e4d8ed7778e0a1066b90b571d5f2fbfb70e36"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\build\\npm-package.js",
+      "sha256": "bcf1fa2d20a8badfd0afe8368d73a385b8b7495a22e7419cf3c3daaa1fddf0b1"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\build\\release.js",
+      "sha256": "8e4eea61ef8d1e31d3a000621972fe66a9f734accd5a1b7efbc5bf5275393465"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\build\\versioning.js",
+      "sha256": "bf6efb9266e7ad99924524504228561839efcef40e03902c90318cae83f41fdf"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\agents\\charter-compiler.js",
+      "sha256": "abf57fbb97ac6fed5bf3be060c6c90852311f3b81dd50acda3b44a59b2d707eb"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\agents\\history-shadow.js",
+      "sha256": "d9bdc876d1f9a7df991cf4f082c16655e49f8bc17a564d44ca10549f9d5acdfc"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\agents\\index.js",
+      "sha256": "0fcc7a068cd647d26e4ce79727a0b63092d54a1b299227e6fb509f1b4233d1c8"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\agents\\lifecycle.js",
+      "sha256": "4fa1b79161855ce8f88a1c6bb17b2b8ffcc020b91f4c9e5447de15a8d691c5f6"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\agents\\model-selector.js",
+      "sha256": "1f935680900ff3f6cb5d5b76ce7dbd208c511caf0a18ca8968fd3c8db3be87da"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\agents\\onboarding.js",
+      "sha256": "8704a4fab4942de7f6cc8aad5b39c2ecf3ea38c612a4fa59e17dca774b39c4ec"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\agents\\personal.js",
+      "sha256": "c85db037f3654a45945609ab3443f1c55c8a7e342ec47aef16d021af2eae3eea"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\adapter\\client.js",
+      "sha256": "cd1810bc43ab6bf6c8de9550adbfe87e53e2f615e418f3996ebd4fb07e51c898"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\adapter\\errors.js",
+      "sha256": "0814d1bb6238fc5dca7a412f084f5fb5d1d227223ae27f4f8010eefcd180b673"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\adapter\\types.js",
+      "sha256": "acacbb88e5ae9e13b28e0be4deca8ade976136173f7ddbd2eba0b2e65bfbdb81"
+    }
+  ],
+  "pinnedInputs": [
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\tools\\New-SdkSmokeApproval.ps1",
+      "sha256": "ecaaa47302abbbf7ae0c6e956a01bd87ff5c611951a6686b5b2bafb3da1ded13"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\tools\\New-SdkLiveApproval.ps1",
+      "sha256": "2aa510521acfe9a09ec969caa9b8442f4f921292fae46db5872be9ab10975bc8"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\tools\\Invoke-SdkLiveQualification.ps1",
+      "sha256": "da6c73e44de7803b22e8ae8db9cdedeeedb912889b73b9fb43ba6d1761e4f757"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\package.json",
+      "sha256": "598797e7925c3f1df5fc17d008fb7dca5462998e386fdceb5b76ac265ac897f2"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\package-lock.json",
+      "sha256": "6346383a92045ddb3dfa43f02361ed6aa674b6f1d1ccdf459eaa3368265cfb9c"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\package.json",
+      "sha256": "125aa802c2504667cf7efb1c2a4398f3862ea25dd18d9f91b0faeb9dec3f2110"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\package-lock.json",
+      "sha256": "8b1979476d610c60dea78e5005e286f9f0c19674f2699fe9f7123339d8b67f6e"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\runPrompt.js",
+      "sha256": "5bb1ee1ed724f4c2bba3d28094639ea0da9b955f9ecdd30801008f92805a8652"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\squadService.js",
+      "sha256": "05d682044876800f245ef0ea03dcbb6bbf42518942aa84ae50c5a7d0fa46e59a"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\steeringProtocol.js",
+      "sha256": "ad71edb6eaa23f0a9ce273cc3120ead566d8ab058315762fd9442108897c5d2c"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\SquadDash\\SquadSdkProcess.cs",
+      "sha256": "32b91d5df5a240abce47bf709474bf092a4eea0ad78c634c73fc5b3f1dad6d16"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\SquadDash\\MainWindow.xaml",
+      "sha256": "c22301ddd0dcc5aa57391c17ce125c2a3b8a7267985b2a695420c8831959f9d2"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\SquadDash\\MainWindow.xaml.cs",
+      "sha256": "2b81df0d3b581bb8cab81f687ce9bf74151575c244ba78d22ecfa96c3525a629"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\SquadDash\\WorkstreamsPanel.cs",
+      "sha256": "7c2c7c16abe459ddd26b61e174adfafdb95e3243f743e60d2768fbbae3a9a673"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\SquadDash\\SquadBridgePromptBuilder.cs",
+      "sha256": "4b73716f8ca8e0783cc2f7e7b0a67eda8fd1503ad5be7af48a2d85e2dad29a10"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\SquadDash\\SquadTeamRosterLoader.cs",
+      "sha256": "0ce1f31e2ee2c68848200ea94e806a0124aafb8247542b3a9e9cec5c9a12fbcb"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\SquadDash\\StartupFolderParser.cs",
+      "sha256": "64629c21ffd985cc8ca1c932f47253e77ffff81a212c1795dd8bc84a453ae178"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\SquadDash\\WorkspacePathsProvider.cs",
+      "sha256": "ab3a1e1686e6d8fdd85bb1c5c27d359931a5d02009c4cbb9b02e0f14152de488"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\SquadDash\\PromptQueueCoordinator.Workstreams.cs",
+      "sha256": "659ba9accca62838d48e9cc6d1953d25721d6eaca33826d5bc32b1965406c5fc"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\SquadDash\\InboxOpenPathValidator.cs",
+      "sha256": "c7d3970a51661f06238d3348e7a4b868ddd1836b926baf4f29346b5ead67fb9a"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\SquadDash\\InboxMessageWindow.cs",
+      "sha256": "80f3a88e2630c41e13c7e24f1702f772836e37b36d058a66413ce5327125d903"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\SquadDash\\SquadCliResolutionService.cs",
+      "sha256": "e8c72698d5cba20ac855832ba4fc8123d31e4b2748e6b13a1b8efee7da1a57c6"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\SquadDash\\SquadCliSelectionStore.cs",
+      "sha256": "acb4a4ce10db15b897ab19dfb4d2b84aa1c877dca3fc2366b7e30b390b22e89b"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\SquadDash\\CliPreferencesLogic.cs",
+      "sha256": "399f028416b50c507cd0c0dfd2588ec4f667e647acde76c8e3063b8e41466755"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\SquadDash\\AgentArtifactStore.cs",
+      "sha256": "323c7becdc3a487de61c35f29cb4837ea3a23ea7431c6f76df67e762b60a360b"
+    }
+  ],
+  "historicalInputs": [
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\artifacts\\sdk-live-spike\\owner.json",
+      "sha256": "32a43cae882e37ccde3d93c68959971038335e474d9a20cdeb7ff48bae5e7c01"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\artifacts\\sdk-live-spike\\manifest.json",
+      "sha256": "9201441bee49815aa696b649cb68b0802c8b4324b75b68748be91494fe0292a2"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\artifacts\\sdk-live-spike\\outcomes.json",
+      "sha256": "de2d571991c4f6dfc7daaa2ce8a6cd96fb4c96ef550a663f6e91a050e09d1317"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\artifacts\\sdk-live-spike\\cli-identity-outcomes.json",
+      "sha256": "6595ae9295599120320d431e4c3ba20e9897143f9532466473b55f03ad2acf7a"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\artifacts\\sdk-live-spike\\trace-policy.json",
+      "sha256": "21c6a78df29aa46ed8908437fc9d77a8a0c40daacffdff37cc5b273dc3cf13ae"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\artifacts\\sdk-live-spike\\snapshots\\pre-state.json",
+      "sha256": "03e82c3cb993cdded64c8df7a504a50c2d9ed521e4621b92acc5f76a92a1d910"
+    },
+    {
+      "path": "D:\\Drive\\Source\\SquadDash-public\\.squad\\tmp\\agent-artifacts\\sdk-live-checkpoint-kit.json",
+      "sha256": "3eaeaa824cb8c4d901aea47d6ce604b67ddfa349533b3f7042493fd8d5278bf8"
+    }
+  ],
+  "fixtures": [
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\artifacts\\sdk-live-spike\\state\\legacy-012\\local\\project\\fixture-input.txt",
+        "sha256": "ae6f4e03d8c3425323c976086e8c81cda31f195c4e2e4681ffd6577067edf489"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\workspace\\fixture-input.txt",
+        "sha256": "ae6f4e03d8c3425323c976086e8c81cda31f195c4e2e4681ffd6577067edf489"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\artifacts\\sdk-live-spike\\state\\legacy-012\\local\\project\\.squad\\config.json",
+        "sha256": "6c0fe262a12543a6f8b5408c092644d88c33f973f3346a3d9fd1c49288ecaa51"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\workspace\\.squad\\config.json",
+        "sha256": "6c0fe262a12543a6f8b5408c092644d88c33f973f3346a3d9fd1c49288ecaa51"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\artifacts\\sdk-live-spike\\state\\legacy-012\\local\\project\\.squad\\team.md",
+        "sha256": "6a5eef19cfed9eb98a135e608b9df02fec5ffe8ab72a1290c529d8c31d684bb4"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\workspace\\.squad\\team.md",
+        "sha256": "6189aa4fafda2fb7d76771fd19995b6258d83a0a67e9ef763bdfccfe61f5c8f6"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\artifacts\\sdk-live-spike\\state\\legacy-012\\local\\project\\.squad\\agents\\fixture-agent\\charter.md",
+        "sha256": "0fd1fc7d3d668d867673bbb57ec737da605a847ed471cb553332c4d0a4aafa59"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\workspace\\.squad\\agents\\fixture-agent\\charter.md",
+        "sha256": "0fd1fc7d3d668d867673bbb57ec737da605a847ed471cb553332c4d0a4aafa59"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\artifacts\\sdk-live-spike\\state\\legacy-012\\local\\project\\.squad\\casting\\registry.json",
+        "sha256": "d60f9e53f75999ac8c815cf33e6c7f22744c0de77e42a10293ccc929d8c54c03"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\workspace\\.squad\\casting\\registry.json",
+        "sha256": "d60f9e53f75999ac8c815cf33e6c7f22744c0de77e42a10293ccc929d8c54c03"
+      }
+    }
+  ],
+  "buildFiles": [
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Azure.Core.dll",
+        "sha256": "b74cdb738903bb6abe8269105c0ae4e71269f10dd7367b1fd562f573d0ebcfaf"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Azure.Core.dll",
+        "sha256": "b74cdb738903bb6abe8269105c0ae4e71269f10dd7367b1fd562f573d0ebcfaf"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Handlebars.dll",
+        "sha256": "1a4c53785c56e86efc131ed7c28658157c74017f3d9701b0bc559d8ca5e37df9"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Handlebars.dll",
+        "sha256": "1a4c53785c56e86efc131ed7c28658157c74017f3d9701b0bc559d8ca5e37df9"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\ICSharpCode.AvalonEdit.dll",
+        "sha256": "0fe9ac94aa22e60b32d670a3d35c58fef628d1b3352d56f32f2986bf5f96f844"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\ICSharpCode.AvalonEdit.dll",
+        "sha256": "0fe9ac94aa22e60b32d670a3d35c58fef628d1b3352d56f32f2986bf5f96f844"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Microsoft.Bcl.AsyncInterfaces.dll",
+        "sha256": "5705d245072d3eb78400547b32147dbb6e2c8b02ba8bda76729798f5efdeaecb"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Microsoft.Bcl.AsyncInterfaces.dll",
+        "sha256": "5705d245072d3eb78400547b32147dbb6e2c8b02ba8bda76729798f5efdeaecb"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Microsoft.CognitiveServices.Speech.core.dll",
+        "sha256": "02a6c72a55cb57f84d6b0af56b513b4223bae27aa3ca5cd03762ed064ed2c3e7"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Microsoft.CognitiveServices.Speech.core.dll",
+        "sha256": "02a6c72a55cb57f84d6b0af56b513b4223bae27aa3ca5cd03762ed064ed2c3e7"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Microsoft.CognitiveServices.Speech.csharp.dll",
+        "sha256": "7af1d23c9d96d0eff9e33858065cc9c5d278bfaf4fa590926c47fff946653d05"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Microsoft.CognitiveServices.Speech.csharp.dll",
+        "sha256": "7af1d23c9d96d0eff9e33858065cc9c5d278bfaf4fa590926c47fff946653d05"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Microsoft.Extensions.DependencyInjection.Abstractions.dll",
+        "sha256": "67fa4325000db017dc0c35829b416f024f042d24efb868bcf17a895ee6500a93"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Microsoft.Extensions.DependencyInjection.Abstractions.dll",
+        "sha256": "67fa4325000db017dc0c35829b416f024f042d24efb868bcf17a895ee6500a93"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Microsoft.Extensions.DependencyInjection.dll",
+        "sha256": "158761ce778e799949f3a3060c461b1055bb35f1f5a65eff0e42397849f09ecd"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Microsoft.Extensions.DependencyInjection.dll",
+        "sha256": "158761ce778e799949f3a3060c461b1055bb35f1f5a65eff0e42397849f09ecd"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\NAudio.Asio.dll",
+        "sha256": "035c653468ac70370f51fb5bb2001b4cf868e479846ccc8c7a09789aa22e2606"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\NAudio.Asio.dll",
+        "sha256": "035c653468ac70370f51fb5bb2001b4cf868e479846ccc8c7a09789aa22e2606"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\NAudio.Core.dll",
+        "sha256": "4f8d8c4140146674b103c8a3c46fbc4c768a86c0012a167168e3f7da2b3e5c09"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\NAudio.Core.dll",
+        "sha256": "4f8d8c4140146674b103c8a3c46fbc4c768a86c0012a167168e3f7da2b3e5c09"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\NAudio.dll",
+        "sha256": "99f690cf6cdc829f815c06c27fcda9bd18f85b475a8b1b00898fb669fe39f98c"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\NAudio.dll",
+        "sha256": "99f690cf6cdc829f815c06c27fcda9bd18f85b475a8b1b00898fb669fe39f98c"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\NAudio.Midi.dll",
+        "sha256": "7796a9ec97a1ff29e682855839845da9fe26b6ddcc34addbb514cd73e7a9f02a"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\NAudio.Midi.dll",
+        "sha256": "7796a9ec97a1ff29e682855839845da9fe26b6ddcc34addbb514cd73e7a9f02a"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\NAudio.Wasapi.dll",
+        "sha256": "a05e371abf96195770ac4f84653d987d63731fed528e98c7fe0d10ce66e37d7e"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\NAudio.Wasapi.dll",
+        "sha256": "a05e371abf96195770ac4f84653d987d63731fed528e98c7fe0d10ce66e37d7e"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\NAudio.WinForms.dll",
+        "sha256": "7029d547c9da7fad6d32b6fc4fb9120a52f596f6a1c86485ae050a2e971ae4b0"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\NAudio.WinForms.dll",
+        "sha256": "7029d547c9da7fad6d32b6fc4fb9120a52f596f6a1c86485ae050a2e971ae4b0"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\NAudio.WinMM.dll",
+        "sha256": "80807335ee64d5bb26a9de0d1f966a902b5adf32c53b853c8b871937d12b437b"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\NAudio.WinMM.dll",
+        "sha256": "80807335ee64d5bb26a9de0d1f966a902b5adf32c53b853c8b871937d12b437b"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\QRCoder.dll",
+        "sha256": "dab588acc9f280f289f6348fcc6388fd0c2eed932069cac9ae2d7fdb15076c43"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\QRCoder.dll",
+        "sha256": "dab588acc9f280f289f6348fcc6388fd0c2eed932069cac9ae2d7fdb15076c43"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\SquadDash.App.deps.json",
+        "sha256": "7d5e5793bb9276924fff79e28cbb86ed25241a039588b3df686e6a55bc01b7a7"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\SquadDash.App.deps.json",
+        "sha256": "7d5e5793bb9276924fff79e28cbb86ed25241a039588b3df686e6a55bc01b7a7"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\SquadDash.App.dll",
+        "sha256": "ced71fb475c6f99f8213d048a3d9dc276c852e50da3812e5e41b1ea7099a6d6f"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\SquadDash.App.dll",
+        "sha256": "ced71fb475c6f99f8213d048a3d9dc276c852e50da3812e5e41b1ea7099a6d6f"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\SquadDash.App.exe",
+        "sha256": "7fc0b9507e249efa3acbd538b19c1032cf25708395bd24c55c43571586ef49cc"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\SquadDash.App.exe",
+        "sha256": "7fc0b9507e249efa3acbd538b19c1032cf25708395bd24c55c43571586ef49cc"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\SquadDash.App.runtimeconfig.json",
+        "sha256": "039a0defb81019310fa2e8a17ef8d2ad086b1a37656149aa598f1f75893f2a22"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\SquadDash.App.runtimeconfig.json",
+        "sha256": "039a0defb81019310fa2e8a17ef8d2ad086b1a37656149aa598f1f75893f2a22"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\System.ClientModel.dll",
+        "sha256": "db26ba55aa35083a9ff53f0ae44401e65d514c2c9837fd46f629e3292cfff77c"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\System.ClientModel.dll",
+        "sha256": "db26ba55aa35083a9ff53f0ae44401e65d514c2c9837fd46f629e3292cfff77c"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\System.Memory.Data.dll",
+        "sha256": "8817d16a629710c78b3757f220b74878283c56fe7d9a866ece0eaef0be0a2bf1"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\System.Memory.Data.dll",
+        "sha256": "8817d16a629710c78b3757f220b74878283c56fe7d9a866ece0eaef0be0a2bf1"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\VoiceHeuristics.dll",
+        "sha256": "6c27274fcb4f5ef42951599cdcff6d6aa1d2669b7bf2cd1ba363a8a50425bce8"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\VoiceHeuristics.dll",
+        "sha256": "6c27274fcb4f5ef42951599cdcff6d6aa1d2669b7bf2cd1ba363a8a50425bce8"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\fact-checker-charter.md",
+        "sha256": "a457272c5937f92b12e1c558bba490bed316addc5a1c5ebeca6d2f390d17bc8b"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\fact-checker-charter.md",
+        "sha256": "a457272c5937f92b12e1c558bba490bed316addc5a1c5ebeca6d2f390d17bc8b"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\planning-specialist-charter.md",
+        "sha256": "fe69c378c5c83b33c9d7879922c9fd8605e02eb91d4362f38faf087807ab8ae7"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\planning-specialist-charter.md",
+        "sha256": "fe69c378c5c83b33c9d7879922c9fd8605e02eb91d4362f38faf087807ab8ae7"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\Welcome\\GuidedTourLanding.png",
+        "sha256": "864ce0df3ef3d09f4f4b04f992ae7077ae439b945745824c535a262065a0b313"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\Welcome\\GuidedTourLanding.png",
+        "sha256": "864ce0df3ef3d09f4f4b04f992ae7077ae439b945745824c535a262065a0b313"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\Welcome\\SkipForNowButton-MouseOver.png",
+        "sha256": "51b3fcf61ecc172ec8ebb4a8c6476acece015139af1b9205e17d53d717c907fa"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\Welcome\\SkipForNowButton-MouseOver.png",
+        "sha256": "51b3fcf61ecc172ec8ebb4a8c6476acece015139af1b9205e17d53d717c907fa"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\Welcome\\SkipForNowButton.png",
+        "sha256": "8587c58de7a2635fb4ff03ec611e03fd1ef6f7d25cb448af075a5e291f54bc3a"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\Welcome\\SkipForNowButton.png",
+        "sha256": "8587c58de7a2635fb4ff03ec611e03fd1ef6f7d25cb448af075a5e291f54bc3a"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\Welcome\\SquadDashTitle.png",
+        "sha256": "dcbe5ab74da28b37ecd9f6735ffd63cb71fcb8754e66c9b129d45d6ddd6eefe2"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\Welcome\\SquadDashTitle.png",
+        "sha256": "dcbe5ab74da28b37ecd9f6735ffd63cb71fcb8754e66c9b129d45d6ddd6eefe2"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\Welcome\\StartGuidedTourButton-MouseOver.png",
+        "sha256": "96ccb03fe56c8e44af31e18fc2f78fddfc0d3dc6cfc4517e8a7a77b4de950d79"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\Welcome\\StartGuidedTourButton-MouseOver.png",
+        "sha256": "96ccb03fe56c8e44af31e18fc2f78fddfc0d3dc6cfc4517e8a7a77b4de950d79"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\Welcome\\StartGuidedTourButton-Normal.png",
+        "sha256": "a228857dcd9ad3ca3d16214576860170746ef3ae2d413145345078fa3bcd1949"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\Welcome\\StartGuidedTourButton-Normal.png",
+        "sha256": "a228857dcd9ad3ca3d16214576860170746ef3ae2d413145345078fa3bcd1949"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\Roles\\BackendApiServer.png",
+        "sha256": "de21c5b4c491ed8b215d4d8b8d1b77902722dad362965a2956d6380e94b90651"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\Roles\\BackendApiServer.png",
+        "sha256": "de21c5b4c491ed8b215d4d8b8d1b77902722dad362965a2956d6380e94b90651"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\Roles\\copilot.png",
+        "sha256": "b0254f200b8c18d223154eea96e7728c791ad6ed4f8a24b35c5b12f13c68d284"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\Roles\\copilot.png",
+        "sha256": "b0254f200b8c18d223154eea96e7728c791ad6ed4f8a24b35c5b12f13c68d284"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\Roles\\DataDatabaseAnalytics.png",
+        "sha256": "08541e247e7c0aba8b0c480cd88d7a50f0f52458aabda0ffec2f6df2f36d5f67"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\Roles\\DataDatabaseAnalytics.png",
+        "sha256": "08541e247e7c0aba8b0c480cd88d7a50f0f52458aabda0ffec2f6df2f36d5f67"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\Roles\\DevOpsInfraPlatform.png",
+        "sha256": "dbf4b26410dfab63f32c5dd389ce37a9ec05abdb649d8e8e941e432bbbe063cd"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\Roles\\DevOpsInfraPlatform.png",
+        "sha256": "dbf4b26410dfab63f32c5dd389ce37a9ec05abdb649d8e8e941e432bbbe063cd"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\Roles\\DocsDevRelTechnicalWriter.png",
+        "sha256": "0d93cfcae3f4531bc61f197ecb227ec2c35156c35f5d4422258f249c49263acf"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\Roles\\DocsDevRelTechnicalWriter.png",
+        "sha256": "0d93cfcae3f4531bc61f197ecb227ec2c35156c35f5d4422258f249c49263acf"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\Roles\\FrontendUiDesign.png",
+        "sha256": "5da9044a04369ff54a2197210f92ce8cda7a03739f58fa97d30f65a7c013c512"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\Roles\\FrontendUiDesign.png",
+        "sha256": "5da9044a04369ff54a2197210f92ce8cda7a03739f58fa97d30f65a7c013c512"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\Roles\\GenericAgent.png",
+        "sha256": "68fcd136718686cd72919ef5cfb25550abab691e5b6f55204ff3f1599dd5401f"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\Roles\\GenericAgent.png",
+        "sha256": "68fcd136718686cd72919ef5cfb25550abab691e5b6f55204ff3f1599dd5401f"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\Roles\\LeadArchitectTechLead.png",
+        "sha256": "c71999f39dbafb8d82dcb8fd2afd8815f8fd08770210c85bcdea2af49167a096"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\Roles\\LeadArchitectTechLead.png",
+        "sha256": "c71999f39dbafb8d82dcb8fd2afd8815f8fd08770210c85bcdea2af49167a096"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\Roles\\ralph.png",
+        "sha256": "9aca331911177094b534110e39362fa31cfdf88dbf25f753fceaebe78779bec5"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\Roles\\ralph.png",
+        "sha256": "9aca331911177094b534110e39362fa31cfdf88dbf25f753fceaebe78779bec5"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\Roles\\scribe.png",
+        "sha256": "c836e190368d456aa86f41a895df6f0283697a60ccca39ea4f17aec790a28711"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\Roles\\scribe.png",
+        "sha256": "c836e190368d456aa86f41a895df6f0283697a60ccca39ea4f17aec790a28711"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\Roles\\SecurityAuthCompliance.png",
+        "sha256": "d7c51fb3095a2d31f32ce4596705f795bd6745513cdc3e610a698ba004c845bb"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\Roles\\SecurityAuthCompliance.png",
+        "sha256": "d7c51fb3095a2d31f32ce4596705f795bd6745513cdc3e610a698ba004c845bb"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\Roles\\TestQaQuality.png",
+        "sha256": "4d89b6b06ccb9045555ded4bd4cd951ba909e99b26ae4ad00c46ddb0d284e2a3"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\Roles\\TestQaQuality.png",
+        "sha256": "4d89b6b06ccb9045555ded4bd4cd951ba909e99b26ae4ad00c46ddb0d284e2a3"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\GuidedTours\\CompletedBadge.png",
+        "sha256": "3eb91bf4d2673c59a317d0f2fc62917b681e6c2cb48aa60ddb653e7e75531b94"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\GuidedTours\\CompletedBadge.png",
+        "sha256": "3eb91bf4d2673c59a317d0f2fc62917b681e6c2cb48aa60ddb653e7e75531b94"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\GuidedTours\\CompletedBadgeRealistic.png",
+        "sha256": "1aa6c77696b3d9ec7eb1eee16fc6df2575171b8fa495d344b411c8359fd1843b"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\GuidedTours\\CompletedBadgeRealistic.png",
+        "sha256": "1aa6c77696b3d9ec7eb1eee16fc6df2575171b8fa495d344b411c8359fd1843b"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\GuidedTours\\EmptyBadge.png",
+        "sha256": "d4b98e97853ad50e46299139e3b20f4409fb6443db61228cac5f7765c5c445f7"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\GuidedTours\\EmptyBadge.png",
+        "sha256": "d4b98e97853ad50e46299139e3b20f4409fb6443db61228cac5f7765c5c445f7"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\GuidedTours\\Mascots\\Mascot1.png",
+        "sha256": "11a5f44fd5d5f0425654b9ad7db534d4037067a56f9c7d94dbb20aae73b349eb"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\GuidedTours\\Mascots\\Mascot1.png",
+        "sha256": "11a5f44fd5d5f0425654b9ad7db534d4037067a56f9c7d94dbb20aae73b349eb"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\GuidedTours\\Mascots\\Mascot2.png",
+        "sha256": "65c2281284b47375f035feff3e1a414f36c3dd62da408d3a6f6c242bde7647df"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\GuidedTours\\Mascots\\Mascot2.png",
+        "sha256": "65c2281284b47375f035feff3e1a414f36c3dd62da408d3a6f6c242bde7647df"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\GuidedTours\\Mascots\\Mascot3.png",
+        "sha256": "2b0e9cefd4a3ca81ed4b0dfc951e6709ecc10d129da9274d6b81d568915e845c"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\GuidedTours\\Mascots\\Mascot3.png",
+        "sha256": "2b0e9cefd4a3ca81ed4b0dfc951e6709ecc10d129da9274d6b81d568915e845c"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\GuidedTours\\Mascots\\Mascot4.png",
+        "sha256": "8866a53329d4fbb01934f23d76f0d7ecb80d542f0e62c4993d98b8becddd49ab"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\GuidedTours\\Mascots\\Mascot4.png",
+        "sha256": "8866a53329d4fbb01934f23d76f0d7ecb80d542f0e62c4993d98b8becddd49ab"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\GuidedTours\\Mascots\\Mascot5.png",
+        "sha256": "d849a27fe1ed6fe85d8561b9b2c8c75977ce2662f94027bdb26caa8ef4875ff6"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\GuidedTours\\Mascots\\Mascot5.png",
+        "sha256": "d849a27fe1ed6fe85d8561b9b2c8c75977ce2662f94027bdb26caa8ef4875ff6"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\GuidedTours\\Mascots\\Mascot6.png",
+        "sha256": "6686b541ab358dd4552386e61bd04cb92901cc5cc1cba0cd9eccf8c074a6dfe2"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\GuidedTours\\Mascots\\Mascot6.png",
+        "sha256": "6686b541ab358dd4552386e61bd04cb92901cc5cc1cba0cd9eccf8c074a6dfe2"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\GuidedTours\\Mascots\\Mascot7.png",
+        "sha256": "1c763770ae7eb01bbe99cd89893a30dfc1d2280138014e0302453223f3172906"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\GuidedTours\\Mascots\\Mascot7.png",
+        "sha256": "1c763770ae7eb01bbe99cd89893a30dfc1d2280138014e0302453223f3172906"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\GuidedTours\\Mascots\\Mascot8.png",
+        "sha256": "b8d39e47c90607e9850193f56402e08e72c6e81bc7ff9dd30b60807ffed89cbc"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\GuidedTours\\Mascots\\Mascot8.png",
+        "sha256": "b8d39e47c90607e9850193f56402e08e72c6e81bc7ff9dd30b60807ffed89cbc"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\argus-weld.png",
+        "sha256": "cb11767da1610fb6f5db4ffde5f123c11b85bd88d7ef5afb949a2b9449f15ee6"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\argus-weld.png",
+        "sha256": "cb11767da1610fb6f5db4ffde5f123c11b85bd88d7ef5afb949a2b9449f15ee6"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\arjun-sen.png",
+        "sha256": "f2cafbc39744658290185256b4d31cc06e4e8811ec1dd73ffb04e4a1cd9fec5f"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\arjun-sen.png",
+        "sha256": "f2cafbc39744658290185256b4d31cc06e4e8811ec1dd73ffb04e4a1cd9fec5f"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\atlas-wren.png",
+        "sha256": "9587ec2fcb4055983c750ff1a941889efbecc03596124df53babdbac5e28345b"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\atlas-wren.png",
+        "sha256": "9587ec2fcb4055983c750ff1a941889efbecc03596124df53babdbac5e28345b"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\camila-reyes.png",
+        "sha256": "02335313ab7e20368a670a869e8e2a6cff328b5eb09fdbbf5673dff813a4cdf2"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\camila-reyes.png",
+        "sha256": "02335313ab7e20368a670a869e8e2a6cff328b5eb09fdbbf5673dff813a4cdf2"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\cassian-rook.png",
+        "sha256": "003339a7af512e4b2d6fe21da42f5c2e06e0cfad5b861a6f9e0e9596167f7421"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\cassian-rook.png",
+        "sha256": "003339a7af512e4b2d6fe21da42f5c2e06e0cfad5b861a6f9e0e9596167f7421"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\coordinator.png",
+        "sha256": "2f02896c760516b6172bc436897452e3ac1042dd968f646bcfee605c51510828"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\coordinator.png",
+        "sha256": "2f02896c760516b6172bc436897452e3ac1042dd968f646bcfee605c51510828"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\corin-ash.png",
+        "sha256": "4d94dfd8b2c55ce2aa4b9983390423098fdb5743a52974be09b1e3156b6c1b6a"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\corin-ash.png",
+        "sha256": "4d94dfd8b2c55ce2aa4b9983390423098fdb5743a52974be09b1e3156b6c1b6a"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\darius-thorn.png",
+        "sha256": "d19927f84706bc9bac810a55667560ad9183a0d8f61a3cd2909d45e4fea925aa"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\darius-thorn.png",
+        "sha256": "d19927f84706bc9bac810a55667560ad9183a0d8f61a3cd2909d45e4fea925aa"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\eidolon-7.png",
+        "sha256": "178ca6e3db51530998a729dcaf99254a52ddb4fa363b5caa86002e06def36ebf"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\eidolon-7.png",
+        "sha256": "178ca6e3db51530998a729dcaf99254a52ddb4fa363b5caa86002e06def36ebf"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\elias-ward.png",
+        "sha256": "5b90e3c7f06e9a1346cfbd113ebb056ff72aafd4d4dae804f1a9d49244ce77db"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\elias-ward.png",
+        "sha256": "5b90e3c7f06e9a1346cfbd113ebb056ff72aafd4d4dae804f1a9d49244ce77db"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\fred.png",
+        "sha256": "828dd75e3b5dab887f40124f886f543a85dac79b5b530bae1e4fffb1e4bef89b"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\fred.png",
+        "sha256": "828dd75e3b5dab887f40124f886f543a85dac79b5b530bae1e4fffb1e4bef89b"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\gideon-pike.png",
+        "sha256": "9921ec16e7bca2c08b907bf775558a9b6c647d15d874d1f5375552e153cc709d"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\gideon-pike.png",
+        "sha256": "9921ec16e7bca2c08b907bf775558a9b6c647d15d874d1f5375552e153cc709d"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\ione-vale.png",
+        "sha256": "1b700dec09da964b58934cf6347047f85170d0a4560f59b01abd96919ec5e781"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\ione-vale.png",
+        "sha256": "1b700dec09da964b58934cf6347047f85170d0a4560f59b01abd96919ec5e781"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\jae-min-kade.png",
+        "sha256": "0080ae999f45e03f2c4de67b3852feb2c09535a49131403762645f682cc20549"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\jae-min-kade.png",
+        "sha256": "0080ae999f45e03f2c4de67b3852feb2c09535a49131403762645f682cc20549"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\kael-x.png",
+        "sha256": "39dae4d1d785c18e782c93d3dccdd4801148b00c854a816a4ce4aea18b27b110"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\kael-x.png",
+        "sha256": "39dae4d1d785c18e782c93d3dccdd4801148b00c854a816a4ce4aea18b27b110"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\kaia-mercer.png",
+        "sha256": "980cff4714324c775519c57cc9dc25bb044806d86647dfabfff163b097edc95b"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\kaia-mercer.png",
+        "sha256": "980cff4714324c775519c57cc9dc25bb044806d86647dfabfff163b097edc95b"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\kare-brightweave.png",
+        "sha256": "f4f004d5f4809217e3e02a00d10ad35a7b04e93e85adde6ddaf6b9b3e076e02d"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\kare-brightweave.png",
+        "sha256": "f4f004d5f4809217e3e02a00d10ad35a7b04e93e85adde6ddaf6b9b3e076e02d"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\korr-vant.png",
+        "sha256": "a1baba3525fc338004f9125433fba19f68a43a4f9e24a2ae3637cff9eca265ae"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\korr-vant.png",
+        "sha256": "a1baba3525fc338004f9125433fba19f68a43a4f9e24a2ae3637cff9eca265ae"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\lucan-frost.png",
+        "sha256": "12c239df32a5d1cbe4b82487f68a474f84e2751e6175d6957905b3439405c5c9"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\lucan-frost.png",
+        "sha256": "12c239df32a5d1cbe4b82487f68a474f84e2751e6175d6957905b3439405c5c9"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\lyra-morn.png",
+        "sha256": "7b0baa366010b558c65b5029c64ee7e22ba7bb3915951fa31ffb97aaf66f0933"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\lyra-morn.png",
+        "sha256": "7b0baa366010b558c65b5029c64ee7e22ba7bb3915951fa31ffb97aaf66f0933"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\malik-graves.png",
+        "sha256": "233759aec904fe8819b55401669e53946a0a8da327863806758bc9a7aab18a21"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\malik-graves.png",
+        "sha256": "233759aec904fe8819b55401669e53946a0a8da327863806758bc9a7aab18a21"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\mateo-cruz.png",
+        "sha256": "bffe216bf9f860025b1fecd7687670581bc1b5ec77f79ef8b74981720d668acc"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\mateo-cruz.png",
+        "sha256": "bffe216bf9f860025b1fecd7687670581bc1b5ec77f79ef8b74981720d668acc"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\mei-sato.png",
+        "sha256": "f22286494e772b3fc268cd9c4cd7ea82137f57db882f152122c020bc92e2ac49"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\mei-sato.png",
+        "sha256": "f22286494e772b3fc268cd9c4cd7ea82137f57db882f152122c020bc92e2ac49"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\mira-quill.png",
+        "sha256": "dce50adbc25ee7a73ce403cb57e5a7b4c785d4b65cb03b8474ba9b645c5173ee"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\mira-quill.png",
+        "sha256": "dce50adbc25ee7a73ce403cb57e5a7b4c785d4b65cb03b8474ba9b645c5173ee"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\nyra-sol.png",
+        "sha256": "4c8287e0aa49f5005f1b2ed00ab8605173a086c219a39254755466bfddda2638"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\nyra-sol.png",
+        "sha256": "4c8287e0aa49f5005f1b2ed00ab8605173a086c219a39254755466bfddda2638"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\orion-vale.png",
+        "sha256": "0308b78caf7e2e14cb9b8037c1e14fc12ed5aa084050d804945c1286efeae6f0"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\orion-vale.png",
+        "sha256": "0308b78caf7e2e14cb9b8037c1e14fc12ed5aa084050d804945c1286efeae6f0"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\priya-nair.png",
+        "sha256": "25355167390f7bad51579fce687d5bbf3b13177e4267f2d59c4d32a278878478"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\priya-nair.png",
+        "sha256": "25355167390f7bad51579fce687d5bbf3b13177e4267f2d59c4d32a278878478"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\ronan-hale.png",
+        "sha256": "bb235079308cb41dcff5ae1e4124b24319302fca899cbc28a27dc2945271e502"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\ronan-hale.png",
+        "sha256": "bb235079308cb41dcff5ae1e4124b24319302fca899cbc28a27dc2945271e502"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\rory.png",
+        "sha256": "3a2f75d8a796368e18fe733406dc74bb6187759568e55b4309fd283b9df6b517"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\rory.png",
+        "sha256": "3a2f75d8a796368e18fe733406dc74bb6187759568e55b4309fd283b9df6b517"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\scribe.png",
+        "sha256": "00d7a96798a6f5c712e4f9cf9f8a093f092d962c748066b13fc90d5a3700d289"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\scribe.png",
+        "sha256": "00d7a96798a6f5c712e4f9cf9f8a093f092d962c748066b13fc90d5a3700d289"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\selene-voss.png",
+        "sha256": "bb19416651fb149b023c1f31b4eb0110e2432f6770378a6aaa2a1994a19cc782"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\selene-voss.png",
+        "sha256": "bb19416651fb149b023c1f31b4eb0110e2432f6770378a6aaa2a1994a19cc782"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\sera-drift.png",
+        "sha256": "a7cbebf039ef65dcf697d93403649e53c0af98392a6da31efcb244ed0a63952f"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\sera-drift.png",
+        "sha256": "a7cbebf039ef65dcf697d93403649e53c0af98392a6da31efcb244ed0a63952f"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\sorin-pyre.png",
+        "sha256": "2da2dc2474e3716b925ed0c5c19000190702508d4a8bcf557b93f463e2c05b18"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\sorin-pyre.png",
+        "sha256": "2da2dc2474e3716b925ed0c5c19000190702508d4a8bcf557b93f463e2c05b18"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\talia-rune.png",
+        "sha256": "3a26ae57ccf02774ebf9dbdc42a0a0602c55014533ae20b9f7c068e3b951d043"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\talia-rune.png",
+        "sha256": "3a26ae57ccf02774ebf9dbdc42a0a0602c55014533ae20b9f7c068e3b951d043"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\verity-cross.png",
+        "sha256": "2694a9515b8371d28658d64fe555a6fdb15c282845cebbcb2b12c78dc50ab8ed"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\verity-cross.png",
+        "sha256": "2694a9515b8371d28658d64fe555a6fdb15c282845cebbcb2b12c78dc50ab8ed"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\vesper-knox.png",
+        "sha256": "bd63716a9d1d11da0dea4f8b8a64a846bc476921cece41627c06d258a831e9af"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\vesper-knox.png",
+        "sha256": "bd63716a9d1d11da0dea4f8b8a64a846bc476921cece41627c06d258a831e9af"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\Assets\\agents\\zara-kestrel.png",
+        "sha256": "ae4156a65dd98be72be4ad94a426dc91bff3d85f0c8e6791399e296a4251666d"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\Assets\\agents\\zara-kestrel.png",
+        "sha256": "ae4156a65dd98be72be4ad94a426dc91bff3d85f0c8e6791399e296a4251666d"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\win-x64\\native\\Microsoft.CognitiveServices.Speech.core.dll",
+        "sha256": "02a6c72a55cb57f84d6b0af56b513b4223bae27aa3ca5cd03762ed064ed2c3e7"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\win-x64\\native\\Microsoft.CognitiveServices.Speech.core.dll",
+        "sha256": "02a6c72a55cb57f84d6b0af56b513b4223bae27aa3ca5cd03762ed064ed2c3e7"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\win-x64\\native\\Microsoft.CognitiveServices.Speech.extension.audio.sys.dll",
+        "sha256": "04308474b130fdfb2506a5545827ffdda8b639b3214768ca0682d0a20c5c78d5"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\win-x64\\native\\Microsoft.CognitiveServices.Speech.extension.audio.sys.dll",
+        "sha256": "04308474b130fdfb2506a5545827ffdda8b639b3214768ca0682d0a20c5c78d5"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\win-x64\\native\\Microsoft.CognitiveServices.Speech.extension.codec.dll",
+        "sha256": "721f35482d08b241aabc5663aad5bc2ee138cc0669cdf8ec2d964cc658afc2fc"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\win-x64\\native\\Microsoft.CognitiveServices.Speech.extension.codec.dll",
+        "sha256": "721f35482d08b241aabc5663aad5bc2ee138cc0669cdf8ec2d964cc658afc2fc"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\win-x64\\native\\Microsoft.CognitiveServices.Speech.extension.kws.dll",
+        "sha256": "54ef11762304341413f6febad33471dffbbf7f0132e09e78eea3b4934ec33711"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\win-x64\\native\\Microsoft.CognitiveServices.Speech.extension.kws.dll",
+        "sha256": "54ef11762304341413f6febad33471dffbbf7f0132e09e78eea3b4934ec33711"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\win-x64\\native\\Microsoft.CognitiveServices.Speech.extension.kws.ort.dll",
+        "sha256": "d261843f0a06081fa11d509c6dfa7efeeb4d99b8fd3f3ebf0587cee52ed10a28"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\win-x64\\native\\Microsoft.CognitiveServices.Speech.extension.kws.ort.dll",
+        "sha256": "d261843f0a06081fa11d509c6dfa7efeeb4d99b8fd3f3ebf0587cee52ed10a28"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\win-arm64\\native\\Microsoft.CognitiveServices.Speech.core.dll",
+        "sha256": "40df6d7f3f8079f7f377053fe4e6a4210a55b58e041679392c718717aeea0999"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\win-arm64\\native\\Microsoft.CognitiveServices.Speech.core.dll",
+        "sha256": "40df6d7f3f8079f7f377053fe4e6a4210a55b58e041679392c718717aeea0999"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\win-arm64\\native\\Microsoft.CognitiveServices.Speech.extension.audio.sys.dll",
+        "sha256": "e3a5d6d48f1e3e27e7766cefb4f945d9f73ac2a47169a16324b6413e2bba6da9"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\win-arm64\\native\\Microsoft.CognitiveServices.Speech.extension.audio.sys.dll",
+        "sha256": "e3a5d6d48f1e3e27e7766cefb4f945d9f73ac2a47169a16324b6413e2bba6da9"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\win-arm64\\native\\Microsoft.CognitiveServices.Speech.extension.kws.dll",
+        "sha256": "b8b16f059bf090c767f55b352b1375528fc8b19916bb058f49f1f48fa7cef46e"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\win-arm64\\native\\Microsoft.CognitiveServices.Speech.extension.kws.dll",
+        "sha256": "b8b16f059bf090c767f55b352b1375528fc8b19916bb058f49f1f48fa7cef46e"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\win-arm64\\native\\Microsoft.CognitiveServices.Speech.extension.kws.ort.dll",
+        "sha256": "759c6fd7119763c4dde9c97abea10655fc6b2f17b92bd0e29ea2efb92436403c"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\win-arm64\\native\\Microsoft.CognitiveServices.Speech.extension.kws.ort.dll",
+        "sha256": "759c6fd7119763c4dde9c97abea10655fc6b2f17b92bd0e29ea2efb92436403c"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\osx-x64\\native\\libMicrosoft.CognitiveServices.Speech.core.dylib",
+        "sha256": "923f3cf9ac0ef5cc19f48d6bc9a03a6175e5b9a2cc228c30c0937b1f17ec2efa"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\osx-x64\\native\\libMicrosoft.CognitiveServices.Speech.core.dylib",
+        "sha256": "923f3cf9ac0ef5cc19f48d6bc9a03a6175e5b9a2cc228c30c0937b1f17ec2efa"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\osx-x64\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.ort.dylib",
+        "sha256": "7e3004f795c868bc62fa0c6efa29499c5c855da10cf71297088b1de2bc5f8b09"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\osx-x64\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.ort.dylib",
+        "sha256": "7e3004f795c868bc62fa0c6efa29499c5c855da10cf71297088b1de2bc5f8b09"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\osx-x64\\lib\\netstandard2.0\\Microsoft.CognitiveServices.Speech.csharp.dll",
+        "sha256": "48ad6cb463ef02f4b3639b8663382a682becf593e054b3731f81b6f973593760"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\osx-x64\\lib\\netstandard2.0\\Microsoft.CognitiveServices.Speech.csharp.dll",
+        "sha256": "48ad6cb463ef02f4b3639b8663382a682becf593e054b3731f81b6f973593760"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\osx-arm64\\native\\libMicrosoft.CognitiveServices.Speech.core.dylib",
+        "sha256": "33b55013145af89babd0ad50d241d24b487b9fc04b39803810fb9d8a65e6debb"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\osx-arm64\\native\\libMicrosoft.CognitiveServices.Speech.core.dylib",
+        "sha256": "33b55013145af89babd0ad50d241d24b487b9fc04b39803810fb9d8a65e6debb"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\osx-arm64\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.ort.dylib",
+        "sha256": "eb1ad04288e85cca8c51757798c40d4e368511734a45eeffcb7e5548e748ecc9"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\osx-arm64\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.ort.dylib",
+        "sha256": "eb1ad04288e85cca8c51757798c40d4e368511734a45eeffcb7e5548e748ecc9"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\osx-arm64\\lib\\netstandard2.0\\Microsoft.CognitiveServices.Speech.csharp.dll",
+        "sha256": "0e86402bde486a529ce835817a140d53861d3b66226250bca9dc1558fb562475"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\osx-arm64\\lib\\netstandard2.0\\Microsoft.CognitiveServices.Speech.csharp.dll",
+        "sha256": "0e86402bde486a529ce835817a140d53861d3b66226250bca9dc1558fb562475"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\maccatalyst-x64\\native\\libMicrosoft.CognitiveServices.Speech.core.a",
+        "sha256": "b62cf37569509691c9db6d725545f714abf1ef8145e35a611a75b622b82301a7"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\maccatalyst-x64\\native\\libMicrosoft.CognitiveServices.Speech.core.a",
+        "sha256": "b62cf37569509691c9db6d725545f714abf1ef8145e35a611a75b622b82301a7"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\maccatalyst-arm64\\native\\libMicrosoft.CognitiveServices.Speech.core.a",
+        "sha256": "5db5e838ce2f91cf0e8dec0e683a1af7ce561115fde22484222fd8416fba2d70"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\maccatalyst-arm64\\native\\libMicrosoft.CognitiveServices.Speech.core.a",
+        "sha256": "5db5e838ce2f91cf0e8dec0e683a1af7ce561115fde22484222fd8416fba2d70"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\linux-x64\\native\\libMicrosoft.CognitiveServices.Speech.core.so",
+        "sha256": "297724a25435de319e432c8272315a9b57a8864965f1fd600b116b345c08e7f9"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\linux-x64\\native\\libMicrosoft.CognitiveServices.Speech.core.so",
+        "sha256": "297724a25435de319e432c8272315a9b57a8864965f1fd600b116b345c08e7f9"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\linux-x64\\native\\libMicrosoft.CognitiveServices.Speech.extension.audio.sys.so",
+        "sha256": "117c30deca398fd4a3dde65e913e6487f1d65e509af74b8f0d29ad46ea3c38d8"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\linux-x64\\native\\libMicrosoft.CognitiveServices.Speech.extension.audio.sys.so",
+        "sha256": "117c30deca398fd4a3dde65e913e6487f1d65e509af74b8f0d29ad46ea3c38d8"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\linux-x64\\native\\libMicrosoft.CognitiveServices.Speech.extension.codec.so",
+        "sha256": "82fe845a0498f4028db4f6d9bfed178786a08937aae1b941bfa717cfe524d0c7"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\linux-x64\\native\\libMicrosoft.CognitiveServices.Speech.extension.codec.so",
+        "sha256": "82fe845a0498f4028db4f6d9bfed178786a08937aae1b941bfa717cfe524d0c7"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\linux-x64\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.ort.so",
+        "sha256": "1acbf1b82c8cd55a5358c00588ad30c86bc3e0b2c323615072f2fbad9dd63f6f"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\linux-x64\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.ort.so",
+        "sha256": "1acbf1b82c8cd55a5358c00588ad30c86bc3e0b2c323615072f2fbad9dd63f6f"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\linux-x64\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.so",
+        "sha256": "09c5bf9b6f1128ee4aedeca6954fdaa6d03ef1663198be0858f28a33bd6729e7"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\linux-x64\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.so",
+        "sha256": "09c5bf9b6f1128ee4aedeca6954fdaa6d03ef1663198be0858f28a33bd6729e7"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\linux-x64\\native\\libpal_azure_c_shared_openssl3.so",
+        "sha256": "f090c889e70994cffc04fd3beb700aac5e7824bc3f0a412c9a0df6d10a75922a"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\linux-x64\\native\\libpal_azure_c_shared_openssl3.so",
+        "sha256": "f090c889e70994cffc04fd3beb700aac5e7824bc3f0a412c9a0df6d10a75922a"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\linux-x64\\native\\libpal_azure_c_shared.so",
+        "sha256": "141227a45074ba6cb126353fe1142d4746e2710b8b4513c5b6c1e4c014f2e2c9"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\linux-x64\\native\\libpal_azure_c_shared.so",
+        "sha256": "141227a45074ba6cb126353fe1142d4746e2710b8b4513c5b6c1e4c014f2e2c9"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\linux-x64\\lib\\netstandard2.0\\Microsoft.CognitiveServices.Speech.csharp.dll",
+        "sha256": "da21fdeefa3e2fe67e61d5391cd48c3e431cd304bb1e4f577214d3ea4b68969e"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\linux-x64\\lib\\netstandard2.0\\Microsoft.CognitiveServices.Speech.csharp.dll",
+        "sha256": "da21fdeefa3e2fe67e61d5391cd48c3e431cd304bb1e4f577214d3ea4b68969e"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\linux-arm64\\native\\libMicrosoft.CognitiveServices.Speech.core.so",
+        "sha256": "0c80816f605ca2064c7a2b43890ae804449774bad1e14e3f514b92fc167f5e93"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\linux-arm64\\native\\libMicrosoft.CognitiveServices.Speech.core.so",
+        "sha256": "0c80816f605ca2064c7a2b43890ae804449774bad1e14e3f514b92fc167f5e93"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\linux-arm64\\native\\libMicrosoft.CognitiveServices.Speech.extension.audio.sys.so",
+        "sha256": "7b804e1dc8eac72784caa87816345e9f4498f0eda30040bf9aed8a64f7772e33"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\linux-arm64\\native\\libMicrosoft.CognitiveServices.Speech.extension.audio.sys.so",
+        "sha256": "7b804e1dc8eac72784caa87816345e9f4498f0eda30040bf9aed8a64f7772e33"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\linux-arm64\\native\\libMicrosoft.CognitiveServices.Speech.extension.codec.so",
+        "sha256": "0385b74af95f45125bdee89dbfeb0059b7adba602551095aebac728c2840f8ea"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\linux-arm64\\native\\libMicrosoft.CognitiveServices.Speech.extension.codec.so",
+        "sha256": "0385b74af95f45125bdee89dbfeb0059b7adba602551095aebac728c2840f8ea"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\linux-arm64\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.ort.so",
+        "sha256": "804cfbcd1518098c7088244b17c552cf067f515cb29f2402174644179df48002"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\linux-arm64\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.ort.so",
+        "sha256": "804cfbcd1518098c7088244b17c552cf067f515cb29f2402174644179df48002"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\linux-arm64\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.so",
+        "sha256": "09dba2d2a6892132c57f4171b5013241390c1e5e6a874ca499d698d39bca6e61"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\linux-arm64\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.so",
+        "sha256": "09dba2d2a6892132c57f4171b5013241390c1e5e6a874ca499d698d39bca6e61"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\linux-arm64\\native\\libpal_azure_c_shared_openssl3.so",
+        "sha256": "885de300d26f2cdc04fefe209eb0005a78b3ee3fa8b916bd3ff292a87e81349d"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\linux-arm64\\native\\libpal_azure_c_shared_openssl3.so",
+        "sha256": "885de300d26f2cdc04fefe209eb0005a78b3ee3fa8b916bd3ff292a87e81349d"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\linux-arm64\\native\\libpal_azure_c_shared.so",
+        "sha256": "148057e4ebd448f0475fa82597798eeb9f0230e9af9992df907ade5b6810d2a4"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\linux-arm64\\native\\libpal_azure_c_shared.so",
+        "sha256": "148057e4ebd448f0475fa82597798eeb9f0230e9af9992df907ade5b6810d2a4"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\linux-arm64\\lib\\netstandard2.0\\Microsoft.CognitiveServices.Speech.csharp.dll",
+        "sha256": "da21fdeefa3e2fe67e61d5391cd48c3e431cd304bb1e4f577214d3ea4b68969e"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\linux-arm64\\lib\\netstandard2.0\\Microsoft.CognitiveServices.Speech.csharp.dll",
+        "sha256": "da21fdeefa3e2fe67e61d5391cd48c3e431cd304bb1e4f577214d3ea4b68969e"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\linux-arm\\native\\libMicrosoft.CognitiveServices.Speech.core.so",
+        "sha256": "f9e7824f8943fde7bdac7e151889d5c7b0eec7565bdcb7098cb5d5b71529687c"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\linux-arm\\native\\libMicrosoft.CognitiveServices.Speech.core.so",
+        "sha256": "f9e7824f8943fde7bdac7e151889d5c7b0eec7565bdcb7098cb5d5b71529687c"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\linux-arm\\native\\libMicrosoft.CognitiveServices.Speech.extension.audio.sys.so",
+        "sha256": "0223e1ae541a7ee037b0a1ce4b43bd1d20efd451067b69cfcb064e211eb723de"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\linux-arm\\native\\libMicrosoft.CognitiveServices.Speech.extension.audio.sys.so",
+        "sha256": "0223e1ae541a7ee037b0a1ce4b43bd1d20efd451067b69cfcb064e211eb723de"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\linux-arm\\native\\libMicrosoft.CognitiveServices.Speech.extension.codec.so",
+        "sha256": "88cb50fff6204484e18544621107c6e8d99cca20fe9b38d1dccf96ce58a9802b"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\linux-arm\\native\\libMicrosoft.CognitiveServices.Speech.extension.codec.so",
+        "sha256": "88cb50fff6204484e18544621107c6e8d99cca20fe9b38d1dccf96ce58a9802b"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\linux-arm\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.ort.so",
+        "sha256": "8934a28a8e4f1cb4ab496416686dbcce93d127791dbefd996579a568d5f96862"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\linux-arm\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.ort.so",
+        "sha256": "8934a28a8e4f1cb4ab496416686dbcce93d127791dbefd996579a568d5f96862"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\linux-arm\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.so",
+        "sha256": "35902a9745af9c9ce043959faf6a6d2e9195c991471b56048af9dcae754a9308"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\linux-arm\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.so",
+        "sha256": "35902a9745af9c9ce043959faf6a6d2e9195c991471b56048af9dcae754a9308"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\linux-arm\\native\\libpal_azure_c_shared_openssl3.so",
+        "sha256": "a8651803f617be5630cf5be6d8b141741533f1353f0066e3bb9a185f69f53689"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\linux-arm\\native\\libpal_azure_c_shared_openssl3.so",
+        "sha256": "a8651803f617be5630cf5be6d8b141741533f1353f0066e3bb9a185f69f53689"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\linux-arm\\native\\libpal_azure_c_shared.so",
+        "sha256": "b5072b860348427b113e13ca80636378d6b6a4f6ed63877012323a0021376c07"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\linux-arm\\native\\libpal_azure_c_shared.so",
+        "sha256": "b5072b860348427b113e13ca80636378d6b6a4f6ed63877012323a0021376c07"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\linux-arm\\lib\\netstandard2.0\\Microsoft.CognitiveServices.Speech.csharp.dll",
+        "sha256": "da21fdeefa3e2fe67e61d5391cd48c3e431cd304bb1e4f577214d3ea4b68969e"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\linux-arm\\lib\\netstandard2.0\\Microsoft.CognitiveServices.Speech.csharp.dll",
+        "sha256": "da21fdeefa3e2fe67e61d5391cd48c3e431cd304bb1e4f577214d3ea4b68969e"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\iossimulator-x64\\native\\libMicrosoft.CognitiveServices.Speech.core.a",
+        "sha256": "610cdd965d661506004076acc6e5ba5185f44f223da1cb84f6ab236ea033f859"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\iossimulator-x64\\native\\libMicrosoft.CognitiveServices.Speech.core.a",
+        "sha256": "610cdd965d661506004076acc6e5ba5185f44f223da1cb84f6ab236ea033f859"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\iossimulator-arm64\\native\\libMicrosoft.CognitiveServices.Speech.core.a",
+        "sha256": "9f42a9564d3f1b6dd6733f1eb1f63428281e86344714af1a8daae4b3c3aca386"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\iossimulator-arm64\\native\\libMicrosoft.CognitiveServices.Speech.core.a",
+        "sha256": "9f42a9564d3f1b6dd6733f1eb1f63428281e86344714af1a8daae4b3c3aca386"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\ios-arm64\\native\\libMicrosoft.CognitiveServices.Speech.core.a",
+        "sha256": "9e9ff2650f94720eedb79a3f0797c3eb4e7a26e4134303f821b9d5f31e8fdd03"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\ios-arm64\\native\\libMicrosoft.CognitiveServices.Speech.core.a",
+        "sha256": "9e9ff2650f94720eedb79a3f0797c3eb4e7a26e4134303f821b9d5f31e8fdd03"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\android-x64\\native\\libMicrosoft.CognitiveServices.Speech.core.so",
+        "sha256": "9cf63baef6014555be05c588048f163ab00cd3c0b5ea5786120eecd8711f7c85"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\android-x64\\native\\libMicrosoft.CognitiveServices.Speech.core.so",
+        "sha256": "9cf63baef6014555be05c588048f163ab00cd3c0b5ea5786120eecd8711f7c85"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\android-x64\\native\\libMicrosoft.CognitiveServices.Speech.extension.audio.sys.so",
+        "sha256": "9b104fc950ac00cfb6160bdae8118bb45ffe7c2a849dfeeae57ccffa27d38d6e"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\android-x64\\native\\libMicrosoft.CognitiveServices.Speech.extension.audio.sys.so",
+        "sha256": "9b104fc950ac00cfb6160bdae8118bb45ffe7c2a849dfeeae57ccffa27d38d6e"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\android-x64\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.ort.so",
+        "sha256": "882da9588630e29fa06fd252477259162430ad4d24d2cd5543e34cf2b8a7cd04"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\android-x64\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.ort.so",
+        "sha256": "882da9588630e29fa06fd252477259162430ad4d24d2cd5543e34cf2b8a7cd04"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\android-x64\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.so",
+        "sha256": "40e022ee1bae39fb1637780b0b793f7ed310b856f86063630d296d35dfb662d4"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\android-x64\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.so",
+        "sha256": "40e022ee1bae39fb1637780b0b793f7ed310b856f86063630d296d35dfb662d4"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\android-arm64\\native\\libMicrosoft.CognitiveServices.Speech.core.so",
+        "sha256": "527d191105d8a9e43fb813e100353fc688252d5ec868433190fd97336bc004be"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\android-arm64\\native\\libMicrosoft.CognitiveServices.Speech.core.so",
+        "sha256": "527d191105d8a9e43fb813e100353fc688252d5ec868433190fd97336bc004be"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\android-arm64\\native\\libMicrosoft.CognitiveServices.Speech.extension.audio.sys.so",
+        "sha256": "dee35fefd83f2597f87131232d762aa7cd1c9fa1a5ec76fcd280ed0575db84d3"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\android-arm64\\native\\libMicrosoft.CognitiveServices.Speech.extension.audio.sys.so",
+        "sha256": "dee35fefd83f2597f87131232d762aa7cd1c9fa1a5ec76fcd280ed0575db84d3"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\android-arm64\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.ort.so",
+        "sha256": "3d248f12659700fcc9ceb74300ff67dde197b1f1e946c66df01d01f37951f74f"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\android-arm64\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.ort.so",
+        "sha256": "3d248f12659700fcc9ceb74300ff67dde197b1f1e946c66df01d01f37951f74f"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\android-arm64\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.so",
+        "sha256": "0358bd4fbb72c89f50abdf6d57fdd515f82c6922b7de4c682bcb59bb25db6a7c"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\android-arm64\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.so",
+        "sha256": "0358bd4fbb72c89f50abdf6d57fdd515f82c6922b7de4c682bcb59bb25db6a7c"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\android-arm\\native\\libMicrosoft.CognitiveServices.Speech.core.so",
+        "sha256": "d2791fcbd6574e1faa55dd18249d5c77877c5951d4088991f06662a0f7668b7f"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\android-arm\\native\\libMicrosoft.CognitiveServices.Speech.core.so",
+        "sha256": "d2791fcbd6574e1faa55dd18249d5c77877c5951d4088991f06662a0f7668b7f"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\android-arm\\native\\libMicrosoft.CognitiveServices.Speech.extension.audio.sys.so",
+        "sha256": "45e0eb77b4b3411cd959e15dc075618a38e33eb49c4a9b4c8f27323c5ba7ebca"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\android-arm\\native\\libMicrosoft.CognitiveServices.Speech.extension.audio.sys.so",
+        "sha256": "45e0eb77b4b3411cd959e15dc075618a38e33eb49c4a9b4c8f27323c5ba7ebca"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\android-arm\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.ort.so",
+        "sha256": "c1eea2d490f882d7774532918ca0be1b338916bfb19ac134d6a92714fe0074da"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\android-arm\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.ort.so",
+        "sha256": "c1eea2d490f882d7774532918ca0be1b338916bfb19ac134d6a92714fe0074da"
+      }
+    },
+    {
+      "source": {
+        "path": "D:\\Drive\\Source\\SquadDash-public\\Run\\A\\runtimes\\android-arm\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.so",
+        "sha256": "1e565ad40855f009714ca90cb8ea6cc8c39abf29f980ca2bb647f17036ac394d"
+      },
+      "prepared": {
+        "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\runtimes\\android-arm\\native\\libMicrosoft.CognitiveServices.Speech.extension.kws.so",
+        "sha256": "1e565ad40855f009714ca90cb8ea6cc8c39abf29f980ca2bb647f17036ac394d"
+      }
+    }
+  ],
+  "navigation": [
+    "MainWindow.xaml: File > Open Folder..., File > Options..., File > Exit, Tools > Workstreams, Tools > Inbox",
+    "WorkstreamsPanel.cs: New workstream...; viewed workstream selected by name",
+    "PromptQueueCoordinator.Workstreams.cs: ActiveWorkstreamId restoration",
+    "SquadBridgePromptBuilder.cs: @handle routing; Squad.SDK\\squadService.ts: delegate_roster_agent",
+    "InboxMessageWindow.cs: absolute URI-decoded open-path shell targets"
+  ],
+  "rosterNormalization": "Only copied team.md: .squad/agents/ becomes agents/ for both host charter resolvers. Original unchanged.",
+  "rollback": "Restore preceding Inbox/generator revision from Git/retained artifacts; keep both provenance revisions and all evidence. No pin or profile changes.",
+  "inbox": {
+    "path": "D:\\Drive\\Source\\SquadDash-public\\artifacts\\sdk-live-spike\\revisions\\local-smoke-56b3fe1e96b8d522-ecaaa47302ab\\inbox.json",
+    "sha256": "bceef7ec5ee4a1414cfadc511020886ec59b956ce30d3027c064093b9af819de"
+  }
+}

@@ -75,3 +75,8 @@
 # Screenshot baselines — treat PNGs as binary so git never munges line endings
 ###############################################################################
 docs/screenshots/**/*.png binary
+
+# Smoke provenance hashes must survive Windows checkouts byte-for-byte.
+/tools/New-SdkSmokeApproval.ps1 -text whitespace=cr-at-eol
+/.squad/tmp/agent-artifacts/squadcompat-step7-smoke-kit.json -text whitespace=cr-at-eol
+/artifacts/sdk-live-spike/revisions/local-smoke-*/** -text whitespace=cr-at-eol
