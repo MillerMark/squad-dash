@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -19,6 +20,7 @@ internal sealed class PlansPanelController
     private readonly StackPanel  _archivedPanel;
     private readonly UIElement   _archivedSection;
     private readonly Action<Plan>  _openPlan;
+    private readonly Action<Plan>? _openReview;
     private readonly Action<Plan>? _startPlan;
     private readonly Action<Plan>? _resumePlan;
     private readonly Action<Plan>? _endPlan;
@@ -83,7 +85,8 @@ internal sealed class PlansPanelController
         Action<Plan>? revisePlan = null,
         Func<Plan, string, Plan>? renamePlan = null,
         Func<string, bool>? isSimulationOverlayPlanId = null,
-        Action<Plan>? restorePlan = null)
+        Action<Plan>? restorePlan = null,
+        Action<Plan>? openReview = null)
     {
         _activePanel          = activePanel;
         _completedPanel       = completedPanel;
@@ -91,6 +94,7 @@ internal sealed class PlansPanelController
         _archivedPanel        = archivedPanel;
         _archivedSection      = archivedSection;
         _openPlan             = openPlan;
+        _openReview           = openReview;
         _startPlan            = startPlan;
         _resumePlan           = resumePlan;
         _endPlan              = endPlan;
@@ -548,6 +552,26 @@ internal sealed class PlansPanelController
                     };
                     activityBlock.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeSmall");
                     activityBlock.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
+                    if (activityLabel == "Awaiting your review" && _openReview is not null)
+                    {
+                        activityBlock.Inlines.Clear();
+                        activityBlock.Inlines.Add(new Run("Awaiting "));
+                        var reviewLink = new Hyperlink(new Run("your review"))
+                        {
+                            Cursor = Cursors.Hand,
+                            TextDecorations = TextDecorations.Underline,
+                            ToolTip = ToolTipHelper.MakeThemedToolTip(
+                                "Open the review message, or find its card in the transcript"),
+                        };
+                        reviewLink.SetResourceReference(Hyperlink.ForegroundProperty, "DocumentLinkText");
+                        reviewLink.Click += (_, e) =>
+                        {
+                            e.Handled = true;
+                            _openReview(plan);
+                        };
+                        reviewLink.MouseLeftButtonUp += (_, e) => e.Handled = true;
+                        activityBlock.Inlines.Add(reviewLink);
+                    }
                     rowStack.Children.Add(activityBlock);
                 }
 

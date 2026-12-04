@@ -65366,6 +65366,7 @@ public partial class MainWindow : Window
                 archivedPanel:    PlansArchivedPanel!,
                 archivedSection:  PlansArchivedSection!,
                 openPlan:         plan => OpenPlanFromStore(plan),
+                openReview:       OpenPlanReview,
                 initialShowCompleted: false,
                 syncBorderVisibility: visible =>
                 {
@@ -65430,6 +65431,90 @@ public partial class MainWindow : Window
         var state = _docsPanelState ?? _settingsStore.GetDocsPanelState(_currentWorkspace?.FolderPath);
         _docsPanelState = state with { PlansPanelVisible = _plansPanelVisible };
         _settingsManager.Replace(_settingsStore.SaveDocsPanelState(_currentWorkspace?.FolderPath, _docsPanelState));
+    }
+
+    private void OpenPlanReview(Plan selectedPlan)
+    {
+        EnsureInboxPanelCreated();
+        var plan = _planStore?.Load(selectedPlan.PlanId) ?? selectedPlan;
+        var message = _inboxStore?.GetById(DurableApprovalRequestManager.BuildMessageId(plan.PlanId));
+        var cards = new[] { ViewedCoordinator, CoordinatorThread }.Distinct()
+            .SelectMany(thread => FindPlanReviewCards(thread.Document.Blocks)
+                .Select(container => (Thread: thread, Container: container)))
+            .ToArray();
+        var target = PlanReviewNavigationResolver.Resolve(
+            plan, message, cards.Select(card => (TranscriptApprovalCardTag)card.Container.Tag));
+        if (target?.MessageId is { } messageId)
+        {
+            ShowInboxPanel();
+            OpenOrFocusInboxMessage(messageId);
+            return;
+        }
+
+        if (target?.Card is { } tag)
+        {
+            var card = cards.First(candidate => Equals(candidate.Container.Tag, tag));
+            if (ReferenceEquals(card.Thread, ViewedCoordinator))
+            {
+                if (!_mainTranscriptVisible)
+                    ShowMainTranscript();
+                // Navigation needs the live document, not the deferred bitmap snapshot.
+                SelectTranscriptThreadCore(card.Thread, scrollToStart: false,
+                    allowSnapshotFastPath: false, previousThreadOverride: null);
+            }
+            else
+            {
+                OpenTranscriptThread(card.Thread, scrollToStart: false);
+            }
+
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+            {
+                var secondary = _secondaryTranscripts.FirstOrDefault(entry =>
+                    ReferenceEquals(entry.Thread, card.Thread));
+                var transcriptBox = secondary?.TranscriptBox ?? OutputTextBox;
+                var container = FindPlanReviewCards(card.Thread.Document.Blocks)
+                    .FirstOrDefault(candidate => Equals(candidate.Tag, tag));
+                if (!ReferenceEquals(transcriptBox.Document, card.Thread.Document) ||
+                    container is null)
+                {
+                    ReportPlanReviewNotFound(plan.PlanId);
+                    return;
+                }
+
+                var scrollViewer = transcriptBox.Template?.FindName("PART_ContentHost", transcriptBox) as ScrollViewer;
+                var scrollController = FindScrollControllerForTranscriptBox(transcriptBox);
+                var rect = container.ContentStart.GetCharacterRect(LogicalDirection.Forward);
+                if (scrollViewer is null || scrollController is null || rect.IsEmpty)
+                {
+                    ReportPlanReviewNotFound(plan.PlanId);
+                    return;
+                }
+
+                scrollController.ScrollToOffset(scrollViewer.VerticalOffset + rect.Top);
+                FlashGlowHighlight(secondary?.PanelBorder ?? MainTranscriptBorder, GetActiveAgentAccentColor());
+            });
+            return;
+        }
+
+        ReportPlanReviewNotFound(plan.PlanId);
+    }
+
+    private static IEnumerable<BlockUIContainer> FindPlanReviewCards(BlockCollection blocks)
+    {
+        foreach (var block in blocks)
+        {
+            if (block is BlockUIContainer { Tag: TranscriptApprovalCardTag } container)
+                yield return container;
+            else if (block is Section section)
+                foreach (var nested in FindPlanReviewCards(section.Blocks))
+                    yield return nested;
+        }
+    }
+
+    private void ReportPlanReviewNotFound(string planId)
+    {
+        SquadDashTrace.Write("Approval", $"Review navigation target not found plan={planId}");
+        _plansPanelController?.SetPlanStatus(planId, "The review message or transcript card could not be found.");
     }
 
     private const string RepositoryInitializationPrompt =

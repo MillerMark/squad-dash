@@ -5,6 +5,8 @@ using System.Linq;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Input;
 
 namespace SquadDash.Tests;
 
@@ -50,7 +52,9 @@ internal sealed class PlansPanelControllerTests
             Action<Plan>? togglePlanPause = null,
             Func<string, bool>? isSimulationOverlayPlanId = null,
             Action<Plan>? restorePlan = null,
-            StackPanel? archivedPanel = null)
+            StackPanel? archivedPanel = null,
+            Action<Plan>? openReview = null,
+            Action<Plan>? openPlan = null)
     {
         var activePanel    = new StackPanel();
         var completedPanel = new StackPanel();
@@ -65,7 +69,8 @@ internal sealed class PlansPanelControllerTests
             completedSection:     completedSection,
             archivedPanel:        archivedPanel,
             archivedSection:      archivedSection,
-            openPlan:             _ => { },
+            openPlan:             openPlan ?? (_ => { }),
+            openReview:           openReview,
             syncBorderVisibility: v => visibilityCalls.Add(v),
             setMenuChecked:       _ => { },
             persistVisibility:    () => { },
@@ -628,6 +633,66 @@ internal sealed class PlansPanelControllerTests
             var row = activePanel.Children.OfType<Border>()
                 .FirstOrDefault(b => b.Tag is string s && s == "my-unique-id");
             Assert.That(row, Is.Not.Null);
+        });
+
+    [Test]
+    public void AwaitingReview_LinkOpensReviewWithoutOpeningPlan() =>
+        WpfTestContext.Run(() =>
+        {
+            Plan? reviewedPlan = null;
+            var planOpened = false;
+            var (ctrl, activePanel, _, _) = BuildController(
+                openReview: plan => reviewedPlan = plan,
+                openPlan: _ => planOpened = true);
+            var plan = MakePlan(status: PlanLifecycleStatus.AwaitingApproval) with
+            {
+                ApprovalGates = [new PlanApprovalGate("gate", "Review", ["task"], [], PlanGateStatus.AwaitingApproval)],
+                Progress = new PlanProgress(1, 1),
+            };
+            ctrl.Refresh([plan]);
+
+            var row = activePanel.Children.OfType<Border>().Single();
+            var activity = ((StackPanel)row.Child).Children.OfType<TextBlock>().Single();
+            var link = activity.Inlines.OfType<Hyperlink>().Single();
+            var click = new RoutedEventArgs(Hyperlink.ClickEvent);
+            link.RaiseEvent(click);
+            var mouseUp = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            {
+                RoutedEvent = UIElement.MouseLeftButtonUpEvent,
+            };
+            link.RaiseEvent(mouseUp);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(activity.Inlines.OfType<Run>().Single().Text, Is.EqualTo("Awaiting "));
+                Assert.That(link.Inlines.OfType<Run>().Single().Text, Is.EqualTo("your review"));
+                Assert.That(link.Cursor, Is.EqualTo(Cursors.Hand));
+                Assert.That(link.TextDecorations, Is.EqualTo(TextDecorations.Underline));
+                Assert.That(reviewedPlan, Is.SameAs(plan));
+                Assert.That(click.Handled, Is.True);
+                Assert.That(mouseUp.Handled, Is.True);
+                Assert.That(planOpened, Is.False);
+            });
+        });
+
+    [TestCase(false, false, "Awaiting your review")]
+    [TestCase(true, true, "Paused · review pending")]
+    public void ReviewActivity_WithoutNavigationOrWhenPaused_RemainsPlain(
+        bool paused, bool hasNavigation, string expected) =>
+        WpfTestContext.Run(() =>
+        {
+            var (ctrl, activePanel, _, _) = BuildController(
+                openReview: hasNavigation ? _ => { } : null);
+            ctrl.Refresh([MakePlan(status: PlanLifecycleStatus.AwaitingApproval) with
+            {
+                IsPaused = paused,
+                ApprovalGates = [new PlanApprovalGate("gate", "Review", ["task"], [], PlanGateStatus.AwaitingApproval)],
+                Progress = new PlanProgress(1, 1),
+            }]);
+            var row = activePanel.Children.OfType<Border>().Single();
+            var activity = ((StackPanel)row.Child).Children.OfType<TextBlock>().Single();
+            Assert.That(activity.Text, Is.EqualTo(expected));
+            Assert.That(activity.Inlines.OfType<Hyperlink>(), Is.Empty);
         });
 
     [Test]
