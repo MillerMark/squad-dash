@@ -503,7 +503,7 @@ internal sealed class SquadRuntimeCapabilityConsistencyTests {
     }
 
     private static WorkspaceUpgradeService Upgrade(SquadCliAdapter adapter, Resolver resolver, Commands commands) =>
-        new(commands, new SquadInstallerService(commands, resolver), resolver, true, ["upgrade", "--preview"], "Not qualified.") {
+        new(commands, new SquadInstallerService(commands, resolver), resolver, true, ["upgrade", "--dry-run"], "Not qualified.") {
             RuntimeBindingProvider = () => adapter.RuntimeBinding
         };
 

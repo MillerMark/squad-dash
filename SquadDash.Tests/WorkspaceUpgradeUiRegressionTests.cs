@@ -5,7 +5,7 @@ using NUnit.Framework;
 
 namespace SquadDash.Tests;
 
-[TestFixture]
+[TestFixture, Category("upgrade-safety-contract")]
 internal sealed class WorkspaceUpgradeUiRegressionTests
 {
     [Test]
