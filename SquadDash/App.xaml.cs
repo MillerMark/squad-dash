@@ -74,7 +74,11 @@ namespace SquadDash {
             services.AddSingleton<IWorkspaceUpgradeService>(provider => new WorkspaceUpgradeService(
                 new SquadInstallerServiceProcessRunner(),
                 provider.GetRequiredService<SquadInstallerService>(),
-                provider.GetRequiredService<ISquadCliResolutionService>()));
+                provider.GetRequiredService<ISquadCliResolutionService>(),
+                SquadCliCommands.WorkspaceUpgradeDryRunSupported,
+                SquadCliCommands.WorkspaceUpgradeDryRunArguments,
+                SquadCliCommands.WorkspaceUpgradeDryRunUnsupportedMessage,
+                pendingStore: provider.GetRequiredService<IWorkspacePendingUpgradeStore>()));
             services.AddSingleton<IWorkspacePendingUpgradeStore>(provider => new WorkspacePendingUpgradeStore(
                 provider.GetRequiredService<ApplicationSettingsStore>()));
             services.AddSingleton<IProcessRunner, SystemProcessRunner>();

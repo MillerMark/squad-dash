@@ -397,6 +397,9 @@ internal sealed record SquadWatchHealthResult(
     }
 }
 
+internal sealed class SquadCommandTerminationUncertainException(string message, Exception innerException)
+    : InvalidOperationException(message, innerException);
+
 internal sealed class SquadInstallerServiceProcessRunner : ISquadCommandRunner {
     public Task<SquadCommandResult> RunAsync(
         SquadCliCommandDefinition command,
@@ -406,7 +409,7 @@ internal sealed class SquadInstallerServiceProcessRunner : ISquadCommandRunner {
             Arguments = command.Arguments,
             WorkingDirectory = activeDirectory
         };
-        return RunStartInfoAsync(startInfo, command.DisplayName);
+        return RunStartInfoAsync(startInfo, command.DisplayName, System.Threading.CancellationToken.None);
     }
 
     public Task<SquadCommandResult> RunAsync(
@@ -414,6 +417,17 @@ internal sealed class SquadInstallerServiceProcessRunner : ISquadCommandRunner {
         string activeDirectory,
         string displayName,
         IReadOnlyList<string> commandArguments) {
+        return RunAsync(candidate, activeDirectory, displayName, commandArguments,
+            System.Threading.CancellationToken.None);
+    }
+
+    public Task<SquadCommandResult> RunAsync(
+        ResolvedCliCandidate candidate,
+        string activeDirectory,
+        string displayName,
+        IReadOnlyList<string> commandArguments,
+        System.Threading.CancellationToken cancellationToken) {
+        cancellationToken.ThrowIfCancellationRequested();
         if (!candidate.IsAvailable) {
             return Task.FromResult(new SquadCommandResult(
                 false,
@@ -427,50 +441,29 @@ internal sealed class SquadInstallerServiceProcessRunner : ISquadCommandRunner {
             candidate,
             activeDirectory,
             commandArguments);
-        return RunStartInfoAsync(startInfo, displayName);
+        return RunStartInfoAsync(startInfo, displayName, cancellationToken);
     }
 
     private static async Task<SquadCommandResult> RunStartInfoAsync(
         System.Diagnostics.ProcessStartInfo startInfo,
-        string displayName) {
-        var stdout = new StringBuilder();
-        var stderr = new StringBuilder();
+        string displayName,
+        System.Threading.CancellationToken cancellationToken) {
+        cancellationToken.ThrowIfCancellationRequested();
+        startInfo.UseShellExecute = false;
+        startInfo.RedirectStandardOutput = true;
+        startInfo.RedirectStandardError = true;
+        startInfo.CreateNoWindow = true;
+        startInfo.StandardOutputEncoding = Encoding.UTF8;
+        startInfo.StandardErrorEncoding = Encoding.UTF8;
+        startInfo.Environment["PATH"] = SquadProcessEnvironment.BuildMergedPathEnvironmentValue();
 
+        using var process = new System.Diagnostics.Process {
+            StartInfo = startInfo,
+            EnableRaisingEvents = true
+        };
+
+        cancellationToken.ThrowIfCancellationRequested();
         try {
-            startInfo.UseShellExecute = false;
-            startInfo.RedirectStandardOutput = true;
-            startInfo.RedirectStandardError = true;
-            startInfo.CreateNoWindow = true;
-            startInfo.StandardOutputEncoding = Encoding.UTF8;
-            startInfo.StandardErrorEncoding = Encoding.UTF8;
-            startInfo.Environment["PATH"] = SquadProcessEnvironment.BuildMergedPathEnvironmentValue();
-
-            using var process = new System.Diagnostics.Process {
-                StartInfo = startInfo,
-                EnableRaisingEvents = true
-            };
-
-            var outputClosed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var errorClosed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-            process.OutputDataReceived += (_, e) => {
-                if (e.Data is null) {
-                    outputClosed.TrySetResult(true);
-                    return;
-                }
-
-                stdout.AppendLine(e.Data);
-            };
-
-            process.ErrorDataReceived += (_, e) => {
-                if (e.Data is null) {
-                    errorClosed.TrySetResult(true);
-                    return;
-                }
-
-                stderr.AppendLine(e.Data);
-            };
-
             if (!process.Start()) {
                 return new SquadCommandResult(
                     false,
@@ -480,39 +473,53 @@ internal sealed class SquadInstallerServiceProcessRunner : ISquadCommandRunner {
                     $"Failed to start {displayName}.");
             }
 
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-
-            await process.WaitForExitAsync().ConfigureAwait(false);
-
-            // Cap pipe-drain wait at 5 seconds — same guard as SquadInstallerService.
-            using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
-            try
-            {
-                await Task.WhenAll(outputClosed.Task, errorClosed.Task)
-                    .WaitAsync(cts.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) { /* pipe drain timed out */ }
-
-            var success = process.ExitCode == 0;
-            var message = success
-                ? $"{displayName} completed."
-                : $"{displayName} failed with exit code {process.ExitCode}.";
-
-            return new SquadCommandResult(
-                success,
-                process.ExitCode,
-                stdout.ToString(),
-                stderr.ToString(),
-                message);
         }
-        catch (Exception ex) {
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) {
             return new SquadCommandResult(
                 false,
                 null,
-                stdout.ToString(),
-                stderr.ToString(),
+                string.Empty,
+                string.Empty,
                 $"Unable to launch {displayName}: {ex.Message}");
         }
+
+        // Never cancel the reads: cancellation completes only after exit and pipe EOF.
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        var drain = Task.WhenAll(stdout, stderr);
+        try {
+            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            await drain.WaitAsync(cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+            try {
+                if (!process.HasExited) {
+                    process.Kill(entireProcessTree: true);
+                }
+                else {
+                    // EOF does not prove that descendants with redirected streams have exited.
+                    throw new InvalidOperationException("The root exited before cancellation could confirm descendant termination.");
+                }
+            }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception
+                or InvalidOperationException or AggregateException or NotSupportedException) {
+                throw new SquadCommandTerminationUncertainException(
+                    $"Unable to confirm termination of {displayName}'s process tree; workspace writes may still be in progress.",
+                    ex);
+            }
+
+            await process.WaitForExitAsync().ConfigureAwait(false);
+            await drain.ConfigureAwait(false);
+            throw new OperationCanceledException(cancellationToken);
+        }
+
+        var success = process.ExitCode == 0;
+        return new SquadCommandResult(
+            success,
+            process.ExitCode,
+            await stdout.ConfigureAwait(false),
+            await stderr.ConfigureAwait(false),
+            success ? $"{displayName} completed." : $"{displayName} failed with exit code {process.ExitCode}.");
     }
 }

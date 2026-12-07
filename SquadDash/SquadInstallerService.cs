@@ -947,6 +947,18 @@ internal interface ISquadCommandRunner {
         string activeDirectory,
         string displayName,
         IReadOnlyList<string> commandArguments);
+
+    // Compatibility default for existing noncancellable consumers only. Upgrade runners
+    // (including fakes) must override this to stop work and await cleanup before throwing.
+    Task<SquadCommandResult> RunAsync(
+        ResolvedCliCandidate candidate,
+        string activeDirectory,
+        string displayName,
+        IReadOnlyList<string> commandArguments,
+        System.Threading.CancellationToken cancellationToken) {
+        cancellationToken.ThrowIfCancellationRequested();
+        return RunAsync(candidate, activeDirectory, displayName, commandArguments);
+    }
 }
 
 internal sealed record SquadCommandResult(

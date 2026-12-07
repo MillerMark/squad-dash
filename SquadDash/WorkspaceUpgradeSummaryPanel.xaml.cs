@@ -28,6 +28,10 @@ internal partial class WorkspaceUpgradeSummaryPanel : UserControl, INotifyProper
     private string _errorMessage = string.Empty;
     private bool _canApplyWorkspaceUpdate = true;
     private string _applyUnavailableExplanation = string.Empty;
+    private bool _canPrepare;
+    private bool _canRestore;
+    private bool _canCancel;
+    private string _operationSummary = string.Empty;
 
     public WorkspaceUpgradeSummaryPanel()
     {
@@ -49,7 +53,36 @@ internal partial class WorkspaceUpgradeSummaryPanel : UserControl, INotifyProper
 
     public Func<Task>? ApplyWorkspaceUpdateRequested { get; set; }
 
+    public Func<Task>? ApproveAndPrepareRequested { get; set; }
+
+    public Func<Task>? RestoreRequested { get; set; }
+
+    public Func<Task>? CancelRequested { get; set; }
+
     public Func<Task>? LaterRequested { get; set; }
+
+    public bool IsPrepareButtonEnabled => !IsRunning && _canPrepare;
+    public bool IsRestoreButtonEnabled => !IsRunning && _canRestore;
+    public bool IsRestoreButtonVisible => _canRestore;
+    public bool IsCancelButtonEnabled => IsRunning && _canCancel;
+
+    public string OperationSummary
+    {
+        get => _operationSummary;
+        set
+        {
+            _operationSummary = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public void SetRecoveryActions(bool canPrepare, bool canRestore, bool canCancel = false)
+    {
+        _canPrepare = canPrepare;
+        _canRestore = canRestore;
+        _canCancel = canCancel;
+        RaiseActionStateChanged();
+    }
 
     public WorkspaceUpgradeDryRunResult DryRunResult
     {
@@ -143,7 +176,7 @@ internal partial class WorkspaceUpgradeSummaryPanel : UserControl, INotifyProper
         CurrentState switch
         {
             WorkspaceUpgradeSummaryPanelState.Idle =>
-                "Review the non-executing reference preview and choose whether to defer.",
+                "Review the preview, then explicitly approve and prepare backups before applying.",
             WorkspaceUpgradeSummaryPanelState.Running =>
                 "Running — workspace upgrade operation is in progress.",
             WorkspaceUpgradeSummaryPanelState.Succeeded =>
@@ -226,6 +259,10 @@ internal partial class WorkspaceUpgradeSummaryPanel : UserControl, INotifyProper
         OnPropertyChanged(nameof(IsActionButtonsEnabled));
         OnPropertyChanged(nameof(IsApplyButtonEnabled));
         OnPropertyChanged(nameof(IsApplyUnavailable));
+        OnPropertyChanged(nameof(IsPrepareButtonEnabled));
+        OnPropertyChanged(nameof(IsRestoreButtonEnabled));
+        OnPropertyChanged(nameof(IsRestoreButtonVisible));
+        OnPropertyChanged(nameof(IsCancelButtonEnabled));
     }
 
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null) =>
@@ -257,6 +294,15 @@ internal partial class WorkspaceUpgradeSummaryPanel : UserControl, INotifyProper
 
     private async void ApplyWorkspaceUpdateButton_Click(object sender, RoutedEventArgs e) =>
         await ExecuteCallbackAsync(ApplyWorkspaceUpdateRequested, "Apply Workspace Update").ConfigureAwait(true);
+
+    private async void ApproveAndPrepareButton_Click(object sender, RoutedEventArgs e) =>
+        await ExecuteCallbackAsync(ApproveAndPrepareRequested, "Approve and prepare").ConfigureAwait(true);
+
+    private async void RestoreButton_Click(object sender, RoutedEventArgs e) =>
+        await ExecuteCallbackAsync(RestoreRequested, "Restore workspace backup").ConfigureAwait(true);
+
+    private async void CancelButton_Click(object sender, RoutedEventArgs e) =>
+        await ExecuteCallbackAsync(CancelRequested, "Cancel").ConfigureAwait(true);
 
     private async void LaterButton_Click(object sender, RoutedEventArgs e) =>
         await ExecuteCallbackAsync(LaterRequested, "Later").ConfigureAwait(true);

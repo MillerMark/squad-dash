@@ -665,6 +665,7 @@ public partial class MainWindow : Window
     private WorkspacePendingUpgradeState _workspacePendingUpgradeState = WorkspacePendingUpgradeState.None;
     private Window? _workspaceUpgradeSummaryWindow;
     private Action? _invalidateWorkspaceUpgradePreview;
+    private CancellationTokenSource? _workspaceUpgradeOperationCancellation;
     private WorkspaceUpgradeChangesWindow? _workspaceUpgradeChangesWindow;
     private string? _lastHandledRestartRequestId;
     private TranscriptThreadState? _coordinatorThread;
@@ -1017,13 +1018,17 @@ public partial class MainWindow : Window
             _workspacePaths,
             _cliResolutionService,
             (op, ex) => HandleUiCallbackException(op, ex));
+        _workspacePendingUpgradeStore = serviceProvider?.GetService<IWorkspacePendingUpgradeStore>() ??
+            new WorkspacePendingUpgradeStore(_settingsStore);
         _workspaceUpgradeService = serviceProvider?.GetService<IWorkspaceUpgradeService>() ??
             new WorkspaceUpgradeService(
                 new SquadInstallerServiceProcessRunner(),
                 _installerService,
-                _cliResolutionService);
-        _workspacePendingUpgradeStore = serviceProvider?.GetService<IWorkspacePendingUpgradeStore>() ??
-            new WorkspacePendingUpgradeStore(_settingsStore);
+                _cliResolutionService,
+                SquadCliCommands.WorkspaceUpgradeDryRunSupported,
+                SquadCliCommands.WorkspaceUpgradeDryRunArguments,
+                SquadCliCommands.WorkspaceUpgradeDryRunUnsupportedMessage,
+                pendingStore: _workspacePendingUpgradeStore);
         _bridge.RuntimeBindingProvider = () => _squadCliAdapter.RuntimeBinding;
         _installerService.RuntimeBindingProvider = () => _squadCliAdapter.RuntimeBinding;
         if (_workspaceUpgradeService is WorkspaceUpgradeService upgradeService)
@@ -55985,6 +55990,17 @@ public partial class MainWindow : Window
         ResolvedCliCandidate? candidate = null;
         ResolvedCliCandidate? globalCandidate = null;
         var workspaceFolder = _currentWorkspace?.FolderPath;
+        if (!string.IsNullOrWhiteSpace(workspaceFolder))
+        {
+            // Recovery is workspace-bound, not dependent on the selected CLI or pending version.
+            var recoveryItem = MakeItem("Workspace upgrade recovery / backups…");
+            recoveryItem.Click += async (_, _) =>
+            {
+                if (string.Equals(workspaceFolder, _currentWorkspace?.FolderPath, StringComparison.OrdinalIgnoreCase))
+                    await OpenWorkspaceUpgradeSummaryAsync();
+            };
+            menu.Items.Add(recoveryItem);
+        }
         bool discoveryIsCurrent;
         try
         {
@@ -56017,6 +56033,7 @@ public partial class MainWindow : Window
         if (!discoveryIsCurrent)
         {
             AppendLine(SquadRuntimeBinding.StaleMessage);
+            menu.IsOpen = true;
             return;
         }
         var updateInstruction = candidate?.UpdateInstruction;
@@ -56031,7 +56048,10 @@ public partial class MainWindow : Window
             return false;
         }
         if (runtime is not null && !SelectionIsCurrent())
+        {
+            menu.IsOpen = true;
             return;
+        }
         var cliActionAdded = false;
 
         void AddCliAction(MenuItem item)
@@ -56436,38 +56456,15 @@ public partial class MainWindow : Window
             return;
         }
 
-        var candidate = _squadCliAdapter.LastResolvedCandidate;
-        if (candidate is null || !candidate.IsAvailable)
-        {
-            await RefreshInstallationStateAsync().ConfigureAwait(true);
-            candidate = _squadCliAdapter.LastResolvedCandidate;
-            UpdateStatusTitle();
-            UpdateSquadUpdateBadge();
-        }
-
-        if (candidate is null || !candidate.IsAvailable)
-        {
-            MessageBox.Show(
-                "Squad CLI could not be resolved for this workspace.",
-                "Workspace Upgrade",
-                MessageBoxButton.OK,
-                MessageBoxImage.Warning);
-            return;
-        }
-
+        var originalWorkspace = _currentWorkspace;
+        var previewWorkspace = originalWorkspace.FolderPath;
+        var runtime = _squadCliAdapter.RuntimeBinding;
+        var candidate = runtime?.Candidate;
         var targetWorkspaceVersion = GetWorkspaceUpgradeVersionForMenu();
-        if (!WorkspaceUpgradeVersionPolicy.MatchesActiveCandidate(
-                targetWorkspaceVersion,
-                candidate.Version))
-        {
-            MessageBox.Show(
-                $"Workspace files are waiting for Squad v{targetWorkspaceVersion}, but the active CLI is " +
-                $"v{candidate.Version ?? "unknown"}. Update and re-resolve the Squad CLI before upgrading workspace files.",
-                "Workspace Upgrade Version Mismatch",
-                MessageBoxButton.OK,
-                MessageBoxImage.Warning);
-            return;
-        }
+        var canPreview = candidate?.IsAvailable == true && runtime!.IsCurrent() &&
+            string.Equals(runtime.WorkspaceDirectory, previewWorkspace, StringComparison.OrdinalIgnoreCase) &&
+            WorkspaceUpgradeVersionPolicy.MatchesActiveCandidate(targetWorkspaceVersion, candidate.Version) &&
+            runtime.Assessment.WorkspaceUpgradeDryRun && !runtime.WorkspaceSafety.ProtectCasting;
 
         var panel = new WorkspaceUpgradeSummaryPanel
         {
@@ -56475,14 +56472,50 @@ public partial class MainWindow : Window
             ErrorMessage = string.Empty,
             DryRunResult = WorkspaceUpgradeDryRunResult.Empty
         };
-        var runtime = CaptureWorkspaceRuntime();
-        runtime.EnsureMatches(candidate, runtime.WorkspaceDirectory);
-        var previewWorkspace = runtime.WorkspaceDirectory;
         panel.SetApplyAvailability(false, WorkspaceUpgradePolicy.AutomaticApplyUnavailableMessage);
         var previewInvalidated = 0;
+        var operationActive = 0;
+        var previewConsumed = !canPreview;
+        var prepared = false;
+        var closed = false;
+        WorkspaceUpgradeRecoveryJournal? recovery = null;
+
+        void RefreshRecovery(bool showSummary = false)
+        {
+            try
+            {
+                recovery = _workspaceUpgradeService.GetRecovery(previewWorkspace);
+                if (showSummary && recovery is not null)
+                    panel.OperationSummary = (recovery.IsInterrupted
+                        ? "Workspace upgrade interrupted; no automatic retry or restore."
+                        : $"Workspace upgrade recovery: {recovery.State}.") +
+                        (recovery.Outcome is { } outcome
+                            ? $" Outcome: {outcome}; apply exit: {recovery.ApplyExitCode?.ToString() ?? "not completed"}; " +
+                              $"doctor: {(recovery.DoctorSucceeded ? "passed" : "not verified")}."
+                            : "") +
+                        Environment.NewLine + recovery.ErrorMessage + Environment.NewLine +
+                        string.Join(Environment.NewLine, recovery.Changes.Select(change => $"{change.Kind}: {change.AbsolutePath}"));
+            }
+            catch (Exception ex)
+            {
+                recovery = null;
+                panel.OperationSummary += Environment.NewLine + $"Recovery could not be read: {ex.Message}";
+            }
+            panel.SetRecoveryActions(!previewConsumed && !prepared && previewInvalidated == 0 &&
+                panel.DryRunResult.Success && panel.DryRunResult.IsComplete && panel.DryRunResult.Approval is not null,
+                recovery?.CanRestore == true, operationActive != 0);
+        }
+        RefreshRecovery(showSummary: true);
 
         void InvalidatePreview()
         {
+            if (Volatile.Read(ref operationActive) != 0)
+            {
+                _workspaceUpgradeOperationCancellation?.Cancel();
+                return;
+            }
+            if (closed || previewConsumed)
+                return;
             panel.DryRunResult.Approval?.Invalidate();
             if (Interlocked.Exchange(ref previewInvalidated, 1) != 0)
                 return;
@@ -56496,14 +56529,19 @@ public partial class MainWindow : Window
 
         void ShowInvalidPreview()
         {
+            if (closed || previewConsumed || Volatile.Read(ref operationActive) != 0)
+                return;
+            prepared = false;
             panel.SetApplyAvailability(false, WorkspaceUpgradePreviewApproval.StaleMessage);
+            panel.SetRecoveryActions(false, recovery?.CanRestore == true);
             panel.CurrentState = WorkspaceUpgradeSummaryPanelState.Failed;
             panel.ErrorMessage = WorkspaceUpgradePreviewApproval.StaleMessage;
         }
 
         bool RequirePreviewRuntime()
         {
-            if (Volatile.Read(ref previewInvalidated) == 0 && runtime.IsCurrent() &&
+            if (!closed && !previewConsumed && ReferenceEquals(originalWorkspace, _currentWorkspace) &&
+                Volatile.Read(ref previewInvalidated) == 0 && runtime?.IsCurrent() == true && candidate is not null &&
                 (panel.DryRunResult.Approval is null ||
                  panel.DryRunResult.Approval.Validate(candidate, previewWorkspace)))
                 return true;
@@ -56525,10 +56563,21 @@ public partial class MainWindow : Window
             IncludeSubdirectories = true,
             NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size
         };
+        void QueueStateInvalidation()
+        {
+            // Ignore both live and already-queued notifications from our own operation.
+            if (Volatile.Read(ref operationActive) != 0 || previewConsumed || closed)
+                return;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (operationActive == 0 && !previewConsumed && !closed)
+                    InvalidatePreview();
+            }));
+        }
         FileSystemEventHandler onStateChanged = (_, args) =>
         {
             if (IsWorkspaceStatePath(args.FullPath))
-                InvalidatePreview();
+                QueueStateInvalidation();
         };
         stateWatcher.Changed += onStateChanged;
         stateWatcher.Created += onStateChanged;
@@ -56536,19 +56585,19 @@ public partial class MainWindow : Window
         stateWatcher.Renamed += (_, args) =>
         {
             if (IsWorkspaceStatePath(args.FullPath) || IsWorkspaceStatePath(args.OldFullPath))
-                InvalidatePreview();
+                QueueStateInvalidation();
         };
         stateWatcher.Error += (_, args) =>
         {
             SquadDashTrace.Write("Workspace", $"Upgrade state monitoring failed: {args.GetException().Message}");
-            InvalidatePreview();
+            QueueStateInvalidation();
         };
-        stateWatcher.EnableRaisingEvents = true;
+        stateWatcher.EnableRaisingEvents = canPreview;
         _invalidateWorkspaceUpgradePreview = InvalidatePreview;
 
         var window = new Window
         {
-            Title = "Workspace Upgrade Summary",
+            Title = $"Workspace Upgrade — {previewWorkspace}",
             Width = 860,
             Height = 680,
             MinWidth = 680,
@@ -56561,8 +56610,17 @@ public partial class MainWindow : Window
             window.Owner = this;
         WindowPlacementHelper.CenterOnOwnerAndEnsureOnScreen(window, this);
         _workspaceUpgradeSummaryWindow = window;
+        window.Closing += (_, args) =>
+        {
+            if (operationActive == 0)
+                return;
+            args.Cancel = true;
+            _workspaceUpgradeOperationCancellation?.Cancel();
+            panel.OperationSummary += Environment.NewLine + "Cancellation requested; waiting for the operation result before closing.";
+        };
         window.Closed += (_, _) =>
         {
+            closed = true;
             stateWatcher.Dispose();
             panel.DryRunResult.Approval?.Invalidate();
             if (ReferenceEquals(_workspaceUpgradeSummaryWindow, window))
@@ -56571,16 +56629,166 @@ public partial class MainWindow : Window
                 _invalidateWorkspaceUpgradePreview = null;
             }
         };
-        window.Activated += (_, _) => RequirePreviewRuntime();
+        window.Activated += (_, _) =>
+        {
+            if (operationActive == 0 && !previewConsumed && panel.CurrentState != WorkspaceUpgradeSummaryPanelState.Failed)
+                RequirePreviewRuntime();
+        };
+
+        Task RunOperationAsync(Func<CancellationToken, Task> operation, bool consumePreview)
+        {
+            if (operationActive != 0 || closed)
+                return Task.CompletedTask;
+            Interlocked.Exchange(ref operationActive, 1);
+            previewConsumed |= consumePreview;
+            stateWatcher.EnableRaisingEvents = false;
+            panel.SetApplyAvailability(false, "This preview cannot be applied while an operation is running.");
+            panel.SetRecoveryActions(false, recovery?.CanRestore == true, canCancel: true);
+            panel.CurrentState = WorkspaceUpgradeSummaryPanelState.Running;
+            panel.ErrorMessage = string.Empty;
+            var cancellation = new CancellationTokenSource();
+            _workspaceUpgradeOperationCancellation = cancellation;
+            return ExecuteOperationAsync(operation, cancellation, consumePreview);
+        }
+
+        async Task ExecuteOperationAsync(Func<CancellationToken, Task> operation,
+            CancellationTokenSource cancellation, bool consumePreview)
+        {
+            try
+            {
+                await operation(cancellation.Token).ConfigureAwait(true);
+            }
+            catch (Exception ex)
+            {
+                previewConsumed = true;
+                panel.CurrentState = WorkspaceUpgradeSummaryPanelState.Failed;
+                panel.ErrorMessage = ex is OperationCanceledException ? "Workspace operation cancelled." : ex.Message;
+                panel.OperationSummary = panel.ErrorMessage;
+            }
+            finally
+            {
+                // Once apply/restore starts, never re-enable or invalidate its consumed preview.
+                if (previewConsumed)
+                {
+                    panel.DryRunResult.Approval?.Invalidate();
+                    panel.SetApplyAvailability(false, "This preview is finished. Close and reopen for a fresh preview.");
+                }
+                RefreshRecovery();
+            }
+
+            try
+            {
+                if (consumePreview && ReferenceEquals(originalWorkspace, _currentWorkspace))
+                {
+                    await RefreshInstallationStateAsync().ConfigureAwait(true);
+                    if (ReferenceEquals(originalWorkspace, _currentWorkspace))
+                        await RefreshWorkspaceUpgradeStateAsync().ConfigureAwait(true);
+                }
+            }
+            catch (Exception ex)
+            {
+                panel.OperationSummary += Environment.NewLine + $"Workspace refresh failed: {ex.Message}";
+            }
+            finally
+            {
+                Interlocked.Exchange(ref operationActive, 0);
+                if (ReferenceEquals(_workspaceUpgradeOperationCancellation, cancellation))
+                    _workspaceUpgradeOperationCancellation = null;
+                cancellation.Dispose();
+                panel.SetRecoveryActions(!previewConsumed && !prepared && previewInvalidated == 0,
+                    recovery?.CanRestore == true);
+                stateWatcher.EnableRaisingEvents = !closed && !previewConsumed && previewInvalidated == 0;
+                if (!previewConsumed)
+                    RequirePreviewRuntime();
+            }
+        }
+
+        panel.CancelRequested = () =>
+        {
+            _workspaceUpgradeOperationCancellation?.Cancel();
+            return Task.CompletedTask;
+        };
+
+        panel.ApproveAndPrepareRequested = () =>
+        {
+            if (operationActive != 0 || prepared || !RequirePreviewRuntime() ||
+                !panel.DryRunResult.Success || !panel.DryRunResult.IsComplete ||
+                panel.DryRunResult.Approval?.TryApprove(candidate!, previewWorkspace) != true)
+                return Task.CompletedTask;
+            return RunOperationAsync(async token =>
+            {
+                var preparation = await Task.Run(() =>
+                    _workspaceUpgradeService.PrepareAsync(candidate!, previewWorkspace, token)).ConfigureAwait(true);
+                var validationError = panel.DryRunResult.Approval!.ValidateForApply(candidate!, previewWorkspace);
+                prepared = preparation.Prepared && validationError is null && runtime!.IsCurrent() &&
+                    ReferenceEquals(originalWorkspace, _currentWorkspace) && !token.IsCancellationRequested;
+                previewConsumed = !prepared;
+                panel.SetApplyAvailability(prepared, preparation.ErrorMessage ?? validationError);
+                panel.CurrentState = prepared ? WorkspaceUpgradeSummaryPanelState.Idle : WorkspaceUpgradeSummaryPanelState.Failed;
+                panel.ErrorMessage = prepared ? string.Empty :
+                    preparation.ErrorMessage ?? validationError ?? "Preparation cancelled or the runtime changed. Reopen for a fresh preview.";
+                panel.OperationSummary = prepared ? "Approval recorded and backups prepared. Apply is now available." : panel.ErrorMessage;
+            }, consumePreview: false);
+        };
+
+        panel.ApplyWorkspaceUpdateRequested = () =>
+        {
+            if (operationActive != 0 || !prepared || !RequirePreviewRuntime())
+                return Task.CompletedTask;
+            var error = panel.DryRunResult.Approval?.ValidateForApply(candidate!, previewWorkspace);
+            if (panel.DryRunResult.Approval is null || error is not null)
+            {
+                InvalidatePreview();
+                return Task.CompletedTask;
+            }
+            return RunOperationAsync(async token =>
+            {
+                var result = await Task.Run(() =>
+                    _workspaceUpgradeService.UpgradeAsync(candidate!, previewWorkspace, token)).ConfigureAwait(true);
+                panel.OperationSummary = result.Summary;
+                panel.SetPartiallyAppliedFiles(result.Changes
+                    .Where(change => change.Kind != WorkspaceUpgradeFileChangeKind.Unchanged)
+                    .Select(change => $"{change.Kind}: {change.AbsolutePath}"));
+                panel.ErrorMessage = result.ErrorMessage ?? string.Empty;
+                panel.CurrentState = result.Outcome == WorkspaceUpgradeOutcome.VerifiedSuccess
+                    ? WorkspaceUpgradeSummaryPanelState.Succeeded
+                    : result.IsPartial ? WorkspaceUpgradeSummaryPanelState.PartiallyApplied : WorkspaceUpgradeSummaryPanelState.Failed;
+            }, consumePreview: true);
+        };
+
+        panel.RestoreRequested = () =>
+        {
+            if (operationActive != 0 || closed)
+                return Task.CompletedTask;
+            RefreshRecovery();
+            if (recovery?.CanRestore != true || MessageBox.Show(window,
+                    $"Restore backed-up workspace files in '{previewWorkspace}'? Files changed since the upgrade may be reported as conflicts. " +
+                    "CLI package downgrade is not workspace rollback. This does not change the CLI package.",
+                    "Restore workspace backup", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                return Task.CompletedTask;
+            return RunOperationAsync(async token =>
+            {
+                var result = await Task.Run(() =>
+                    _workspaceUpgradeService.RestoreAsync(previewWorkspace, token)).ConfigureAwait(true);
+                panel.OperationSummary = result.Summary + Environment.NewLine +
+                    string.Join(Environment.NewLine, result.Restored.Select(path => $"Restored: {path}")
+                        .Concat(result.Conflicts.Select(path => $"Conflict: {path}"))
+                        .Concat(result.Errors.Select(message => $"Error: {message}")));
+                panel.CurrentState = result.Success ? WorkspaceUpgradeSummaryPanelState.Idle : WorkspaceUpgradeSummaryPanelState.Failed;
+                panel.ErrorMessage = result.Success ? string.Empty : result.Summary;
+            }, consumePreview: true);
+        };
 
         panel.FilePreviewRequested = (path, category) =>
-            RequirePreviewRuntime()
-                ? OpenWorkspaceUpgradeFilePreviewAsync(candidate, previewWorkspace, path, category)
+            operationActive == 0 && RequirePreviewRuntime()
+                ? OpenWorkspaceUpgradeFilePreviewAsync(candidate!, previewWorkspace, path, category)
                 : Task.CompletedTask;
 
         panel.LaterRequested = async () =>
         {
-            if (panel.CurrentState == WorkspaceUpgradeSummaryPanelState.Succeeded)
+            if (operationActive != 0)
+                return;
+            if (previewConsumed || previewInvalidated != 0 || panel.CurrentState == WorkspaceUpgradeSummaryPanelState.Succeeded)
             {
                 window.Close();
                 return;
@@ -56597,7 +56805,7 @@ public partial class MainWindow : Window
             }
 
             var workspacePath = previewWorkspace;
-            var recordedVersion = runtime.Assessment.FullVersion;
+            var recordedVersion = runtime!.Assessment.FullVersion;
 
             if (string.IsNullOrWhiteSpace(recordedVersion))
             {
@@ -56607,18 +56815,32 @@ public partial class MainWindow : Window
             }
 
             await _workspacePendingUpgradeStore.SavePendingAsync(workspacePath, recordedVersion).ConfigureAwait(true);
-            await RefreshWorkspaceUpgradeStateAsync().ConfigureAwait(true);
-            AppendLine($"⏳ Workspace upgrade deferred until later (target Squad v{recordedVersion.Trim()}).");
+            if (ReferenceEquals(originalWorkspace, _currentWorkspace) && runtime.IsCurrent())
+            {
+                await RefreshWorkspaceUpgradeStateAsync().ConfigureAwait(true);
+                AppendLine($"⏳ Workspace upgrade deferred until later (target Squad v{recordedVersion.Trim()}).");
+            }
             window.Close();
         };
 
         window.Show();
+        if (!canPreview)
+        {
+            panel.CurrentState = WorkspaceUpgradeSummaryPanelState.Idle;
+            panel.SetApplyAvailability(false,
+                "Preview/apply requires a current compatible CLI matching the target version. Workspace recovery remains available independently.");
+            if (recovery is null && string.IsNullOrWhiteSpace(panel.OperationSummary))
+                panel.OperationSummary = "No workspace upgrade recovery journal is available.";
+            return;
+        }
 
         try
         {
             var dryRun = await _workspaceUpgradeService
-                .DryRunAsync(candidate, previewWorkspace)
+                .DryRunAsync(candidate!, previewWorkspace)
                 .ConfigureAwait(true);
+            if (closed)
+                return;
             panel.DryRunResult = dryRun;
             if (!RequirePreviewRuntime())
                 return;
@@ -56632,6 +56854,7 @@ public partial class MainWindow : Window
                 panel.CurrentState = WorkspaceUpgradeSummaryPanelState.Failed;
                 panel.ErrorMessage = dryRun.ErrorMessage ?? "Workspace upgrade dry-run failed.";
             }
+            RefreshRecovery();
         }
         catch (Exception ex)
         {
@@ -56754,7 +56977,7 @@ public partial class MainWindow : Window
             Task.FromResult(BuildRepresentativeDryRunResult());
 
         public Task<WorkspaceUpgradeResult> UpgradeAsync(
-            ResolvedCliCandidate candidate, string workspaceDir) =>
+            ResolvedCliCandidate candidate, string workspaceDir, CancellationToken cancellationToken = default) =>
             Task.FromResult(new WorkspaceUpgradeResult(
                 Success: true,
                 IsPartial: false,
@@ -56762,6 +56985,16 @@ public partial class MainWindow : Window
                 SafeAdditionsOrRefreshes: SafeFiles,
                 TrackedLocalChangesAtRisk: TrackedAtRisk,
                 GeneratedFilesAtRisk: []));
+
+        public Task<WorkspaceUpgradeRecoveryPreparation> PrepareAsync(
+            ResolvedCliCandidate candidate, string workspaceDir, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new WorkspaceUpgradeRecoveryPreparation(false, "Simulation does not prepare workspace backups."));
+
+        public WorkspaceUpgradeRecoveryJournal? GetRecovery(string workspaceDir) => null;
+
+        public Task<WorkspaceUpgradeRestoreResult> RestoreAsync(
+            string workspaceDir, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new WorkspaceUpgradeRestoreResult(false, [], [], ["Simulation has no workspace backups."]));
     }
 
     /// <summary>

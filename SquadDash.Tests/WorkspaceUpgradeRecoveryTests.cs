@@ -9,7 +9,7 @@ internal sealed class WorkspaceUpgradeRecoveryTests
 {
     [TestCase("local")]
     [TestCase("worktree")]
-    public async Task ApprovedServicePreview_PreparesVerifiedManifest_ButNeverApplies(string topology)
+    public async Task ApprovedServicePreview_ExplicitPreparationDoesNotApply(string topology)
     {
         using var fixture = new LifecycleFixture(topology);
         SeedRecoveryFiles(fixture);
@@ -24,11 +24,11 @@ internal sealed class WorkspaceUpgradeRecoveryTests
         var approval = await ApproveAsync(fixture, service);
         var started = DateTimeOffset.UtcNow;
 
-        var result = await service.UpgradeAsync(fixture.Candidate, fixture.Project);
+        var result = await service.PrepareAsync(fixture.Candidate, fixture.Project);
 
-        AssertDisabled(result);
+        Assert.That(result.Prepared, Is.True, result.ErrorMessage);
         var journal = fixture.OpenRecoveryStore().Load(fixture.Project);
-        Assert.That(journal, Is.Not.Null, "UpgradeAsync must actually invoke recovery preparation.");
+        Assert.That(journal, Is.Not.Null, "Explicit preparation must invoke recovery storage without running Apply.");
         Assert.Multiple(() =>
         {
             Assert.That(journal!.SchemaVersion, Is.EqualTo(1));
@@ -140,7 +140,7 @@ internal sealed class WorkspaceUpgradeRecoveryTests
         using var fixture = new LifecycleFixture("local");
         var service = fixture.CreateService();
         await ApproveAsync(fixture, service);
-        AssertDisabled(await service.UpgradeAsync(fixture.Candidate, fixture.Project));
+        Assert.That((await service.PrepareAsync(fixture.Candidate, fixture.Project)).Prepared, Is.True);
         var prepared = fixture.OpenRecoveryStore().Load(fixture.Project)!;
         var interrupted = prepared with { State = "preparing", Manifest = [] };
         File.WriteAllText(JournalPath(fixture), JsonSerializer.Serialize(interrupted));
@@ -352,7 +352,7 @@ internal sealed class WorkspaceUpgradeRecoveryTests
     }
 
     [Test]
-    public async Task ServicePreparedApproval_IsSingleUse_AndCannotOverwriteJournalOnSecondRequest()
+    public async Task ServicePreparedApproval_WhenInvalidated_CannotOverwriteJournalOnApply()
     {
         using var fixture = new LifecycleFixture("local");
         var failCopy = false;
@@ -366,10 +366,11 @@ internal sealed class WorkspaceUpgradeRecoveryTests
         });
         var service = fixture.CreateService(store);
         var approval = await ApproveAsync(fixture, service);
-        AssertDisabled(await service.UpgradeAsync(fixture.Candidate, fixture.Project));
+        Assert.That((await service.PrepareAsync(fixture.Candidate, fixture.Project)).Prepared, Is.True);
         var before = RecoverySnapshot(fixture);
         var copiesBefore = copies;
         failCopy = true;
+        approval.Invalidate();
 
         var second = await service.UpgradeAsync(fixture.Candidate, fixture.Project);
 

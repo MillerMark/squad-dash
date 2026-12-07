@@ -149,6 +149,14 @@ Native new acquisition is explicitly blocked and **does not invoke WinGet**, bec
 
 Explicit npm installation checks its Node/npm prerequisites, creates a manifest only if absent, and applies only known version-and-shape compatibility repairs before initialization. Existing user dependencies are never repaired merely by discovery. The application-owned SDK bundle is checked at bridge startup and fails clearly if required repair is unsafe. Unknown/newer dependency shapes are preserved, not rewritten. Stable, preview and insider identities remain distinct; dist-tags are not exact version pins. Promotion of the default to 2.x belongs to task `SQUADCOMPAT-20261124-012`.
 
+### Workspace file upgrades and recovery
+
+Explicit Apply is available only for the qualified CLI **0.12.0 project-local layout**. Review the non-executing reference preview, select **Approve and prepare**, then **Apply Workspace Update**. Approval binds the selected CLI/runtime and workspace snapshot; verified backups are stored outside the workspace, and drift blocks mutation. Other layouts/versions remain unavailable; this does not enable live CLI preview acquisition.
+
+The panel reports cancellation, command failure, partial file changes, doctor failure, unverified completion, or verified success. Pending state clears only after doctor passes and the scoped post-state matches the approved path contract, not merely after exit zero or a CLI selection change. This is path/state verification, not byte-for-byte certification of incoming templates.
+
+Use **Workspace upgrade recovery / backups** in the version menu even if the selected CLI is unavailable. Interrupted operations are displayed on reopen without retrying or restoring. **Restore workspace backup** is explicit and skips conflicting user edits; unknown interrupted bytes are not assumed to belong to SquadDash. Backup hashes are rechecked, and repeated restore is safe. A CLI package downgrade is **not workspace rollback**.
+
 ---
 
 ## AI Team

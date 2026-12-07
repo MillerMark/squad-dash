@@ -67,18 +67,42 @@ internal sealed class WorkspaceUpgradeUiRegressionTests
     }
 
     [Test]
-    public void ProductionUpgradePanel_DisablesAutomaticApplyWithManualGuidance() {
+    public void ProductionUpgradePanel_RequiresExplicitApprovalAndPreparationAndPresentsRecovery() {
         var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
         var production = ExtractMethod(source, "private async Task OpenWorkspaceUpgradeSummaryAsync()");
         var policy = File.ReadAllText(FindRepoFile("SquadDash", "IWorkspaceUpgradeService.cs"));
         Assert.Multiple(() => {
             Assert.That(production, Does.Contain(
                 "panel.SetApplyAvailability(false, WorkspaceUpgradePolicy.AutomaticApplyUnavailableMessage)"));
-            Assert.That(production, Does.Not.Contain("ApplyWorkspaceUpdateRequested"));
-            Assert.That(production, Does.Not.Contain(".UpgradeAsync("));
-            Assert.That(policy, Does.Contain("run `squad upgrade` with the same Squad CLI"));
-            Assert.That(policy, Does.Contain("SquadDash will not run or recover that command for you"));
+            Assert.That(production, Does.Contain("panel.ApproveAndPrepareRequested ="));
+            Assert.That(production, Does.Contain("TryApprove(candidate!, previewWorkspace)"));
+            Assert.That(production, Does.Contain("PrepareAsync(candidate!, previewWorkspace, token)"));
+            Assert.That(production, Does.Contain("prepared = preparation.Prepared && validationError is null"));
+            Assert.That(production, Does.Contain("panel.SetApplyAvailability(prepared,"));
+            Assert.That(production, Does.Contain("panel.ApplyWorkspaceUpdateRequested ="));
+            Assert.That(production, Does.Contain("UpgradeAsync(candidate!, previewWorkspace, token)"));
+            Assert.That(production, Does.Contain("panel.OperationSummary = result.Summary"));
+            Assert.That(production, Does.Contain("WorkspaceUpgradeOutcome.VerifiedSuccess"));
+            Assert.That(production, Does.Contain("panel.RestoreRequested ="));
+            Assert.That(production, Does.Contain("RestoreAsync(previewWorkspace, token)"));
+            Assert.That(production, Does.Contain("panel.CancelRequested ="));
+            Assert.That(production, Does.Contain("CLI package downgrade is not workspace rollback"));
+            Assert.That(policy, Does.Contain("prepare verified backups before applying"));
         });
+    }
+
+    [Test]
+    public void RecoveryEntry_IsAvailableBeforeCliDiscoveryAndWithoutCompatiblePreview() {
+        var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
+        var menu = ExtractMethod(source, "private async Task ShowVersionContextMenuAsync(");
+        Assert.That(menu.IndexOf("Workspace upgrade recovery / backups", StringComparison.Ordinal),
+            Is.LessThan(menu.IndexOf("bool discoveryIsCurrent", StringComparison.Ordinal)));
+        var panel = ExtractMethod(source, "private async Task OpenWorkspaceUpgradeSummaryAsync()");
+        Assert.That(panel.IndexOf("panel.RestoreRequested =", StringComparison.Ordinal),
+            Is.LessThan(panel.IndexOf("if (!canPreview)", StringComparison.Ordinal)));
+        var markup = File.ReadAllText(FindRepoFile("SquadDash", "WorkspaceUpgradeSummaryPanel.xaml"));
+        Assert.That(markup, Does.Contain("IsPrepareButtonEnabled").And.Contain("IsRestoreButtonEnabled")
+            .And.Contain("IsCancelButtonEnabled").And.Contain("OperationSummary"));
     }
 
     [Test]
@@ -325,13 +349,13 @@ internal sealed class WorkspaceUpgradeUiRegressionTests
             Assert.That(xaml, Does.Contain("Generated files at risk (would be replaced)"));
             Assert.That(xaml, Does.Contain("Text=\"{Binding PreviewNotice}\""));
             Assert.That(source, Does.Contain(
-                "Review the non-executing reference preview and choose whether to defer."));
+                "Review the preview, then explicitly approve and prepare backups before applying."));
             Assert.That(source, Does.Not.Contain("Idle — review"));
         });
     }
 
     [Test]
-    public void ProductionHasNoApplyCallback_WhileSimulationRemainsIsolated()
+    public void ProductionApplyIsExplicit_WhileSimulationRemainsIsolated()
     {
         var source = File.ReadAllText(FindRepoFile("SquadDash", "MainWindow.xaml.cs"));
         var simulation = ExtractMethod(source, "private async void SimulateWorkspaceUpgradeButtonFlow_Click(");
@@ -343,7 +367,8 @@ internal sealed class WorkspaceUpgradeUiRegressionTests
             Assert.That(simulation, Does.Contain(
                 "OpenWorkspaceUpgradeChangesAsync(appliedResult, simulated: true)"));
             Assert.That(simulation, Does.Not.Contain("HandleCheckGitDiffAsync"));
-            Assert.That(production, Does.Not.Contain("ApplyWorkspaceUpdateRequested"));
+            Assert.That(production, Does.Contain("ApplyWorkspaceUpdateRequested"));
+            Assert.That(production, Does.Not.Contain("SimulatedButtonFlowUpgradeService"));
             Assert.That(production, Does.Not.Contain("OpenWorkspaceUpgradeChangesAsync"));
             Assert.That(production, Does.Not.Contain("HandleCheckGitDiffAsync"));
             Assert.That(passiveViewer, Does.Not.Contain("ExecutePromptAsync"));
@@ -369,7 +394,7 @@ internal sealed class WorkspaceUpgradeUiRegressionTests
             Assert.That(panel, Does.Contain("Workspace Upgrade Complete"));
             Assert.That(panel, Does.Contain("DismissButtonLabel => IsSucceeded ? \"Close\" : \"Later\""));
             Assert.That(production, Does.Contain(
-                "if (panel.CurrentState == WorkspaceUpgradeSummaryPanelState.Succeeded)"));
+                "previewConsumed || previewInvalidated != 0 || panel.CurrentState == WorkspaceUpgradeSummaryPanelState.Succeeded"));
             Assert.That(simulation, Does.Contain(
                 "if (panel.CurrentState == WorkspaceUpgradeSummaryPanelState.Succeeded)"));
         });

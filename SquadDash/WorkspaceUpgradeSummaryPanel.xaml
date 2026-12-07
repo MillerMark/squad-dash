@@ -29,6 +29,7 @@
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
             <TextBlock Grid.Row="0"
@@ -213,10 +214,22 @@
                 </StackPanel>
             </ScrollViewer>
 
-            <StackPanel Grid.Row="4"
+            <ScrollViewer Grid.Row="4" MaxHeight="180" VerticalScrollBarVisibility="Auto">
+                <TextBlock Text="{Binding OperationSummary}"
+                           Foreground="{DynamicResource BodyText}"
+                           TextWrapping="Wrap"
+                           AutomationProperties.AutomationId="WorkspaceUpgradeOperationSummary" />
+            </ScrollViewer>
+            <WrapPanel Grid.Row="5"
                         Orientation="Horizontal"
                         HorizontalAlignment="Right"
                         Margin="0,12,0,0">
+                <Button Content="Approve and prepare"
+                        Style="{StaticResource ThemedButtonStyle}"
+                        Margin="0,0,8,0"
+                        IsEnabled="{Binding IsPrepareButtonEnabled}"
+                        AutomationProperties.AutomationId="WorkspaceUpgradePrepareButton"
+                        Click="ApproveAndPrepareButton_Click" />
                 <Button x:Name="ApplyWorkspaceUpdateButton"
                         Content="Apply Workspace Update"
                         Style="{StaticResource ThemedButtonStyle}"
@@ -227,6 +240,20 @@
                         AutomationProperties.AutomationId="WorkspaceUpgradeApplyButton"
                         AutomationProperties.Name="Apply Workspace Update"
                         Click="ApplyWorkspaceUpdateButton_Click" />
+                <Button Content="Restore workspace backup…"
+                        Style="{StaticResource ThemedButtonStyle}"
+                        Margin="0,0,8,0"
+                        IsEnabled="{Binding IsRestoreButtonEnabled}"
+                        Visibility="{Binding IsRestoreButtonVisible, Converter={StaticResource BoolToVisibilityConverter}}"
+                        AutomationProperties.AutomationId="WorkspaceUpgradeRestoreButton"
+                        Click="RestoreButton_Click" />
+                <Button Content="Cancel"
+                        Style="{StaticResource ThemedButtonStyle}"
+                        Margin="0,0,8,0"
+                        IsEnabled="{Binding IsCancelButtonEnabled}"
+                        Visibility="{Binding IsRunning, Converter={StaticResource BoolToVisibilityConverter}}"
+                        AutomationProperties.AutomationId="WorkspaceUpgradeCancelButton"
+                        Click="CancelButton_Click" />
                 <Button x:Name="DismissButton"
                         Content="{Binding DismissButtonLabel}"
                         Style="{StaticResource ThemedButtonStyle}"
@@ -235,8 +262,8 @@
                         AutomationProperties.AutomationId="WorkspaceUpgradeLaterButton"
                         AutomationProperties.Name="{Binding DismissButtonLabel}"
                         Click="LaterButton_Click" />
-            </StackPanel>
-            <TextBlock Grid.Row="5"
+            </WrapPanel>
+            <TextBlock Grid.Row="6"
                        Text="{Binding ApplyUnavailableExplanation}"
                        Foreground="{DynamicResource AlertBodyText}"
                        Margin="0,8,0,0"

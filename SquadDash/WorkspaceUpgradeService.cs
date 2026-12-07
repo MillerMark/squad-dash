@@ -28,6 +28,9 @@ internal sealed partial class WorkspaceUpgradeService : IWorkspaceUpgradeService
 {
     private readonly IWorkspaceUpgradePreviewOutputSource _previewOutputSource;
     private readonly WorkspaceUpgradeRecoveryStore _recoveryStore;
+    private readonly ISquadCommandRunner _commandRunner;
+    private readonly IWorkspacePendingUpgradeStore _pendingStore;
+    private readonly SemaphoreSlim _operationGate = new(1, 1);
     private readonly bool _workspaceUpgradeDryRunSupported;
     private readonly IReadOnlyList<string> _workspaceUpgradeDryRunArguments;
     private readonly string _workspaceUpgradeDryRunUnsupportedMessage;
@@ -66,11 +69,14 @@ internal sealed partial class WorkspaceUpgradeService : IWorkspaceUpgradeService
         IReadOnlyList<string> workspaceUpgradeDryRunArguments,
         string workspaceUpgradeDryRunUnsupportedMessage,
         IWorkspaceUpgradePreviewOutputSource? previewOutputSource = null,
-        WorkspaceUpgradeRecoveryStore? recoveryStore = null)
+        WorkspaceUpgradeRecoveryStore? recoveryStore = null,
+        IWorkspacePendingUpgradeStore? pendingStore = null)
     {
         ArgumentNullException.ThrowIfNull(commandRunner);
         ArgumentNullException.ThrowIfNull(installerService);
         ArgumentNullException.ThrowIfNull(cliResolutionService);
+        _commandRunner = commandRunner;
+        _pendingStore = pendingStore ?? new WorkspacePendingUpgradeStore(new ApplicationSettingsStore());
         _previewOutputSource = previewOutputSource ?? new NonExecutingWorkspaceUpgradePreviewOutputSource();
         _recoveryStore = recoveryStore ?? new WorkspaceUpgradeRecoveryStore();
         _workspaceUpgradeDryRunSupported = workspaceUpgradeDryRunSupported;
@@ -158,29 +164,249 @@ internal sealed partial class WorkspaceUpgradeService : IWorkspaceUpgradeService
         }
     }
 
-    public Task<WorkspaceUpgradeResult> UpgradeAsync(
+    public WorkspaceUpgradeRecoveryJournal? GetRecovery(string workspaceDir) => _recoveryStore.Load(workspaceDir);
+
+    public async Task<WorkspaceUpgradeRecoveryPreparation> PrepareAsync(
         ResolvedCliCandidate candidate,
-        string workspaceDir)
+        string workspaceDir,
+        CancellationToken cancellationToken = default)
     {
-        lock (_previewGate)
+        await _operationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            var message = _previewApproval?.ValidateForApply(candidate, workspaceDir);
-            if (_previewApproval is not null && message is null)
+            lock (_previewGate)
             {
-                message = _recoveryStore.Prepare(candidate, workspaceDir, _previewApproval).ErrorMessage;
-                if (message is null)
-                    _previewApproval.Invalidate("Recovery preparation consumed this approval. Generate a fresh preview before preparing again.");
+                cancellationToken.ThrowIfCancellationRequested();
+                var error = _previewApproval?.ValidateForApply(candidate, workspaceDir)
+                    ?? (_previewApproval is null ? WorkspaceUpgradePolicy.AutomaticApplyUnavailableMessage : null);
+                if (error is not null)
+                    return new(false, error);
+                using var lease = _recoveryStore.AcquireOperation(workspaceDir);
+                return _recoveryStore.Prepare(candidate, workspaceDir, _previewApproval!);
             }
-            message ??= WorkspaceUpgradePolicy.AutomaticApplyUnavailableMessage;
-            return Task.FromResult(new WorkspaceUpgradeResult(
-                Success: false,
-                IsPartial: false,
-                ErrorMessage: message,
-                SafeAdditionsOrRefreshes: [],
-                TrackedLocalChangesAtRisk: [],
-                GeneratedFilesAtRisk: []));
+        }
+        catch (Exception ex) when (IsRecoveryFailure(ex))
+        {
+            return new(false, "Backup preparation blocked: " + ex.Message);
+        }
+        finally { _operationGate.Release(); }
+    }
+
+    public async Task<WorkspaceUpgradeResult> UpgradeAsync(
+        ResolvedCliCandidate candidate,
+        string workspaceDir,
+        CancellationToken cancellationToken = default)
+    {
+        if (cancellationToken.IsCancellationRequested)
+            return Result(WorkspaceUpgradeOutcome.Cancelled, "Cancelled before apply; no command was run.");
+        try { await _operationGate.WaitAsync(cancellationToken).ConfigureAwait(false); }
+        catch (OperationCanceledException)
+        {
+            return Result(WorkspaceUpgradeOutcome.Cancelled, "Cancelled while waiting; no command was run.");
+        }
+        WorkspaceUpgradePreviewApproval? approval = null;
+        WorkspaceUpgradeRecoveryJournal? journal = null;
+        SquadCommandResult? apply = null;
+        var doctorSucceeded = false;
+        var started = false;
+        IDisposable? lease = null;
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            lock (_previewGate) approval = _previewApproval;
+            var error = approval?.ValidateForApply(candidate, workspaceDir)
+                ?? (approval is null ? WorkspaceUpgradePolicy.AutomaticApplyUnavailableMessage : null);
+            if (error is not null)
+                return Result(WorkspaceUpgradeOutcome.Blocked, error);
+
+            lease = _recoveryStore.AcquireOperation(workspaceDir);
+            journal = _recoveryStore.Load(workspaceDir);
+            if (journal?.IsInterrupted == true)
+                return Result(WorkspaceUpgradeOutcome.Interrupted,
+                    "An interrupted upgrade requires explicit recovery. No retry was run.", journal);
+            if (journal is null || journal.State != "prepared" || journal.Binding != approval!.Binding)
+            {
+                var preparation = _recoveryStore.Prepare(candidate, workspaceDir, approval!);
+                if (!preparation.Prepared)
+                    return Result(WorkspaceUpgradeOutcome.Blocked, preparation.ErrorMessage);
+            }
+            var runtime = CaptureRuntime(candidate, workspaceDir);
+            await _pendingStore.SavePendingAsync(workspaceDir, candidate.Version!).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            error = _recoveryStore.ValidatePrepared(candidate, workspaceDir, approval!);
+            if (error is not null)
+                return Result(WorkspaceUpgradeOutcome.Blocked, error);
+            journal = _recoveryStore.SetState(workspaceDir, "applying");
+            // The durable marker must precede mutation; recheck again after that I/O.
+            error = _recoveryStore.ValidatePrepared(candidate, workspaceDir, approval!, applyingMarkerWritten: true);
+            if (error is not null)
+            {
+                journal = _recoveryStore.SetState(workspaceDir, "blocked", error);
+                return Result(WorkspaceUpgradeOutcome.Blocked, error, journal);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            approval!.Invalidate("Apply consumed this single-use approval.");
+            started = true;
+            apply = await _commandRunner.RunAsync(candidate, workspaceDir, "Workspace upgrade",
+                ["upgrade"], cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!apply.Success || apply.ExitCode != 0)
+                return Finish(WorkspaceUpgradeOutcome.NonzeroExit, apply.Message);
+
+            runtime?.EnsureCurrent();
+            var doctor = await _commandRunner.RunAsync(candidate, workspaceDir, "Workspace upgrade doctor",
+                ["doctor"], cancellationToken).ConfigureAwait(false);
+            doctorSucceeded = doctor.Success && doctor.ExitCode == 0;
+            journal = _recoveryStore.CapturePostState(workspaceDir, "applying");
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!doctorSucceeded)
+                return Finish(WorkspaceUpgradeOutcome.DoctorFailure, doctor.Message);
+            runtime?.EnsureCurrent();
+            var verificationError = VerifyPostState(approval.Preview, journal);
+            if (verificationError is not null)
+                return Finish(WorkspaceUpgradeOutcome.SuccessButUnverified, verificationError);
+
+            var verified = Result(WorkspaceUpgradeOutcome.VerifiedSuccess,
+                "Doctor passed and the scoped post-state is consistent with the approved path preview.", journal,
+                apply.ExitCode, doctorSucceeded);
+            journal = _recoveryStore.SetState(workspaceDir, "verified", result: verified);
+            cancellationToken.ThrowIfCancellationRequested();
+            runtime?.EnsureCurrent();
+            await _pendingStore.SaveResolvedAsync(workspaceDir).ConfigureAwait(false);
+            return verified;
+        }
+        catch (SquadCommandTerminationUncertainException ex)
+        {
+            // Without confirmed termination no snapshot can establish ownership for restoration.
+            try { journal = _recoveryStore.SetState(workspaceDir, "interrupted", ex.Message,
+                Result(WorkspaceUpgradeOutcome.Interrupted, ex.Message, exitCode: apply?.ExitCode)); }
+            catch (Exception journalError) when (IsRecoveryFailure(journalError))
+            {
+                return Result(WorkspaceUpgradeOutcome.Interrupted,
+                    ex.Message + " The applying journal remains authoritative: " + journalError.Message);
+            }
+            return Result(WorkspaceUpgradeOutcome.Interrupted, ex.Message, journal);
+        }
+        catch (OperationCanceledException)
+        {
+            return Finish(WorkspaceUpgradeOutcome.Cancelled,
+                started ? "Cancelled. Pending upgrade and recovery evidence are retained." : "Cancelled before mutation.");
+        }
+        catch (Exception ex) when (IsRecoveryFailure(ex))
+        {
+            return Finish(started ? WorkspaceUpgradeOutcome.SuccessButUnverified : WorkspaceUpgradeOutcome.Blocked,
+                started ? "Upgrade could not be verified: " + ex.Message :
+                    "Upgrade backup preparation is blocked: " + ex.Message +
+                    " No upgrade command was run. Correct the recovery storage or workspace problem, then generate and approve a fresh preview.");
+        }
+        finally
+        {
+            approval?.Invalidate("This apply attempt is finished. Generate and approve a fresh preview.");
+            lease?.Dispose();
+            _operationGate.Release();
+        }
+
+        WorkspaceUpgradeResult Finish(WorkspaceUpgradeOutcome cause, string? message)
+        {
+            if (started)
+            {
+                try
+                {
+                    journal = journal?.HasPostSnapshot == true
+                        ? _recoveryStore.SetState(workspaceDir, "failed", message)
+                        : _recoveryStore.CapturePostState(workspaceDir, "failed", message);
+                }
+                catch (Exception ex) when (IsRecoveryFailure(ex))
+                {
+                    message += " Post-state could not be recorded; recovery must treat unknown bytes as conflicts: " + ex.Message;
+                    journal = null;
+                }
+            }
+            var partial = journal?.Changes.Any(change => change.Kind != WorkspaceUpgradeFileChangeKind.Unchanged) == true;
+            var outcome = partial && cause is WorkspaceUpgradeOutcome.NonzeroExit or WorkspaceUpgradeOutcome.SuccessButUnverified
+                ? WorkspaceUpgradeOutcome.PartialWrites : cause;
+            var result = Result(outcome, message, journal, apply?.ExitCode, doctorSucceeded) with
+            {
+                FailureCause = outcome != cause ? cause : null
+            };
+            if (journal is not null && lease is not null)
+            {
+                try { _recoveryStore.SetState(workspaceDir, started ? "failed" : journal.State, message, result); }
+                catch (Exception ex) when (IsRecoveryFailure(ex))
+                {
+                    result = result with { ErrorMessage = message + " Outcome persistence failed: " + ex.Message };
+                }
+            }
+            return result;
         }
     }
+
+    public async Task<WorkspaceUpgradeRestoreResult> RestoreAsync(
+        string workspaceDir, CancellationToken cancellationToken = default)
+    {
+        await _operationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            using var lease = _recoveryStore.AcquireOperation(workspaceDir);
+            var journal = _recoveryStore.Load(workspaceDir);
+            if (journal is null)
+                return new(false, [], [], ["No recoverable upgrade journal exists."]);
+            await _pendingStore.SavePendingAsync(workspaceDir, journal.Binding.CliIdentity.FullVersion!)
+                .ConfigureAwait(false);
+            return _recoveryStore.Restore(workspaceDir, cancellationToken);
+        }
+        catch (Exception ex) when (IsRecoveryFailure(ex))
+        {
+            return new(false, [], [], [ex.Message]);
+        }
+        finally { _operationGate.Release(); }
+    }
+
+    private static string? VerifyPostState(
+        WorkspaceUpgradeDryRunResult preview, WorkspaceUpgradeRecoveryJournal journal)
+    {
+        var expected = preview.SafeAdditionsOrRefreshes.Concat(preview.TrackedLocalChangesAtRisk)
+            .Concat(preview.GeneratedFilesAtRisk)
+            .Select(path => WorkspaceUpgradeFilePreviewService.ResolveCurrentPath(
+                journal.Binding.WorkspaceDirectory, path)!)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in expected)
+        {
+            var entry = journal.Changes.FirstOrDefault(change =>
+                string.Equals(change.AbsolutePath, path, StringComparison.OrdinalIgnoreCase))?.After;
+            if (entry is null || !entry.Exists || entry.IsDirectory || entry.Size is null or 0)
+                return $"The approved output is missing, empty, or not a regular file: {path}.";
+        }
+        var sidecar = Path.Combine(journal.Binding.WorkspaceDirectory, ".github", "agents", "squad.agent.md.local-backup");
+        foreach (var change in journal.Changes.Where(change => change.Kind != WorkspaceUpgradeFileChangeKind.Unchanged))
+        {
+            if (change.Kind == WorkspaceUpgradeFileChangeKind.Added && change.After.IsDirectory &&
+                expected.Any(path => path.StartsWith(change.AbsolutePath + Path.DirectorySeparatorChar,
+                    StringComparison.OrdinalIgnoreCase)))
+                continue;
+            if (change.Kind == WorkspaceUpgradeFileChangeKind.Removed ||
+                (!expected.Contains(change.AbsolutePath) &&
+                 !string.Equals(change.AbsolutePath, sidecar, StringComparison.OrdinalIgnoreCase)))
+                return $"The post-state contains an unexpected change: {change.AbsolutePath}.";
+        }
+        return null;
+    }
+
+    private static WorkspaceUpgradeResult Result(
+        WorkspaceUpgradeOutcome outcome, string? message, WorkspaceUpgradeRecoveryJournal? journal = null,
+        int? exitCode = null, bool doctorSucceeded = false) =>
+        new(outcome == WorkspaceUpgradeOutcome.VerifiedSuccess,
+            outcome != WorkspaceUpgradeOutcome.VerifiedSuccess &&
+                journal?.Changes.Any(change => change.Kind != WorkspaceUpgradeFileChangeKind.Unchanged) == true,
+            message, [], [], [])
+        {
+            Outcome = outcome, ExitCode = exitCode, DoctorSucceeded = doctorSucceeded,
+            Changes = journal?.Changes ?? []
+        };
+
+    private static bool IsRecoveryFailure(Exception ex) =>
+        ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or
+            JsonException or ArgumentException or NotSupportedException or System.Security.SecurityException;
 
     private SquadRuntimeBinding? CaptureRuntime(ResolvedCliCandidate candidate, string workspaceDir)
     {

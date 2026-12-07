@@ -190,7 +190,7 @@ internal sealed class WorkspaceUpgradeServiceTests
     }
 
     [Test]
-    public async Task UpgradeAsync_IsAlwaysDisabledAndPreservesWorkspace()
+    public async Task UpgradeAsync_WithoutApproval_IsBlockedAndPreservesWorkspace()
     {
         using var workspace = CreateLocalWorkspace();
         workspace.CreateFile(@".squad\templates\charter.md", "# Do not change");
@@ -286,8 +286,7 @@ internal sealed class WorkspaceUpgradeServiceTests
         });
         var fresh = await service.DryRunAsync(candidate, workspace.RootPath);
         Assert.That(fresh.Approval!.TryApprove(candidate, workspace.RootPath), Is.True);
-        Assert.That((await service.UpgradeAsync(candidate, workspace.RootPath)).ErrorMessage,
-            Is.EqualTo(WorkspaceUpgradePolicy.AutomaticApplyUnavailableMessage));
+        Assert.That((await service.PrepareAsync(candidate, workspace.RootPath)).Prepared, Is.True);
     }
 
     [Test]
@@ -516,7 +515,7 @@ internal sealed class WorkspaceUpgradeServiceTests
 
     [TestCase(false)]
     [TestCase(true)]
-    public async Task DryRunAsync_PreviewSource_UsesParsedPathsAndBindsApprovalWithoutEnablingApply(bool coordinatorWarning)
+    public async Task DryRunAsync_PreviewSource_UsesParsedPathsAndBindsApprovalForPreparation(bool coordinatorWarning)
     {
         using var workspace = CreateLocalWorkspace();
         var specimen = OutputSpecimen();
@@ -566,9 +565,8 @@ internal sealed class WorkspaceUpgradeServiceTests
             Is.EqualTo(WorkspaceUpgradePreviewBinding.Capture(candidate, workspace.RootPath)));
         Assert.That(result.Approval.TryApprove(candidate, workspace.RootPath), Is.True);
         Assert.That(result.Approval.ValidateForApply(candidate, workspace.RootPath), Is.Null);
-        var apply = await service.UpgradeAsync(candidate, workspace.RootPath);
-        Assert.That(apply.Success, Is.False);
-        Assert.That(apply.ErrorMessage, Is.EqualTo(WorkspaceUpgradePolicy.AutomaticApplyUnavailableMessage));
+        var preparation = await service.PrepareAsync(candidate, workspace.RootPath);
+        Assert.That(preparation.Prepared, Is.True, preparation.ErrorMessage);
         Assert.That(runner.InvocationCount, Is.Zero);
     }
 
@@ -760,7 +758,9 @@ internal sealed class WorkspaceUpgradeServiceTests
             previewSupported ? new[] { "upgrade", "--dry-run" } : Array.Empty<string>(),
             "Preview disabled for test.",
             previewOutputSource,
-            new WorkspaceUpgradeRecoveryStore(_recoveryWorkspace.RootPath));
+            new WorkspaceUpgradeRecoveryStore(_recoveryWorkspace.RootPath),
+            new WorkspacePendingUpgradeStore(new ApplicationSettingsStore(
+                _recoveryWorkspace.GetPath("settings.json"))));
     }
 
     private static ResolvedCliCandidate CreateCandidate() =>

@@ -9,14 +9,18 @@ internal sealed record SquadWorkspaceOpening(
     SquadRoutingDocumentAssessment? RoutingAssessment,
     SquadTeamRootAssessment? TeamRootAssessment,
     IReadOnlyList<SquadTeamMember> Members,
-    IReadOnlyList<string> Diagnostics);
+    IReadOnlyList<string> Diagnostics)
+{
+    public WorkspaceUpgradeRecoveryJournal? Recovery { get; init; }
+}
 
 // The production open/reopen hook is observation only. Workspace repair belongs to
 // explicit installer/doctor actions, never discovery or an installation-state refresh.
 internal sealed class SquadWorkspaceOpeningService(
     SquadInstallationStateService? installationStateService = null,
     SquadRoutingDocumentService? routingDocumentService = null,
-    SquadTeamRosterLoader? rosterLoader = null) {
+    SquadTeamRosterLoader? rosterLoader = null,
+    WorkspaceUpgradeRecoveryStore? recoveryStore = null) {
 
     internal sealed record HostState(IReadOnlyList<Plan> Plans, IReadOnlyList<InboxMessage> Messages);
 
@@ -74,6 +78,25 @@ internal sealed class SquadWorkspaceOpeningService(
         if (state.MutationSafety?.ProtectCasting == true)
             diagnostics.Add(state.MutationSafety.Diagnostic);
 
+        WorkspaceUpgradeRecoveryJournal? recovery = null;
+        try {
+            recovery = (recoveryStore ?? new WorkspaceUpgradeRecoveryStore()).Load(workspaceFolder);
+            if (recovery is not null) {
+                if (recovery.IsInterrupted)
+                    diagnostics.Add("Workspace upgrade interrupted; no automatic retry or restore. " +
+                        "Review workspace upgrade recovery." +
+                        (recovery.CanRestore ? " Recovery is available." : ""));
+                else if (recovery.CanRestore)
+                    diagnostics.Add("Workspace upgrade recovery is available. No automatic restore was attempted.");
+                if (!string.IsNullOrWhiteSpace(recovery.ErrorMessage))
+                    diagnostics.Add(recovery.ErrorMessage);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or SecurityException
+                                   or JsonException or InvalidOperationException or ArgumentException or NotSupportedException) {
+            diagnostics.Add($"Workspace upgrade recovery could not be read: {ex.Message} No automatic retry or restore was attempted.");
+        }
+
         IReadOnlyList<SquadTeamMember> members = [];
         SquadRoutingDocumentAssessment? routing = null;
         SquadTeamRootAssessment? teamRoot = null;
@@ -91,6 +114,6 @@ internal sealed class SquadWorkspaceOpeningService(
             SquadDashTrace.Write("Workspace", diagnostic);
         }
 
-        return new(state, routing, teamRoot, members, diagnostics);
+        return new(state, routing, teamRoot, members, diagnostics) { Recovery = recovery };
     }
 }
