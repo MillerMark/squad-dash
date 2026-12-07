@@ -3,6 +3,14 @@ namespace SquadDash.Tests;
 [TestFixture]
 internal sealed class WorkspaceUpgradeServiceTests
 {
+    private TestWorkspace _recoveryWorkspace = null!;
+
+    [SetUp]
+    public void SetUpRecoveryStorage() => _recoveryWorkspace = new TestWorkspace();
+
+    [TearDown]
+    public void TearDownRecoveryStorage() => _recoveryWorkspace.Dispose();
+
     [Test]
     public void VersionPolicy_PendingTargetWinsOverOlderActiveCli()
     {
@@ -672,7 +680,7 @@ internal sealed class WorkspaceUpgradeServiceTests
         });
     }
 
-    private static async Task AssertIncompleteSourceAsync(string stdout, string stderr, string[] warnings)
+    private async Task AssertIncompleteSourceAsync(string stdout, string stderr, string[] warnings)
     {
         using var workspace = CreateLocalWorkspace();
         var candidate = CreateCandidate();
@@ -738,7 +746,7 @@ internal sealed class WorkspaceUpgradeServiceTests
         return workspace;
     }
 
-    private static WorkspaceUpgradeService CreateService(
+    private WorkspaceUpgradeService CreateService(
         RecordingCommandRunner runner,
         bool previewSupported = true,
         IWorkspaceUpgradePreviewOutputSource? previewOutputSource = null)
@@ -751,7 +759,8 @@ internal sealed class WorkspaceUpgradeServiceTests
             previewSupported,
             previewSupported ? new[] { "upgrade", "--dry-run" } : Array.Empty<string>(),
             "Preview disabled for test.",
-            previewOutputSource);
+            previewOutputSource,
+            new WorkspaceUpgradeRecoveryStore(_recoveryWorkspace.RootPath));
     }
 
     private static ResolvedCliCandidate CreateCandidate() =>

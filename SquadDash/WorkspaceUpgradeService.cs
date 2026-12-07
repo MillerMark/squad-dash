@@ -27,6 +27,7 @@ internal sealed class NonExecutingWorkspaceUpgradePreviewOutputSource : IWorkspa
 internal sealed partial class WorkspaceUpgradeService : IWorkspaceUpgradeService
 {
     private readonly IWorkspaceUpgradePreviewOutputSource _previewOutputSource;
+    private readonly WorkspaceUpgradeRecoveryStore _recoveryStore;
     private readonly bool _workspaceUpgradeDryRunSupported;
     private readonly IReadOnlyList<string> _workspaceUpgradeDryRunArguments;
     private readonly string _workspaceUpgradeDryRunUnsupportedMessage;
@@ -64,12 +65,14 @@ internal sealed partial class WorkspaceUpgradeService : IWorkspaceUpgradeService
         bool workspaceUpgradeDryRunSupported,
         IReadOnlyList<string> workspaceUpgradeDryRunArguments,
         string workspaceUpgradeDryRunUnsupportedMessage,
-        IWorkspaceUpgradePreviewOutputSource? previewOutputSource = null)
+        IWorkspaceUpgradePreviewOutputSource? previewOutputSource = null,
+        WorkspaceUpgradeRecoveryStore? recoveryStore = null)
     {
         ArgumentNullException.ThrowIfNull(commandRunner);
         ArgumentNullException.ThrowIfNull(installerService);
         ArgumentNullException.ThrowIfNull(cliResolutionService);
         _previewOutputSource = previewOutputSource ?? new NonExecutingWorkspaceUpgradePreviewOutputSource();
+        _recoveryStore = recoveryStore ?? new WorkspaceUpgradeRecoveryStore();
         _workspaceUpgradeDryRunSupported = workspaceUpgradeDryRunSupported;
         _workspaceUpgradeDryRunArguments = workspaceUpgradeDryRunArguments?.ToArray() ??
             throw new ArgumentNullException(nameof(workspaceUpgradeDryRunArguments));
@@ -123,7 +126,12 @@ internal sealed partial class WorkspaceUpgradeService : IWorkspaceUpgradeService
                 var previewBinding = result.Approval.Binding;
                 result = ParseVersionedDryRunOutput(
                     candidate.Version?.Trim().TrimStart('v', 'V'), output.StandardOutput, output.StandardError);
-                var approval = new WorkspaceUpgradePreviewApproval(previewBinding, result, binding?.IsCurrent);
+                var scopedBinding = result.Status == WorkspaceUpgradePreviewStatus.Complete
+                    ? WorkspaceUpgradePreviewBinding.Capture(candidate, workspaceDir, result)
+                    : previewBinding;
+                var approval = new WorkspaceUpgradePreviewApproval(scopedBinding, result, binding?.IsCurrent);
+                if (scopedBinding with { PreviewStateFingerprint = null } != previewBinding)
+                    approval.Invalidate();
                 var valid = approval.Validate(candidate, workspaceDir);
                 result = result with
                 {
@@ -156,8 +164,14 @@ internal sealed partial class WorkspaceUpgradeService : IWorkspaceUpgradeService
     {
         lock (_previewGate)
         {
-            var message = _previewApproval?.ValidateForApply(candidate, workspaceDir)
-                ?? WorkspaceUpgradePolicy.AutomaticApplyUnavailableMessage;
+            var message = _previewApproval?.ValidateForApply(candidate, workspaceDir);
+            if (_previewApproval is not null && message is null)
+            {
+                message = _recoveryStore.Prepare(candidate, workspaceDir, _previewApproval).ErrorMessage;
+                if (message is null)
+                    _previewApproval.Invalidate("Recovery preparation consumed this approval. Generate a fresh preview before preparing again.");
+            }
+            message ??= WorkspaceUpgradePolicy.AutomaticApplyUnavailableMessage;
             return Task.FromResult(new WorkspaceUpgradeResult(
                 Success: false,
                 IsPartial: false,
@@ -539,16 +553,21 @@ internal sealed record WorkspaceUpgradeReferenceContract(
 internal sealed record WorkspaceUpgradePreviewBinding(
     SquadRuntimeAssessment CliIdentity,
     string WorkspaceDirectory,
-    string StateFingerprint)
+    string StateFingerprint,
+    string? PreviewStateFingerprint = null)
 {
-    internal static WorkspaceUpgradePreviewBinding Capture(ResolvedCliCandidate candidate, string workspaceDirectory)
+    internal static WorkspaceUpgradePreviewBinding Capture(
+        ResolvedCliCandidate candidate,
+        string workspaceDirectory,
+        WorkspaceUpgradeDryRunResult? preview = null)
     {
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspaceDirectory));
         var layout = SquadWorkspaceLayoutResolver.Resolve(root);
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             Path.Combine(root, ".squad"),
-            Path.Combine(root, ".ai-team")
+            Path.Combine(root, ".ai-team"),
+            Path.Combine(root, ".github", "agents", "squad.agent.md.local-backup")
         };
         if (layout is not null)
         {
@@ -559,6 +578,26 @@ internal sealed record WorkspaceUpgradePreviewBinding(
             paths.Add(WorkspaceUpgradeFilePreviewService.ResolveCurrentPath(root, path)
                 ?? throw new InvalidDataException($"Upgrade reference path is outside the workspace: {path}"));
 
+        var fingerprint = Fingerprint(paths);
+        var additionalPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (preview is not null)
+            foreach (var reportedPath in preview.SafeAdditionsOrRefreshes
+                         .Concat(preview.TrackedLocalChangesAtRisk).Concat(preview.GeneratedFilesAtRisk))
+            {
+                var path = WorkspaceUpgradeFilePreviewService.ResolveCurrentPath(root, reportedPath)
+                    ?? throw new InvalidDataException(
+                        $"Upgrade preview path is outside the workspace: {reportedPath}. Generate a fresh preview.");
+                if (!paths.Contains(path) && !paths.Any(existing =>
+                        Directory.Exists(existing) &&
+                        path.StartsWith(existing + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
+                    additionalPaths.Add(path);
+            }
+        return new(SquadRuntimeCompatibility.Assess(candidate), root, fingerprint,
+            additionalPaths.Count == 0 ? null : Fingerprint(additionalPaths));
+    }
+
+    private static string Fingerprint(IEnumerable<string> paths)
+    {
         using var manifest = new MemoryStream();
         using var writer = new BinaryWriter(manifest, Encoding.UTF8, leaveOpen: true);
         foreach (var path in paths.Order(StringComparer.OrdinalIgnoreCase))
@@ -571,8 +610,7 @@ internal sealed record WorkspaceUpgradePreviewBinding(
             WriteState(writer, path);
         }
         writer.Flush();
-        return new(SquadRuntimeCompatibility.Assess(candidate), root,
-            Convert.ToHexString(SHA256.HashData(manifest.ToArray())));
+        return Convert.ToHexString(SHA256.HashData(manifest.ToArray()));
     }
 
     private static void WriteState(BinaryWriter writer, string path)
@@ -616,6 +654,12 @@ internal sealed class WorkspaceUpgradePreviewApproval(
     private bool _invalidated;
     private bool _approved;
     internal WorkspaceUpgradePreviewBinding Binding { get; } = binding;
+    internal WorkspaceUpgradeDryRunResult Preview { get; } = preview with
+    {
+        SafeAdditionsOrRefreshes = preview.SafeAdditionsOrRefreshes.ToArray(),
+        TrackedLocalChangesAtRisk = preview.TrackedLocalChangesAtRisk.ToArray(),
+        GeneratedFilesAtRisk = preview.GeneratedFilesAtRisk.ToArray()
+    };
     internal string? ErrorMessage { get; private set; }
     internal bool IsApproved { get { lock (_gate) return _approved; } }
 
@@ -635,7 +679,7 @@ internal sealed class WorkspaceUpgradePreviewApproval(
         {
             if (_invalidated)
                 return false;
-            if (preview.Status != WorkspaceUpgradePreviewStatus.Complete)
+            if (Preview.Status != WorkspaceUpgradePreviewStatus.Complete)
             {
                 Invalidate("The preview is incomplete or unavailable and cannot authorize approval or apply.");
                 return false;
@@ -644,12 +688,12 @@ internal sealed class WorkspaceUpgradePreviewApproval(
             {
                 if (runtimeIsCurrent?.Invoke() != false &&
                     Binding.CliIdentity == SquadRuntimeCompatibility.Assess(candidate) &&
-                    Binding == WorkspaceUpgradePreviewBinding.Capture(candidate, workspaceDirectory) &&
+                    Binding == WorkspaceUpgradePreviewBinding.Capture(candidate, workspaceDirectory, Preview) &&
                     runtimeIsCurrent?.Invoke() != false)
                     return true;
                 Invalidate();
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
                                       InvalidOperationException or ArgumentException or NotSupportedException or
                                       System.Security.SecurityException)
             {

@@ -410,6 +410,7 @@
     <Compile Include="..\SquadDash\WorkspaceUpgradeFilePreviewService.cs" Link="Source\WorkspaceUpgradeFilePreviewService.cs" />
     <Compile Include="..\SquadDash\WorkspaceUpgradeService.cs" Link="Source\WorkspaceUpgradeService.cs" />
     <Compile Include="..\SquadDash\WorkspacePendingUpgradeStore.cs" Link="Source\WorkspacePendingUpgradeStore.cs" />
+    <Compile Include="..\SquadDash\WorkspaceUpgradeRecoveryStore.cs" Link="Source\WorkspaceUpgradeRecoveryStore.cs" />
     <Compile Include="..\SquadDash\SquadScribeWorkspaceRepairService.cs" Link="Source\SquadScribeWorkspaceRepairService.cs" />
     <Compile Include="..\SquadDash\SquadPlanningWorkspaceRepairService.cs" Link="Source\SquadPlanningWorkspaceRepairService.cs" />
     <Compile Include="..\SquadDash\SquadFactCheckerWorkspaceRepairService.cs" Link="Source\SquadFactCheckerWorkspaceRepairService.cs" />
