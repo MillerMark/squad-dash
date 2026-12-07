@@ -272,16 +272,104 @@ internal sealed class SquadRuntimeCapabilityConsistencyTests {
 
     [Test]
     public async Task Upgrade_ReobservesManagedStateBeforeMutation() {
-        using var workspace = new TestWorkspace();
-        var candidate = Candidate("0.13.0");
-        var resolver = new Resolver(candidate);
-        var adapter = new SquadCliAdapter(new WorkspacePathsProvider(workspace.RootPath), resolver);
-        _ = Publish(adapter, workspace.RootPath, candidate);
-        workspace.CreateFile(Path.Combine(".squad", "casting", "registry.json"), """{"managed":true}""");
-        var commands = new Commands();
-        var result = await Upgrade(adapter, resolver, commands).UpgradeAsync(candidate, workspace.RootPath);
-        Assert.That(result.Success, Is.False);
-        Assert.That(commands.Candidates, Is.Empty);
+        using var fixture = new WorkspaceUpgradeLifecycleCharacterizationTests.LifecycleFixture("local");
+        var adapter = new SquadCliAdapter(new WorkspacePathsProvider(fixture.Project), fixture.Resolver);
+        var binding = Publish(adapter, fixture.Project, fixture.Candidate);
+        Assert.That(binding.ProtectCasting, Is.False);
+        Directory.CreateDirectory(Path.Combine(fixture.Team, "casting"));
+        File.WriteAllText(Path.Combine(fixture.Team, "casting", "registry.json"), """{"managed":true}""");
+        fixture.Service.RuntimeBindingProvider = () => adapter.RuntimeBinding;
+
+        await AssertUpgradeCastingProtection(fixture, "managed or unqualified metadata");
+    }
+
+    [TestCase("""{"managed":true}""", true, "managed or unqualified metadata")]
+    [TestCase("""{"agents":[]}""", false, "membership is ambiguous")]
+    [TestCase("""{"agents":[]}""", true, "membership is ambiguous")]
+    public async Task Upgrade_ProtectsCastingPresentBeforePreview(
+        string casting, bool protectiveBinding, string diagnostic) {
+        using var fixture = new WorkspaceUpgradeLifecycleCharacterizationTests.LifecycleFixture("local");
+        var adapter = new SquadCliAdapter(new WorkspacePathsProvider(fixture.Project), fixture.Resolver);
+        var binding = Publish(adapter, fixture.Project, fixture.Candidate);
+        Directory.CreateDirectory(Path.Combine(fixture.Team, "casting"));
+        File.WriteAllText(Path.Combine(fixture.Team, "casting", "registry.json"), casting);
+        if (protectiveBinding)
+            binding = Publish(adapter, fixture.Project, fixture.Candidate);
+        Assert.That(binding.ProtectCasting, Is.EqualTo(protectiveBinding));
+        fixture.Service.RuntimeBindingProvider = () => adapter.RuntimeBinding;
+
+        await AssertUpgradeCastingProtection(fixture, diagnostic);
+    }
+
+    [TestCase("protective")]
+    [TestCase("missing-provider")]
+    [TestCase("null-binding")]
+    public async Task Upgrade_ProtectsCastingWithoutAffirmativeRuntimeAuthorization(string bindingState) {
+        using var fixture = new WorkspaceUpgradeLifecycleCharacterizationTests.LifecycleFixture("local");
+        var adapter = new SquadCliAdapter(new WorkspacePathsProvider(fixture.Project), fixture.Resolver);
+        Directory.CreateDirectory(Path.Combine(fixture.Team, "casting"));
+        var castingPath = Path.Combine(fixture.Team, "casting", "registry.json");
+        File.WriteAllText(castingPath, """{"managed":true}""");
+        var binding = Publish(adapter, fixture.Project, fixture.Candidate);
+        Assert.That(binding.ProtectCasting, Is.True);
+        File.WriteAllText(castingPath, """{"version":1,"agents":{}}""");
+        Assert.That(SquadWorkspaceMutationSafety.Observe(fixture.Project).ProtectCasting, Is.False);
+        fixture.Service.RuntimeBindingProvider = () => adapter.RuntimeBinding;
+
+        await AssertUpgradeCastingProtection(fixture,
+            bindingState == "protective" ? "bound runtime" : "runtime binding is unavailable",
+            () => {
+                if (bindingState == "missing-provider")
+                    fixture.Service.RuntimeBindingProvider = null;
+                else if (bindingState == "null-binding")
+                    fixture.Service.RuntimeBindingProvider = () => null;
+            });
+    }
+
+    private static async Task AssertUpgradeCastingProtection(
+        WorkspaceUpgradeLifecycleCharacterizationTests.LifecycleFixture fixture,
+        string diagnostic, Action? beforeApply = null) {
+        Assert.That(fixture.Candidate.Version, Is.EqualTo("0.12.0"));
+        var before = fixture.Snapshot();
+        var preview = await fixture.ApproveAsync();
+        var preparation = await fixture.Service.PrepareAsync(fixture.Candidate, fixture.Project);
+        Assert.That(preparation.Prepared, Is.True, preparation.ErrorMessage);
+        var store = fixture.OpenRecoveryStore();
+        Assert.That(store.ValidatePrepared(fixture.Candidate, fixture.Project, preview.Approval!), Is.Null);
+        var prepared = store.Load(fixture.Project)!;
+        Assert.That(prepared.Manifest.Any(entry => entry.BackupRelativePath is not null), Is.True);
+        var recoveryRoots = new Dictionary<string, string> { ["recovery"] = fixture.RecoveryRoot };
+        var backups = CompatibilityTreeSnapshot.Capture(recoveryRoots)
+            .Where(entry => !entry.Key.EndsWith("journal.json", StringComparison.OrdinalIgnoreCase)).ToArray();
+        fixture.Runner.Handler = (_, _) => Task.FromResult(new SquadCommandResult(true, 0, "", "", "fake"));
+        beforeApply?.Invoke();
+
+        var result = await fixture.Service.UpgradeAsync(fixture.Candidate, fixture.Project);
+
+        var recovery = store.Load(fixture.Project)!;
+        var pending = await fixture.OpenStore().GetAsync(fixture.Project);
+        Assert.Multiple(() => {
+            Assert.That(result.Outcome, Is.EqualTo(WorkspaceUpgradeOutcome.Blocked));
+            Assert.That(result.Success, Is.False);
+            Assert.That(result.IsPartial, Is.False);
+            Assert.That(result.ErrorMessage, Does.Contain("Casting protection"));
+            Assert.That(result.ErrorMessage, Does.Contain(diagnostic));
+            Assert.That(result.Summary, Does.Contain(result.ErrorMessage!));
+            Assert.That(fixture.Runner.InvocationCount, Is.Zero);
+            Assert.That(fixture.Resolver.InvocationCount, Is.Zero);
+            Assert.That(fixture.Snapshot(), Is.EqualTo(before));
+            Assert.That(pending.IsPending, Is.True);
+            Assert.That(pending.RecordedCliVersion, Is.EqualTo(fixture.Candidate.Version));
+            Assert.That(recovery.AttemptId, Is.EqualTo(prepared.AttemptId));
+            Assert.That(recovery.Manifest, Is.EqualTo(prepared.Manifest));
+            Assert.That(recovery.State, Is.EqualTo("blocked"));
+            Assert.That(recovery.Outcome, Is.EqualTo(WorkspaceUpgradeOutcome.Blocked));
+            Assert.That(recovery.ErrorMessage, Is.EqualTo(result.ErrorMessage));
+            Assert.That(CompatibilityTreeSnapshot.Capture(recoveryRoots)
+                .Where(entry => !entry.Key.EndsWith("journal.json", StringComparison.OrdinalIgnoreCase)).ToArray(),
+                Is.EqualTo(backups));
+            Assert.That(preview.Approval!.IsApproved, Is.False);
+        });
     }
 
     [TestCase(false)]

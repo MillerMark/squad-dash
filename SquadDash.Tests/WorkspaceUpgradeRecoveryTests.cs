@@ -453,7 +453,7 @@ internal sealed class WorkspaceUpgradeRecoveryTests
         var candidate = fixture.Candidate with { Version = "0.12.0" };
         var before = fixture.Snapshot();
         var source = new AdditionalPathOutputSource();
-        var service = fixture.CreateService(previewOutputSource: source);
+        var service = fixture.CreateService(previewOutputSource: source, candidate: candidate);
 
         var blockedPreview = await service.DryRunAsync(candidate, fixture.Project);
         Assert.Multiple(() =>

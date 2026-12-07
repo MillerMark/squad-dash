@@ -230,7 +230,8 @@ internal sealed partial class WorkspaceUpgradeService : IWorkspaceUpgradeService
                 if (!preparation.Prepared)
                     return Result(WorkspaceUpgradeOutcome.Blocked, preparation.ErrorMessage);
             }
-            var runtime = CaptureRuntime(candidate, workspaceDir);
+            var runtime = RuntimeBindingProvider?.Invoke();
+            runtime?.EnsureMatches(candidate, workspaceDir);
             await _pendingStore.SavePendingAsync(workspaceDir, candidate.Version!).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             error = _recoveryStore.ValidatePrepared(candidate, workspaceDir, approval!);
@@ -245,6 +246,20 @@ internal sealed partial class WorkspaceUpgradeService : IWorkspaceUpgradeService
                 return Result(WorkspaceUpgradeOutcome.Blocked, error, journal);
             }
             cancellationToken.ThrowIfCancellationRequested();
+            runtime?.EnsureCurrent();
+            var safety = SquadWorkspaceMutationSafety.Observe(workspaceDir);
+            if (runtime?.ProtectCasting != false || safety.ProtectCasting)
+            {
+                var reason = safety.ProtectCasting ? safety.Diagnostic
+                    : runtime is null ? "The runtime binding is unavailable; casting authorization is unknown."
+                    : "The bound runtime requires casting protection. " + runtime.CastingInstruction;
+                error = "Casting protection blocked workspace upgrade. " + reason +
+                    " No upgrade command was run. Pending upgrade and recovery evidence are retained. " +
+                    "Inspect the protected state and refresh the runtime before generating and approving a fresh preview.";
+                var blocked = Result(WorkspaceUpgradeOutcome.Blocked, error, journal);
+                journal = _recoveryStore.SetState(workspaceDir, "blocked", error, blocked);
+                return blocked;
+            }
             approval!.Invalidate("Apply consumed this single-use approval.");
             started = true;
             apply = await _commandRunner.RunAsync(candidate, workspaceDir, "Workspace upgrade",

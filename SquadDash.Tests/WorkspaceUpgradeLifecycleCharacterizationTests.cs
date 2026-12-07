@@ -506,10 +506,20 @@ internal sealed class WorkspaceUpgradeLifecycleCharacterizationTests
         internal WorkspaceUpgradeService CreateService(
             WorkspaceUpgradeRecoveryStore? recoveryStore = null,
             IWorkspaceUpgradePreviewOutputSource? previewOutputSource = null,
-            IWorkspacePendingUpgradeStore? pendingStore = null) =>
-            new(Runner, new SquadInstallerService(Runner, Resolver), Resolver,
+            IWorkspacePendingUpgradeStore? pendingStore = null,
+            ResolvedCliCandidate? candidate = null)
+        {
+            candidate ??= Candidate;
+            var runtime = new SquadRuntimeBinding(
+                Project, 1, candidate, SquadRuntimeCompatibility.Assess(candidate),
+                SquadWorkspaceMutationSafety.Observe(Project), () => true);
+            return new(Runner, new SquadInstallerService(Runner, Resolver), Resolver,
                 true, ["upgrade", "--dry-run"], "Preview unavailable.",
-                previewOutputSource, recoveryStore ?? OpenRecoveryStore(), pendingStore ?? OpenStore());
+                previewOutputSource, recoveryStore ?? OpenRecoveryStore(), pendingStore ?? OpenStore())
+            {
+                RuntimeBindingProvider = () => runtime
+            };
+        }
 
         internal async Task<WorkspaceUpgradeDryRunResult> ApproveAsync()
         {
