@@ -6,8 +6,27 @@ using System.Text.RegularExpressions;
 
 namespace SquadDash;
 
+internal sealed record WorkspaceUpgradePreviewOutput(string StandardOutput, string StandardError);
+
+internal interface IWorkspaceUpgradePreviewOutputSource
+{
+    WorkspaceUpgradePreviewOutput? Read(
+        ResolvedCliCandidate candidate, string workspaceDirectory, IReadOnlyList<string> arguments);
+}
+
+internal sealed class NonExecutingWorkspaceUpgradePreviewOutputSource : IWorkspaceUpgradePreviewOutputSource
+{
+    public WorkspaceUpgradePreviewOutput? Read(
+        ResolvedCliCandidate candidate, string workspaceDirectory, IReadOnlyList<string> arguments)
+    {
+        // No CLI execution is source-qualified. Null keeps reference evidence, not "no changes".
+        return null;
+    }
+}
+
 internal sealed partial class WorkspaceUpgradeService : IWorkspaceUpgradeService
 {
+    private readonly IWorkspaceUpgradePreviewOutputSource _previewOutputSource;
     private readonly bool _workspaceUpgradeDryRunSupported;
     private readonly IReadOnlyList<string> _workspaceUpgradeDryRunArguments;
     private readonly string _workspaceUpgradeDryRunUnsupportedMessage;
@@ -44,11 +63,13 @@ internal sealed partial class WorkspaceUpgradeService : IWorkspaceUpgradeService
         ISquadCliResolutionService cliResolutionService,
         bool workspaceUpgradeDryRunSupported,
         IReadOnlyList<string> workspaceUpgradeDryRunArguments,
-        string workspaceUpgradeDryRunUnsupportedMessage)
+        string workspaceUpgradeDryRunUnsupportedMessage,
+        IWorkspaceUpgradePreviewOutputSource? previewOutputSource = null)
     {
         ArgumentNullException.ThrowIfNull(commandRunner);
         ArgumentNullException.ThrowIfNull(installerService);
         ArgumentNullException.ThrowIfNull(cliResolutionService);
+        _previewOutputSource = previewOutputSource ?? new NonExecutingWorkspaceUpgradePreviewOutputSource();
         _workspaceUpgradeDryRunSupported = workspaceUpgradeDryRunSupported;
         _workspaceUpgradeDryRunArguments = workspaceUpgradeDryRunArguments?.ToArray() ??
             throw new ArgumentNullException(nameof(workspaceUpgradeDryRunArguments));
@@ -91,8 +112,31 @@ internal sealed partial class WorkspaceUpgradeService : IWorkspaceUpgradeService
         binding?.EnsureCurrent();
         try
         {
-            SquadCliCommands.BuildWorkspaceUpgradePreviewArguments(_workspaceUpgradeDryRunArguments);
+            var arguments = SquadCliCommands.BuildWorkspaceUpgradePreviewArguments(_workspaceUpgradeDryRunArguments);
             var result = WorkspaceUpgradeReferencePreview.Build(candidate, workspaceDir, binding?.IsCurrent);
+            if (result.Status != WorkspaceUpgradePreviewStatus.Complete || result.Approval is null)
+                return result;
+
+            var output = _previewOutputSource.Read(candidate, workspaceDir, arguments);
+            if (output is not null)
+            {
+                var previewBinding = result.Approval.Binding;
+                result = ParseVersionedDryRunOutput(
+                    candidate.Version?.Trim().TrimStart('v', 'V'), output.StandardOutput, output.StandardError);
+                var approval = new WorkspaceUpgradePreviewApproval(previewBinding, result, binding?.IsCurrent);
+                var valid = approval.Validate(candidate, workspaceDir);
+                result = result with
+                {
+                    Approval = approval,
+                    Success = result.Success && valid,
+                    IsComplete = result.IsComplete && valid,
+                    ErrorMessage = result.ErrorMessage ?? (valid ? null : approval.ErrorMessage)
+                };
+            }
+            else if (!result.Approval.Validate(candidate, workspaceDir))
+            {
+                return WorkspaceUpgradeDryRunResult.Failed(result.Approval.ErrorMessage);
+            }
             binding?.EnsureCurrent();
             return result;
         }
@@ -102,7 +146,7 @@ internal sealed partial class WorkspaceUpgradeService : IWorkspaceUpgradeService
                                        ArgumentException or NotSupportedException or System.Security.SecurityException)
         {
             return WorkspaceUpgradeDryRunResult.Failed(
-                "The non-executing workspace-upgrade reference preview is unavailable: " + ex.Message);
+                "The workspace-upgrade preview evidence is unavailable: " + ex.Message);
         }
     }
 
@@ -133,9 +177,6 @@ internal sealed partial class WorkspaceUpgradeService : IWorkspaceUpgradeService
         binding.EnsureMatches(candidate, workspaceDir);
         return binding;
     }
-
-    internal static WorkspaceUpgradeDryRunResult ParseDryRunOutput(string? stdout, string? stderr = null) =>
-        ParseVersionedDryRunOutput("0.12.0", stdout, stderr);
 
     internal static WorkspaceUpgradeDryRunResult ParseVersionedDryRunOutput(
         string? cliVersion, string? standardOutput, string? standardError)

@@ -23,7 +23,7 @@ internal sealed class WorkspaceUpgradeOutputFixtureTests
         throw new FileNotFoundException("The versioned upgrade-output fixture is required.");
     }
 
-    private static Specimen[] ReadSpecimens()
+    internal static Specimen[] ReadSpecimens()
     {
         using var document = LoadFixtures();
         return document.RootElement.GetProperty("specimens").Deserialize<Specimen[]>(

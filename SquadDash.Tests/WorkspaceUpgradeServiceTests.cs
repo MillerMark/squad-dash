@@ -96,6 +96,8 @@ internal sealed class WorkspaceUpgradeServiceTests
             Assert.That(result.SafeAdditionsOrRefreshes.Count + result.TrackedLocalChangesAtRisk.Count,
                 Is.EqualTo(53));
             Assert.That(result.GeneratedFilesAtRisk, Is.Empty);
+            Assert.That(result.StandardOutput, Is.Empty, "Reference evidence must not manufacture CLI text.");
+            Assert.That(result.StandardError, Is.Empty);
             Assert.That(runner.InvocationCount, Is.Zero);
         });
     }
@@ -109,7 +111,8 @@ internal sealed class WorkspaceUpgradeServiceTests
     {
         using var workspace = CreateLocalWorkspace();
         var runner = new RecordingCommandRunner();
-        var service = CreateService(runner);
+        var source = new RecordingPreviewOutputSource();
+        var service = CreateService(runner, previewOutputSource: source);
 
         var result = await service.DryRunAsync(
             CreateCandidate() with { Version = version },
@@ -122,6 +125,7 @@ internal sealed class WorkspaceUpgradeServiceTests
             Assert.That(result.HasNoChanges, Is.False);
             Assert.That(result.Approval, Is.Null);
             Assert.That(result.ErrorMessage, Is.Not.Null.And.Not.Empty);
+            Assert.That(source.InvocationCount, Is.Zero);
             Assert.That(runner.InvocationCount, Is.Zero);
         });
     }
@@ -134,15 +138,17 @@ internal sealed class WorkspaceUpgradeServiceTests
     {
         using var workspace = CreateLocalWorkspace();
         var runner = new RecordingCommandRunner();
+        var source = new RecordingPreviewOutputSource();
         var resolver = new StubCliResolutionService(CreateCandidate());
         var service = new WorkspaceUpgradeService(runner, new SquadInstallerService(runner, resolver),
-            resolver, true, ["upgrade", "--dry-run", flag], "Preview unavailable");
+            resolver, true, ["upgrade", "--dry-run", flag], "Preview unavailable", source);
         var result = await service.DryRunAsync(CreateCandidate(), workspace.RootPath);
         Assert.Multiple(() =>
         {
             Assert.That(result.Status, Is.EqualTo(WorkspaceUpgradePreviewStatus.Unavailable));
             Assert.That(result.ErrorMessage, Does.Contain("Only ordinary upgrade --dry-run"));
             Assert.That(result.Approval, Is.Null);
+            Assert.That(source.InvocationCount, Is.Zero);
             Assert.That(runner.InvocationCount, Is.Zero);
         });
         Assert.That((await service.UpgradeAsync(CreateCandidate(), workspace.RootPath)).Success, Is.False);
@@ -440,7 +446,7 @@ internal sealed class WorkspaceUpgradeServiceTests
     }
 
     [Test]
-    public void ParseDryRunOutput_ExactQualified012Output_IsComplete()
+    public void ParseVersionedDryRunOutput_ExactQualified012Output_IsComplete()
     {
         var output = """
             Dry run
@@ -452,7 +458,7 @@ internal sealed class WorkspaceUpgradeServiceTests
             Run without --dry-run to apply.
             """;
 
-        var result = WorkspaceUpgradeService.ParseDryRunOutput(output, string.Empty);
+        var result = WorkspaceUpgradeService.ParseVersionedDryRunOutput("0.12.0", output, string.Empty);
 
         Assert.Multiple(() =>
         {
@@ -471,9 +477,9 @@ internal sealed class WorkspaceUpgradeServiceTests
     [TestCase("unrecognized output", "")]
     [TestCase("Dry run", "")]
     [TestCase("", "warning on stderr")]
-    public void ParseDryRunOutput_UnknownTruncatedOrStderr_FailsClosed(string stdout, string stderr)
+    public void ParseVersionedDryRunOutput_UnknownTruncatedOrStderr_FailsClosed(string stdout, string stderr)
     {
-        var result = WorkspaceUpgradeService.ParseDryRunOutput(stdout, stderr);
+        var result = WorkspaceUpgradeService.ParseVersionedDryRunOutput("0.12.0", stdout, stderr);
 
         Assert.Multiple(() =>
         {
@@ -484,7 +490,7 @@ internal sealed class WorkspaceUpgradeServiceTests
     }
 
     [Test]
-    public void ParseDryRunOutput_ParentTraversalInsideGithubPath_FailsClosed()
+    public void ParseVersionedDryRunOutput_ParentTraversalInsideGithubPath_FailsClosed()
     {
         var output = """
             Dry run
@@ -495,9 +501,233 @@ internal sealed class WorkspaceUpgradeServiceTests
             Run without --dry-run to apply.
             """;
 
-        var result = WorkspaceUpgradeService.ParseDryRunOutput(output, string.Empty);
+        var result = WorkspaceUpgradeService.ParseVersionedDryRunOutput("0.12.0", output, string.Empty);
 
         Assert.That(result.Success, Is.False);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task DryRunAsync_PreviewSource_UsesParsedPathsAndBindsApprovalWithoutEnablingApply(bool coordinatorWarning)
+    {
+        using var workspace = CreateLocalWorkspace();
+        var specimen = OutputSpecimen();
+        if (coordinatorWarning)
+        {
+            var warning = WorkspaceUpgradeOutputFixtureTests.ReadSpecimens()
+                .Single(item => item.Id == "013-coordinator-warning").Warnings.Single();
+            specimen = specimen with
+            {
+                Stdout = specimen.Stdout.Replace(
+                    "squad.agent.md is unmodified — would refresh with latest template",
+                    warning, StringComparison.Ordinal),
+                Safe = specimen.Safe.Where(path => path != @".github\agents\squad.agent.md").ToArray(),
+                Tracked = [@".github\agents\squad.agent.md"],
+                Warnings = [warning]
+            };
+        }
+        var candidate = CreateCandidate();
+        var source = new RecordingPreviewOutputSource
+        {
+            Output = new(specimen.Stdout, specimen.Stderr)
+        };
+        var runner = new RecordingCommandRunner();
+        var service = CreateService(runner, previewOutputSource: source);
+
+        var result = await service.DryRunAsync(candidate, workspace.RootPath);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(source.InvocationCount, Is.EqualTo(1));
+            Assert.That(source.Candidate, Is.EqualTo(candidate));
+            Assert.That(source.WorkspaceDirectory, Is.EqualTo(workspace.RootPath));
+            Assert.That(source.Arguments, Is.EqualTo(new[] { "upgrade", "--dry-run" }));
+            Assert.That(result.Status, Is.EqualTo(WorkspaceUpgradePreviewStatus.Complete));
+            Assert.That(result.HasNoChanges, Is.False);
+            Assert.That(result.StandardOutput, Is.EqualTo(specimen.Stdout));
+            Assert.That(result.StandardError, Is.EqualTo(specimen.Stderr));
+            Assert.That(result.Warnings, Is.EqualTo(specimen.Warnings));
+            Assert.That(result.SafeAdditionsOrRefreshes, Is.EquivalentTo(specimen.Safe),
+                "File-preview consumers must receive parsed paths, not the 53-path reference manifest.");
+            Assert.That(result.TrackedLocalChangesAtRisk, Is.EquivalentTo(specimen.Tracked));
+            Assert.That(result.GeneratedFilesAtRisk, Is.Empty);
+            Assert.That(result.PreviewNotice, Is.Empty, "Output evidence must not be labelled reference-only.");
+            Assert.That(result.Approval, Is.Not.Null);
+        });
+        Assert.That(result.Approval!.Binding,
+            Is.EqualTo(WorkspaceUpgradePreviewBinding.Capture(candidate, workspace.RootPath)));
+        Assert.That(result.Approval.TryApprove(candidate, workspace.RootPath), Is.True);
+        Assert.That(result.Approval.ValidateForApply(candidate, workspace.RootPath), Is.Null);
+        var apply = await service.UpgradeAsync(candidate, workspace.RootPath);
+        Assert.That(apply.Success, Is.False);
+        Assert.That(apply.ErrorMessage, Is.EqualTo(WorkspaceUpgradePolicy.AutomaticApplyUnavailableMessage));
+        Assert.That(runner.InvocationCount, Is.Zero);
+    }
+
+    [Test]
+    public async Task DryRunAsync_PreviewSource_NoOutputRetainsNonExecutingReferenceEvidence()
+    {
+        using var workspace = CreateLocalWorkspace();
+        var source = new RecordingPreviewOutputSource();
+        var runner = new RecordingCommandRunner();
+        var result = await CreateService(runner, previewOutputSource: source)
+            .DryRunAsync(CreateCandidate(), workspace.RootPath);
+        Assert.Multiple(() =>
+        {
+            Assert.That(source.InvocationCount, Is.EqualTo(1));
+            Assert.That(result.Status, Is.EqualTo(WorkspaceUpgradePreviewStatus.Complete));
+            Assert.That(result.SafeAdditionsOrRefreshes.Count + result.TrackedLocalChangesAtRisk.Count,
+                Is.EqualTo(53));
+            Assert.That(result.PreviewNotice, Is.EqualTo(WorkspaceUpgradePolicy.ReferencePreviewNotice));
+            Assert.That(result.StandardOutput, Is.Empty);
+            Assert.That(result.StandardError, Is.Empty);
+            Assert.That(result.Warnings, Is.Empty);
+            Assert.That(result.Approval!.TryApprove(CreateCandidate(), workspace.RootPath), Is.True);
+            Assert.That(runner.InvocationCount, Is.Zero);
+        });
+    }
+
+    [TestCase("unknown")]
+    [TestCase("truncated")]
+    [TestCase("localized")]
+    [TestCase("mixed")]
+    public async Task DryRunAsync_PreviewSource_DriftRejectsApprovalAndApply(string drift)
+    {
+        var stdout = OutputSpecimen().Stdout;
+        stdout = drift switch
+        {
+            "unknown" => "Unexpected bootstrap output\r\n" + stdout,
+            "truncated" => stdout.Replace("Run without --dry-run to apply.", "", StringComparison.Ordinal),
+            "localized" => stdout.Replace("Dry run", "Simulation", StringComparison.Ordinal),
+            _ => stdout + WorkspaceUpgradeOutputFixtureTests.ReadSpecimens()
+                .Single(item => item.Id == "200-no-changes").Stdout
+        };
+        await AssertIncompleteSourceAsync(stdout, "", []);
+    }
+
+    [Test]
+    public async Task DryRunAsync_PreviewSource_PreservesExactDiagnosticsIncludingAnsiAndWhitespace()
+    {
+        const string warning = "  \x1b[33m\u26a0\ufe0f\x1b[0m Could not plan client files: fixture warning  ";
+        const string stderr = "  warning: source drift\r\nsecond diagnostic  \r\n";
+        var stdout = OutputSpecimen().Stdout + warning + "\r\n";
+        await AssertIncompleteSourceAsync(stdout, stderr,
+            [warning, "  warning: source drift", "second diagnostic  "]);
+    }
+
+    [TestCase("identity")]
+    [TestCase("workspace")]
+    [TestCase("runtime")]
+    public async Task DryRunAsync_PreviewSource_ApprovalRetainsStep7aBinding(string change)
+    {
+        using var workspace = CreateLocalWorkspace();
+        var candidate = CreateCandidate();
+        var source = new RecordingPreviewOutputSource { Output = new(OutputSpecimen().Stdout, "") };
+        var runner = new RecordingCommandRunner();
+        var service = CreateService(runner, previewOutputSource: source);
+        var isCurrent = true;
+        service.RuntimeBindingProvider = () => new SquadRuntimeBinding(
+            workspace.RootPath, 1, candidate, SquadRuntimeCompatibility.Assess(candidate),
+            SquadWorkspaceMutationSafety.Observe(workspace.RootPath), () => isCurrent);
+        var result = await service.DryRunAsync(candidate, workspace.RootPath);
+        Assert.That(result.Approval!.TryApprove(candidate, workspace.RootPath), Is.True);
+        if (change == "workspace")
+            workspace.CreateFile(@".squad\team.md", "# Changed team");
+        else if (change == "runtime")
+            isCurrent = false;
+        var currentCandidate = change == "identity"
+            ? candidate with { ExecutablePath = @"C:\other\node.exe" }
+            : candidate;
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Approval.TryApprove(currentCandidate, workspace.RootPath), Is.False);
+            Assert.That(result.Approval.ValidateForApply(currentCandidate, workspace.RootPath),
+                Does.Contain("fresh preview"));
+            Assert.That(result.Approval.IsApproved, Is.False);
+            Assert.That(runner.InvocationCount, Is.Zero);
+        });
+    }
+
+    [Test]
+    public async Task DryRunAsync_PreviewSource_StateChangeDuringReadRetainsRawEvidenceButRejectsApproval()
+    {
+        using var workspace = CreateLocalWorkspace();
+        var candidate = CreateCandidate();
+        var stdout = OutputSpecimen().Stdout;
+        var source = new RecordingPreviewOutputSource
+        {
+            Output = new(stdout, ""),
+            OnRead = () => workspace.CreateFile(@".squad\team.md", "# Changed during evidence read")
+        };
+        var runner = new RecordingCommandRunner();
+        var service = CreateService(runner, previewOutputSource: source);
+        var result = await service.DryRunAsync(candidate, workspace.RootPath);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Status, Is.EqualTo(WorkspaceUpgradePreviewStatus.Incomplete));
+            Assert.That(result.StandardOutput, Is.EqualTo(stdout));
+            Assert.That(result.ErrorMessage, Does.Contain("fresh preview"));
+            Assert.That(result.Approval!.TryApprove(candidate, workspace.RootPath), Is.False);
+            Assert.That(runner.InvocationCount, Is.Zero);
+        });
+    }
+
+    private static async Task AssertIncompleteSourceAsync(string stdout, string stderr, string[] warnings)
+    {
+        using var workspace = CreateLocalWorkspace();
+        var candidate = CreateCandidate();
+        var source = new RecordingPreviewOutputSource { Output = new(stdout, stderr) };
+        var runner = new RecordingCommandRunner();
+        var service = CreateService(runner, previewOutputSource: source);
+        var result = await service.DryRunAsync(candidate, workspace.RootPath);
+        Assert.Multiple(() =>
+        {
+            Assert.That(source.InvocationCount, Is.EqualTo(1));
+            Assert.That(result.Status, Is.EqualTo(WorkspaceUpgradePreviewStatus.Incomplete));
+            Assert.That(result.Success, Is.False);
+            Assert.That(result.IsComplete, Is.False);
+            Assert.That(result.HasNoChanges, Is.False);
+            Assert.That(result.StandardOutput, Is.EqualTo(stdout));
+            Assert.That(result.StandardError, Is.EqualTo(stderr));
+            Assert.That(result.Warnings, Is.EqualTo(warnings));
+            Assert.That(result.ErrorMessage, Does.Contain("Unknown, mixed, localized, or truncated"));
+            Assert.That(result.Approval, Is.Not.Null);
+        });
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Approval!.TryApprove(candidate, workspace.RootPath), Is.False);
+            Assert.That(result.Approval.IsApproved, Is.False);
+            Assert.That(result.Approval.ValidateForApply(candidate, workspace.RootPath),
+                Does.Contain("incomplete or unavailable"));
+        });
+        var apply = await service.UpgradeAsync(candidate, workspace.RootPath);
+        Assert.That(apply.Success, Is.False);
+        Assert.That(apply.ErrorMessage, Does.Contain("incomplete or unavailable"));
+        Assert.That(runner.InvocationCount, Is.Zero);
+    }
+
+    private static WorkspaceUpgradeOutputFixtureTests.Specimen OutputSpecimen() =>
+        WorkspaceUpgradeOutputFixtureTests.ReadSpecimens().Single(item => item.Id == "012-create-overwrite");
+
+    private sealed class RecordingPreviewOutputSource : IWorkspaceUpgradePreviewOutputSource
+    {
+        internal WorkspaceUpgradePreviewOutput? Output { get; init; }
+        internal Action? OnRead { get; init; }
+        internal int InvocationCount { get; private set; }
+        internal ResolvedCliCandidate? Candidate { get; private set; }
+        internal string? WorkspaceDirectory { get; private set; }
+        internal IReadOnlyList<string>? Arguments { get; private set; }
+
+        public WorkspaceUpgradePreviewOutput? Read(
+            ResolvedCliCandidate candidate, string workspaceDirectory, IReadOnlyList<string> arguments)
+        {
+            InvocationCount++;
+            Candidate = candidate;
+            WorkspaceDirectory = workspaceDirectory;
+            Arguments = arguments.ToArray();
+            OnRead?.Invoke();
+            return Output;
+        }
     }
 
     private static TestWorkspace CreateLocalWorkspace()
@@ -510,7 +740,8 @@ internal sealed class WorkspaceUpgradeServiceTests
 
     private static WorkspaceUpgradeService CreateService(
         RecordingCommandRunner runner,
-        bool previewSupported = true)
+        bool previewSupported = true,
+        IWorkspaceUpgradePreviewOutputSource? previewOutputSource = null)
     {
         var resolver = new StubCliResolutionService(CreateCandidate());
         return new WorkspaceUpgradeService(
@@ -519,7 +750,8 @@ internal sealed class WorkspaceUpgradeServiceTests
             resolver,
             previewSupported,
             previewSupported ? new[] { "upgrade", "--dry-run" } : Array.Empty<string>(),
-            "Preview disabled for test.");
+            "Preview disabled for test.",
+            previewOutputSource);
     }
 
     private static ResolvedCliCandidate CreateCandidate() =>
