@@ -101,6 +101,7 @@ internal sealed class WorkspaceUpgradeServiceTests
     }
 
     [TestCase("0.13.0")]
+    [TestCase("0.13.1")]
     [TestCase("1.0.0")]
     [TestCase("2.0.0")]
     [TestCase(null)]
@@ -117,9 +118,35 @@ internal sealed class WorkspaceUpgradeServiceTests
         Assert.Multiple(() =>
         {
             Assert.That(result.Success, Is.False);
+            Assert.That(result.Status, Is.EqualTo(WorkspaceUpgradePreviewStatus.Unavailable));
+            Assert.That(result.HasNoChanges, Is.False);
+            Assert.That(result.Approval, Is.Null);
             Assert.That(result.ErrorMessage, Is.Not.Null.And.Not.Empty);
             Assert.That(runner.InvocationCount, Is.Zero);
         });
+    }
+
+    [TestCase("--migrate-directory")]
+    [TestCase("--state-backend")]
+    [TestCase("--self")]
+    [TestCase("--help")]
+    public async Task DryRunAsync_RejectsUnsafeArgumentsWithoutRunningCli(string flag)
+    {
+        using var workspace = CreateLocalWorkspace();
+        var runner = new RecordingCommandRunner();
+        var resolver = new StubCliResolutionService(CreateCandidate());
+        var service = new WorkspaceUpgradeService(runner, new SquadInstallerService(runner, resolver),
+            resolver, true, ["upgrade", "--dry-run", flag], "Preview unavailable");
+        var result = await service.DryRunAsync(CreateCandidate(), workspace.RootPath);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Status, Is.EqualTo(WorkspaceUpgradePreviewStatus.Unavailable));
+            Assert.That(result.ErrorMessage, Does.Contain("Only ordinary upgrade --dry-run"));
+            Assert.That(result.Approval, Is.Null);
+            Assert.That(runner.InvocationCount, Is.Zero);
+        });
+        Assert.That((await service.UpgradeAsync(CreateCandidate(), workspace.RootPath)).Success, Is.False);
+        Assert.That(runner.InvocationCount, Is.Zero);
     }
 
     [Test]

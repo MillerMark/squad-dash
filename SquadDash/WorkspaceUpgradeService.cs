@@ -50,7 +50,7 @@ internal sealed partial class WorkspaceUpgradeService : IWorkspaceUpgradeService
         ArgumentNullException.ThrowIfNull(installerService);
         ArgumentNullException.ThrowIfNull(cliResolutionService);
         _workspaceUpgradeDryRunSupported = workspaceUpgradeDryRunSupported;
-        _workspaceUpgradeDryRunArguments = workspaceUpgradeDryRunArguments ??
+        _workspaceUpgradeDryRunArguments = workspaceUpgradeDryRunArguments?.ToArray() ??
             throw new ArgumentNullException(nameof(workspaceUpgradeDryRunArguments));
         _workspaceUpgradeDryRunUnsupportedMessage = string.IsNullOrWhiteSpace(workspaceUpgradeDryRunUnsupportedMessage)
             ? "Workspace upgrade preview is not supported by the installed Squad CLI version."
@@ -91,6 +91,7 @@ internal sealed partial class WorkspaceUpgradeService : IWorkspaceUpgradeService
         binding?.EnsureCurrent();
         try
         {
+            SquadCliCommands.BuildWorkspaceUpgradePreviewArguments(_workspaceUpgradeDryRunArguments);
             var result = WorkspaceUpgradeReferencePreview.Build(candidate, workspaceDir, binding?.IsCurrent);
             binding?.EnsureCurrent();
             return result;
@@ -133,15 +134,21 @@ internal sealed partial class WorkspaceUpgradeService : IWorkspaceUpgradeService
         return binding;
     }
 
-    internal static WorkspaceUpgradeDryRunResult ParseDryRunOutput(params string?[] outputs)
+    internal static WorkspaceUpgradeDryRunResult ParseDryRunOutput(string? stdout, string? stderr = null) =>
+        ParseVersionedDryRunOutput("0.12.0", stdout, stderr);
+
+    internal static WorkspaceUpgradeDryRunResult ParseVersionedDryRunOutput(
+        string? cliVersion, string? standardOutput, string? standardError)
     {
-        var stdout = outputs.FirstOrDefault() ?? string.Empty;
-        var stderr = outputs.Length > 1
-            ? string.Join("\n", outputs.Skip(1).Where(output => !string.IsNullOrWhiteSpace(output)))
-            : string.Empty;
+        var stdout = standardOutput ?? string.Empty;
+        var stderr = standardError ?? string.Empty;
+        if (cliVersion == "2.0.0")
+            return ParseVersion2DryRunOutput(stdout, stderr);
+
         var safe = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var tracked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var complete = string.IsNullOrWhiteSpace(stderr);
+        var complete = string.IsNullOrWhiteSpace(stderr) && !HasUnexpectedControls(stdout) &&
+                       cliVersion is "0.12.0" or "0.13.1" or "1.0.0";
         var sawDryRun = false;
         var sawPreviewHeader = false;
         var sawCoordinator = false;
@@ -171,20 +178,10 @@ internal sealed partial class WorkspaceUpgradeService : IWorkspaceUpgradeService
             }
 
             if (Regex.IsMatch(trimmed,
-                    @"^undefined — previewing upgrade from \S+ → 0\.12\.0$",
+                    @"^undefined — previewing upgrade from \S+ → " + Regex.Escape(cliVersion ?? "") + "$",
                     RegexOptions.CultureInvariant))
             {
                 complete &= sawDryRun && !sawPreviewHeader;
-                sawPreviewHeader = true;
-                continue;
-            }
-
-            if (Regex.IsMatch(trimmed,
-                    @"^Dry run — previewing upgrade from \S+ → 0\.12\.0$",
-                    RegexOptions.CultureInvariant))
-            {
-                complete &= !sawDryRun && !sawPreviewHeader;
-                sawDryRun = true;
                 sawPreviewHeader = true;
                 continue;
             }
@@ -231,7 +228,7 @@ internal sealed partial class WorkspaceUpgradeService : IWorkspaceUpgradeService
             {
                 complete &= sawCount;
                 actionCount++;
-                safe.Add(path);
+                complete &= safe.Add(path) && !tracked.Contains(path);
                 continue;
             }
 
@@ -249,11 +246,131 @@ internal sealed partial class WorkspaceUpgradeService : IWorkspaceUpgradeService
             IsComplete = complete,
             StandardOutput = stdout,
             StandardError = stderr,
+            Warnings = CollectWarnings(stdout, stderr),
             ErrorMessage = complete
                 ? null
                 : "Unknown, mixed, localized, or truncated CLI preview output."
         };
     }
+
+    private static WorkspaceUpgradeDryRunResult ParseVersion2DryRunOutput(string stdout, string stderr)
+    {
+        var safe = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var tracked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var lines = AnsiEscapeRegex().Replace(stdout, string.Empty)
+            .Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n')
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var index = 0;
+        var complete = string.IsNullOrWhiteSpace(stderr) && !HasUnexpectedControls(stdout);
+
+        bool Match(string pattern, out Match match)
+        {
+            match = Regex.Match(index < lines.Length ? lines[index] : "", pattern, RegexOptions.CultureInvariant);
+            if (!match.Success) return false;
+            index++;
+            return true;
+        }
+
+        bool Count(Match match, int group, out int count) =>
+            int.TryParse(match.Groups[group].Value, out count);
+
+        complete &= Match(@"^Dry run — .+: previewing upgrade from \S+ → 2\.0\.0$", out _);
+        const string coordinator = @".github\agents\squad.agent.md";
+        if (Match(@"^squad\.agent\.md (?:does not exist — would create from template|is unmodified — would refresh with latest template \(\S+ → 2\.0\.0\))$", out _))
+            safe.Add(coordinator);
+        else if (Match(@"^(?:⚠\uFE0F? )?squad\.agent\.md has local customizations — would back up to squad\.agent\.md\.local-backup$", out _))
+            tracked.Add(coordinator);
+        else
+            complete &= Match(@"^squad\.agent\.md is up to date \(v2\.0\.0\) — would re-render unchanged$", out _);
+        seen.Add(coordinator);
+
+        var writes = 0;
+        var overwrites = 0;
+        var creates = 0;
+        var backups = 0;
+        var allUnchanged = false;
+        if (Match(@"^Would write (\d+) squad-owned file\(s\) \((\d+) overwrite, (\d+) create, (\d+) backed up to \.local-backup first\):$", out var summary))
+        {
+            complete &= Count(summary, 1, out writes) && Count(summary, 2, out overwrites) &&
+                        Count(summary, 3, out creates) && Count(summary, 4, out backups);
+            complete &= writes > 0 && (long)overwrites + creates == writes && backups <= overwrites;
+        }
+        else if (Match(@"^All (\d+) squad-owned file\(s\) are up to date — nothing to overwrite\.$", out summary))
+        {
+            complete &= Count(summary, 1, out _);
+            allUnchanged = true;
+        }
+        // A preserve-only plan has no write summary in the upstream formatter.
+        else if (index >= lines.Length || !lines[index].StartsWith("Would preserve ", StringComparison.Ordinal))
+            complete = false;
+
+        var actualCreates = 0;
+        var actualOverwrites = 0;
+        var actualBackups = 0;
+        while (Match(@"^(create|overwrite)\s+(.+?)(?:  \((customized|prior provenance unavailable) → ([^\\/:]+)\.local-backup\))?$", out var action))
+        {
+            var rawPath = action.Groups[2].Value;
+            if (!TryParseAction(action.Groups[1].Value + " " + rawPath, out var path) ||
+                path.StartsWith("..\\", StringComparison.Ordinal) || !seen.Add(path))
+            {
+                complete = false;
+                continue;
+            }
+            var backedUp = action.Groups[3].Success;
+            if (action.Groups[1].Value == "create")
+            {
+                actualCreates++;
+                complete &= !backedUp;
+            }
+            else actualOverwrites++;
+            if (backedUp)
+            {
+                actualBackups++;
+                complete &= action.Groups[4].Value == Path.GetFileName(path);
+                tracked.Add(path);
+            }
+            else safe.Add(path);
+        }
+        complete &= actualCreates == creates && actualOverwrites == overwrites &&
+                    actualBackups == backups && (long)actualCreates + actualOverwrites == writes;
+
+        if (Match(@"^Would preserve (\d+) customized workflow\(s\) as user-owned:$", out var preserve))
+        {
+            complete &= !allUnchanged && Count(preserve, 1, out _);
+            var actualPreserved = 0;
+            while (Match(@"^preserve\s+(.+?)  \(customized; left unchanged(?:; prior provenance unavailable)?\)$", out var action))
+            {
+                actualPreserved++;
+                complete &= TryParseAction("overwrite " + action.Groups[1].Value, out var path) &&
+                            path.StartsWith(@".github\workflows\", StringComparison.Ordinal) && seen.Add(path);
+            }
+            complete &= int.TryParse(preserve.Groups[1].Value, out var expected) &&
+                        expected > 0 && expected == actualPreserved;
+        }
+        if (Match(@"^(\d+) squad-owned file\(s\) already up to date\.$", out var unchanged))
+            complete &= !allUnchanged && Count(unchanged, 1, out var count) && count > 0;
+        complete &= Match(@"^Run without --dry-run to apply\.$", out _) && index == lines.Length;
+        return new(safe.Order(StringComparer.OrdinalIgnoreCase).ToArray(),
+            tracked.Order(StringComparer.OrdinalIgnoreCase).ToArray(), [])
+        {
+            Success = complete,
+            IsComplete = complete,
+            StandardOutput = stdout,
+            StandardError = stderr,
+            Warnings = CollectWarnings(stdout, stderr),
+            ErrorMessage = complete ? null : "Unknown, mixed, localized, or truncated CLI preview output."
+        };
+    }
+
+    private static IReadOnlyList<string> CollectWarnings(string stdout, string stderr) =>
+        Regex.Split(stdout, @"\r\n|\r|\n")
+            .Where(line => AnsiEscapeRegex().Replace(line, string.Empty).TrimStart().StartsWith('⚠'))
+            .Concat(Regex.Split(stderr, @"\r\n|\r|\n").Where(line => !string.IsNullOrWhiteSpace(line))).ToArray();
+
+    private static bool HasUnexpectedControls(string stdout) =>
+        AnsiEscapeRegex().Replace(stdout, string.Empty).Any(character =>
+            char.IsControl(character) && character is not ('\r' or '\n' or '\t'));
 
     private static bool TryParseAction(string line, out string path)
     {
@@ -261,7 +378,7 @@ internal sealed partial class WorkspaceUpgradeService : IWorkspaceUpgradeService
         var match = Regex.Match(
             line,
             @"^(?:create|overwrite)\s+(.+)$",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            RegexOptions.CultureInvariant);
         if (!match.Success)
             return false;
         var normalizedPath = match.Groups[1].Value.Trim().Replace('/', '\\');
@@ -270,11 +387,13 @@ internal sealed partial class WorkspaceUpgradeService : IWorkspaceUpgradeService
                                  segments[0] == ".." &&
                                  string.Equals(segments[1], ".github", StringComparison.OrdinalIgnoreCase);
         if (string.IsNullOrWhiteSpace(normalizedPath) ||
-            Path.IsPathRooted(normalizedPath) ||
+             Path.IsPathRooted(normalizedPath) ||
+            normalizedPath.Any(char.IsControl) ||
+            normalizedPath.IndexOfAny(['<', '>', '"', '|', '?', '*', '(', ')']) >= 0 ||
             normalizedPath.Contains(':') ||
             (normalizedPath.StartsWith("..\\", StringComparison.Ordinal) && !isGithubParentPath) ||
             segments.Where((segment, index) =>
-                segment is "" or "." || (segment == ".." && index != 0)).Any())
+                segment is "" or "." || (segment == ".." && (!isGithubParentPath || index != 0))).Any())
         {
             path = string.Empty;
             return false;
@@ -288,7 +407,7 @@ internal sealed partial class WorkspaceUpgradeService : IWorkspaceUpgradeService
         candidate.ProbeError ??
         "Squad CLI is not available for this workspace.";
 
-    [GeneratedRegex(@"\x1B\[[0-?]*[ -/]*[@-~]", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\x1B\[[0-9;]*m", RegexOptions.CultureInvariant)]
     private static partial Regex AnsiEscapeRegex();
 }
 
@@ -307,7 +426,7 @@ internal static class WorkspaceUpgradeReferencePreview
                 StringComparison.OrdinalIgnoreCase))
             return WorkspaceUpgradeDryRunResult.Failed(
                 "A non-executing reference preview is available only for the qualified Squad CLI 0.12.0 " +
-                "contract. No upgrade command was run.");
+                "contract. Non-mutation has not been established for this specimen. No upgrade command was run.");
 
         var workspaceRoot = Path.GetFullPath(workspaceDirectory)
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -321,8 +440,7 @@ internal static class WorkspaceUpgradeReferencePreview
                 "ambiguous, and read-only layouts remain blocked. No upgrade command was run.");
 
         var contract = Load();
-        var approval = new WorkspaceUpgradePreviewApproval(
-            WorkspaceUpgradePreviewBinding.Capture(candidate, workspaceRoot), runtimeIsCurrent);
+        var previewBinding = WorkspaceUpgradePreviewBinding.Capture(candidate, workspaceRoot);
         var safe = new List<string>();
         var atRisk = new List<string>();
         foreach (var reportedPath in contract.Paths)
@@ -337,19 +455,19 @@ internal static class WorkspaceUpgradeReferencePreview
                 safe.Add(reportedPath.Replace('/', '\\'));
         }
 
-        if (!approval.Validate(candidate, workspaceRoot))
-            return WorkspaceUpgradeDryRunResult.Failed(approval.ErrorMessage);
-
-        return new WorkspaceUpgradeDryRunResult(
+        var result = new WorkspaceUpgradeDryRunResult(
             safe.Order(StringComparer.OrdinalIgnoreCase).ToArray(),
             atRisk.Order(StringComparer.OrdinalIgnoreCase).ToArray(),
             [])
         {
             Success = true,
             IsComplete = true,
-            PreviewNotice = WorkspaceUpgradePolicy.ReferencePreviewNotice,
-            Approval = approval
+            PreviewNotice = WorkspaceUpgradePolicy.ReferencePreviewNotice
         };
+        var approval = new WorkspaceUpgradePreviewApproval(previewBinding, result, runtimeIsCurrent);
+        if (!approval.Validate(candidate, workspaceRoot))
+            return WorkspaceUpgradeDryRunResult.Failed(approval.ErrorMessage);
+        return result with { Approval = approval };
     }
 
     internal static WorkspaceUpgradeReferenceContract Load()
@@ -448,6 +566,7 @@ internal sealed record WorkspaceUpgradePreviewBinding(
 
 internal sealed class WorkspaceUpgradePreviewApproval(
     WorkspaceUpgradePreviewBinding binding,
+    WorkspaceUpgradeDryRunResult preview,
     Func<bool>? runtimeIsCurrent = null)
 {
     internal const string StaleMessage =
@@ -475,6 +594,11 @@ internal sealed class WorkspaceUpgradePreviewApproval(
         {
             if (_invalidated)
                 return false;
+            if (preview.Status != WorkspaceUpgradePreviewStatus.Complete)
+            {
+                Invalidate("The preview is incomplete or unavailable and cannot authorize approval or apply.");
+                return false;
+            }
             try
             {
                 if (runtimeIsCurrent?.Invoke() != false &&

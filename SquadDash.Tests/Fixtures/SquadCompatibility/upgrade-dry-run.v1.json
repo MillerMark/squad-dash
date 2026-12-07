@@ -1,0 +1,106 @@
+{
+  "schemaVersion": 1,
+  "provenance": "source-reconstructed, not captured from CLI executions",
+  "scope": "Formatter composition specimens with reduced synthetic file plans, not exhaustive release manifests or workspace diffs. Legacy two-row plans exercise the source's manifest loop with a reduced input; actual shipped counts are 52 (0.12.0/0.13.1) and 53 (1.0.0). v2 plans likewise use synthetic inputs. ANSI and newline variants are retained in raw streams.",
+  "executionSafety": "Not established by syntax reconstruction. No CLI command was run. Production remains non-executing 0.12 reference-only; all other specimens are preview-unavailable.",
+  "specimens": [
+    {
+      "id": "012-create-overwrite",
+      "version": "0.12.0",
+      "sources": [
+        "https://github.com/github/squad/blob/v0.12.0/packages/squad-cli/src/cli/core/upgrade.ts#L1103-L1121",
+        "https://github.com/github/squad/blob/v0.12.0/packages/squad-cli/src/cli/core/output.ts#L56-L61"
+      ],
+      "stdout": "\u001b[1mDry run\u001b[0m\r\n\r\nundefined \u2014 previewing upgrade from 0.11.0 \u2192 0.12.0\r\n\r\nsquad.agent.md is unmodified \u2014 would refresh with latest template\r\nWould overwrite 2 squad-owned file(s):\r\n  create  templates/session-init-reference.md\r\n  overwrite  templates/charter.md\r\n\r\nRun without --dry-run to apply.\r\n",
+      "stderr": "",
+      "safe": [".github\\agents\\squad.agent.md", "templates\\session-init-reference.md", "templates\\charter.md"],
+      "tracked": [],
+      "warnings": [],
+      "noChanges": false
+    },
+    {
+      "id": "013-coordinator-warning",
+      "version": "0.13.1",
+      "sources": [
+        "https://github.com/github/squad/blob/v0.13.1/packages/squad-cli/src/cli/core/upgrade.ts#L1136-L1154",
+        "https://github.com/github/squad/blob/v0.13.1/packages/squad-cli/src/cli/core/templates.ts#L31-L405"
+      ],
+      "stdout": "Dry run\n\nundefined \u2014 previewing upgrade from 0.12.0 \u2192 0.13.1\n\n\u001b[33m\u26a0\ufe0f\u001b[0m squad.agent.md has local customizations \u2014 would back up to squad.agent.md.local-backup\nWould overwrite 2 squad-owned file(s):\n  overwrite  templates/Rai-charter.md\n  create  ../.github/skills/squad/SKILL.md\n\nRun without --dry-run to apply.\n",
+      "stderr": "",
+      "safe": ["templates\\Rai-charter.md", "..\\.github\\skills\\squad\\SKILL.md"],
+      "tracked": [".github\\agents\\squad.agent.md"],
+      "warnings": ["\u001b[33m\u26a0\ufe0f\u001b[0m squad.agent.md has local customizations \u2014 would back up to squad.agent.md.local-backup"],
+      "noChanges": false
+    },
+    {
+      "id": "100-readme",
+      "version": "1.0.0",
+      "sources": [
+        "https://github.com/github/squad/blob/v1.0.0/packages/squad-cli/src/cli/core/upgrade.ts#L1229-L1247",
+        "https://github.com/github/squad/blob/v1.0.0/packages/squad-cli/src/cli/core/templates.ts#L331-L416"
+      ],
+      "stdout": "Dry run\n\nundefined \u2014 previewing upgrade from 0.13.1 \u2192 1.0.0\n\nsquad.agent.md does not exist \u2014 would create from template\nWould overwrite 2 squad-owned file(s):\n  overwrite  templates/rai-charter.md\n  create  templates/README.md\n\nRun without --dry-run to apply.\n",
+      "stderr": "",
+      "safe": [".github\\agents\\squad.agent.md", "templates\\rai-charter.md", "templates\\README.md"],
+      "tracked": [],
+      "warnings": [],
+      "noChanges": false
+    },
+    {
+      "id": "200-content-plan",
+      "version": "2.0.0",
+      "sources": [
+        "https://github.com/github/squad/blob/v2.0.0/packages/squad-cli/src/cli/core/upgrade.ts#L1677-L1723",
+        "https://github.com/github/squad/blob/v2.0.0/packages/squad-cli/src/cli/core/squad-owned-files.ts#L355-L387"
+      ],
+      "stdout": "\n\u001b[1mDry run\u001b[0m \u2014 sample-project: previewing upgrade from 1.0.0 \u2192 2.0.0\n\n\u26a0\ufe0f squad.agent.md has local customizations \u2014 would back up to squad.agent.md.local-backup\nWould write 2 squad-owned file(s) (1 overwrite, 1 create, 1 backed up to .local-backup first):\n  create    .squad/templates/charter.md\n  overwrite .squad/templates/history.md  (customized \u2192 history.md.local-backup)\nWould preserve 1 customized workflow(s) as user-owned:\n  preserve  .github/workflows/squad-ci.yml  (customized; left unchanged)\n7 squad-owned file(s) already up to date.\n\nRun without --dry-run to apply.\n",
+      "stderr": "",
+      "safe": [".squad\\templates\\charter.md"],
+      "tracked": [".github\\agents\\squad.agent.md", ".squad\\templates\\history.md"],
+      "warnings": ["\u26a0\ufe0f squad.agent.md has local customizations \u2014 would back up to squad.agent.md.local-backup"],
+      "noChanges": false
+    },
+    {
+      "id": "200-no-changes",
+      "version": "2.0.0",
+      "sources": [
+        "https://github.com/github/squad/blob/v2.0.0/packages/squad-cli/src/cli/core/upgrade.ts#L342-L384",
+        "https://github.com/github/squad/blob/v2.0.0/packages/squad-cli/src/cli/core/squad-owned-files.ts#L355-L387"
+      ],
+      "stdout": "\nDry run \u2014 sample-project: previewing upgrade from 2.0.0 \u2192 2.0.0\n\nsquad.agent.md is up to date (v2.0.0) \u2014 would re-render unchanged\nAll 7 squad-owned file(s) are up to date \u2014 nothing to overwrite.\n\nRun without --dry-run to apply.\n",
+      "stderr": "",
+      "safe": [],
+      "tracked": [],
+      "warnings": [],
+      "noChanges": true
+    },
+    {
+      "id": "200-provenance-unavailable",
+      "version": "2.0.0",
+      "sources": [
+        "https://github.com/github/squad/blob/v2.0.0/packages/squad-cli/src/cli/core/upgrade.ts#L342-L384",
+        "https://github.com/github/squad/blob/v2.0.0/packages/squad-cli/src/cli/core/squad-owned-files.ts#L355-L387"
+      ],
+      "stdout": "\nDry run \u2014 sample-project: previewing upgrade from 1.0.0 \u2192 2.0.0\n\nsquad.agent.md is unmodified \u2014 would refresh with latest template (1.0.0 \u2192 2.0.0)\nWould write 1 squad-owned file(s) (1 overwrite, 0 create, 1 backed up to .local-backup first):\n  overwrite .squad/templates/history.md  (prior provenance unavailable \u2192 history.md.local-backup)\nWould preserve 1 customized workflow(s) as user-owned:\n  preserve  .github/workflows/squad-ci.yml  (customized; left unchanged; prior provenance unavailable)\n\nRun without --dry-run to apply.\n",
+      "stderr": "",
+      "safe": [".github\\agents\\squad.agent.md"],
+      "tracked": [".squad\\templates\\history.md"],
+      "warnings": [],
+      "noChanges": false
+    },
+    {
+      "id": "200-preserve-only",
+      "version": "2.0.0",
+      "sources": [
+        "https://github.com/github/squad/blob/v2.0.0/packages/squad-cli/src/cli/core/upgrade.ts#L342-L384",
+        "https://github.com/github/squad/blob/v2.0.0/packages/squad-cli/src/cli/core/squad-owned-files.ts#L355-L387"
+      ],
+      "stdout": "\nDry run \u2014 sample-project: previewing upgrade from 2.0.0 \u2192 2.0.0\n\nsquad.agent.md is up to date (v2.0.0) \u2014 would re-render unchanged\nWould preserve 1 customized workflow(s) as user-owned:\n  preserve  .github/workflows/squad-ci.yml  (customized; left unchanged)\n7 squad-owned file(s) already up to date.\n\nRun without --dry-run to apply.\n",
+      "stderr": "",
+      "safe": [],
+      "tracked": [],
+      "warnings": [],
+      "noChanges": true
+    }
+  ]
+}

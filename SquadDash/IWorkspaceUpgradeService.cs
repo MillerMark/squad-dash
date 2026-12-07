@@ -57,6 +57,13 @@ internal static class WorkspaceUpgradeVersionPolicy
 
 }
 
+internal enum WorkspaceUpgradePreviewStatus
+{
+    Incomplete,
+    Complete,
+    Unavailable
+}
+
 internal sealed record WorkspaceUpgradeDryRunResult(
     IReadOnlyList<string> SafeAdditionsOrRefreshes,
     IReadOnlyList<string> TrackedLocalChangesAtRisk,
@@ -71,9 +78,20 @@ internal sealed record WorkspaceUpgradeDryRunResult(
 
     public bool IsComplete { get; init; }
 
+    public bool IsAvailable { get; init; } = true;
+
+    public WorkspaceUpgradePreviewStatus Status => !IsAvailable
+        ? WorkspaceUpgradePreviewStatus.Unavailable
+        : Success && IsComplete ? WorkspaceUpgradePreviewStatus.Complete : WorkspaceUpgradePreviewStatus.Incomplete;
+
+    public bool HasNoChanges => Status == WorkspaceUpgradePreviewStatus.Complete &&
+        SafeAdditionsOrRefreshes.Count == 0 && TrackedLocalChangesAtRisk.Count == 0 && GeneratedFilesAtRisk.Count == 0;
+
     public string StandardOutput { get; init; } = string.Empty;
 
     public string StandardError { get; init; } = string.Empty;
+
+    public IReadOnlyList<string> Warnings { get; init; } = [];
 
     public string PreviewNotice { get; init; } = string.Empty;
 
@@ -84,6 +102,7 @@ internal sealed record WorkspaceUpgradeDryRunResult(
     public static WorkspaceUpgradeDryRunResult Failed(string? errorMessage) =>
         new([], [], []) {
             Success = false,
+            IsAvailable = false,
             ErrorMessage = errorMessage?.Trim()
         };
 }

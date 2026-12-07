@@ -58,16 +58,27 @@ internal static class SquadCliCommands {
         new("node", $"\"{LocalCliEntryPath}\" discover", "Discover Squads");
 
     // v0.10.0 dispatches `upgrade` without honoring --dry-run and can modify the workspace.
-    // v0.12.0 is the minimum supported baseline for upgrade dry-run preview policy.
+    // Output recognition is not proof of non-mutation; the service uses a non-executing reference.
     public const bool WorkspaceUpgradeDryRunSupported = true;
     public const string WorkspaceUpgradeDryRunUnsupportedMessage =
-        "Workspace upgrade dry-run requires Squad CLI v0.12.0 or later. Use Apply Workspace Update to proceed directly.";
+        "Workspace upgrade preview is unavailable: non-mutation has not been established for this CLI specimen. " +
+        "No upgrade command was run.";
 
     public static IReadOnlyList<string> WorkspaceUpgradeDryRunArguments { get; } =
         ["upgrade", "--dry-run"];
 
     public static IReadOnlyList<string> WorkspaceUpgradeApplyArguments { get; } =
         ["upgrade"];
+
+    internal static IReadOnlyList<string> BuildWorkspaceUpgradePreviewArguments(IReadOnlyList<string> arguments)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+        if (arguments.Count != 2 || arguments[0] != "upgrade" || arguments[1] != "--dry-run")
+            throw new ArgumentException(
+                "Only ordinary upgrade --dry-run is allowed for preview; migration, self-upgrade and other flags are excluded.",
+                nameof(arguments));
+        return ["upgrade", "--dry-run"];
+    }
 
     public static IReadOnlyList<string> ModelsRefreshArguments { get; } =
         ["models", "refresh"];
@@ -88,6 +99,9 @@ internal static class SquadCliCommands {
         ArgumentNullException.ThrowIfNull(candidate);
         ArgumentNullException.ThrowIfNull(workingDirectory);
         ArgumentNullException.ThrowIfNull(commandArguments);
+
+        if (commandArguments.FirstOrDefault() == "upgrade" && commandArguments.Contains("--dry-run"))
+            commandArguments = BuildWorkspaceUpgradePreviewArguments(commandArguments);
 
         var startInfo = new ProcessStartInfo
         {
