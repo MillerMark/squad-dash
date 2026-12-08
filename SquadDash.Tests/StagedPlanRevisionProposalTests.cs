@@ -838,7 +838,7 @@ internal sealed class StagedPlanRevisionProposalTests
             Assert.That(tasksIndex, Is.GreaterThan(acceptedIndex));
             Assert.That(stagedRouting, Does.Contain("TryApplyStagedPlanRevisionFromResponse("));
             Assert.That(source, Does.Contain("if (StageValidatedDecomposeGroup(revised, ownerView, fullProposal))"));
-            Assert.That(source, Does.Contain("RestorePendingDecomposeApprovalSurfaces();"));
+            Assert.That(source, Does.Contain("RestorePendingDecomposeExecutionSurfaces();"));
         });
     }
 

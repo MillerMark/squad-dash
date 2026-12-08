@@ -189,6 +189,19 @@ internal sealed class PlanExecutionDecisionArchitectureTests
         });
     }
 
+    [Test]
+    public void InitialPlanActions_DoNotContainLegacyUserAcceptanceBranches()
+    {
+        var source = ReadSource("MainWindow.xaml.cs");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(source, Does.Not.Contain("if (action == \"collect\")"));
+            Assert.That(source, Does.Not.Contain("if (action == \"add-to-backlog\")"));
+            Assert.That(source, Does.Not.Contain("MarkActionUsed(messageId, \"Add to Plans\")"));
+        });
+    }
+
     private static string ReadSource(string fileName)
     {
         var root = TestContext.CurrentContext.TestDirectory;

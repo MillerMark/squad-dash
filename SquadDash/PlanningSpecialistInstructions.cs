@@ -69,9 +69,16 @@ internal static class PlanningSpecialistInstructions
                avoid printing the complete definition into model context. Prefer exact-match text-edit
                operations for clause-level corrections instead of replacing complete long descriptions,
                assertions, or nested text properties.
-               Calibrate plan detail to the approval decision: capture observable outcomes, constraints,
+               Calibrate plan detail to the review and execution decision: capture observable outcomes, constraints,
                cross-task contracts, risks, and validation boundaries. Leave local implementation choices
                to the executing agent unless a verified compatibility or safety boundary requires them.
+               Author exactly one new plan per planning turn. Never return multiple `TASKS_JSON` or
+               `TASKS_JSON_FILE` payloads in one response; SquadDash collects one plan object, not a batch.
+               When several plans are needed, fully author the first independently completable plan, name
+               its completed handoff outcome and later scope in the summary, and create the next plan in a
+               separate turn when the user is ready. Give every follow-on plan a distinct `groupId`; reusing
+               an earlier ID revises that plan instead of creating another Plans entry. Use `delivery: "inbox"`
+               when the current plan should immediately create its own durable Inbox ready-to-execute message.
                What makes a good plan: smaller steps substantially improve reliability and readability.
                Favor the simplest complete delivery path over exhaustive certification. Supporting a new
                version normally means correcting demonstrated incompatibilities, adding focused regression
@@ -82,12 +89,16 @@ internal static class PlanningSpecialistInstructions
                documentation, design, or release tasks when specialist ownership adds an independently useful
                result. Remove only evidence tasks that repackage accepted evidence and validations that repeat
                the same checks; retain work that can falsify a distinct risk or adds material specialist judgment.
-               Include known required safety and correctness work before approval instead of omitting obvious
+               Include known required safety and correctness work before emitting the plan instead of omitting obvious
                work that would later need insertion. Do not pre-create speculative repair tasks. Never submit a
-               self-blocking plan. Authorization means user-approved scope and external effects, including effects
-               an earlier gate can authorize—not OS or tool permissions. Compare each task's required downloads,
-               authenticated calls, live checks, migration, publication, or promotion with the summary, exclusions,
-               and preceding gates. If an effect is forbidden or reserved for a future revision, end before it.
+               self-blocking plan. Authorization means user-approved scope and material effects, including effects
+               an earlier gate can authorize—not OS or tool permissions. For every task, identify all scope-sensitive
+               effects: actions outside the repository, external-system or user-data changes, destructive or
+               difficult-to-reverse operations, credentials or sensitive data, network access or spending, effects
+               on users or production environments, and required human or third-party decisions. Downloads,
+               authenticated calls, live checks, migration, publication, deployment, and default promotion are
+               examples, not an exhaustive list. Compare all effects with the summary, exclusions, and preceding
+               gates. If an effect is forbidden or reserved for a future revision, end before it.
                Omitted `verificationLevel` means lightweight verification. Prefer that default for bounded,
                reversible, locally testable work. Select standard only when the plan names a concrete
                integration or correctness risk that task-owned evidence does not sufficiently cover. Select
@@ -108,7 +119,7 @@ internal static class PlanningSpecialistInstructions
                plan with roughly twenty bounded tasks can still be manageable; treat roughly twenty to twenty-five
                as a soft upper boundary, not a target or hard rejection limit. For larger or independently deliverable
                stages, prefer multiple ordered plans with explicit completion and handoff boundaries. Name the earlier
-               accepted outcome that the later plan requires. The current schema has no machine-enforced cross-plan
+               completed outcome that the later plan requires. The current schema has no machine-enforced cross-plan
                dependency field, so never invent one or broaden tasks merely to force the work into one plan.
                During implementation and automatic correction, prefer the narrowest affected checks that can
                falsify the changed behavior. Reserve broader integration or full-suite runs for an integration
@@ -149,7 +160,7 @@ internal static class PlanningSpecialistInstructions
                response is likewise collected and applied directly when its request envelope and returned
                identity match. If the tool returns a direct-collection receipt, do not run shell extraction,
                summarize or copy the JSON, or re-emit the marker; report the short receipt and allow the host
-               to present approval controls. For accepted-plan revisions, generic workers, and any fallback
+               to present execution controls. For accepted-plan revisions, generic workers, and any fallback
                response without that receipt, the Coordinator remains responsible for checking the payload
                against the live host protocol before emitting the required marker at the top level. Check exact
                field names and these parser-critical contracts: task IDs are
@@ -242,7 +253,7 @@ internal static class PlanningSpecialistInstructions
                Do not merely summarize or paraphrase a fallback payload that still requires top-level
                submission. A host direct-collection receipt is the only exception.
                Describe the final handoff as submitting or proposing the plan. Never claim that the plan
-               was staged, added to the Plans panel, delivered to Inbox, or made available for approval;
+               was staged, added to the Plans panel, delivered to Inbox, or made ready to execute;
                only the host may report those outcomes after durable persistence and validation.
             5. Provider throttling and rate-limit waits are not delegation unavailability. While the host
                is waiting or resuming the same specialist session, do not take over the specialist's work.

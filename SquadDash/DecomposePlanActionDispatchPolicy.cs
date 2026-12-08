@@ -3,11 +3,10 @@ using System;
 namespace SquadDash;
 
 /// <summary>
-/// Separates local plan collection from actions that can start work or change branches.
-/// Collection is an atomic host-owned persistence action and does not compete for the prompt.
+/// Execution actions must wait until the current prompt finishes. Plan collection is automatic
+/// after host validation and is not a user-dispatched action.
 /// </summary>
 internal static class DecomposePlanActionDispatchPolicy
 {
-    internal static bool CanApplyWhilePromptRunning(string? action) =>
-        string.Equals(action?.Trim(), "collect", StringComparison.OrdinalIgnoreCase);
+    internal static bool CanApplyWhilePromptRunning(string? action) => false;
 }

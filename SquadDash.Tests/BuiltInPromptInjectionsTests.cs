@@ -53,6 +53,10 @@ internal sealed class BuiltInPromptInjectionsTests {
                 Does.Contain("exact task and validation ID grammar"));
             Assert.That(BuiltInPromptInjections.Plans.InjectionText,
                 Does.Contain("complete rejected candidate and exact diagnostics"));
+            Assert.That(BuiltInPromptInjections.Plans.InjectionText,
+                Does.Contain("keeps planning separate from implementation"));
+            Assert.That(BuiltInPromptInjections.Plans.InjectionText,
+                Does.Not.Contain("human approval boundary"));
         });
     }
 

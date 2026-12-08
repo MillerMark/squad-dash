@@ -1826,13 +1826,13 @@ internal sealed class PromptExecutionController {
                 prompt,
                 addToHistory,
                 clearPromptBox,
-                () => _transcriptSink.AppendLine("Usage: `/plan <description>` — Describe the feature or task you want planned. The AI will emit a TASKS_JSON proposal for your approval before any work begins.", null));
+                () => _transcriptSink.AppendLine("Usage: `/plan <description>` — Describe the feature or task you want planned. The AI will emit TASKS_JSON; SquadDash validates it and saves it to Plans before any work begins.", null));
         }
 
         var planPrompt =
             "The user has explicitly asked you to create a plan. Emit TASKS_JSON for the following. " +
             "Even if the work could fit in one turn, emit TASKS_JSON because the user explicitly " +
-            "asked for a plan — this preserves the human approval boundary before execution begins. " +
+            "asked for a plan — this keeps planning separate from execution while SquadDash validates and saves the plan. " +
             "Do not implement anything in this response.\n\n" +
             $"Plan request: {body}";
 

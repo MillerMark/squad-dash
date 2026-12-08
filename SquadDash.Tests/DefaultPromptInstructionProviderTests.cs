@@ -77,7 +77,10 @@ internal sealed class DefaultPromptInstructionProviderTests
         Assert.That(instruction, Does.Contain("## Observable outcome"));
         Assert.That(instruction, Does.Contain("do not wrap `contractExamples[].input` or `expectedBehavior`"));
         Assert.That(instruction, Does.Contain("non-description fields as plain JSON strings"));
-        Assert.That(instruction, Does.Contain("Never claim that a plan was staged"));
+        Assert.That(instruction.ReplaceLineEndings(" "),
+            Does.Contain("After confirmed collection, the plan is already saved in Plans"));
+        Assert.That(instruction, Does.Contain("`action` must be exactly `execute-new-branch` or"));
+        Assert.That(instruction, Does.Not.Contain("exactly one of `collect`"));
         Assert.That(instruction, Does.Contain("Submitting the plan proposal now."));
         Assert.That(instruction, Does.Contain("## STAGED_PLAN_REVISION_JSON schema"));
         Assert.That(instruction, Does.Contain("one compact delta instead of repeating the complete task graph"));

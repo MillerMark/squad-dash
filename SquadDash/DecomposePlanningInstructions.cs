@@ -38,7 +38,7 @@ internal static class DecomposePlanningInstructions
         $"you MUST read `{specificationPath}` before responding, then follow its TASKS_JSON protocol. " +
         "Use TASKS_JSON_FILE only for the specification's file-backed size escape hatch; never use " +
         "SQUADDASH_ARTIFACT_JSON for a machine-consumed plan. " +
-        "If the user gives free-text approval or chooses how to execute a staged decomposition plan, " +
+        "If the user chooses how to execute a saved decomposition plan in free text, " +
         "you MUST read the same file and follow its DECOMPOSE_DECISION_JSON protocol. If the user " +
         "changes an unapproved staged plan's tasks, dependencies, validations, assignments, or other " +
         "graph content, follow the injected STAGED_PLAN_REVISION_JSON delta protocol; use a complete " +
@@ -101,8 +101,8 @@ internal static class DecomposePlanningInstructions
                 Never require the user to provide a groupId, revision, protocol marker, or instructions
                 such as "do not implement".
 
-                For approval or an execution choice, use the exact groupId and revision in
-                DECOMPOSE_DECISION_JSON. For a targeted correction to an unapproved proposal, read its
+                For an execution choice, use the exact groupId and revision in
+                DECOMPOSE_DECISION_JSON. For a targeted correction to a saved plan, read its
                 compact outline first and the host-owned protocol at
                 `{{liveProtocolPath}}`. The outline uses revision-local references
                 `T1`, `T2`, `G1`, and `V1`, shows dependencies and downstream boundaries with those short

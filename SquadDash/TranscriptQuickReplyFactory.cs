@@ -13,7 +13,7 @@ internal enum QuickReplyTone
     Destructive,
 }
 
-internal sealed record PendingDecomposeApprovalTag(string GroupId, string Revision);
+internal sealed record PendingDecomposeExecutionTag(string GroupId, string Revision);
 internal sealed record PendingDecomposePlanLinkTag(string GroupId, string Revision);
 internal sealed record PlanPauseRequestedTag(string PlanId, string Revision);
 internal sealed record PendingDecomposeInboxBannerTag(string GroupId, string Revision);
@@ -296,7 +296,7 @@ internal static class TranscriptQuickReplyFactory
         TranscriptCardLayout.CreateContainer(child, tag ?? ContainerMarker.Instance);
 
     internal static bool IsQuickReplyContainer(BlockUIContainer container) =>
-        container.Tag is QuickReplyCopyData or PendingDecomposeApprovalTag or DecomposeRecoveryTag or DecomposeRecoveryCardTag or
+        container.Tag is QuickReplyCopyData or PendingDecomposeExecutionTag or DecomposeRecoveryTag or DecomposeRecoveryCardTag or
             PlanGateApprovalTag or PlanRevisionApprovalTag or PlanPreflightRecoveryTag or TranscriptApprovalCardTag or ContainerMarker;
 
     /// <summary>
@@ -330,25 +330,25 @@ internal static class TranscriptQuickReplyFactory
         return removed;
     }
 
-    internal static void RemovePendingDecomposeApprovalContainers(
+    internal static void RemovePendingDecomposeExecutionContainers(
         BlockCollection blocks,
-        Func<PendingDecomposeApprovalTag, Block?>? createMissingPlanLink = null)
+        Func<PendingDecomposeExecutionTag, Block?>? createMissingPlanLink = null)
     {
         foreach (var block in blocks.ToArray())
         {
-            if (block is BlockUIContainer { Tag: PendingDecomposeApprovalTag approvalTag })
+            if (block is BlockUIContainer { Tag: PendingDecomposeExecutionTag executionTag })
             {
                 var hasMatchingLink = block.PreviousBlock?.Tag is PendingDecomposePlanLinkTag linkTag &&
-                                      string.Equals(linkTag.GroupId, approvalTag.GroupId, StringComparison.Ordinal) &&
-                                      string.Equals(linkTag.Revision, approvalTag.Revision, StringComparison.Ordinal);
-                if (!hasMatchingLink && createMissingPlanLink?.Invoke(approvalTag) is { } linkBlock)
+                                      string.Equals(linkTag.GroupId, executionTag.GroupId, StringComparison.Ordinal) &&
+                                      string.Equals(linkTag.Revision, executionTag.Revision, StringComparison.Ordinal);
+                if (!hasMatchingLink && createMissingPlanLink?.Invoke(executionTag) is { } linkBlock)
                     blocks.InsertBefore(block, linkBlock);
                 blocks.Remove(block);
                 continue;
             }
 
             if (block is Section section)
-                RemovePendingDecomposeApprovalContainers(section.Blocks, createMissingPlanLink);
+                RemovePendingDecomposeExecutionContainers(section.Blocks, createMissingPlanLink);
         }
     }
 
@@ -382,13 +382,13 @@ internal static class TranscriptQuickReplyFactory
     /// when the durable pending-plan store—not the position of its original turn—owns
     /// whether actions are still available.
     /// </summary>
-    internal static void ReplacePendingDecomposeApprovalSurface(
+    internal static void ReplacePendingDecomposeExecutionSurface(
         BlockCollection blocks,
         string groupId,
         Block planLink,
         BlockUIContainer actions)
     {
-        RemovePendingDecomposeApprovalSurface(blocks, groupId);
+        RemovePendingDecomposeExecutionSurface(blocks, groupId);
         blocks.Add(planLink);
         blocks.Add(actions);
     }
@@ -399,14 +399,14 @@ internal static class TranscriptQuickReplyFactory
     /// transcript has no surface for that plan, so a background revision change cannot make
     /// an Inbox-owned or otherwise hidden decision look like a new transcript response.
     /// </summary>
-    internal static bool RefreshPendingDecomposeApprovalSurface(
+    internal static bool RefreshPendingDecomposeExecutionSurface(
         BlockCollection blocks,
         string groupId,
         Block planLink,
         BlockUIContainer actions)
     {
         var inserted = false;
-        RefreshPendingDecomposeApprovalSurfaceCore(
+        RefreshPendingDecomposeExecutionSurfaceCore(
             blocks,
             groupId,
             planLink,
@@ -415,7 +415,7 @@ internal static class TranscriptQuickReplyFactory
         return inserted;
     }
 
-    private static void RefreshPendingDecomposeApprovalSurfaceCore(
+    private static void RefreshPendingDecomposeExecutionSurfaceCore(
         BlockCollection blocks,
         string groupId,
         Block planLink,
@@ -426,8 +426,8 @@ internal static class TranscriptQuickReplyFactory
         {
             var isMatchingLink = block.Tag is PendingDecomposePlanLinkTag linkTag &&
                                  string.Equals(linkTag.GroupId, groupId, StringComparison.Ordinal);
-            var isMatchingActions = block.Tag is PendingDecomposeApprovalTag approvalTag &&
-                                    string.Equals(approvalTag.GroupId, groupId, StringComparison.Ordinal);
+            var isMatchingActions = block.Tag is PendingDecomposeExecutionTag executionTag &&
+                                    string.Equals(executionTag.GroupId, groupId, StringComparison.Ordinal);
             if (isMatchingLink || isMatchingActions)
             {
                 if (!inserted)
@@ -441,7 +441,7 @@ internal static class TranscriptQuickReplyFactory
             }
 
             if (block is Section section)
-                RefreshPendingDecomposeApprovalSurfaceCore(
+                RefreshPendingDecomposeExecutionSurfaceCore(
                     section.Blocks,
                     groupId,
                     planLink,
@@ -455,13 +455,13 @@ internal static class TranscriptQuickReplyFactory
     /// receipt at the position of the first historical surface. Returns false when no surface
     /// survived transcript hydration; callers should not invent a new transcript position.
     /// </summary>
-    internal static bool ReplacePendingDecomposeApprovalSurfaceWithInboxBanner(
+    internal static bool ReplacePendingDecomposeExecutionSurfaceWithInboxBanner(
         BlockCollection blocks,
         string groupId,
         Block banner)
     {
         var inserted = false;
-        ReplacePendingDecomposeApprovalSurfaceWithInboxBannerCore(
+        ReplacePendingDecomposeExecutionSurfaceWithInboxBannerCore(
             blocks,
             groupId,
             banner,
@@ -469,7 +469,7 @@ internal static class TranscriptQuickReplyFactory
         return inserted;
     }
 
-    private static void ReplacePendingDecomposeApprovalSurfaceWithInboxBannerCore(
+    private static void ReplacePendingDecomposeExecutionSurfaceWithInboxBannerCore(
         BlockCollection blocks,
         string groupId,
         Block banner,
@@ -480,8 +480,8 @@ internal static class TranscriptQuickReplyFactory
             var isMatchingSurface =
                 block.Tag is PendingDecomposePlanLinkTag linkTag &&
                 string.Equals(linkTag.GroupId, groupId, StringComparison.Ordinal) ||
-                block.Tag is PendingDecomposeApprovalTag approvalTag &&
-                string.Equals(approvalTag.GroupId, groupId, StringComparison.Ordinal) ||
+                block.Tag is PendingDecomposeExecutionTag executionTag &&
+                string.Equals(executionTag.GroupId, groupId, StringComparison.Ordinal) ||
                 block.Tag is PendingDecomposeInboxBannerTag bannerTag &&
                 string.Equals(bannerTag.GroupId, groupId, StringComparison.Ordinal);
 
@@ -497,7 +497,7 @@ internal static class TranscriptQuickReplyFactory
             }
 
             if (block is Section section)
-                ReplacePendingDecomposeApprovalSurfaceWithInboxBannerCore(
+                ReplacePendingDecomposeExecutionSurfaceWithInboxBannerCore(
                     section.Blocks,
                     groupId,
                     banner,
@@ -505,7 +505,7 @@ internal static class TranscriptQuickReplyFactory
         }
     }
 
-    internal static bool ContainsPendingDecomposeApprovalSurface(
+    internal static bool ContainsPendingDecomposeExecutionSurface(
         BlockCollection blocks,
         string groupId,
         string revision)
@@ -518,14 +518,14 @@ internal static class TranscriptQuickReplyFactory
             {
                 return true;
             }
-            if (block.Tag is PendingDecomposeApprovalTag approvalTag &&
-                string.Equals(approvalTag.GroupId, groupId, StringComparison.Ordinal) &&
-                string.Equals(approvalTag.Revision, revision, StringComparison.Ordinal))
+            if (block.Tag is PendingDecomposeExecutionTag executionTag &&
+                string.Equals(executionTag.GroupId, groupId, StringComparison.Ordinal) &&
+                string.Equals(executionTag.Revision, revision, StringComparison.Ordinal))
             {
                 return true;
             }
             if (block is Section section &&
-                ContainsPendingDecomposeApprovalSurface(section.Blocks, groupId, revision))
+                ContainsPendingDecomposeExecutionSurface(section.Blocks, groupId, revision))
             {
                 return true;
             }
@@ -559,14 +559,14 @@ internal static class TranscriptQuickReplyFactory
         return false;
     }
 
-    private static void RemovePendingDecomposeApprovalSurface(BlockCollection blocks, string groupId)
+    private static void RemovePendingDecomposeExecutionSurface(BlockCollection blocks, string groupId)
     {
         foreach (var block in blocks.ToArray())
         {
             var isMatchingLink = block.Tag is PendingDecomposePlanLinkTag linkTag &&
                                  string.Equals(linkTag.GroupId, groupId, StringComparison.Ordinal);
-            var isMatchingActions = block.Tag is PendingDecomposeApprovalTag approvalTag &&
-                                    string.Equals(approvalTag.GroupId, groupId, StringComparison.Ordinal);
+            var isMatchingActions = block.Tag is PendingDecomposeExecutionTag executionTag &&
+                                    string.Equals(executionTag.GroupId, groupId, StringComparison.Ordinal);
             if (isMatchingLink || isMatchingActions)
             {
                 blocks.Remove(block);
@@ -574,7 +574,7 @@ internal static class TranscriptQuickReplyFactory
             }
 
             if (block is Section section)
-                RemovePendingDecomposeApprovalSurface(section.Blocks, groupId);
+                RemovePendingDecomposeExecutionSurface(section.Blocks, groupId);
         }
     }
 

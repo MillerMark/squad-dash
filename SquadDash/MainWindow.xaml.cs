@@ -7407,7 +7407,7 @@ public partial class MainWindow : Window
                             _stagedPlanRevisionRepairProposal = null;
                             AppendLine("⚠ The automatic staged-plan repair response did not contain " +
                                        "STAGED_PLAN_REVISION_JSON. The staged proposal remains unchanged.");
-                            RestorePendingDecomposeApprovalSurfaces();
+                            RestorePendingDecomposeExecutionSurfaces();
                         }
                     }
 
@@ -8186,7 +8186,7 @@ public partial class MainWindow : Window
                                     directInternalPlanProtocolHandled ||
                                     TryCollectInboxLaunchedTaskPlan(thread, evt.LatestResponse);
         var completionDetail = directTaskPlanAccepted
-            ? "Plan proposal received; SquadDash is validating it before presenting approval controls."
+            ? "Plan proposal received; SquadDash is validating and saving it before presenting execution controls."
             : directInternalPlanProtocolHandled
             ? BuildInternalPlanAgentCompletionDetail(sourceTag, thread.PlanWorkItemKind)
             : completionDecision.SuppressCoordinatorPromotion
@@ -12452,14 +12452,14 @@ public partial class MainWindow : Window
                 _stagedPlanRevisionRepairPending = false;
                 _stagedPlanRevisionRepairProposal = null;
                 AppendLine($"⚠ The staged-plan correction is stale. {result.Error} No plan state changed.");
-                RestorePendingDecomposeApprovalSurfaces();
+                RestorePendingDecomposeExecutionSurfaces();
                 return true;
 
             case StagedPlanRevisionOutcome.NoChanges:
                 _stagedPlanRevisionRepairPending = false;
                 _stagedPlanRevisionRepairProposal = null;
-                AppendLine("No changes found in the staged-plan correction. The current proposal remains available for approval.");
-                RestorePendingDecomposeApprovalSurfaces();
+                AppendLine("No changes found in the staged-plan correction. The current plan remains available for review and execution.");
+                RestorePendingDecomposeExecutionSurfaces();
                 return true;
 
             case StagedPlanRevisionOutcome.Invalid:
@@ -12515,7 +12515,7 @@ public partial class MainWindow : Window
             _stagedPlanRevisionRepairProposal = null;
             AppendLine("⚠ The staged-plan correction was still invalid after one repair attempt. " +
                        "The current proposal remains unchanged. Reason: " + error);
-            RestorePendingDecomposeApprovalSurfaces();
+            RestorePendingDecomposeExecutionSurfaces();
             return;
         }
 
@@ -13901,12 +13901,12 @@ public partial class MainWindow : Window
             if (DecomposePlanInbox.RequestsInboxDelivery(group))
                 SaveDecomposePlanInboxReminder(plan, explicitlyRequested: true);
             else
-                AppendPendingDecomposeApproval(plan, ownerView);
+                AppendPendingDecomposeExecution(plan, ownerView);
         }
         catch (Exception ex)
         {
             AppendLine($"⚠ Plan {group.GroupId} was persisted as revision {plan.Revision}, but SquadDash " +
-                       $"could not display its approval controls: {ex.Message}");
+                       $"could not display its execution controls: {ex.Message}");
             SquadDashTrace.Write(TraceCategory.General,
                 $"Plan {group.GroupId} persisted but presentation failed: {ex}");
             return false;
@@ -14231,7 +14231,7 @@ public partial class MainWindow : Window
         RemovePlanValidationStatus();
     }
 
-    private bool AppendPendingDecomposeApproval(
+    private bool AppendPendingDecomposeExecution(
         PendingDecomposePlan plan,
         TranscriptTurnView? ownerView = null,
         bool includeActions = true,
@@ -14244,8 +14244,8 @@ public partial class MainWindow : Window
             foreach (var existing in blocks.OfType<Block>().Where(block =>
                          (block.Tag is PendingDecomposePlanLinkTag linkTag &&
                           string.Equals(linkTag.GroupId, group.GroupId, StringComparison.Ordinal)) ||
-                         (block.Tag is PendingDecomposeApprovalTag approvalTag &&
-                          string.Equals(approvalTag.GroupId, group.GroupId, StringComparison.Ordinal))).ToArray())
+                         (block.Tag is PendingDecomposeExecutionTag executionTag &&
+                          string.Equals(executionTag.GroupId, group.GroupId, StringComparison.Ordinal))).ToArray())
             {
                 blocks.Remove(existing);
             }
@@ -14264,10 +14264,10 @@ public partial class MainWindow : Window
             AddButton(action);
         var actionsContainer = TranscriptQuickReplyFactory.CreateContainer(
             panel,
-            new PendingDecomposeApprovalTag(group.GroupId, plan.Revision));
+            new PendingDecomposeExecutionTag(group.GroupId, plan.Revision));
         if (refreshExistingInPlace)
         {
-            if (!TranscriptQuickReplyFactory.RefreshPendingDecomposeApprovalSurface(
+            if (!TranscriptQuickReplyFactory.RefreshPendingDecomposeExecutionSurface(
                     blocks,
                     group.GroupId,
                     planLink,
@@ -14276,7 +14276,7 @@ public partial class MainWindow : Window
         }
         else if (ownerView is null)
         {
-            TranscriptQuickReplyFactory.ReplacePendingDecomposeApprovalSurface(
+            TranscriptQuickReplyFactory.ReplacePendingDecomposeExecutionSurface(
                 CoordinatorThread.Document.Blocks,
                 group.GroupId,
                 planLink,
@@ -14304,7 +14304,7 @@ public partial class MainWindow : Window
                     AppendLine("Wait for the current prompt to finish before applying the task plan.");
                     return;
                 }
-                if (TryRefreshStalePendingDecomposeApproval(plan, ownerView))
+                if (TryRefreshStalePendingDecomposeExecution(plan, ownerView))
                     return;
                 panel.IsEnabled = false;
                 panel.Visibility = Visibility.Collapsed;
@@ -14326,7 +14326,7 @@ public partial class MainWindow : Window
                     // The revision changed between the pre-click check and durable dispatch.
                     // The replacement card is deliberately left unexecuted so the user can
                     // review the latest plan before choosing an action again.
-                    if (!TryRefreshStalePendingDecomposeApproval(plan, ownerView))
+                    if (!TryRefreshStalePendingDecomposeExecution(plan, ownerView))
                     {
                         panel.IsEnabled = true;
                         panel.Visibility = Visibility.Visible;
@@ -14344,7 +14344,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private bool TryRefreshStalePendingDecomposeApproval(
+    private bool TryRefreshStalePendingDecomposeExecution(
         PendingDecomposePlan displayedPlan,
         TranscriptTurnView? ownerView)
     {
@@ -14358,7 +14358,7 @@ public partial class MainWindow : Window
             if (pendingPlan is not null &&
                 !string.Equals(pendingPlan.Revision, displayedPlan.Revision, StringComparison.Ordinal))
             {
-                return AppendPendingDecomposeApproval(
+                return AppendPendingDecomposeExecution(
                     pendingPlan,
                     ownerView,
                     refreshExistingInPlace: true);
@@ -14371,7 +14371,7 @@ public partial class MainWindow : Window
                 string.Equals(durablePlan.Revision, displayedPlan.Revision, StringComparison.Ordinal))
                 return false;
 
-            return AppendPendingDecomposeApproval(
+            return AppendPendingDecomposeExecution(
                 PendingDecomposePlanAdapter.FromPlan(durablePlan),
                 ownerView,
                 refreshExistingInPlace: true);
@@ -14385,18 +14385,18 @@ public partial class MainWindow : Window
         }
     }
 
-    private void RefreshVisiblePendingDecomposeApproval(PendingDecomposePlan plan)
-        => AppendPendingDecomposeApproval(plan, refreshExistingInPlace: true);
+    private void RefreshVisiblePendingDecomposeExecution(PendingDecomposePlan plan)
+        => AppendPendingDecomposeExecution(plan, refreshExistingInPlace: true);
 
-    private void RefreshVisiblePendingDecomposeApproval(Plan plan)
+    private void RefreshVisiblePendingDecomposeExecution(Plan plan)
     {
         if (plan.LifecycleStatus == PlanLifecycleStatus.Approved)
-            RefreshVisiblePendingDecomposeApproval(PendingDecomposePlanAdapter.FromPlan(plan));
+            RefreshVisiblePendingDecomposeExecution(PendingDecomposePlanAdapter.FromPlan(plan));
     }
 
-    private void RemovePendingDecomposeApprovalButtons()
+    private void RemovePendingDecomposeExecutionButtons()
     {
-        TranscriptQuickReplyFactory.RemovePendingDecomposeApprovalContainers(
+        TranscriptQuickReplyFactory.RemovePendingDecomposeExecutionContainers(
             CoordinatorThread.Document.Blocks,
             tag =>
             {
@@ -14410,7 +14410,7 @@ public partial class MainWindow : Window
             });
     }
 
-    private void RestorePendingDecomposeApprovalSurfaces(bool promoteUnaddressedToInbox = false, bool readOnly = false)
+    private void RestorePendingDecomposeExecutionSurfaces(bool promoteUnaddressedToInbox = false, bool readOnly = false)
     {
         if (_currentWorkspace is null)
             return;
@@ -14466,14 +14466,14 @@ public partial class MainWindow : Window
                 reminder = refreshedReminder;
             }
             if (decision.RestoreTranscriptApproval)
-                AppendPendingDecomposeApproval(plan);
+                AppendPendingDecomposeExecution(plan);
             if (decision.ScheduleInboxCallout && reminder is not null)
                 SchedulePendingPlanInboxCallout(reminder.Id);
 
             if (decision.RestoreTranscriptApproval)
                 SquadDashTrace.Write(
                     TraceCategory.UI,
-                    $"Restored pending plan approval surface group={plan.Group.GroupId} revision={plan.Revision} after transcript hydration.");
+                    $"Restored saved-plan execution surface group={plan.Group.GroupId} revision={plan.Revision} after transcript hydration.");
         }
     }
 
@@ -14510,7 +14510,7 @@ public partial class MainWindow : Window
         planLink.Click += (_, _) => OpenDecomposePlanAttachment(attachment);
         paragraph.Inlines.Add(planLink);
 
-        var replacedInPlace = TranscriptQuickReplyFactory.ReplacePendingDecomposeApprovalSurfaceWithInboxBanner(
+        var replacedInPlace = TranscriptQuickReplyFactory.ReplacePendingDecomposeExecutionSurfaceWithInboxBanner(
             blocks,
             plan.Group.GroupId,
             paragraph);
@@ -16201,7 +16201,7 @@ public partial class MainWindow : Window
         title = currentPlan is not null ? "Plan changed" : "Plan action resolved";
         message = currentPlan is not null
             ? "This recovery card belongs to an older plan revision. Use the controls on the latest plan response."
-            : "This pending plan approval is no longer active. Use the latest plan response or the Plans panel.";
+            : "These saved-plan execution actions are no longer active. Use the latest plan response or the Plans panel.";
         return true;
     }
 
@@ -16583,7 +16583,7 @@ public partial class MainWindow : Window
             string.Equals(durablePlan.Revision, plan.Revision, StringComparison.Ordinal);
         if ((currentPlan is null || !string.Equals(currentPlan.Revision, plan.Revision, StringComparison.Ordinal)) &&
             !matchesCollectedPlan)
-            throw new InvalidOperationException("This task-plan approval is stale. Use the controls on the latest plan response.");
+            throw new InvalidOperationException("This plan action is stale. Use the controls on the latest plan response.");
         var group = plan.Group;
         if (!TasksJsonParser.TryParse(
                 "TASKS_JSON:\n" + System.Text.Json.JsonSerializer.Serialize(group),
@@ -16640,59 +16640,7 @@ public partial class MainWindow : Window
             throw new InvalidOperationException(
                 "This revised plan no longer matches the accepted plan state. " + revisionError);
         Plan? revisedDurablePlan = null;
-        if (action == "collect" && isRevision)
-        {
-            // "Add to Plans" is also the approval action for a new definition of an
-            // already-collected plan. Publish that definition before entering the collection
-            // service; otherwise its stale-Inbox guard mistakes the legitimate new revision
-            // for an older proposal attempting to overwrite the durable plan.
-            if (!TryPublishLegacyReplacementRevision(effective, out revisedDurablePlan, out var applyError))
-                throw new InvalidOperationException(applyError ?? "SquadDash could not persist the approved revision.");
-        }
-        if (action == "collect")
-        {
-            if (_planRuntimeCoordinator is null)
-                throw new InvalidOperationException("The authoritative plan execution engine is unavailable.");
-            var collectionCandidate = revisedDurablePlan is null
-                ? plan
-                : new PendingDecomposePlan(
-                    revisedDurablePlan.Revision,
-                    PendingDecomposePlanAdapter.FromPlan(revisedDurablePlan).Group,
-                    plan.CreatedAt);
-            var result = _planRuntimeCoordinator.CollectValidatedPlan(
-                collectionCandidate,
-                pendingStore,
-                DateTimeOffset.UtcNow);
-            switch (result.Outcome)
-            {
-                case CollectionOutcome.Collected:
-                case CollectionOutcome.AlreadyCollected:
-                    var messageId = DecomposePlanInbox.BuildMessageId(plan);
-                    _inboxStore?.MarkActionUsed(messageId, "Add to Plans");
-                    _inboxPanel?.Refresh(_inboxStore?.LoadAll() ?? []);
-                    if (result.Plan is { } collectedPlan)
-                    {
-                        _plansPanelController?.RevealCollectedPlan(collectedPlan);
-                        RetirePlanExecutionPreflightAfterCollection(plan, collectedPlan);
-                    }
-                    AppendLine($"✅ Plan \"{group.GroupTitle}\" saved to Plans. Launch it when you're ready.");
-                    return true;
-                case CollectionOutcome.StaleRevisionRejected:
-                    SquadDashTrace.Write(TraceCategory.General,
-                        $"Collect action rejected: stale revision for '{group.GroupId}'.");
-                    throw new InvalidOperationException(
-                        "This plan has a newer revision. Use the controls on the latest plan response.");
-                case CollectionOutcome.ActivePlanBlocked:
-                    SquadDashTrace.Write(TraceCategory.General,
-                        $"Collect action blocked: active plan exists for '{group.GroupId}'.");
-                    throw new InvalidOperationException(
-                        "An active plan with the same ID is already running. Complete or stop it first.");
-                default:
-                    return false;
-            }
-        }
-
-        if (action != "add-to-backlog" && _loopController.IsRunning)
+        if (_loopController.IsRunning)
             throw new InvalidOperationException("Another loop is already running.");
         if (action == "execute-active-branch")
         {
@@ -16719,28 +16667,6 @@ public partial class MainWindow : Window
             {
                 HostRevision = revisedDurablePlan!.Revision,
             };
-        }
-
-        if (action == "add-to-backlog")
-        {
-            if (revisedDurablePlan is null)
-            {
-                if (_planRuntimeCoordinator is null)
-                    throw new InvalidOperationException("The authoritative plan execution engine is unavailable.");
-                var collected = _planRuntimeCoordinator.CollectValidatedPlan(
-                    new PendingDecomposePlan(plan.Revision, effective),
-                    pendingStore: null,
-                    timestamp: DateTimeOffset.UtcNow);
-                if (collected.Outcome is not (CollectionOutcome.Collected or CollectionOutcome.AlreadyCollected) ||
-                    collected.Plan is null)
-                    return false;
-                revisedDurablePlan = collected.Plan;
-            }
-            RefreshPlanProjectionBestEffort(revisedDurablePlan, "approved backlog plan");
-            new PendingDecomposePlanStore(_currentWorkspace.SquadFolderPath).Delete(group.GroupId);
-            ArchiveDecomposePlanInboxReminder(plan);
-            AppendLine($"✅ Added decompose group {group.GroupId} to the backlog.");
-            return true;
         }
 
         if (_loopController.IsRunning)
@@ -17119,7 +17045,7 @@ public partial class MainWindow : Window
                           gatedPlan, latestInboxMessageId, pendingStore, _inboxStore, branchNow);
                       latestLivePlan = result.UpdatedPlan;
                       latestInboxMessageId = result.NewInboxMessageId ?? latestInboxMessageId;
-                      RefreshVisiblePendingDecomposeApproval(result.UpdatedPlan);
+                      RefreshVisiblePendingDecomposeExecution(result.UpdatedPlan);
                       win?.RefreshPlan(
                           PendingDecomposePlanAdapter.FromPlan(result.SyntheticDurablePlan),
                           result.SyntheticDurablePlan);
@@ -17153,7 +17079,7 @@ public partial class MainWindow : Window
                            return;
                        }
                        gateEditBaseline = planToPublish;
-                      RefreshVisiblePendingDecomposeApproval(planToPublish);
+                      RefreshVisiblePendingDecomposeExecution(planToPublish);
                       _ = RefreshApprovalRequestAfterGateGuidanceEditAsync(planToPublish);
                       // Refresh the existing viewer in place so its handlers capture the newly saved
                       // immutable Plan without closing, flashing, or losing the window placement.
@@ -40144,7 +40070,7 @@ public partial class MainWindow : Window
         switch (kind)
         {
             case "ProposedPlan":
-                AppendPendingDecomposeApproval(pendingPlan);
+                AppendPendingDecomposeExecution(pendingPlan);
                 break;
 
             case "HumanReview":
@@ -45485,7 +45411,7 @@ public partial class MainWindow : Window
         // ownership from transcript position.
         TraceWorkspaceLoadPhase(
             "pending-decompose-approval-surfaces",
-            () => RestorePendingDecomposeApprovalSurfaces(readOnly: true));
+            () => RestorePendingDecomposeExecutionSurfaces(readOnly: true));
         // Transcript hydration replaces the document. Restore durable approval cards only
         // after that replacement so a restart cannot silently erase the required action.
         await TraceWorkspaceLoadPhaseAsync("awaiting-approval-gates", () => RestoreAwaitingApprovalGateUIAsync(readOnly: true));
@@ -49475,7 +49401,7 @@ public partial class MainWindow : Window
                 // recovery is different: its card projects durable plan state and must survive
                 // unrelated queued/system turns until an explicit plan transition retires it.
                 RetireHistoricalApprovalTranscriptCards();
-                RemovePendingDecomposeApprovalButtons();
+                RemovePendingDecomposeExecutionButtons();
                 TranscriptQuickReplyFactory.RemoveProtocolJsonIndicators(CoordinatorThread.Document.Blocks);
                 var isOrdinaryUserTurn = !_pendingPromptIsSystemInjected &&
                                          !_taskPlanRepairCoordinator.IsPending &&
@@ -49904,15 +49830,15 @@ public partial class MainWindow : Window
             if (pendingPlan is not null &&
                 string.Equals(pendingPlan.Revision, PendingDecomposePlanStore.ComputeRevision(restoredGroup), StringComparison.Ordinal) &&
                 !DecomposePlanInbox.RequestsInboxDelivery(pendingPlan.Group) &&
-                !TranscriptQuickReplyFactory.ContainsPendingDecomposeApprovalSurface(
+                !TranscriptQuickReplyFactory.ContainsPendingDecomposeExecutionSurface(
                     CoordinatorThread.Document.Blocks,
                     pendingPlan.Group.GroupId,
                     pendingPlan.Revision))
             {
                 // Historical turns retain a plan receipt/link only. Once all turns are
-                // hydrated, RestorePendingDecomposeApprovalSurfaces reconstructs the one
+                // hydrated, RestorePendingDecomposeExecutionSurfaces reconstructs the one
                 // actionable card from durable state at the true transcript end.
-                AppendPendingDecomposeApproval(pendingPlan, view, includeActions: false);
+                AppendPendingDecomposeExecution(pendingPlan, view, includeActions: false);
             }
         }
         foreach (var block in view.ThinkingBlocks)
@@ -66658,7 +66584,7 @@ public partial class MainWindow : Window
                     $"Automatically collected pending plan group={pending.Group.GroupId} revision={pending.Revision} during workspace hydration.");
             }
             _inboxPanel?.Refresh(_inboxStore?.LoadAll() ?? []);
-            RemovePendingDecomposeApprovalButtons();
+            RemovePendingDecomposeExecutionButtons();
         }
         catch (Exception ex)
         {

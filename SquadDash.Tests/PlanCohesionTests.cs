@@ -382,9 +382,16 @@ internal sealed class PlanCohesionTests
             Assert.That(spec, Does.Contain("Do not target a fixed task count"));
             Assert.That(spec, Does.Contain("specialist-owned testing, documentation, design, or release work"));
             Assert.That(spec, Does.Contain("roughly twenty to twenty-five"));
+            Assert.That(spec, Does.Contain("Emit exactly one new plan per planning turn"));
+            Assert.That(spec, Does.Contain("SquadDash collects one plan object, not a batch"));
+            Assert.That(spec, Does.Contain("Create each later plan in a separate planning turn"));
+            Assert.That(spec, Does.Contain("Give every follow-on plan"));
+            Assert.That(spec, Does.Contain("a distinct `groupId`"));
             Assert.That(spec, Does.Contain("machine-enforced cross-plan dependency field"));
             Assert.That(spec, Does.Contain("Never submit a self-blocking plan"));
             Assert.That(spec, Does.Match("not operating-system or\\s+tool permissions"));
+            Assert.That(spec, Does.Contain("actions outside the repository"));
+            Assert.That(spec, Does.Contain("examples, not an exhaustive list"));
             Assert.That(spec, Does.Contain("does not by itself require certifying every historical version"));
         });
     }

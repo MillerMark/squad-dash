@@ -11,7 +11,7 @@ implement safely in one turn. Do not use it merely because a task has several ro
 ## Explicit plan-creation intent
 
 When the user explicitly requests plan creation, emit `TASKS_JSON` even if the work might fit in
-one turn. Preserve the human approval boundary — do **not** implement in the same response.
+one turn. Keep planning separate from execution — do **not** implement in the same response.
 
 **Creation verbs and forms that trigger TASKS_JSON:**
 - Verb + "plan": *create a plan*, *draft a plan*, *devise a plan*, *design a plan*, *write a plan*,
@@ -21,7 +21,7 @@ one turn. Preserve the human approval boundary — do **not** implement in the s
 - The `/plan` slash command (always treats the body as an explicit plan-creation request)
 
 **When the user says "create a plan and implement it"** (plan-and-implement intent), still emit
-`TASKS_JSON`. SquadDash will hold the user approval boundary before any execution begins.
+`TASKS_JSON`. SquadDash validates and saves the plan before offering separate execution actions.
 
 **Patterns that do NOT trigger TASKS_JSON** — retain prose discussion instead:
 - First-person statements: "I plan to do X", "my plan is to…"
@@ -35,6 +35,16 @@ Emit `TASKS_JSON:` followed by one JSON object containing `groupId`, `groupTitle
 `verificationLevel` (`lightweight`, `standard`, or `enhanced`).
 Choose a useful new-branch name in `branch`. Each task must leave the build usable, and every
 dependency must name another task in the same group. Do not implement the plan in the same turn.
+Emit exactly one new plan per planning turn. Never return several `TASKS_JSON` or `TASKS_JSON_FILE`
+payloads in one response; SquadDash collects one plan object, not a batch. When the complete request
+needs several plans, devote the current turn to the first independently completable plan. State in its
+summary the broader sequence, the named completed outcome required before the next plan, and the
+scope intentionally left for that later plan. Create each later plan in a separate planning turn when
+the user is ready, normally after the preceding plan reaches that outcome. Give every follow-on plan
+a distinct `groupId`; reusing the earlier ID updates that plan instead of creating another Plans entry.
+Each plan is independently added to Plans. Use `delivery: "inbox"` when that plan should immediately
+create its own durable Inbox ready-to-execute message; otherwise its execution actions are presented
+in the transcript.
 
 ### Proportional solution selection
 
@@ -84,7 +94,7 @@ review boundaries, but keep specialist-owned testing, documentation, design, or 
 when that expertise produces an independently useful result. Before submitting a long plan, remove
 tasks that merely repackage already accepted evidence and validations that repeat the same checks.
 Retain independent evidence or audit work when it can falsify a distinct integration or release risk
-or when a specialist's separate judgment materially improves the result. Before approval, include
+or when a specialist's separate judgment materially improves the result. Before emitting the plan, include
 known required safety and correctness work instead of making the plan look shorter by omitting work
 that will obviously need to be inserted later. Unexpected defects still belong in normal correction;
 do not pre-create speculative repair tasks.
@@ -100,9 +110,10 @@ reviewable behavior. Do not merge independent outcomes merely to reduce the task
 plan with roughly twenty bounded tasks can still be manageable; treat roughly twenty to twenty-five
 as a soft upper boundary, not a target or hard rejection limit. When the work exceeds that boundary
 or contains independently deliverable stages, prefer multiple ordered plans with explicit completion
-and handoff boundaries. State that a later plan starts only after the earlier plan's named outcome is
-accepted; the current plan schema does not provide a machine-enforced cross-plan dependency field, so
-do not invent one. Do not make tasks broader merely to reduce their count.
+and handoff boundaries. State that a later plan starts only after the earlier plan reaches its named
+completed outcome; the current plan schema does not provide a machine-enforced cross-plan dependency field, so
+do not invent one. Author and return only the current plan; describe later plans as follow-on scope,
+not as additional payloads in the same response. Do not make tasks broader merely to reduce their count.
 
 During implementation and automatic correction, prefer the narrowest affected checks that can
 falsify the changed behavior. Reserve broader integration or full-suite runs for an integration
@@ -165,14 +176,18 @@ only consumes, reviews, approves, packages, or promotes an existing result is no
 Do not name downstream consumers as owners of deferred work. If work is intentionally left to a
 separately approved future revision, do not include a later task in the current plan that requires that
 work to be complete; either add the producing task now or make the current plan end before that boundary.
-Never submit a self-blocking plan. Here, authorization means the scope and external effects explicitly
+Never submit a self-blocking plan. Here, authorization means the scope and material effects explicitly
 approved by the user or represented by an earlier approval gate in this plan—not operating-system or
-tool permissions. For each task, identify required effects such as downloads, authenticated calls,
-live checks, migration, publication, or promotion, and compare them with the plan summary, exclusions,
-and preceding gates. A task is runnable when those effects are already in scope or an earlier gate can
-explicitly authorize them after its prerequisites pass. If the plan forbids a required effect, or says
-that a separate future revision must authorize it, remove the dependent task and end at the bounded
-deliverable. Add that work in the later plan or revision after authorization exists.
+tool permissions. For every task, identify all scope-sensitive effects: actions outside the repository,
+changes to external systems or user data, destructive or difficult-to-reverse operations, use of
+credentials or sensitive data, network access or spending, effects on users or production environments,
+and required human or third-party decisions. Downloads, authenticated calls, live checks, migration,
+publication, deployment, and default promotion are examples, not an exhaustive list. Compare the
+required effects with the plan summary, exclusions, and preceding gates. A task is runnable when those
+effects are already in scope or an earlier gate can explicitly authorize them after its prerequisites
+pass. If the plan forbids a required effect, or says that a separate future revision must authorize it,
+remove the dependent task and end at the bounded deliverable. Add that work in the later plan or
+revision after authorization exists.
 
 ### Proportional completion proof
 
@@ -725,16 +740,16 @@ TASKS_JSON:
 }
 ```
 
-For ordinary responses, the AI submits a plan proposal and SquadDash independently validates,
-persists, and stages it. The AI must describe its own action as **submitting** or **proposing** the
-plan. Never claim that a plan was staged, added to the Plans panel, delivered to Inbox, or made
-available for approval: those are host-owned outcomes that are true only after SquadDash displays
-an explicit staging receipt. A suitable final sentence is: `Submitting the plan proposal now.`
+For ordinary responses, the AI submits a plan proposal and SquadDash independently validates and
+persists it. The AI must describe its own action as **submitting** or **proposing** the plan. Never
+claim that a plan was added to the Plans panel, delivered to Inbox, or made ready to execute: those
+are host-owned outcomes that are true only after SquadDash confirms successful collection. A suitable
+final sentence is: `Submitting the plan proposal now.`
 Never claim that emitting `TASKS_JSON` itself grants permission to execute. After confirmed
-staging, SquadDash asks the user whether to add the plan to the backlog, execute it in the proposed
-new branch, or execute it in the active branch. When `delivery` is `"inbox"`, SquadDash sends the
-confirmed staged plan to the Inbox with the same three host-owned actions instead of showing
-approval controls beneath the transcript response.
+collection, the plan is already saved in Plans and SquadDash offers separate actions to execute it in
+the proposed new branch or the active branch. When `delivery` is `"inbox"`, SquadDash sends the
+ready-to-execute plan to the Inbox with the same host-owned execution actions instead of showing
+them beneath the transcript response.
 
 ## STAGED_PLAN_REVISION_JSON schema
 
@@ -840,8 +855,8 @@ role, or similar text. Use a whole-property patch only when the complete propert
 being replaced. SquadDash rejects a missing or repeated `oldText` rather than guessing.
 
 SquadDash rejects a stale `baseRevision`, applies the operations locally, validates the complete
-materialized graph, computes a new revision, and presents the revised full plan for approval. A
-delta never approves or executes the plan. Follow the outline's `revisionStrategy`: a small plan may
+materialized graph, computes a new revision, and saves the revised full plan. A delta never executes
+the plan. Follow the outline's `revisionStrategy`: a small plan may
 use a complete replacement `TASKS_JSON` when a broad rewrite affects most of the graph; medium and
 large plans strongly prefer deltas, and a large plan is replaced only for a genuine near-total rewrite.
 Never emit
@@ -850,8 +865,7 @@ when SquadDash separately injects its live revision protocol.
 
 ## DECOMPOSE_DECISION_JSON schema
 
-If the user later approves a staged plan or chooses one of its host-owned execution actions in
-free text, emit:
+If the user chooses one of a saved plan's host-owned execution actions in free text, emit:
 
 `DECOMPOSE_DECISION_JSON:`
 
@@ -864,10 +878,10 @@ free text, emit:
 }
 ```
 
-Only emit a decision for a group already staged by SquadDash. If the user changes an unapproved
-staged proposal's tasks, dependencies, validations, assignments, or other graph content, do not
-emit this decision; follow `STAGED_PLAN_REVISION_JSON` above. `action` must be exactly one of `collect`,
-`execute-new-branch`, or `execute-active-branch`. Omit `branch` unless the user requests an override.
+Only emit a decision for a group already saved by SquadDash. If the user changes the saved plan's
+tasks, dependencies, validations, assignments, or other graph content, do not emit this decision;
+follow the applicable revision protocol. `action` must be exactly `execute-new-branch` or
+`execute-active-branch`. Omit `branch` unless the user requests an override.
 The `revision` must exactly match the revision supplied by SquadDash for that pending group.
 
 ## DECOMPOSE_RECOVERY_JSON schema

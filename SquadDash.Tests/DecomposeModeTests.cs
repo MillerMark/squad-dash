@@ -514,8 +514,6 @@ internal sealed class TasksJsonParserTests
 [TestFixture]
 internal sealed class DecomposeDecisionParserTests
 {
-    [TestCase("add-to-backlog")]
-    [TestCase("collect")]
     [TestCase("execute-new-branch")]
     [TestCase("execute-active-branch")]
     public void TryParse_ValidDecision_ReturnsDecision(string action)
@@ -538,7 +536,7 @@ internal sealed class DecomposeDecisionParserTests
     [Test]
     public void TryParse_MissingRevision_IsRejected() =>
         Assert.That(DecomposeDecisionParser.TryParse(
-            "DECOMPOSE_DECISION_JSON:\n{\"groupId\":\"PLAN-20260725\",\"action\":\"add-to-backlog\"}", out _), Is.False);
+            "DECOMPOSE_DECISION_JSON:\n{\"groupId\":\"PLAN-20260725\",\"action\":\"execute-active-branch\"}", out _), Is.False);
 }
 
 [TestFixture]
@@ -774,7 +772,7 @@ internal sealed class DecomposePlanInboxTests
             Subject = "Pending plan: Plan",
             Body = "This decomposition plan was staged in the transcript.",
             Read = true,
-            UsedActions = ["Add to Plans"],
+            UsedActions = ["Execute in Active Branch"],
             GitSha = "abc123",
             Priority = "critical",
         };
@@ -793,7 +791,7 @@ internal sealed class DecomposePlanInboxTests
             Assert.That(refreshed.Body, Does.Contain("saved in the Plans panel"));
             Assert.That(refreshed.Timestamp, Is.EqualTo(timestamp));
             Assert.That(refreshed.Read, Is.True);
-            Assert.That(refreshed.UsedActions, Is.EqualTo(new[] { "Add to Plans" }));
+            Assert.That(refreshed.UsedActions, Is.EqualTo(new[] { "Execute in Active Branch" }));
             Assert.That(refreshed.GitSha, Is.EqualTo("abc123"));
             Assert.That(refreshed.Priority, Is.EqualTo("critical"));
         });
@@ -856,9 +854,9 @@ internal sealed class DecomposePlanInboxTests
         Assert.Multiple(() =>
         {
             Assert.That(DecomposePlanInbox.ResponseAddressesPlan(pending,
-                "DECOMPOSE_DECISION_JSON:\n{\"groupId\":\"PLAN-20260725\",\"revision\":\"abc123\",\"action\":\"add-to-backlog\"}"), Is.True);
+                "DECOMPOSE_DECISION_JSON:\n{\"groupId\":\"PLAN-20260725\",\"revision\":\"abc123\",\"action\":\"execute-active-branch\"}"), Is.True);
             Assert.That(DecomposePlanInbox.ResponseAddressesPlan(pending,
-                "DECOMPOSE_DECISION_JSON:\n{\"groupId\":\"PLAN-20260725\",\"revision\":\"stale\",\"action\":\"add-to-backlog\"}"), Is.False);
+                "DECOMPOSE_DECISION_JSON:\n{\"groupId\":\"PLAN-20260725\",\"revision\":\"stale\",\"action\":\"execute-active-branch\"}"), Is.False);
             Assert.That(DecomposePlanInbox.ResponseAddressesPlan(pending,
                 "STAGED_PLAN_REVISION_JSON:\n{\"groupId\":\"PLAN-20260725\",\"baseRevision\":\"abc123\",\"summary\":\"Revise title\",\"operations\":[{\"op\":\"updateTask\",\"targetId\":\"PLAN-20260725-001\",\"patch\":{\"title\":\"Revised\"}}]}"), Is.True);
             Assert.That(DecomposePlanInbox.ResponseAddressesPlan(pending,
@@ -1866,23 +1864,23 @@ internal sealed class BuildFilterInstructionDecomposeTests
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// Legacy collection-action compatibility
+// Execution actions after automatic collection
 // ════════════════════════════════════════════════════════════════════════════
 
 [TestFixture]
-internal sealed class DecomposePlanCollectActionTests
+internal sealed class DecomposePlanExecutionActionTests
 {
     private static PendingDecomposePlan MakePending(string branch = "feature/plan") =>
         new("rev1", new DecomposedTaskGroup("PLAN-20260802", "Test Plan", branch, "Summary",
             [new DecomposedSubTask("PLAN-20260802-001", "First", [], "high")]));
 
-    [TestCase("collect", true)]
-    [TestCase(" COLLECT ", true)]
+    [TestCase("collect", false)]
+    [TestCase(" COLLECT ", false)]
     [TestCase("execute-new-branch", false)]
     [TestCase("execute-active-branch", false)]
     [TestCase("add-to-backlog", false)]
     [TestCase(null, false)]
-    public void DispatchPolicy_OnlyAllowsLocalCollectionWhilePromptIsRunning(
+    public void DispatchPolicy_AllUserActionsWaitWhilePromptIsRunning(
         string? action,
         bool expected)
     {
@@ -1937,11 +1935,17 @@ internal sealed class DecomposePlanCollectActionTests
     }
 
     [Test]
-    public void DecomposeDecisionParser_AcceptsCollectAction()
+    public void DecomposeDecisionParser_RejectsRemovedAcceptanceActions()
     {
-        var text = "DECOMPOSE_DECISION_JSON:\n{\"groupId\":\"PLAN-20260802\",\"revision\":\"rev1\",\"action\":\"collect\"}";
-        Assert.That(DecomposeDecisionParser.TryParse(text, out var decision), Is.True);
-        Assert.That(decision!.Action, Is.EqualTo("collect"));
+        Assert.Multiple(() =>
+        {
+            Assert.That(DecomposeDecisionParser.TryParse(
+                "DECOMPOSE_DECISION_JSON:\n{\"groupId\":\"PLAN-20260802\",\"revision\":\"rev1\",\"action\":\"collect\"}",
+                out _), Is.False);
+            Assert.That(DecomposeDecisionParser.TryParse(
+                "DECOMPOSE_DECISION_JSON:\n{\"groupId\":\"PLAN-20260802\",\"revision\":\"rev1\",\"action\":\"add-to-backlog\"}",
+                out _), Is.False);
+        });
     }
 
     [Test]
@@ -1956,7 +1960,7 @@ internal sealed class DecomposePlanCollectActionTests
     }
 
     [Test]
-    public void CollectAction_RoutesToPlanCollectionService_Collected()
+    public void AutomaticCollection_PersistsValidatedPlanAsApproved()
     {
         using var workspace = new TestWorkspace();
         var squadFolder = workspace.GetPath(".squad");
@@ -1977,7 +1981,7 @@ internal sealed class DecomposePlanCollectActionTests
     }
 
     [Test]
-    public void CollectAction_AlreadyCollected_IsIdempotent()
+    public void AutomaticCollection_AlreadyCollected_IsIdempotent()
     {
         using var workspace = new TestWorkspace();
         var squadFolder = workspace.GetPath(".squad");
