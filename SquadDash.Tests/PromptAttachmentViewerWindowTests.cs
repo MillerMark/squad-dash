@@ -856,7 +856,7 @@ internal sealed class PromptAttachmentViewerWindowTests
             var transcript = CreateSelectedTranscript();
             var owner = ShowTranscript(transcript);
             var attachments = scenario == "attachment-limit"
-                ? Enumerable.Range(0, 15).Select(i =>
+                ? Enumerable.Range(0, TranscriptAnnotationShortcut.MaxAttachmentsPerPrompt).Select(i =>
                     new FollowUpAttachment("", $"other {i}", null, TranscriptQuote: $"other {i}")).ToList()
                 : [];
             var ensured = 0;
@@ -881,7 +881,7 @@ internal sealed class PromptAttachmentViewerWindowTests
                 {
                     Assert.That(fallback, Is.EqualTo(1));
                     Assert.That(ensured, Is.EqualTo(scenario == "attachment-limit" ? 1 : 0));
-                    Assert.That(attachments, Has.Count.EqualTo(scenario == "attachment-limit" ? 15 : 0));
+                    Assert.That(attachments, Has.Count.EqualTo(scenario == "attachment-limit" ? TranscriptAnnotationShortcut.MaxAttachmentsPerPrompt : 0));
                     Assert.That(GetOpenViewerWindows(), Is.Empty);
                 });
             }
@@ -948,7 +948,7 @@ internal sealed class PromptAttachmentViewerWindowTests
         var original = new FollowUpAttachment("", "quote", null, TranscriptQuote: "selected quote", Notes: "saved ");
         var attachments = new List<FollowUpAttachment> { original };
         // Dedupe must take precedence over the attachment limit.
-        attachments.AddRange(Enumerable.Range(1, 14).Select(i =>
+        attachments.AddRange(Enumerable.Range(1, TranscriptAnnotationShortcut.MaxAttachmentsPerPrompt - 1).Select(i =>
             new FollowUpAttachment("", $"other {i}", null, TranscriptQuote: $"other {i}")));
         try
         {
@@ -970,7 +970,7 @@ internal sealed class PromptAttachmentViewerWindowTests
             Assert.Multiple(() =>
             {
                 Assert.That(GetOpenViewerWindows().Single(), Is.SameAs(viewer));
-                Assert.That(attachments, Has.Count.EqualTo(15));
+                Assert.That(attachments, Has.Count.EqualTo(TranscriptAnnotationShortcut.MaxAttachmentsPerPrompt));
                 Assert.That(attachments[0].Notes, Is.EqualTo("saved first second"));
                 Assert.That(FindNotesEditor(viewer).CaretIndex, Is.EqualTo("saved first second".Length));
             });
@@ -1035,14 +1035,14 @@ internal sealed class PromptAttachmentViewerWindowTests
     {
         var transcript = CreateSelectedTranscript();
         var owner = ShowTranscript(transcript);
-        var attachments = Enumerable.Range(0, 15).Select(i =>
+        var attachments = Enumerable.Range(0, TranscriptAnnotationShortcut.MaxAttachmentsPerPrompt).Select(i =>
             new FollowUpAttachment("", $"other {i}", null, TranscriptQuote: $"other {i}")).ToList();
         try
         {
             Assert.That(TranscriptAnnotationShortcut.TryStart(transcript, voice ? null : "typed", voice,
                 box => EnsureQuote(box, attachments),
                 (_, _, _) => Assert.Fail("Should not open unattached editor")), Is.False);
-            Assert.That(attachments, Has.Count.EqualTo(15));
+            Assert.That(attachments, Has.Count.EqualTo(TranscriptAnnotationShortcut.MaxAttachmentsPerPrompt));
         }
         finally { owner.Close(); }
     }
@@ -1393,7 +1393,7 @@ internal sealed class PromptAttachmentViewerWindowTests
     public void TranscriptProvenance_DedupeAtCapacityIsNotNew_AndCapacityFailureResetsOutFlag()
     {
         var attachments = QuoteAttachments("saved");
-        attachments.AddRange(Enumerable.Range(1, 14).Select(index =>
+        attachments.AddRange(Enumerable.Range(1, TranscriptAnnotationShortcut.MaxAttachmentsPerPrompt - 1).Select(index =>
             new FollowUpAttachment("", $"quote {index}", null, TranscriptQuote: $"quote {index}")));
         var reused = TranscriptAnnotationShortcut.EnsureAttachment(attachments, QuoteAttachments(null)[0], out var wasAdded);
         Assert.Multiple(() =>
@@ -1408,7 +1408,7 @@ internal sealed class PromptAttachmentViewerWindowTests
         {
             Assert.That(rejected, Is.Null);
             Assert.That(wasAdded, Is.False);
-            Assert.That(attachments, Has.Count.EqualTo(15));
+            Assert.That(attachments, Has.Count.EqualTo(TranscriptAnnotationShortcut.MaxAttachmentsPerPrompt));
         });
     }
 

@@ -31747,7 +31747,7 @@ public partial class MainWindow : Window
         var list = GetOrCreateFollowUpList(_activeTabId ?? "");
         foreach (var path in paths)
         {
-            if (list.Count >= 15) break;
+            if (list.Count >= TranscriptAnnotationShortcut.MaxAttachmentsPerPrompt) break;
             var leaf = System.IO.Path.GetFileName(path);
             if (list.Any(a => a.FileReferencePath == path)) continue;
             list.Add(new FollowUpAttachment(
@@ -40561,7 +40561,7 @@ public partial class MainWindow : Window
                 try
                 {
                     var list = GetOrCreateFollowUpList(_activeTabId ?? "");
-                    if (list.Count < 15 && !list.Any(a => a.FileReferencePath == filePath))
+                    if (list.Count < TranscriptAnnotationShortcut.MaxAttachmentsPerPrompt && !list.Any(a => a.FileReferencePath == filePath))
                     {
                         list.Add(new FollowUpAttachment(
                             CommitSha:         string.Empty,
@@ -63995,7 +63995,7 @@ public partial class MainWindow : Window
     private void AttachContextFollowUp(string description, string contentBlock)    {
         var list = GetOrCreateFollowUpList(_activeTabId ?? "");
         // Deduplicate by description.
-        if (list.Count >= 15 || list.Any(a => a.Description == description)) return;
+        if (list.Count >= TranscriptAnnotationShortcut.MaxAttachmentsPerPrompt || list.Any(a => a.Description == description)) return;
         list.Add(new FollowUpAttachment(
             CommitSha:    string.Empty,
             Description:  description,
@@ -64010,7 +64010,7 @@ public partial class MainWindow : Window
     {
         var list = GetOrCreateFollowUpList(_activeTabId ?? "");
         var description = $"Plan: {plan.Title}";
-        if (list.Count >= 15 || list.Any(a => a.Description == description)) return;
+        if (list.Count >= TranscriptAnnotationShortcut.MaxAttachmentsPerPrompt || list.Any(a => a.Description == description)) return;
         list.Add(new FollowUpAttachment(
             CommitSha: string.Empty,
             Description: description,
@@ -64120,7 +64120,7 @@ public partial class MainWindow : Window
     private void AttachInboxMessageFollowUp(InboxMessage msg, string tabId)
     {
         var list = GetOrCreateFollowUpList(tabId);
-        if (list.Count >= 15 || list.Any(a => a.InboxMessageId == msg.Id)) return;
+        if (list.Count >= TranscriptAnnotationShortcut.MaxAttachmentsPerPrompt || list.Any(a => a.InboxMessageId == msg.Id)) return;
         var sb = new System.Text.StringBuilder();
         sb.AppendLine($"From: {msg.From}");
         sb.AppendLine($"Date: {msg.Timestamp:g}");
@@ -64141,7 +64141,7 @@ public partial class MainWindow : Window
     private void AttachInboxMessageSelectedTextFollowUp(string selectedText, InboxMessage msg)
     {
         var list = GetOrCreateFollowUpList(_activeTabId ?? "");
-        if (list.Count >= 15) return;
+        if (list.Count >= TranscriptAnnotationShortcut.MaxAttachmentsPerPrompt) return;
 
         // Build attachment content with message context
         var sb = new System.Text.StringBuilder();
@@ -64500,7 +64500,7 @@ public partial class MainWindow : Window
     {
         var list = GetOrCreateFollowUpList(_activeTabId ?? "");
         // Deduplicate: don't add the same commit SHA twice.
-        if (list.Count >= 15 || list.Any(a => string.Equals(a.CommitSha, item.CommitSha, StringComparison.OrdinalIgnoreCase))) return;
+        if (list.Count >= TranscriptAnnotationShortcut.MaxAttachmentsPerPrompt || list.Any(a => string.Equals(a.CommitSha, item.CommitSha, StringComparison.OrdinalIgnoreCase))) return;
 
         list.Add(new FollowUpAttachment(item.CommitSha, item.Description, item.OriginalPrompt));
         UpdateFollowUpStrip();

@@ -9,6 +9,8 @@ namespace SquadDash;
 
 internal static class TranscriptAnnotationShortcut
 {
+    internal const int MaxAttachmentsPerPrompt = 20;
+
     internal static void RegisterPasteCommandHandlers(
         UIElement scope,
         Func<RichTextBox, bool> isTranscript,
@@ -78,7 +80,7 @@ internal static class TranscriptAnnotationShortcut
         var existing = attachments.FirstOrDefault(item => item.TranscriptQuote == attachment.TranscriptQuote);
         if (existing is not null)
             return existing;
-        if (attachments.Count >= 15)
+        if (attachments.Count >= TranscriptAnnotationShortcut.MaxAttachmentsPerPrompt)
             return null;
 
         attachments.Add(attachment);
