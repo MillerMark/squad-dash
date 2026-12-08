@@ -246,7 +246,7 @@ internal static class PlanAutomatedReviewInterruptionPolicy
                    StringComparison.OrdinalIgnoreCase) ||
                plan.Tasks.Any(task =>
                    task.Status == PlanTaskStatus.HumanReviewRequired &&
-                   !PlanRevisionReviewPolicy.IsStaleHumanReviewTask(plan, task.TaskId) &&
+                   !PlanRevisionReviewPolicy.IsPendingAutomaticRecheck(plan, task.TaskId) &&
                    PlanRuntimeVerificationPolicy.TryGetRetryCandidate(
                        plan, task.TaskId, out _, out _, out _));
     }
@@ -337,7 +337,7 @@ internal static class PlanAttentionCardPresentationBuilder
         PlanHumanReviewCardPresentation? humanReview,
         bool hasHumanChecklist)
     {
-        if (PlanRevisionReviewPolicy.IsStaleHumanReviewTask(plan, taskId))
+        if (PlanRevisionReviewPolicy.IsPendingAutomaticRecheck(plan, taskId))
         {
             var task = plan.Tasks.First(candidate => string.Equals(
                 candidate.TaskId,
@@ -1058,7 +1058,7 @@ internal static class PlanRecoveryActionPresentationBuilder
                 "resume-verification");
         }
 
-        if (PlanRevisionReviewPolicy.IsStaleHumanReviewTask(plan, taskId) &&
+        if (PlanRevisionReviewPolicy.IsPendingAutomaticRecheck(plan, taskId) &&
             PlanVerificationRecoveryPolicy.CanResume(plan, taskId))
         {
             return new PlanRecoveryPrimaryActionPresentation(

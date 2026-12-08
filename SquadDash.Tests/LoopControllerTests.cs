@@ -73,6 +73,113 @@ internal sealed class LoopControllerTests {
         Assert.That(controller.LastTerminalException, Is.SameAs(blocked));
     }
 
+    [Test]
+    public async Task ConfirmedStart_DoesNotCompleteUntilFirstPromptIsDispatched()
+    {
+        var releasePreparation = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var promptDispatched = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopped = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        LoopController? controller = null;
+        controller = new LoopController(
+            executePromptAsync: (_, _) =>
+            {
+                promptDispatched.TrySetResult();
+                controller!.RequestStop();
+                return Task.CompletedTask;
+            },
+            abortPrompt: () => { },
+            onIterationStarted: _ => { },
+            onStopped: () => stopped.TrySetResult(),
+            onError: _ => stopped.TrySetResult(),
+            onIterationCompleted: _ => { },
+            onWaiting: _ => { },
+            onBeforeIteration: () => releasePreparation.Task);
+
+        var starting = controller.StartAsync(
+            MakeConfig(),
+            continuousContext: true,
+            waitForFirstPromptDispatch: true);
+        await Task.Delay(50);
+
+        Assert.That(starting.IsCompleted, Is.False);
+        releasePreparation.SetResult();
+        await starting.WaitAsync(TimeSpan.FromSeconds(5));
+        await promptDispatched.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await stopped.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Test]
+    public async Task PreparationFailure_FailsConfirmedStartInsteadOfBusyRetrying()
+    {
+        var callbacks = 0;
+        var stopped = new TaskCompletionSource<string>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var controller = new LoopController(
+            executePromptAsync: (_, _) => Task.CompletedTask,
+            abortPrompt: () => { },
+            onIterationStarted: _ => { },
+            onStopped: () => stopped.TrySetResult("stopped"),
+            onError: message => stopped.TrySetResult(message),
+            onIterationCompleted: _ => { },
+            onWaiting: _ => { },
+            onBeforeIteration: () =>
+            {
+                callbacks++;
+                return Task.FromException(new InvalidOperationException("preparation failed"));
+            });
+
+        var error = Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await controller.StartAsync(
+                MakeConfig(),
+                continuousContext: true,
+                waitForFirstPromptDispatch: true));
+        var terminalMessage = await stopped.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(error!.Message, Is.EqualTo("preparation failed"));
+            Assert.That(callbacks, Is.EqualTo(1));
+            Assert.That(terminalMessage, Does.Contain("preparation failed"));
+        });
+    }
+
+    [Test]
+    public async Task RepeatedPreparationCancellation_StopsAfterBoundedRetries()
+    {
+        var callbacks = 0;
+        var stopped = new TaskCompletionSource<string>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var controller = new LoopController(
+            executePromptAsync: (_, _) => Task.CompletedTask,
+            abortPrompt: () => { },
+            onIterationStarted: _ => { },
+            onStopped: () => stopped.TrySetResult("stopped"),
+            onError: message => stopped.TrySetResult(message),
+            onIterationCompleted: _ => { },
+            onWaiting: _ => { },
+            onBeforeIteration: () =>
+            {
+                callbacks++;
+                return Task.FromException(new OperationCanceledException("preparation canceled"));
+            });
+
+        Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await controller.StartAsync(
+                MakeConfig(),
+                continuousContext: true,
+                waitForFirstPromptDispatch: true));
+        var terminalMessage = await stopped.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(callbacks, Is.EqualTo(3));
+            Assert.That(terminalMessage, Does.Contain("canceled repeatedly"));
+        });
+    }
+
     // ── RequestStop ───────────────────────────────────────────────────────────
 
     [Test]

@@ -39,7 +39,7 @@ internal static class PlanExecutionBoundaryPolicy
                 PlanLifecycleStatus.Interrupted or
                 PlanLifecycleStatus.Blocked or
                 PlanLifecycleStatus.Executing) &&
-            PlanRevisionReviewPolicy.TrySelectStaleHumanReviewTask(plan, out var reviewTaskId))
+            PlanRevisionReviewPolicy.TrySelectPendingAutomaticRecheck(plan, out var reviewTaskId))
         {
             return new PlanPreIterationBoundaryDecision(
                 PlanPreIterationBoundaryAction.Reverify,
@@ -329,7 +329,7 @@ internal static class PlanExecutionBoundaryPolicy
                     : PlanRevisionContinuationAction.InvalidApprovalBoundary);
         }
 
-        if (PlanRevisionReviewPolicy.TrySelectStaleHumanReviewTask(plan, out var reviewTaskId))
+        if (PlanRevisionReviewPolicy.TrySelectPendingAutomaticRecheck(plan, out var reviewTaskId))
         {
             return new PlanRevisionContinuationDecision(
                 PlanRevisionContinuationAction.ReverifyHumanReview,
@@ -395,6 +395,36 @@ internal static class PlanRevisionReviewPolicy
     internal static bool IsStaleHumanReviewTask(Plan plan, string taskId) =>
         TrySelectStaleHumanReviewTask(plan, out var selectedTaskId) &&
         string.Equals(selectedTaskId, taskId, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Selects a stale verdict only before the revised plan has started its replacement review.
+    /// Once any review operation owns the same task and revision, loop admission must let that
+    /// operation dispatch or surface its durable result instead of recursively starting it again.
+    /// </summary>
+    internal static bool TrySelectPendingAutomaticRecheck(Plan plan, out string? taskId)
+    {
+        if (!TrySelectStaleHumanReviewTask(plan, out taskId) ||
+            taskId is null ||
+            HasCurrentRevisionReviewAttempt(plan, taskId))
+        {
+            taskId = null;
+            return false;
+        }
+
+        return true;
+    }
+
+    internal static bool IsPendingAutomaticRecheck(Plan plan, string taskId) =>
+        TrySelectPendingAutomaticRecheck(plan, out var selectedTaskId) &&
+        string.Equals(selectedTaskId, taskId, StringComparison.Ordinal);
+
+    internal static bool HasCurrentRevisionReviewAttempt(Plan plan, string taskId)
+    {
+        var verification = plan.RuntimeState?.Verification;
+        return verification is not null &&
+               string.Equals(verification.TaskId, taskId, StringComparison.Ordinal) &&
+               string.Equals(verification.Revision, plan.Revision, StringComparison.Ordinal);
+    }
 }
 
 internal enum PlanPreIterationBoundaryAction

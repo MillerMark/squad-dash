@@ -263,7 +263,8 @@ internal static class PlanVerificationRecoveryPolicy
     {
         candidate = null;
         error = null;
-        if (!CanResume(plan, taskId))
+        if (!CanResume(plan, taskId) &&
+            !PlanRuntimeVerificationPolicy.OwnsCandidatePreparation(plan, taskId))
         {
             error = "The saved task does not have a verification-stage candidate handoff with passed build evidence.";
             return false;

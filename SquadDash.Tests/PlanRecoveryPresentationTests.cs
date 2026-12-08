@@ -1745,6 +1745,55 @@ internal sealed class PlanRecoveryPresentationTests
     }
 
     [Test]
+    public void AttentionCard_RevisionRecheckFailedBeforeDispatch_ShowsReviewFailureNotFirstRecheck()
+    {
+        var source = StaleRevisionReviewPlan();
+        var failedOperation = new PlanRuntimeOperation(
+            "failed-preparation",
+            PlanRuntimeOperationKind.RetryAutomatedReview,
+            PlanRuntimeOperationStatus.Failed,
+            DateTimeOffset.UtcNow.AddMinutes(-1),
+            "PLAN-001",
+            DateTimeOffset.UtcNow);
+        var plan = source with
+        {
+            InterruptionData = source.InterruptionData! with
+            {
+                Reason = "Candidate preparation failed before dispatch.",
+            },
+            RuntimeState = PlanRuntimeState.FromLegacy(source) with
+            {
+                CurrentOperation = failedOperation,
+                CurrentFailure = new PlanRuntimeFailure(
+                    failedOperation.OperationId,
+                    string.Empty,
+                    PlanRuntimeFailureDisposition.Terminal,
+                    "Candidate preparation failed before dispatch.",
+                    DateTimeOffset.UtcNow,
+                    PlanRuntimeFailureKind.Host),
+                Verification = new PlanRuntimeVerificationState(
+                    failedOperation.OperationId,
+                    "PLAN-001",
+                    source.Revision,
+                    PlanRuntimeVerificationStatus.Failed,
+                    "abcdef1234567",
+                    0),
+            },
+        };
+
+        var presentation = PlanAttentionCardPresentationBuilder.Build(
+            plan, "PLAN-001", humanReview: null, hasHumanChecklist: false);
+        var actions = PlanRecoveryActionSetBuilder.Build(plan, "PLAN-001");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(presentation.Title, Is.EqualTo("Automated Review Incomplete"));
+            Assert.That(actions.Actions[0].Label, Is.EqualTo("Continue Automated Review"));
+            Assert.That(actions.Actions[0].Label, Does.Not.Contain("Recheck"));
+        });
+    }
+
+    [Test]
     public void AttentionCard_HumanVerificationRequiresActionableChecklistNotQuestionAlone()
     {
         var plan = TestPlan(null) with

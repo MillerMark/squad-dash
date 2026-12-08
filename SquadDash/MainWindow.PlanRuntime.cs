@@ -128,7 +128,8 @@ public partial class MainWindow
             (planId, iteration, revision) => StartDecomposeLoopAsync(
                 planId,
                 resumeFromIteration: iteration,
-                expectedRevision: revision),
+                expectedRevision: revision,
+                confirmFirstPromptDispatch: true),
             planId => _planStore?.Load(planId),
             () => _promptQueue.Items.Select(item => new PlanVerificationRelayQueueItem(
                 item.Id,

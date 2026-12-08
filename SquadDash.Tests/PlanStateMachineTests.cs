@@ -348,6 +348,32 @@ internal sealed class PlanStateMachineTests
     }
 
     [Test]
+    public void RetryAutomatedReview_ReviewAlreadyInProgress_IsIdempotent()
+    {
+        var preparing = _machine.Decide(
+            MakeAutomatedReviewFailurePlan(),
+            new RetryAutomatedReviewCommand(
+                "retry-review-1", "review-operation-1", "PLAN-001", "revision-1", Now,
+                "PLAN-001-001")).Plan;
+
+        var duplicateIntent = _machine.Decide(preparing, new RetryAutomatedReviewCommand(
+            "retry-review-2", "review-operation-2", preparing.PlanId, preparing.Revision,
+            Now.AddSeconds(1), "PLAN-001-001"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(duplicateIntent.Applied, Is.True);
+            Assert.That(duplicateIntent.Effects, Is.Empty);
+            Assert.That(duplicateIntent.Plan.RuntimeState!.CurrentOperation!.OperationId,
+                Is.EqualTo("review-operation-1"));
+            Assert.That(duplicateIntent.Plan.RuntimeState.Recovery!.AutomatedReviewAttempts,
+                Is.EqualTo(1));
+            Assert.That(duplicateIntent.Plan.RuntimeState.LastSupersededFailure!.Message,
+                Does.Contain("already in progress"));
+        });
+    }
+
+    [Test]
     public void AcceptedReview_MissingAutomatedTestProof_RecoversRequirementScopedEvidence()
     {
         var plan = MakeAcceptedReviewPlan();
@@ -1391,6 +1417,56 @@ internal sealed class PlanStateMachineTests
         {
             Assert.That(decision.Applied, Is.False);
             Assert.That(decision.RejectionReason, Does.Contain("retry limit reached"));
+            Assert.That(decision.Plan.RuntimeState!.Recovery!.AutomatedReviewAttempts,
+                Is.EqualTo(2));
+        });
+    }
+
+    [Test]
+    public void RetryAutomatedReview_HostPreparationFailedBeforeProviderSend_DoesNotConsumeReviewBudget()
+    {
+        var source = MakeAutomatedReviewFailurePlan();
+        var failedOperation = new PlanRuntimeOperation(
+            "failed-preparation",
+            PlanRuntimeOperationKind.RetryAutomatedReview,
+            PlanRuntimeOperationStatus.Failed,
+            Now.AddMinutes(-1),
+            "PLAN-001-001",
+            Now);
+        var plan = source with
+        {
+            RuntimeState = PlanRuntimeState.FromLegacy(source) with
+            {
+                CurrentOperation = failedOperation,
+                CurrentFailure = new PlanRuntimeFailure(
+                    failedOperation.OperationId,
+                    string.Empty,
+                    PlanRuntimeFailureDisposition.Terminal,
+                    "Candidate preparation failed before dispatch.",
+                    Now,
+                    PlanRuntimeFailureKind.Host),
+                Verification = new PlanRuntimeVerificationState(
+                    failedOperation.OperationId,
+                    "PLAN-001-001",
+                    source.Revision,
+                    PlanRuntimeVerificationStatus.Failed,
+                    "abcdef1234567890",
+                    0),
+                Recovery = new PlanRuntimeRecoveryState(
+                    AutomatedReviewAttempts: 2,
+                    MaxAutomatedReviewAttempts: 2),
+            },
+        };
+
+        var decision = _machine.Decide(plan, new RetryAutomatedReviewCommand(
+            "retry-after-host-failure", "new-review-operation", plan.PlanId, plan.Revision,
+            Now.AddSeconds(1), "PLAN-001-001"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Applied, Is.True, decision.RejectionReason);
+            Assert.That(decision.Effects.Single().Kind,
+                Is.EqualTo(PlanRuntimeEffectKind.PrepareAutomatedReviewCandidate));
             Assert.That(decision.Plan.RuntimeState!.Recovery!.AutomatedReviewAttempts,
                 Is.EqualTo(2));
         });

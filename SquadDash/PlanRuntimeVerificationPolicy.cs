@@ -178,6 +178,55 @@ internal static class PlanRuntimeVerificationPolicy
                state?.CurrentOperation?.Kind == PlanRuntimeOperationKind.RetryAutomatedReview;
     }
 
+    internal static bool IsReviewInProgress(Plan plan, string taskId)
+    {
+        var state = plan.RuntimeState;
+        var verification = state?.Verification;
+        var operation = state?.CurrentOperation;
+        return verification is not null &&
+               operation is not null &&
+               verification.Status is (
+                   PlanRuntimeVerificationStatus.Preparing or
+                   PlanRuntimeVerificationStatus.Running) &&
+               operation.Status is (
+                   PlanRuntimeOperationStatus.Pending or
+                   PlanRuntimeOperationStatus.Active) &&
+               string.Equals(operation.Kind, PlanRuntimeOperationKind.RetryAutomatedReview, StringComparison.Ordinal) &&
+               string.Equals(operation.OperationId, verification.OperationId, StringComparison.Ordinal) &&
+               string.Equals(verification.TaskId, taskId, StringComparison.Ordinal) &&
+               string.Equals(verification.Revision, plan.Revision, StringComparison.Ordinal);
+    }
+
+    internal static bool OwnsCandidatePreparation(Plan plan, string taskId)
+    {
+        var state = plan.RuntimeState;
+        var verification = state?.Verification;
+        return IsReviewInProgress(plan, taskId) &&
+               verification?.Status == PlanRuntimeVerificationStatus.Preparing;
+    }
+
+    /// <summary>
+    /// A host-preparation failure occurred before any provider request was admitted. It must not
+    /// consume the bounded independent-review budget because no independent review happened.
+    /// </summary>
+    internal static bool CanRetryFailedPreparation(Plan plan, string taskId)
+    {
+        var state = plan.RuntimeState;
+        var operation = state?.CurrentOperation;
+        var verification = state?.Verification;
+        return operation is not null &&
+               verification is not null &&
+               operation.Status == PlanRuntimeOperationStatus.Failed &&
+               verification.Status == PlanRuntimeVerificationStatus.Failed &&
+               string.Equals(operation.Kind, PlanRuntimeOperationKind.RetryAutomatedReview, StringComparison.Ordinal) &&
+               string.Equals(operation.OperationId, verification.OperationId, StringComparison.Ordinal) &&
+               string.Equals(operation.TaskId, taskId, StringComparison.Ordinal) &&
+               string.Equals(verification.TaskId, taskId, StringComparison.Ordinal) &&
+               string.Equals(verification.Revision, plan.Revision, StringComparison.Ordinal) &&
+               state?.CurrentSend is null &&
+               state?.CurrentFailure?.Kind == PlanRuntimeFailureKind.Host;
+    }
+
     internal static bool TryGetAcceptedCandidate(
         Plan plan,
         string taskId,

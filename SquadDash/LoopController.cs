@@ -137,7 +137,8 @@ internal sealed class LoopController {
         int resumeFromIteration = 0,
         string? filterText = null,
         IReadOnlyList<string>? featureGroups = null,
-        bool hostAssignsExactPlanTask = false) {
+        bool hostAssignsExactPlanTask = false,
+        bool waitForFirstPromptDispatch = false) {
         if (IsRunning)
             return;
 
@@ -158,8 +159,19 @@ internal sealed class LoopController {
         _featureGroups = featureGroups;
         _hostAssignsExactPlanTask = hostAssignsExactPlanTask;
         _cts           = new CancellationTokenSource();
-        // Fire-and-forget; the loop reports completion via callbacks.
-        _ = Task.Run(() => RunLoopAsync(config, continuousContext, _cts.Token, resumeFromIteration));
+        var firstPromptDispatch = waitForFirstPromptDispatch
+            ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            : null;
+        // The loop reports completion via callbacks. Callers that own a durable host effect can
+        // additionally wait until the first prompt has actually been handed to the dispatcher.
+        _ = Task.Run(() => RunLoopAsync(
+            config,
+            continuousContext,
+            _cts.Token,
+            resumeFromIteration,
+            firstPromptDispatch));
+        if (firstPromptDispatch is not null)
+            await firstPromptDispatch.Task;
     }
 
     /// <summary>Graceful stop: finishes the current iteration then halts.</summary>
@@ -201,13 +213,15 @@ internal sealed class LoopController {
         LoopMdConfig      config,
         bool              continuousContext,
         CancellationToken ct,
-        int               resumeFromIteration = 0) {
+        int               resumeFromIteration = 0,
+        TaskCompletionSource? firstPromptDispatch = null) {
 
         IsRunning = true;
         StopState = LoopStopState.None;
         int iteration = resumeFromIteration;
         bool terminalErrorReported = false;
         string? terminalError = null;
+        var consecutiveBeforeIterationCancellations = 0;
 
         try {
             while (!_stopRequested && !ct.IsCancellationRequested) {
@@ -216,9 +230,20 @@ internal sealed class LoopController {
                 // cancellation escapes the delegate) must not kill the loop.
                 try {
                     await _onBeforeIteration();
-                } catch (Exception ex) {
-                    SquadDashTrace.Write("Loop", $"_onBeforeIteration threw: {ex.Message}");
-                    if (_stopRequested || ct.IsCancellationRequested) break;
+                    consecutiveBeforeIterationCancellations = 0;
+                } catch (OperationCanceledException) when (_stopRequested || ct.IsCancellationRequested) {
+                    break;
+                } catch (OperationCanceledException ex) when (!_stopRequested && !ct.IsCancellationRequested) {
+                    consecutiveBeforeIterationCancellations++;
+                    SquadDashTrace.Write(
+                        "Loop",
+                        $"_onBeforeIteration was canceled: {ex.Message} " +
+                        $"consecutive={consecutiveBeforeIterationCancellations}.");
+                    if (consecutiveBeforeIterationCancellations >= 3)
+                        throw new InvalidOperationException(
+                            "Loop preparation was canceled repeatedly before a turn could start.",
+                            ex);
+                    await Task.Yield();
                     continue;
                 }
                 if (_stopRequested) break;
@@ -242,6 +267,7 @@ internal sealed class LoopController {
                     _hostAssignsExactPlanTask);
                 var prompt     = BuildAugmentedPrompt(expandedInstructions, config.Commands);
                 var promptTask = _executePromptAsync(prompt, sessionId);
+                firstPromptDispatch?.TrySetResult();
 
                 var inactivityLimit = TimeSpan.FromMinutes(config.TimeoutMinutes);
                 var timedOut = false;
@@ -333,6 +359,7 @@ internal sealed class LoopController {
                 SquadDashTrace.Write("Loop", diag.BuildTraceMessage());
             }
         } catch (Exception ex) {
+            firstPromptDispatch?.TrySetException(ex);
             if (_cts?.IsCancellationRequested != true) {
                 LastTerminalException = ex;
                 terminalError = ex is PlanRecoverySourceChangedException
@@ -341,6 +368,13 @@ internal sealed class LoopController {
             }
             SquadDashTrace.Write("Loop", $"RunLoopAsync unhandled: {ex}");
         } finally {
+            if (firstPromptDispatch is { Task.IsCompleted: false })
+            {
+                firstPromptDispatch.TrySetException(
+                    LastTerminalException ??
+                    new InvalidOperationException(
+                        "The loop stopped before its first provider turn was dispatched."));
+            }
             try {
                 await AfterStopAsync(terminalError is null && StopState != LoopStopState.Aborted);
             }

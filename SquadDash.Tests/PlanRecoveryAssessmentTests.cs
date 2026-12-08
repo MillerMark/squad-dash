@@ -841,6 +841,44 @@ internal sealed class PlanRecoveryAssessmentTests
     }
 
     [Test]
+    public void VerificationRecovery_RuntimeOwnedPreparationCanReconstructWhilePlanIsExecuting()
+    {
+        var task = new PlanTask(
+            "TASK-1", "Task", "Task", [], "high", PlanTaskStatus.HumanReviewRequired,
+            Handoff: new PlanTaskHandoff(
+                "abcdef1", "Candidate", ["Feature.cs"],
+                new DecomposeStepVerification("passed", "dotnet test", "Passed."),
+                DateTimeOffset.UtcNow,
+                BaselineCommit: "1234567"));
+        var source = new Plan(
+            "PLAN-1", "rev-1", PlanSource.Inbox, PlanLifecycleStatus.Executing,
+            "Plan", "feature/plan", "Summary", [task], [], new PlanProgress(0, 1),
+            new PlanTimestamps(DateTimeOffset.UtcNow));
+        var plan = source with
+        {
+            RuntimeState = PlanRuntimeState.FromLegacy(source) with
+            {
+                CurrentOperation = new PlanRuntimeOperation(
+                    "review-operation", PlanRuntimeOperationKind.RetryAutomatedReview,
+                    PlanRuntimeOperationStatus.Pending, DateTimeOffset.UtcNow, task.TaskId),
+                Verification = new PlanRuntimeVerificationState(
+                    "review-operation", task.TaskId, source.Revision,
+                    PlanRuntimeVerificationStatus.Preparing, "abcdef1", 0),
+            },
+        };
+
+        var created = PlanVerificationRecoveryPolicy.TryCreateCandidate(
+            plan, task.TaskId, "abcdef1234567890", out var candidate, out var error);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(PlanVerificationRecoveryPolicy.CanResume(plan, task.TaskId), Is.False);
+            Assert.That(created, Is.True, error);
+            Assert.That(candidate!.Commit, Is.EqualTo("abcdef1234567890"));
+        });
+    }
+
+    [Test]
     public void VerificationRecovery_LegacySynthesizedHumanReviewCanRetryAutomatedReview()
     {
         var handoff = new PlanTaskHandoff(

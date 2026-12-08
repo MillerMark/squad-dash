@@ -11416,7 +11416,8 @@ public partial class MainWindow : Window
         IReadOnlyList<string>? continuationPaths = null,
         AssessedRecoveryContinuationState? assessedRecoveryContinuation = null,
         PlanRecoveryRepositorySnapshot? continuationSnapshot = null,
-        SquadRuntimeBinding? runtimeBinding = null)
+        SquadRuntimeBinding? runtimeBinding = null,
+        bool confirmFirstPromptDispatch = false)
     {
         runtimeBinding?.EnsureCurrent();
         if (_currentWorkspace is null) return false;
@@ -11545,7 +11546,8 @@ public partial class MainWindow : Window
             PublishPreparedPlan,
             () => _loopController.StartAsync(config, continuousContext: true,
                 startupWorkspace.FolderPath, resumeFromIteration, filterText: groupId,
-                featureGroups: _featureGroupStore?.Load(), hostAssignsExactPlanTask: true));
+                featureGroups: _featureGroupStore?.Load(), hostAssignsExactPlanTask: true,
+                waitForFirstPromptDispatch: confirmFirstPromptDispatch));
         if (!started)
             return false;
 
@@ -26418,7 +26420,8 @@ public partial class MainWindow : Window
         if (!await StartDecomposeLoopAsync(
                 plan.PlanId,
                 resumeFromIteration: verification.ResumeFromIteration,
-                expectedRevision: plan.Revision))
+                expectedRevision: plan.Revision,
+                confirmFirstPromptDispatch: true))
         {
             _conversationManager.UpdateActiveLoopExecutionState(previousExecution);
             throw new InvalidOperationException(
@@ -65859,7 +65862,10 @@ public partial class MainWindow : Window
         _pausePlanAfterCurrentStepRequested = false;
         SetPlanResultRepairQueueHold(plan.PlanId, hold: false);
         RemovePlanPauseRequestedEntries(plan.PlanId);
-        if (!await StartDecomposeLoopAsync(plan.PlanId, expectedRevision: plan.Revision))
+        if (!await StartDecomposeLoopAsync(
+                plan.PlanId,
+                expectedRevision: plan.Revision,
+                confirmFirstPromptDispatch: true))
             throw new InvalidOperationException(
                 $"Plan '{plan.DisplayName}' did not start after its workspace preflight passed.");
         return new PlanRuntimeDecision(_planStore?.Load(plan.PlanId) ?? plan, [], Applied: true);

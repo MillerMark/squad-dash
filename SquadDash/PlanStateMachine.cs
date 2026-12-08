@@ -448,6 +448,13 @@ internal sealed class PlanStateMachine
         PlanRuntimeState state,
         RetryAutomatedReviewCommand input)
     {
+        if (PlanRuntimeVerificationPolicy.IsReviewInProgress(plan, input.TaskId))
+            return RecordSuperseded(
+                plan,
+                state,
+                input,
+                $"Independent verification for task {input.TaskId} is already in progress.");
+
         var recovery = state.Recovery ?? new PlanRuntimeRecoveryState();
         var reviewInvalidatedByRevision =
             PlanRevisionReviewPolicy.IsStaleHumanReviewTask(plan, input.TaskId);
@@ -460,7 +467,10 @@ internal sealed class PlanStateMachine
                   state.Verification?.Revision,
                   plan.Revision,
                   StringComparison.Ordinal));
+        var retryingFailedPreparation =
+            PlanRuntimeVerificationPolicy.CanRetryFailedPreparation(plan, input.TaskId);
         if (!firstReviewForAcceptedRevision &&
+            !retryingFailedPreparation &&
             recovery.AutomatedReviewAttempts >= recovery.MaxAutomatedReviewAttempts)
             return Reject(
                 plan,
@@ -495,7 +505,9 @@ internal sealed class PlanStateMachine
                 AutomatedReviewAttempts =
                     firstReviewForAcceptedRevision
                         ? 1
-                        : recovery.AutomatedReviewAttempts + 1,
+                        : retryingFailedPreparation
+                            ? recovery.AutomatedReviewAttempts
+                            : recovery.AutomatedReviewAttempts + 1,
             },
             Verification = verification,
         };

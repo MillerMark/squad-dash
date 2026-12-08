@@ -657,6 +657,62 @@ internal sealed class PlanExecutionBoundaryPolicyTests
         });
     }
 
+    [Test]
+    public void PreIteration_CurrentRevisionReviewAlreadyOwnsCandidate_DoesNotStartItAgain()
+    {
+        var reviewedAt = DateTimeOffset.UtcNow.AddMinutes(-2);
+        var source = MakePlan(PlanValidationStatus.Passed);
+        var reviewedTask = source.Tasks[1] with
+        {
+            Status = PlanTaskStatus.HumanReviewRequired,
+            Handoff = new PlanTaskHandoff(
+                "abcdef1", "Candidate", ["Feature.cs"],
+                new DecomposeStepVerification("passed", "dotnet test", "Passed."),
+                reviewedAt,
+                BaselineCommit: "1234567"),
+            VerificationHistory =
+            [
+                new PlanTaskVerificationReport(
+                    PlanTaskVerificationVerdict.HumanReviewRequired,
+                    "The implementation is supported; downstream ownership was unclear.",
+                    [], [], "Focused tests passed.", [], "abcdef1", reviewedAt),
+            ],
+        };
+        var plan = source with
+        {
+            LifecycleStatus = PlanLifecycleStatus.Executing,
+            Revision = "revision-2",
+            RevisionNumber = 2,
+            RevisedAt = reviewedAt.AddMinutes(1),
+            Tasks = [source.Tasks[0], reviewedTask],
+            RuntimeState = PlanRuntimeState.FromLegacy(source) with
+            {
+                CurrentOperation = new PlanRuntimeOperation(
+                    "review-operation", PlanRuntimeOperationKind.RetryAutomatedReview,
+                    PlanRuntimeOperationStatus.Active, DateTimeOffset.UtcNow,
+                    reviewedTask.TaskId),
+                Verification = new PlanRuntimeVerificationState(
+                    "review-operation", reviewedTask.TaskId, "revision-2",
+                    PlanRuntimeVerificationStatus.Running, "abcdef1", 0),
+            },
+        };
+
+        var decision = PlanExecutionBoundaryPolicy.ResolvePreIterationDecision(
+            plan,
+            DecomposeGroupExecutionState.AwaitingApproval);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Action, Is.EqualTo(PlanPreIterationBoundaryAction.Continue));
+            Assert.That(
+                PlanRevisionReviewPolicy.IsStaleHumanReviewTask(plan, reviewedTask.TaskId),
+                Is.True);
+            Assert.That(
+                PlanRevisionReviewPolicy.IsPendingAutomaticRecheck(plan, reviewedTask.TaskId),
+                Is.False);
+        });
+    }
+
     private static Plan MakePlan(string validationStatus, bool includeApprovalGate = false)
     {
         var tasks = new[]
