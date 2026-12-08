@@ -60,6 +60,29 @@ internal sealed class DecomposeRecoveryDispatchPolicyTests
             Is.True);
     }
 
+    [TestCase("continue-working")]
+    [TestCase("resume-verification")]
+    [TestCase("retry-as-written")]
+    public void EveryAcceptedContinuationAction_CanBeDurablyReplayed(string action)
+    {
+        var pending = PendingPlanContinuationState.Normalize(
+            new PendingPlanContinuationState(
+                " PLAN-1 ",
+                " revision-1 ",
+                action.ToUpperInvariant(),
+                DateTimeOffset.Now,
+                ExplicitPausedResumeAuthorized: true));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                DecomposeRecoveryDispatchPolicy.RequiresDurableContinuationClaim(action),
+                Is.True);
+            Assert.That(pending, Is.Not.Null);
+            Assert.That(pending!.Action, Is.EqualTo(action));
+        });
+    }
+
     [Test]
     public void LegacyContinuationWithoutAuthorization_DoesNotBypassPausedPlanGuard()
     {

@@ -209,6 +209,50 @@ internal sealed class PlanExecutionDecisionArchitectureTests
     }
 
     [Test]
+    public void RecoveryActionExecutionRouting_RemainsOutsideMainWindow()
+    {
+        var source = ReadSource("MainWindow.xaml.cs");
+        var transcriptCard = SourceRegion(
+            source,
+            "private void AppendDecomposeRecoveryActions(",
+            "private sealed record PendingPlanRecoveryAssessment(");
+        var responseDispatch = SourceRegion(
+            source,
+            "private async Task<bool> TryApplyDecomposeRecoveryFromResponseAsync(",
+            "private async Task<bool> ResumeSafelyResumablePlanAsync(");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(transcriptCard,
+                Does.Contain("PlanRecoveryExecutionRoutingPolicy.Resolve("));
+            Assert.That(transcriptCard,
+                Does.Not.Contain("primaryRecoveryAction?.Kind == PlanRecoveryPrimaryActionKind.ResumeVerification"));
+            Assert.That(responseDispatch,
+                Does.Contain("PlanRecoveryExecutionRoutingPolicy.ResolveProtocolAction(decision.Action)"));
+            Assert.That(responseDispatch,
+                Does.Not.Contain("decision.Action is \"resume-verification\" or \"assess-and-continue\""));
+        });
+    }
+
+    [Test]
+    public void RecoveryViewerFailure_NamesTheSelectedActionInsteadOfAssumingAcceptance()
+    {
+        var source = ReadSource("PlanViewerWindow.cs");
+        var region = SourceRegion(
+            source,
+            "if (onAdoptVerifiedCommitRange is not null && interruptedTask is not null)",
+            "if (!primaryOwnsContinuation && onContinueInterruptedTask is not null");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(region, Does.Contain("recoveryActionLabel"));
+            Assert.That(region, Does.Contain("Plan recovery action '{recoveryActionLabel}' failed"));
+            Assert.That(region, Does.Not.Contain("The completed step could not be accepted"));
+            Assert.That(region, Does.Not.Contain("Accept completed plan step failed"));
+        });
+    }
+
+    [Test]
     public void InitialPlanActions_DoNotContainLegacyUserAcceptanceBranches()
     {
         var source = ReadSource("MainWindow.xaml.cs");

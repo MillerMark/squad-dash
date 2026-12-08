@@ -14653,7 +14653,8 @@ public partial class MainWindow : Window
         }
 
         if (pendingDecision is not null &&
-            pendingDecision.Action is "continue-working" or "resume-verification" or "retry-as-written")
+            DecomposeRecoveryDispatchPolicy.RequiresDurableContinuationClaim(
+                pendingDecision.Action))
         {
             var existing = existingContinuation;
             if (existing is null ||
@@ -14967,38 +14968,32 @@ public partial class MainWindow : Window
         }
 
         var plan = PendingDecomposePlanAdapter.FromPlan(durablePlan);
-        if (decision.Action is "resume-verification" or "assess-and-continue")
+        switch (PlanRecoveryExecutionRoutingPolicy.ResolveProtocolAction(decision.Action))
         {
-            await AssessPlanRecoveryAsync(plan, recoveryTaskId);
-            return true;
+            case PlanRecoveryExecutionRoute.ResumeAutomatedReview:
+                await ResumeInterruptedTaskVerificationAsync(durablePlan, recoveryTaskId);
+                return true;
+            case PlanRecoveryExecutionRoute.AssessInterruptedWork:
+                await AssessPlanRecoveryAsync(plan, recoveryTaskId);
+                return true;
+            case PlanRecoveryExecutionRoute.OpenEvidence:
+                return durablePlan.LifecycleStatus == PlanLifecycleStatus.Interrupted &&
+                       await AcceptInterruptedStepAfterReviewAsync(
+                           durablePlan,
+                           decision.Action == "accept-step-follow-up"
+                               ? PlanTaskReviewNoteDisposition.FollowUp
+                               : PlanTaskReviewNoteDisposition.AcceptedRisk);
+            case PlanRecoveryExecutionRoute.RepairPlan:
+                QueueDecomposeReplan(plan, recoveryTaskId);
+                return true;
+            case PlanRecoveryExecutionRoute.RequestCorrections:
+                await QueuePlanRecoveryCorrectionAsync(plan, recoveryTaskId);
+                return true;
+            case PlanRecoveryExecutionRoute.RetryPlanTask:
+                return await RetryDecomposeTaskAsync(plan, recoveryTaskId);
+            default:
+                return false;
         }
-        if (decision.Action == "assess-current-work")
-        {
-            await AssessPlanRecoveryAsync(plan, recoveryTaskId, advisoryOnly: true);
-            return true;
-        }
-        if (decision.Action is "accept-step-complete" or "accept-step-follow-up" or "review-completed-work")
-        {
-            return durablePlan?.LifecycleStatus == PlanLifecycleStatus.Interrupted &&
-                   await AcceptInterruptedStepAfterReviewAsync(
-                       durablePlan,
-                       decision.Action == "accept-step-follow-up"
-                           ? PlanTaskReviewNoteDisposition.FollowUp
-                           : PlanTaskReviewNoteDisposition.AcceptedRisk);
-        }
-        if (decision.Action == "replan-failed-task")
-        {
-            QueueDecomposeReplan(plan, recoveryTaskId);
-            return true;
-        }
-        if (decision.Action == "request-corrections")
-        {
-            await QueuePlanRecoveryCorrectionAsync(plan, recoveryTaskId);
-            return true;
-        }
-        if (decision.Action is "continue-working" or "retry-as-written")
-            return await RetryDecomposeTaskAsync(plan, recoveryTaskId);
-        return false;
     }
 
     private async Task<bool> ResumeSafelyResumablePlanAsync(Plan displayedPlan)
@@ -17212,28 +17207,34 @@ public partial class MainWindow : Window
             durableReviewAttention is not null
                 ? planToAccept => AcceptInterruptedStepAfterReviewAsync(planToAccept)
                 : durablePlan?.LifecycleStatus == PlanLifecycleStatus.Interrupted && !isSafelyResumable
-                ? interruptedRecoveryAction?.Kind switch
+                ? PlanRecoveryExecutionRoutingPolicy.Resolve(interruptedRecoveryAction) switch
                 {
-                    PlanRecoverySurfaceActionKind.AcceptStep =>
+                    PlanRecoveryExecutionRoute.OpenEvidence =>
                         planToAccept => AcceptInterruptedStepAfterReviewAsync(planToAccept),
-                    PlanRecoverySurfaceActionKind.ResumeVerification when !hasRecoveryAssessment =>
-                        AssessInterruptedPlanFromDurableAsync,
-                    PlanRecoverySurfaceActionKind.ContinueWorking when !hasRecoveryAssessment =>
+                    PlanRecoveryExecutionRoute.ResumeAutomatedReview when !hasRecoveryAssessment =>
                         async current =>
                         {
                             var currentTaskId = current.InterruptionData?.InterruptedTaskId;
                             if (string.IsNullOrWhiteSpace(currentTaskId)) return false;
-                            if (string.Equals(
-                                    interruptedRecoveryAction.ProtocolAction,
-                                    "request-corrections",
-                                    StringComparison.Ordinal))
-                            {
-                                await QueuePlanRecoveryCorrectionAsync(
-                                    PendingDecomposePlanAdapter.FromPlan(current), currentTaskId);
-                                return true;
-                            }
-                            return await RetryDecomposeTaskAsync(
+                            await ResumeInterruptedTaskVerificationAsync(current, currentTaskId);
+                            return true;
+                        },
+                    PlanRecoveryExecutionRoute.RequestCorrections when !hasRecoveryAssessment =>
+                        async current =>
+                        {
+                            var currentTaskId = current.InterruptionData?.InterruptedTaskId;
+                            if (string.IsNullOrWhiteSpace(currentTaskId)) return false;
+                            await QueuePlanRecoveryCorrectionAsync(
                                 PendingDecomposePlanAdapter.FromPlan(current), currentTaskId);
+                            return true;
+                        },
+                    PlanRecoveryExecutionRoute.RetryPlanTask when !hasRecoveryAssessment =>
+                        async current =>
+                        {
+                            var currentTaskId = current.InterruptionData?.InterruptedTaskId;
+                            return !string.IsNullOrWhiteSpace(currentTaskId) &&
+                                   await RetryDecomposeTaskAsync(
+                                       PendingDecomposePlanAdapter.FromPlan(current), currentTaskId);
                         },
                     _ => null,
                 }
@@ -17249,12 +17250,17 @@ public partial class MainWindow : Window
                 {
                     var currentTaskId = current.InterruptionData?.InterruptedTaskId;
                     if (string.IsNullOrWhiteSpace(currentTaskId)) return;
-                    if (string.Equals(continueAction.ProtocolAction, "request-corrections", StringComparison.Ordinal))
-                        _ = QueuePlanRecoveryCorrectionAsync(
-                            PendingDecomposePlanAdapter.FromPlan(current), currentTaskId);
-                    else
-                        _ = RetryDecomposeTaskAsync(
-                            PendingDecomposePlanAdapter.FromPlan(current), currentTaskId);
+                    switch (PlanRecoveryExecutionRoutingPolicy.Resolve(continueAction))
+                    {
+                        case PlanRecoveryExecutionRoute.RequestCorrections:
+                            _ = QueuePlanRecoveryCorrectionAsync(
+                                PendingDecomposePlanAdapter.FromPlan(current), currentTaskId);
+                            return;
+                        case PlanRecoveryExecutionRoute.RetryPlanTask:
+                            _ = RetryDecomposeTaskAsync(
+                                PendingDecomposePlanAdapter.FromPlan(current), currentTaskId);
+                            return;
+                    }
                 }
                 : hasRecoveryAssessment
             ? current =>
@@ -25047,25 +25053,43 @@ public partial class MainWindow : Window
                     AddAsyncAction(
                         action.Label,
                         action.Hint,
-                        async () => await AssessPlanRecoveryAsync(plan, taskId));
+                        async () =>
+                        {
+                            switch (PlanRecoveryExecutionRoutingPolicy.Resolve(action))
+                            {
+                                case PlanRecoveryExecutionRoute.ResumeAutomatedReview:
+                                    await ResumeInterruptedTaskVerificationAsync(
+                                        durablePlan ?? throw new InvalidOperationException(
+                                            "The durable plan is no longer available."),
+                                        taskId);
+                                    return;
+                                case PlanRecoveryExecutionRoute.RetryPlanTask:
+                                    await RetryDecomposeTaskAsync(plan, taskId);
+                                    return;
+                                default:
+                                    throw new InvalidOperationException(
+                                        "The verification recovery action no longer has a valid execution route.");
+                            }
+                        });
                     break;
                 case PlanRecoverySurfaceActionKind.ContinueWorking:
-                    if (string.Equals(action.ProtocolAction, "request-corrections", StringComparison.Ordinal))
+                    switch (PlanRecoveryExecutionRoutingPolicy.Resolve(action))
                     {
-                        AddAsyncAction(
-                            action.Label,
-                            action.Hint,
-                            async () => await QueuePlanRecoveryCorrectionAsync(
-                                plan,
-                                taskId,
-                                exhaustedReviewNoteBox?.Text));
-                    }
-                    else
-                    {
-                        AddAsyncAction(
-                            action.Label,
-                            action.Hint,
-                            async () => await RetryDecomposeTaskAsync(plan, taskId));
+                        case PlanRecoveryExecutionRoute.RequestCorrections:
+                            AddAsyncAction(
+                                action.Label,
+                                action.Hint,
+                                async () => await QueuePlanRecoveryCorrectionAsync(
+                                    plan,
+                                    taskId,
+                                    exhaustedReviewNoteBox?.Text));
+                            break;
+                        case PlanRecoveryExecutionRoute.RetryPlanTask:
+                            AddAsyncAction(
+                                action.Label,
+                                action.Hint,
+                                async () => await RetryDecomposeTaskAsync(plan, taskId));
+                            break;
                     }
                     break;
                 case PlanRecoverySurfaceActionKind.RepairReviewInstructions:
@@ -25447,10 +25471,22 @@ public partial class MainWindow : Window
             recoveryActionHint,
             async () =>
             {
-                if (primaryRecoveryAction?.Kind == PlanRecoveryPrimaryActionKind.ResumeVerification)
-                    await AssessPlanRecoveryAsync(plan, taskId);
-                else
-                    await RetryDecomposeTaskAsync(plan, taskId);
+                switch (PlanRecoveryExecutionRoutingPolicy.Resolve(primaryRecoveryAction))
+                {
+                    case PlanRecoveryExecutionRoute.ResumeAutomatedReview:
+                        await ResumeInterruptedTaskVerificationAsync(
+                            durablePlan ?? throw new InvalidOperationException(
+                                "The durable plan is no longer available."),
+                            taskId);
+                        return;
+                    case PlanRecoveryExecutionRoute.RetryPlanTask:
+                    case PlanRecoveryExecutionRoute.Unknown when primaryRecoveryAction is null:
+                        await RetryDecomposeTaskAsync(plan, taskId);
+                        return;
+                    default:
+                        throw new InvalidOperationException(
+                            "The plan recovery action no longer has a valid execution route.");
+                }
             });
         blocks.Add(TranscriptQuickReplyFactory.CreateContainer(
             panel,
@@ -25610,7 +25646,7 @@ public partial class MainWindow : Window
                 {
                     cardTag.SetActionsEnabled(true);
                     if (removeAfterAction) panel.Visibility = Visibility.Visible;
-                    HandleUiCallbackException("Decompose recovery", ex);
+                    HandleUiCallbackException($"Plan recovery: {label}", ex);
                 }
             };
             panel.Children.Add(button);
@@ -25802,28 +25838,6 @@ public partial class MainWindow : Window
         int RepairAttempts = 0,
         int RepositoryChangeRetries = 0);
 
-    private async Task<bool> AssessInterruptedPlanFromDurableAsync(Plan plan)
-    {
-        if (PlanExecutionBoundaryPolicy.SelectValidation(plan) is { } validation)
-        {
-            PrepareForHostRecoveryAction();
-            ShowSystemTranscriptEntry(
-                $"Resuming “{plan.Title}” at validation “{validation.Title}.” Completed implementation steps will not be repeated.");
-            return await StartDecomposeLoopAsync(
-                plan.PlanId,
-                resumeFromIteration: plan.InterruptionData?.LoopIteration ?? 0,
-                expectedRevision: plan.Revision);
-        }
-
-        var taskId = plan.InterruptionData?.InterruptedTaskId
-            ?? plan.Progress.ExecutingTaskId
-            ?? plan.Tasks.FirstOrDefault(task => task.Status != PlanTaskStatus.Complete)?.TaskId;
-        if (string.IsNullOrWhiteSpace(taskId))
-            throw new InvalidOperationException("SquadDash cannot identify the interrupted task to assess.");
-        await AssessPlanRecoveryAsync(PendingDecomposePlanAdapter.FromPlan(plan), taskId);
-        return true;
-    }
-
     private async Task ContinueInterruptedPlanFromDurableAsync(Plan plan)
     {
         try
@@ -25851,22 +25865,18 @@ public partial class MainWindow : Window
                 taskId,
                 currentHead,
                 (ancestor, descendant) => IsCachedRecoveryAncestor(ancestor, descendant));
-            switch (action.Kind)
+            switch (PlanRecoveryExecutionRoutingPolicy.Resolve(action))
             {
-                case PlanRecoveryPrimaryActionKind.AcceptStep:
-                case PlanRecoveryPrimaryActionKind.AcceptUnattributedStep:
-                case PlanRecoveryPrimaryActionKind.AcceptRejectedNoOp:
-                case PlanRecoveryPrimaryActionKind.ApproveAmendment:
+                case PlanRecoveryExecutionRoute.OpenEvidence:
                     // Acceptance is a human decision. Open the evidence-bearing surface instead
                     // of silently accepting work from the Plans panel's compact resume control.
                     OpenPlanFromStore(durable);
                     return;
-                case PlanRecoveryPrimaryActionKind.ResumeVerification:
+                case PlanRecoveryExecutionRoute.ResumeAutomatedReview:
                     PrepareForHostRecoveryAction();
                     await ResumeInterruptedTaskVerificationAsync(durable, taskId);
                     return;
-                case PlanRecoveryPrimaryActionKind.RetryVerification:
-                case PlanRecoveryPrimaryActionKind.ContinueWorking:
+                case PlanRecoveryExecutionRoute.RetryPlanTask:
                     PrepareForHostRecoveryAction();
                     await RetryDecomposeTaskAsync(PendingDecomposePlanAdapter.FromPlan(durable), taskId);
                     return;

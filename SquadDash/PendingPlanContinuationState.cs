@@ -18,14 +18,18 @@ internal sealed record PendingPlanContinuationState(
         if (state is null ||
             string.IsNullOrWhiteSpace(state.PlanId) ||
             string.IsNullOrWhiteSpace(state.Revision) ||
-            state.Action is not ("continue-working" or "resume-verification"))
+            string.IsNullOrWhiteSpace(state.Action))
+            return null;
+
+        var normalizedAction = state.Action.Trim().ToLowerInvariant();
+        if (!DecomposeRecoveryDispatchPolicy.RequiresDurableContinuationClaim(normalizedAction))
             return null;
 
         return state with
         {
             PlanId = state.PlanId.Trim(),
             Revision = state.Revision.Trim(),
-            Action = state.Action.Trim().ToLowerInvariant(),
+            Action = normalizedAction,
             RecordedAt = state.RecordedAt.ToUniversalTime(),
         };
     }

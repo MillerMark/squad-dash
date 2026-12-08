@@ -1472,15 +1472,16 @@ internal sealed class PlanViewerWindow : ChromedWindow
 
             if (onAdoptVerifiedCommitRange is not null && interruptedTask is not null)
             {
-                var acceptButton = TranscriptQuickReplyFactory.CreateButton(
-                    currentInterruptedPrimaryAction?.Label ??
-                    _interruptedPrimaryActionLabel ?? $"{stepLabel} Is Complete", quickReplyFontSize,
+                var recoveryActionLabel = currentInterruptedPrimaryAction?.Label ??
+                    _interruptedPrimaryActionLabel ?? $"{stepLabel} Is Complete";
+                var recoveryButton = TranscriptQuickReplyFactory.CreateButton(
+                    recoveryActionLabel, quickReplyFontSize,
                     toolTip: ToolTipHelper.MakeThemedToolTip(
                         currentInterruptedPrimaryAction?.Hint ??
                         _interruptedPrimaryActionHint ??
                         $"Use the evidence links in this viewer, then mark only {stepLabel} complete and continue the plan."));
-                acceptButton.Focusable = false;
-                acceptButton.Click += async (_, _) =>
+                recoveryButton.Focusable = false;
+                recoveryButton.Click += async (_, _) =>
                 {
                     if (!TryLeaveInspectorEdit()) return;
                     ClearActionStatus();
@@ -1491,17 +1492,20 @@ internal sealed class PlanViewerWindow : ChromedWindow
                         else
                         {
                             assessmentPanel.IsEnabled = true;
-                            EnsureActionStatus("The completed step could not be accepted. The plan remains stopped for review.");
+                            EnsureActionStatus(
+                                $"“{recoveryActionLabel}” could not finish. The plan remains stopped at this step.");
                         }
                     }
                     catch (Exception ex)
                     {
                         assessmentPanel.IsEnabled = true;
-                        SquadDashTrace.Write(TraceCategory.General, $"Accept completed plan step failed: {ex}");
-                        ShowActionStatus("Completed step could not be accepted", ex.Message);
+                        SquadDashTrace.Write(
+                            TraceCategory.General,
+                            $"Plan recovery action '{recoveryActionLabel}' failed: {ex}");
+                        ShowActionStatus($"{recoveryActionLabel} could not finish", ex.Message);
                     }
                 };
-                assessmentPanel.Children.Add(acceptButton);
+                assessmentPanel.Children.Add(recoveryButton);
             }
             if (!primaryOwnsContinuation && onContinueInterruptedTask is not null && interruptedTask is not null &&
                 currentContinueAction is not null)

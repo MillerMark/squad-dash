@@ -5,13 +5,16 @@ internal static class DecomposeRecoveryDispatchPolicy
     internal static bool ShouldDefer(bool promptRunning, bool loopRunning) =>
         promptRunning || loopRunning;
 
+    internal static bool RequiresDurableContinuationClaim(string? action) =>
+        action is "continue-working" or "resume-verification" or "retry-as-written";
+
     internal static bool AllowsPausedPlanContinuation(
         bool planIsPaused,
         string? action,
         string? userPrompt,
         bool hasDurableContinuationClaim)
     {
-        if (!planIsPaused || action is not ("continue-working" or "resume-verification" or "retry-as-written"))
+        if (!planIsPaused || !RequiresDurableContinuationClaim(action))
             return true;
 
         // Once an explicitly-authorized continuation has been durably claimed, deferred
