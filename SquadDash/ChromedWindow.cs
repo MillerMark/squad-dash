@@ -29,11 +29,20 @@ internal class ChromedWindow : Window {
     private SolidColorBrush? _hoverBrushInstance;
     private Border?          _outerBorderInstance;
     private bool             _hoverActive;
+    private readonly double  _resizeBorderThickness;
 
     private const int WM_MOUSEMOVE  = 0x0200;
     private const int WM_MOUSELEAVE = 0x02A3;
     private const int WM_NCRBUTTONUP = 0x00A5;
+    private const int WM_NCHITTEST = 0x0084;
     private const int HTCAPTION = 2;
+    internal const int HTLEFT = 10, HTRIGHT = 11, HTTOP = 12, HTTOPLEFT = 13,
+        HTTOPRIGHT = 14, HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
+
+    internal const double DefaultResizeBorderThickness = 7;
+
+    // Corners get a larger grab zone along each edge so diagonal resizing is easy to hit.
+    internal const double MinimumCornerGripLength = 16;
 
     /// <summary>
     /// Applies the standard SquadDash custom chrome to the window.
@@ -45,18 +54,19 @@ internal class ChromedWindow : Window {
     /// </param>
     /// <param name="resizeMode">Defaults to CanResizeWithGrip.</param>
     /// <param name="resizeBorderThickness">
-    /// Width of the invisible resize hit-test border. Default 6. Pass 0 for
+    /// Width of the invisible resize hit-test border. Default 7. Pass 0 for
     /// non-resizable windows (ResizeMode.NoResize) to suppress the hit-test region.
     /// </param>
     protected ChromedWindow(
         double     captionHeight          = 36,
         ResizeMode resizeMode             = ResizeMode.CanResizeWithGrip,
-        double     resizeBorderThickness  = 6) {
+        double     resizeBorderThickness  = DefaultResizeBorderThickness) {
 
         WindowStyle        = WindowStyle.None;
         AllowsTransparency = true;
         Background         = Brushes.Transparent;
         ResizeMode         = resizeMode;
+        _resizeBorderThickness = Math.Max(0, resizeBorderThickness);
 
         WindowChrome.SetWindowChrome(this, new WindowChrome {
             CaptionHeight         = captionHeight,
@@ -79,6 +89,18 @@ internal class ChromedWindow : Window {
     {
         switch (msg)
         {
+            case WM_NCHITTEST:
+                // Content marked IsHitTestVisibleInChrome (e.g. the titled-window content
+                // holder) would otherwise shrink WindowChrome's resize border to the thin
+                // visible outline. This hook runs before WindowChrome's, so resolve the
+                // full resize zone here.
+                if (TryGetResizeHitTest(lParam) is { } resizeHit)
+                {
+                    handled = true;
+                    return new IntPtr(resizeHit);
+                }
+                break;
+
             case WM_NCRBUTTONUP:
                 if (wParam == HTCAPTION && TitleLabel is { ContextMenu: { } menu } titleLabel)
                 {
@@ -113,6 +135,61 @@ internal class ChromedWindow : Window {
                 break;
         }
         return IntPtr.Zero;
+    }
+
+    private int? TryGetResizeHitTest(IntPtr lParam)
+    {
+        if (_resizeBorderThickness <= 0 ||
+            WindowState != WindowState.Normal ||
+            ResizeMode is not (ResizeMode.CanResize or ResizeMode.CanResizeWithGrip))
+            return null;
+
+        Point point;
+        try
+        {
+            point = PointFromScreen(new Point(
+                unchecked((short)lParam.ToInt64()),
+                unchecked((short)(lParam.ToInt64() >> 16))));
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+
+        return GetResizeHitTest(point, new Size(ActualWidth, ActualHeight), _resizeBorderThickness);
+    }
+
+    /// <summary>
+    /// Maps a window-relative point (DIPs) to a Win32 sizing hit-test code, or null when
+    /// the point is not within the resize border.
+    /// </summary>
+    internal static int? GetResizeHitTest(Point point, Size size, double thickness)
+    {
+        if (thickness <= 0 || size.Width <= 0 || size.Height <= 0 ||
+            point.X < 0 || point.Y < 0 || point.X >= size.Width || point.Y >= size.Height)
+            return null;
+
+        var left = point.X < thickness;
+        var right = point.X >= size.Width - thickness;
+        var top = point.Y < thickness;
+        var bottom = point.Y >= size.Height - thickness;
+        if (!left && !right && !top && !bottom)
+            return null;
+
+        var corner = Math.Max(MinimumCornerGripLength, thickness * 2);
+        var nearLeft = point.X < corner;
+        var nearRight = point.X >= size.Width - corner;
+        var nearTop = point.Y < corner;
+        var nearBottom = point.Y >= size.Height - corner;
+
+        if ((top && nearLeft) || (left && nearTop)) return HTTOPLEFT;
+        if ((top && nearRight) || (right && nearTop)) return HTTOPRIGHT;
+        if ((bottom && nearLeft) || (left && nearBottom)) return HTBOTTOMLEFT;
+        if ((bottom && nearRight) || (right && nearBottom)) return HTBOTTOMRIGHT;
+        if (left) return HTLEFT;
+        if (right) return HTRIGHT;
+        if (top) return HTTOP;
+        return HTBOTTOM;
     }
 
     /// <summary>
