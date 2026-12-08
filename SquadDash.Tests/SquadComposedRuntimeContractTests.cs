@@ -63,7 +63,8 @@ internal sealed class SquadComposedRuntimeContractTests {
         var probe = typeof(App.SquadSdkProcess).GetMethod("ProbeBridgeHealthAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
         Assert.That(await (Task<bool>)probe.Invoke(bridge, null)!, Is.True, "Correlated host transport health, not provider health.");
         await bridge.RunBoundPromptAsync(prompt.PromptText, fixture.Project, origin, session).WaitAsync(TimeSpan.FromSeconds(30));
-        await bridge.RunNamedAgentDirectAsync("fixture-agent", "Review Foo.cs", null, fixture.Project, session)
+        await bridge.RunNamedAgentDirectAsync(targetAgentHandle: "fixture-agent", selectedOption: "Review Foo.cs",
+            handoffContext: null, workingDirectory: fixture.Project, coordinatorSessionId: session)
             .WaitAsync(TimeSpan.FromSeconds(30));
         await bridge.RunNamedAgentDelegationAsync("Review Foo.cs", "fixture-agent", fixture.Project, session)
             .WaitAsync(TimeSpan.FromSeconds(30));
@@ -91,18 +92,18 @@ internal sealed class SquadComposedRuntimeContractTests {
             "The same session remains protected after either upgrade or rollback; ordinary tools still execute.");
         Assert.That(resumed[^1].GetProperty("allowed").GetInt32(), Is.GreaterThan(0));
         Assert.That(resumed[^1].GetProperty("denied").GetInt32(), Is.GreaterThan(0));
-        var namedSession = resumed.First(row => row.GetProperty("route").GetString() == "named_agent")
-            .GetProperty("sessionId").GetString();
-        await bridge.RunNamedAgentDirectAsync("fixture-agent", "Review Foo.cs", namedSession, fixture.Project, session)
+        await bridge.RunNamedAgentDirectAsync(targetAgentHandle: "fixture-agent", selectedOption: "Review Foo.cs",
+            handoffContext: null, workingDirectory: fixture.Project, coordinatorSessionId: session)
             .WaitAsync(TimeSpan.FromSeconds(30));
-        AssertInheritedNamedProtection(fixture, ExpectedProtection(layout, switchedVersion, managed));
+        AssertNewNamedChildInheritsProtection(fixture, ExpectedProtection(layout, switchedVersion, managed), session);
         Assert.That(launches, Is.EqualTo(1), "Runtime switching must not substitute another assembled bridge.");
 
         await fixture.SelectAsync(version);
         Assert.That(fixture.Adapter.RuntimeBinding!.Generation, Is.GreaterThan(switched.Generation));
-        await bridge.RunNamedAgentDirectAsync("fixture-agent", "Review Foo.cs", null, fixture.Project, session)
+        await bridge.RunNamedAgentDirectAsync(targetAgentHandle: "fixture-agent", selectedOption: "Review Foo.cs",
+            handoffContext: null, workingDirectory: fixture.Project, coordinatorSessionId: session)
             .WaitAsync(TimeSpan.FromSeconds(30));
-        AssertInheritedNamedProtection(fixture, ExpectedProtection(layout, version, managed));
+        AssertNewNamedChildInheritsProtection(fixture, ExpectedProtection(layout, version, managed), session);
         Assert.That(fixture.Snapshot(), Is.EqualTo(originalTrees), "Discovery, prompting and deterministic sessions must not repair state.");
         await ExerciseUpgradeAndReopen(fixture, version, originalTrees);
         Assert.That(fixture.Processes.Calls, Has.Count.EqualTo(3));
@@ -136,15 +137,26 @@ internal sealed class SquadComposedRuntimeContractTests {
             return document.RootElement.Clone();
         }).ToArray();
 
-    private static void AssertInheritedNamedProtection(ComposedFixture fixture, bool wireProtection) {
+    private static void AssertNewNamedChildInheritsProtection(ComposedFixture fixture, bool wireProtection,
+        string coordinatorSessionId) {
         var log = ReadLog(fixture);
         var request = log.Last(row => row.GetProperty("type").GetString() == "named_agent");
         Assert.That(request.GetProperty("protectCasting").GetBoolean(), Is.EqualTo(wireProtection));
-        var evidence = log.Last(row => row.GetProperty("type").GetString() == "composed_hook_evidence");
+        Assert.That(request.GetProperty("sessionId").GetString(), Is.EqualTo(coordinatorSessionId));
+        Assert.That(request.TryGetProperty("handoffContext", out _), Is.False,
+            "No child session identity is supplied as handoff context.");
+        Assert.That(request.TryGetProperty("namedAgentSessionId", out _), Is.False,
+            "The composed host call requests a fresh named child, not cached-child reuse.");
+        var hookEvidence = log.Where(row => row.GetProperty("type").GetString() == "composed_hook_evidence").ToArray();
+        var evidence = hookEvidence[^1];
         Assert.That(evidence.GetProperty("route").GetString(), Is.EqualTo("named_agent"));
         Assert.That(evidence.GetProperty("requestId").GetString(), Is.EqualTo(request.GetProperty("requestId").GetString()));
+        var childSessionId = evidence.GetProperty("sessionId").GetString();
+        Assert.That(childSessionId, Is.Not.Null.And.Not.Empty);
+        Assert.That(hookEvidence.SkipLast(1).Select(row => row.GetProperty("sessionId").GetString()),
+            Does.Not.Contain(childSessionId), "A fresh child is created rather than reusing any earlier session.");
         Assert.That(evidence.GetProperty("protectCasting").GetBoolean(), Is.True,
-            "New and resumed named children must inherit sticky parent protection, even when their wire flag is false.");
+            "The fresh named child inherits sticky parent protection, even when its wire flag is false.");
         Assert.That(evidence.GetProperty("allowed").GetInt32(), Is.GreaterThan(0));
         Assert.That(evidence.GetProperty("denied").GetInt32(), Is.GreaterThan(0));
     }

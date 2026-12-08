@@ -62,7 +62,7 @@
         { "path": "Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\index.js", "bytes": 3139, "sha256": "0990fd4a21661adee4eac917e2c31468c404c62ab197eaf2f7ea33f4f8d14ee9", "role": "installed-sdk-entry-not-pristine-release-archive" },
         { "path": "Squad.SDK\\offline-test-guard.mjs", "bytes": 4767, "sha256": "f4e4f0d1a4f70e593bf7fb9bc1d62d01a29d9f6377c50ac0111c23468472b403", "role": "required-network-process-guard" },
         { "path": "SquadDash.Tests\\Fixtures\\SquadCompatibility\\composed-bridge.mjs", "bytes": 13277, "sha256": "8c5806a8d3d8cf565f33b95f67f7332ee62b45d63135bbd7eda3f2c7fe5b6381", "role": "deterministic-transport-and-fake-provider-seam" },
-        { "path": "SquadDash.Tests\\SquadComposedRuntimeContractTests.cs", "bytes": 29151, "sha256": "fa28a39118b303eb87a66fd2e442868407518af1d297ed4db6801d72263cfbd0", "role": "composed-test-source-at-execution" }
+        { "path": "SquadDash.Tests\\SquadComposedRuntimeContractTests.cs", "bytes": 30216, "sha256": "d55e597031fb878537611add60793b895ad6c205c466b07fcb2c3c74c97c7f98", "role": "composed-test-source-after-named-child-evidence-correction" }
       ],
       "coverage": {
         "requirementId": "composed-runtime-contract",
@@ -74,7 +74,18 @@
         "workspaceInputs": "All 18 immutable task001 layouts, with casting registry present, crossed with all five CLI output inputs (90), plus managed-registry local state crossed with the same five (5). CLI outputs and managed metadata are synthetic policy inputs, not released artifact or producer-schema qualification.",
         "productionComposition": "ProductionApp assembly types: selected CLI resolution via fake process output, opening, runtime assessment/publication, roster/prompt construction, Personal Squad lane decision, generation changes/stale-binding rejection, SquadSdkProcess JSONL transport into real SquadBridgeService session/hook/delegation code, bound upgrade preview/approval/preparation/apply/recovery and repeated opening.",
         "upgradeBoundary": "Four 0.12 project-local layouts exercise approved simulated partial failure, two byte-preserving failed opens, explicit restore, fresh preview and successful retry/doctor. Managed-local 0.12 has a reference preview but approved Apply is blocked with retained recovery/pending state and two byte-identical opens. All other rows retain Unavailable preview, no command execution, and two byte-preserving opens after a stored deferral.",
-        "hookBoundary": "Actual pre-tool and permission hooks allow ordinary edits, reads, shell/build/git inputs and guarded delegation; deny direct protected writes and recognizable PowerShell/CLI casting mutations. Shell/build/git/casting command strings are hook inputs only, never executed. Real roster-to-temporary-child delegation supplies false protection yet inherits parent state. New and resumed direct named children retain parent protection after switching, including false wire flags on legacy downgrades.",
+        "hookBoundary": "Actual pre-tool and permission hooks allow ordinary edits, reads, shell/build/git inputs and guarded delegation; deny direct protected writes and recognizable PowerShell/CLI casting mutations. Shell/build/git/casting command strings are hook inputs only, never executed. Real roster-to-temporary-child delegation supplies false protection yet inherits parent state. Fresh direct named children have identities distinct from every earlier session and inherit parent protection after switching, including false wire flags on legacy downgrades. This composed host path does not exercise cached-child reuse.",
+        "cachedChildServiceEvidence": {
+          "scope": "Separate guarded offline SquadBridgeService tests, not composed host transport coverage.",
+          "path": "Squad.SDK\\squadService.prompt.test.mjs",
+          "testNames": [
+            "direct named children share parent protection despite a fresh false assessment (true)",
+            "direct named children share parent protection despite a fresh false assessment (false)",
+            "cached direct named sessions cannot be rebound to a different parent protection tree"
+          ],
+          "assertions": "The first two tests explicitly pass namedAgentSessionId for the original child, assert no extra provider session is created, and assert shared parent protection and hook outcomes. The third rejects reparenting that cached child into a different protection tree.",
+          "commandFromSquadSdk": "npm test"
+        },
         "falsifiability": [
           "Stale bindings throw before transport-log bytes change.",
           "Independent fixture wire/lineage expectations assert real hook allow/deny outcomes, including false child protection and false named-agent wire flags.",
