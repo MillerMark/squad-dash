@@ -7,6 +7,44 @@ namespace SquadDash.Tests;
 internal sealed class PlanTaskVerificationTests
 {
     [Test]
+    public void AcceptancePresentation_ShowsNonBlockingObservationsImmediately()
+    {
+        var result = new PlanTaskVerificationResult(
+            "P", "P-2", "rev", "abcdef1", PlanTaskVerificationVerdict.Accepted,
+            "The current step is complete.", [], [], "Focused checks pass.", [],
+            OutOfScopeObservations:
+            [
+                "Exact 2.x release testing still needs an assigned future step.",
+                "  Exact 2.x release testing still needs an assigned future step.  ",
+            ]);
+
+        var message = PlanTaskVerificationAcceptancePresentation.Build("Step 2", result);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(message, Does.StartWith("Work verified · \"Step 2\"."));
+            Assert.That(message, Does.Contain("Non-blocking follow-up note:"));
+            Assert.That(message, Does.Contain(
+                "- Exact 2.x release testing still needs an assigned future step."));
+            Assert.That(message, Does.Contain("The plan will continue."));
+            Assert.That(message.Split("Exact 2.x release testing", StringSplitOptions.None),
+                Has.Length.EqualTo(2), "Duplicate observations should be collapsed.");
+        });
+    }
+
+    [Test]
+    public void AcceptancePresentation_WithoutObservationsRemainsCompact()
+    {
+        var result = new PlanTaskVerificationResult(
+            "P", "P-2", "rev", "abcdef1", PlanTaskVerificationVerdict.Accepted,
+            "The current step is complete.", [], [], "Focused checks pass.", []);
+
+        Assert.That(
+            PlanTaskVerificationAcceptancePresentation.Build("Step 2", result),
+            Is.EqualTo("Work verified · \"Step 2\". The current step is complete."));
+    }
+
+    [Test]
     public void RecoveryPolicy_RestoredVerificationPreservesConsumedReworkBudget()
     {
         var task = new PlanTask(
@@ -1017,7 +1055,13 @@ internal sealed class PlanTaskVerificationTests
             Assert.That(prompt, Does.Contain("candidate handoff declares it in `deferredWork`"));
             Assert.That(prompt, Does.Contain("plan-authored downstream integration"));
             Assert.That(prompt, Does.Contain("does not belong in the current handoff's `deferredWork`"));
-            Assert.That(prompt, Does.Contain("report `human-review-required` as a warning instead of rejecting the task"));
+            Assert.That(prompt, Does.Contain("uncertainty prevents a decision about the current task"));
+            Assert.That(prompt, Does.Contain("merely consumes, approves, packages, or promotes"));
+            Assert.That(prompt, Does.Contain("accept the current task and preserve the concern in `outOfScopeObservations`"));
+            Assert.That(prompt, Does.Contain("do not block this step"));
+            Assert.That(prompt, Does.Contain("do not begin with an unclear pronoun such as 'this'"));
+            Assert.That(prompt, Does.Contain("Use `impact` only for the consequence"));
+            Assert.That(prompt, Does.Contain("In the user-facing `humanReview` fields, do not use internal phrases"));
             Assert.That(prompt, Does.Contain("`P-2` — Wire consumer"));
             Assert.That(prompt, Does.Contain("Use the source from the running application"));
             Assert.That(prompt, Does.Contain("This is an efficiency review, not a new acceptance gate"));

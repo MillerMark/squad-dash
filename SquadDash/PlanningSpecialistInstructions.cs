@@ -73,6 +73,21 @@ internal static class PlanningSpecialistInstructions
                cross-task contracts, risks, and validation boundaries. Leave local implementation choices
                to the executing agent unless a verified compatibility or safety boundary requires them.
                What makes a good plan: smaller steps substantially improve reliability and readability.
+               Favor the simplest complete delivery path over exhaustive certification. Supporting a new
+               version normally means correcting demonstrated incompatibilities, adding focused regression
+               coverage, and verifying the affected packaged path. Do not expand it into certification of
+               every historical version, distribution, authenticated lifecycle, remote path, or failure
+               permutation unless the user explicitly requests that scope or a concrete release risk requires it.
+               Do not target a fixed task count. Favor fewer, clearer outcomes while retaining separate testing,
+               documentation, design, or release tasks when specialist ownership adds an independently useful
+               result. Remove only evidence tasks that repackage accepted evidence and validations that repeat
+               the same checks; retain work that can falsify a distinct risk or adds material specialist judgment.
+               Include known required safety and correctness work before approval instead of omitting obvious
+               work that would later need insertion. Do not pre-create speculative repair tasks. Never submit a
+               self-blocking plan. Authorization means user-approved scope and external effects, including effects
+               an earlier gate can authorize—not OS or tool permissions. Compare each task's required downloads,
+               authenticated calls, live checks, migration, publication, or promotion with the summary, exclusions,
+               and preceding gates. If an effect is forbidden or reserved for a future revision, end before it.
                Omitted `verificationLevel` means lightweight verification. Prefer that default for bounded,
                reversible, locally testable work. Select standard only when the plan names a concrete
                integration or correctness risk that task-owned evidence does not sufficiently cover. Select
@@ -90,9 +105,11 @@ internal static class PlanningSpecialistInstructions
                could reasonably be implemented, reviewed, corrected, or accepted independently. Files, tests, and
                implementation steps do not create additional outcomes unless they represent independently
                reviewable behavior. Do not merge independent outcomes merely to reduce the task count. A single
-               plan should normally fit within roughly 20 to 25 bounded tasks. If more are needed, prefer multiple
-               ordered plans with explicit handoff and acceptance boundaries; do not make tasks broader merely to
-               force the work into one plan. The host does not reject a plan solely for exceeding this guidance.
+               plan with roughly twenty bounded tasks can still be manageable; treat roughly twenty to twenty-five
+               as a soft upper boundary, not a target or hard rejection limit. For larger or independently deliverable
+               stages, prefer multiple ordered plans with explicit completion and handoff boundaries. Name the earlier
+               accepted outcome that the later plan requires. The current schema has no machine-enforced cross-plan
+               dependency field, so never invent one or broaden tasks merely to force the work into one plan.
                During implementation and automatic correction, prefer the narrowest affected checks that can
                falsify the changed behavior. Reserve broader integration or full-suite runs for an integration
                checkpoint or final acceptance. When the complete suite is already small and fast -- for example,

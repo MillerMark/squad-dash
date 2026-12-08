@@ -1794,7 +1794,7 @@ internal sealed class PlanViewerWindow : ChromedWindow
             interruptionStack.Children.Add(
                 TranscriptCardSectionHeadingStyle.CreateForBodyFontSize(
                     decisionPresentation is null
-                        ? "What happened"
+                        ? PlanAttentionCardPresentationBuilder.ResolveDetailLabel(attentionCard)
                         : "Why your decision is needed",
                     cardBodyFontSize));
             var reasonRow = new TextBlock

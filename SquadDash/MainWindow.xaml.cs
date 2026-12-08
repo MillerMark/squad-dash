@@ -19439,8 +19439,9 @@ public partial class MainWindow : Window
                 VerificationReworkCount = 0,
             });
             _conversationManager.UpdateActiveLoopExecutionState(cleared);
-            ScheduleDecomposeSystemEntry(
-                $"Work verified · \"{_CodeHealthGroupRunner.GetCurrentStepTitle() ?? taskId}\". {verification.Summary}");
+            ScheduleDecomposeSystemEntry(PlanTaskVerificationAcceptancePresentation.Build(
+                _CodeHealthGroupRunner.GetCurrentStepTitle() ?? taskId,
+                verification));
             await CompleteAcceptedReviewAsync(groupId, taskId);
             return;
         }
@@ -24610,10 +24611,7 @@ public partial class MainWindow : Window
 
         var reasonLabelText = decisionPresentation is not null
             ? "Why your decision is needed: "
-            : attentionCard.Category is PlanAttentionCategory.HumanVerificationRequired or
-                PlanAttentionCategory.HumanInputRequired
-                ? "Human check: "
-                : "What happened: ";
+            : PlanAttentionCardPresentationBuilder.ResolveDetailLabel(attentionCard) + ": ";
         blocks.Add(TranscriptCardSectionHeadingStyle.CreateFlowDocumentBlock(
             reasonLabelText.Trim().TrimEnd(':'),
             _transcriptFontSize));

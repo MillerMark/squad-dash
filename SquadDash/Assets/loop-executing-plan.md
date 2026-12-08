@@ -179,6 +179,9 @@ assigns it to a named downstream task. If work is deliberately deferred, include
 entry per requirement with `requirement`, `reason`, and `ownerTaskIds`. The named owners must be
 downstream task IDs whose approved contracts actually own that work. Otherwise use `deferredWork: []`.
 Never silently omit a requirement or assume that an unspecified later task will absorb it.
+A task that only consumes, reviews, approves, packages, or promotes the result is not an execution
+owner. If no approved downstream contract performs the deferred work, report the current task as
+partial or request a plan revision instead of declaring the requirement deferred to a consumer.
 
 `completedWork` is the authoritative completion summary shown to users. Return it as a JSON array
 with one independently readable item per completed outcome. An item may contain multiple sentences.

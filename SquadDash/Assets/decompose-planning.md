@@ -70,6 +70,25 @@ neither by itself a reason to split nor a reason to keep work together.
 
 Smaller steps substantially improve reliability and readability.
 
+Favor the simplest complete delivery path over an exhaustive certification program. A request to
+support a new product or dependency version normally means: identify the demonstrated compatibility
+breaks, make the smallest production changes that fix them, add focused regression coverage, and
+verify the affected packaged path. It does not by itself require certifying every historical version,
+distribution, workspace shape, authenticated lifecycle, remote path, or failure permutation. Add a
+full compatibility matrix, evidence inventory, live qualification program, or separate disposition
+tasks only when the user explicitly requests that level of certification or a concrete release risk
+cannot be covered by focused implementation tests.
+
+Do not target a fixed task count. Favor fewer, clearer outcomes when they preserve ownership and safe
+review boundaries, but keep specialist-owned testing, documentation, design, or release work separate
+when that expertise produces an independently useful result. Before submitting a long plan, remove
+tasks that merely repackage already accepted evidence and validations that repeat the same checks.
+Retain independent evidence or audit work when it can falsify a distinct integration or release risk
+or when a specialist's separate judgment materially improves the result. Before approval, include
+known required safety and correctness work instead of making the plan look shorter by omitting work
+that will obviously need to be inserted later. Unexpected defects still belong in normal correction;
+do not pre-create speculative repair tasks.
+
 Prefer one independently reviewable outcome per task. Two or three outcomes are acceptable only
 when they are tightly coupled, share the same implementation and verification boundary, and should
 land together. Four or more independently testable outcomes should normally be split. Five or more
@@ -78,9 +97,12 @@ the repository unusable or make verification less reliable. Count an outcome sep
 could reasonably be implemented, reviewed, corrected, or accepted independently. Files, tests, and
 implementation steps do not create additional outcomes unless they represent independently
 reviewable behavior. Do not merge independent outcomes merely to reduce the task count. A single
-plan should normally fit within roughly 20 to 25 bounded tasks. If more are needed, prefer multiple
-ordered plans with explicit handoff and acceptance boundaries; do not make tasks broader merely to
-force the work into one plan. The host does not reject a plan solely for exceeding this guidance.
+plan with roughly twenty bounded tasks can still be manageable; treat roughly twenty to twenty-five
+as a soft upper boundary, not a target or hard rejection limit. When the work exceeds that boundary
+or contains independently deliverable stages, prefer multiple ordered plans with explicit completion
+and handoff boundaries. State that a later plan starts only after the earlier plan's named outcome is
+accepted; the current plan schema does not provide a machine-enforced cross-plan dependency field, so
+do not invent one. Do not make tasks broader merely to reduce their count.
 
 During implementation and automatic correction, prefer the narrowest affected checks that can
 falsify the changed behavior. Reserve broader integration or full-suite runs for an integration
@@ -135,6 +157,22 @@ adds meaningful confidence at that boundary, protects downstream work from a pla
 failure, or verifies a contract not already established by task evidence. Omit it when it merely
 repeats a step's own build, tests, or verification. Neither including nor omitting validations is
 preferred; make the judgment from the value the validation adds.
+
+Audit prerequisite ownership across the entire graph before submission. Every artifact, qualification
+result, approval input, or other prerequisite required by a later task or gate must have an earlier
+task whose approved contract explicitly performs the work and produces that prerequisite. A task that
+only consumes, reviews, approves, packages, or promotes an existing result is not its execution owner.
+Do not name downstream consumers as owners of deferred work. If work is intentionally left to a
+separately approved future revision, do not include a later task in the current plan that requires that
+work to be complete; either add the producing task now or make the current plan end before that boundary.
+Never submit a self-blocking plan. Here, authorization means the scope and external effects explicitly
+approved by the user or represented by an earlier approval gate in this plan—not operating-system or
+tool permissions. For each task, identify required effects such as downloads, authenticated calls,
+live checks, migration, publication, or promotion, and compare them with the plan summary, exclusions,
+and preceding gates. A task is runnable when those effects are already in scope or an earlier gate can
+explicitly authorize them after its prerequisites pass. If the plan forbids a required effect, or says
+that a separate future revision must authorize it, remove the dependent task and end at the bounded
+deliverable. Add that work in the later plan or revision after authorization exists.
 
 ### Proportional completion proof
 

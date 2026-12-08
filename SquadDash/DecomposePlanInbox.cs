@@ -351,10 +351,7 @@ internal static class DecomposePlanInbox
                    $"Plan: **{plan.Group.GroupTitle}**  \n" +
                    $"{stepLabel}: **{taskTitle}**\n\n" +
                    attentionCard.Explanation + "\n\n" +
-                   (attentionCard.Category is PlanAttentionCategory.HumanVerificationRequired or
-                       PlanAttentionCategory.HumanInputRequired
-                       ? "Human check: "
-                       : "What happened: ") +
+                   PlanAttentionCardPresentationBuilder.ResolveDetailLabel(attentionCard) + ": " +
                    CommitReferenceText.Shorten(attentionCard.RecordedReason) +
                    operatorRecommendation + reviewAnalysis + previousReviewNotice + "\n";
         }

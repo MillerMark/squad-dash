@@ -120,6 +120,33 @@ internal static class PlanTaskVerificationRecoveryPolicy
     }
 }
 
+/// <summary>
+/// Builds the user-visible, non-blocking acceptance notice. State-transition code remains outside
+/// presentation hosts; the host only renders this resolved text and continues the accepted plan.
+/// </summary>
+internal static class PlanTaskVerificationAcceptancePresentation
+{
+    internal static string Build(string taskTitle, PlanTaskVerificationResult result)
+    {
+        var message = $"Work verified · \"{taskTitle}\". {result.Summary}";
+        var observations = (result.OutOfScopeObservations ?? [])
+            .Where(item => !string.IsNullOrWhiteSpace(item))
+            .Select(item => item.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (observations.Length == 0) return message;
+
+        var label = observations.Length == 1
+            ? "Non-blocking follow-up note"
+            : $"Non-blocking follow-up notes ({observations.Length})";
+        return message + Environment.NewLine + Environment.NewLine +
+               label + ":" + Environment.NewLine +
+               string.Join(Environment.NewLine, observations.Select(item => "- " + item)) +
+               Environment.NewLine +
+               "The plan will continue. These notes remain in the final plan summary for follow-up.";
+    }
+}
+
 internal static class PlanTaskVerificationFindingIdentity
 {
     internal static IReadOnlyList<PlanTaskVerificationFinding> Normalize(

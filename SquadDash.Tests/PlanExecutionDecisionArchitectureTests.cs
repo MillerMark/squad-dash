@@ -157,6 +157,38 @@ internal sealed class PlanExecutionDecisionArchitectureTests
         });
     }
 
+    [Test]
+    public void RecoveryCardDetailLabelDecision_RemainsOutsideMainWindow()
+    {
+        var source = ReadSource("MainWindow.xaml.cs");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(source, Does.Contain(
+                "PlanAttentionCardPresentationBuilder.ResolveDetailLabel(attentionCard)"));
+            Assert.That(source, Does.Not.Contain(
+                "attentionCard.Category is PlanAttentionCategory.HumanVerificationRequired or"));
+            Assert.That(source, Does.Not.Contain(
+                "attentionCard.Category == PlanAttentionCategory.RecoveryDecisionRequired"));
+        });
+    }
+
+    [Test]
+    public void AcceptedVerificationFollowUpPresentation_RemainsOutsideMainWindow()
+    {
+        var source = ReadSource("MainWindow.xaml.cs");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(source, Does.Contain(
+                "PlanTaskVerificationAcceptancePresentation.Build("));
+            Assert.That(source, Does.Not.Contain(
+                "verification.OutOfScopeObservations"));
+            Assert.That(source, Does.Not.Contain(
+                "Non-blocking follow-up note"));
+        });
+    }
+
     private static string ReadSource(string fileName)
     {
         var root = TestContext.CurrentContext.TestDirectory;

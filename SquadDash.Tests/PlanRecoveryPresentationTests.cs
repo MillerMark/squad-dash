@@ -2359,6 +2359,32 @@ internal sealed class PlanRecoveryPresentationTests
         });
     }
 
+    [Test]
+    public void AttentionCard_RecoveryDecisionLabelsConsequenceAsImpact()
+    {
+        var presentation = new PlanAttentionCardPresentation(
+            PlanAttentionCategory.RecoveryDecisionRequired,
+            "Choose How Engineering Should Continue",
+            "The current implementation is supported, but a future plan revision has no execution owner.",
+            "The current step can be accepted; later promotion remains blocked.",
+            ShowDiagnosticsActions: false);
+
+        var copied = PlanAttentionCardPresentationBuilder.BuildCopyText(
+            presentation,
+            "Plan",
+            "Step 10",
+            "Qualify release");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(PlanAttentionCardPresentationBuilder.ResolveDetailLabel(presentation),
+                Is.EqualTo("Impact"));
+            Assert.That(copied, Does.Contain(
+                "Impact: The current step can be accepted; later promotion remains blocked."));
+            Assert.That(copied, Does.Not.Contain("What happened: The current step can be accepted"));
+        });
+    }
+
     private static Plan TestPlan(PlanTaskCommitEvidence? evidence) => new(
         PlanId: "PLAN",
         Revision: "revision",

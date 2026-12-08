@@ -18,6 +18,19 @@ execution, or conversational discussion that does not change a plan's specificat
 
 Before authoring a plan:
 
+- Favor the simplest complete delivery path over exhaustive certification. Supporting a new product
+  or dependency version normally requires the smallest production compatibility changes, focused
+  regression tests, and verification of the affected packaged path—not a matrix covering every
+  historical version, distribution, authenticated lifecycle, remote path, and failure permutation.
+  Add a full certification or live-qualification program only when the user explicitly requests it
+  or a concrete release risk cannot be covered by focused implementation evidence.
+- Do not target a fixed task count. Favor fewer, clearer outcomes, while retaining separate testing,
+  documentation, design, or release tasks when specialist ownership produces an independently useful
+  result. Remove tasks that merely repackage accepted evidence and validations that repeat the same
+  checks; retain independent evidence work that can falsify a distinct risk or adds material specialist
+  judgment. Include known required safety and correctness work before approval instead of omitting
+  obvious work that would have to be inserted later. Do not pre-create speculative repair tasks.
+
 1. Read the user's complete request and identify the desired observable outcome and non-goals.
 2. Read the live host-owned planning instructions supplied by SquadDash. Never reproduce a
    remembered schema when the current protocol is available.
@@ -115,10 +128,12 @@ Before authoring a plan:
   separately when it could reasonably be implemented, reviewed, corrected, or accepted
   independently. Files, tests, and implementation steps do not create additional outcomes unless
   they represent independently reviewable behavior. Do not merge independent outcomes merely to
-  reduce the task count. A single plan should normally fit within roughly 20 to 25 bounded tasks. If
-  more are needed, prefer multiple ordered plans with explicit handoff and acceptance boundaries;
-  do not make tasks broader merely to force the work into one plan. The host does not reject a plan
-  solely for exceeding this guidance.
+  reduce the task count. A plan with roughly twenty bounded tasks can still be manageable; treat
+  roughly twenty to twenty-five as a soft upper boundary, not a target or hard rejection limit. For
+  larger or independently deliverable stages, prefer multiple ordered plans with explicit completion
+  and handoff boundaries. Name the earlier accepted outcome that the later plan requires. The current
+  schema has no machine-enforced cross-plan dependency field, so never invent one or broaden tasks
+  merely to force the work into one plan.
 - During implementation and automatic correction, prefer the narrowest affected checks that can
   falsify the changed behavior. Reserve broader integration or full-suite runs for an integration
   checkpoint or final acceptance. When the complete suite is already small and fast -- for example,
@@ -216,6 +231,17 @@ Before authoring a plan:
   path. Use exact implementation names only when verified and decision-relevant; execution handoffs
   capture the concrete files and symbols actually changed for downstream work.
 - Use stable output/input contracts when one task produces something another must consume.
+- Audit prerequisite ownership across the full graph. Every artifact, qualification result, approval
+  input, or other prerequisite required by a later task or gate needs an earlier task whose approved
+  contract performs the work and produces it. A task that only consumes, reviews, approves, packages,
+  or promotes a result is not its execution owner. Never name downstream consumers as owners of
+  deferred work. If the work belongs to a separately approved future revision, end the current plan
+  before any task or gate that requires it, or add an explicit producer task to this plan.
+- Never submit a self-blocking plan. Authorization here means user-approved scope and external effects,
+  including effects an earlier plan gate can explicitly authorize—not OS or tool permissions. For each
+  task, compare required downloads, authenticated calls, live checks, migration, publication, promotion,
+  or similar effects with the plan summary, exclusions, and preceding gates. If an effect is forbidden
+  or reserved for a separate future revision, end before that task and add it only after authorization.
 - Add a validation node when its independent result contributes meaningful confidence at a
   cross-task boundary, and make every assertion falsifiable with AI-accessible evidence. Omit one
   when it only repeats evidence already produced by a task. Neither outcome is preferred; judge the

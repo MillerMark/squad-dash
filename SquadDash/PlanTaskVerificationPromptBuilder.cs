@@ -89,9 +89,12 @@ internal static class PlanTaskVerificationPromptBuilder
         builder.AppendLine("Treat every explicit current-task requirement as binding. Do not waive missing work merely because a later task " +
                            "might address it. A worker-created deferral of work otherwise owned by the current task is legitimate only when the " +
                            "candidate handoff declares it in `deferredWork`, names one or more downstream owner task IDs, and the approved " +
-                           "contracts of those tasks clearly own the deferred work. Require rework only when repository and plan evidence " +
-                           "definitively establish a bounded omission owned by the current task. If ownership or intent remains uncertain, " +
-                           "report `human-review-required` as a warning instead of rejecting the task.");
+                           "contracts of those tasks clearly own the deferred work. A task that merely consumes, approves, packages, or promotes " +
+                           "the result is not an execution owner. Require rework only when repository and plan evidence definitively establish " +
+                           "a bounded omission owned by the current task. If ownership or intent remains uncertain and that uncertainty prevents " +
+                           "a decision about the current task, report `human-review-required` instead of inventing rework. If every current-task " +
+                           "requirement and claim is supported and the concern is solely about ownership or quality of a future plan revision, " +
+                           "accept the current task and preserve the concern in `outOfScopeObservations`; do not block this step.");
         builder.AppendLine("Distinguish worker-created deferral from plan-authored downstream integration. If the approved current task describes " +
                            "an interface or service and explicitly names a later approved task as its production consumer, that later wiring is " +
                            "already owned by the plan and does not belong in the current handoff's `deferredWork`. Verify the current contract and " +
@@ -104,8 +107,9 @@ internal static class PlanTaskVerificationPromptBuilder
                            $"`{PlanTaskVerificationResultParser.Marker}` line is required; do not omit it, rename it, or use it only as explanatory prose. " +
                            "`missingOrOverstatedWork` is mandatory even when empty. " +
                            "Use `accepted` only when every material claim is supported. Use `rework-required` for a clear, bounded correction. " +
-                           "Use `human-review-required` when evidence or product intent is ambiguous. For that verdict, author the required " +
-                           "`humanReview` operator brief in plain language. Do not make the host infer a recommendation from keywords or findings.");
+                           "Use `human-review-required` only when missing human observation or ambiguity prevents a decision about the current " +
+                           "task. For that verdict, author the required `humanReview` operator brief in plain language. Do not make the host " +
+                           "infer a recommendation from keywords or findings.");
         AppendVerdictRules(builder);
         AppendSchema(builder, plan, task, candidate);
         return builder.ToString();
@@ -278,10 +282,13 @@ internal static class PlanTaskVerificationPromptBuilder
         builder.AppendLine("Verdict consistency rules (these are mandatory):");
         builder.AppendLine("- `accepted`: every claim finding is `supported`, `missingOrOverstatedWork` is `[]`, and `reworkInstructions` is `[]`.");
         builder.AppendLine("- `rework-required`: a definite, task-owned, bounded defect is supported by repository evidence and `reworkInstructions` contains the concrete correction.");
-        builder.AppendLine("- `human-review-required`: a discrepancy is suspected, evidence is incomplete, ownership is uncertain, or product intent is ambiguous. Preserve it as a warning for human judgment; do not reject the result or invent rework instructions.");
-        builder.AppendLine("- `outOfScopeObservations`: useful concerns outside the approved finite verification boundary. Preserve them for completion reporting; they never justify rework in the current step.");
+        builder.AppendLine("- `human-review-required`: missing human observation, incomplete evidence, uncertain ownership, or ambiguous intent prevents deciding whether the current task meets its approved contract. Do not use it for a concern that does not change the current step decision.");
+        builder.AppendLine("- `outOfScopeObservations`: useful concerns outside the current task decision, including ownership or quality of a future plan revision after every current-task requirement and claim is supported. Preserve them for completion reporting; they never justify rework or block the current step.");
         builder.AppendLine("When definite bounded defects and concrete corrections exist, return `rework-required` even if separate findings remain `unclear`. Preserve those unclear findings for the next verification or human approval boundary; do not let them discard actionable rework.");
         builder.AppendLine("For `human-review-required`, `humanReview` is mandatory. Explain the situation, practical impact, and one recommended next action without reviewer jargon. " +
+                           "Make `situation` a standalone account of what happened that names its subject; do not begin with an unclear pronoun such as 'this' or assume the operator read the verification summary. " +
+                           "Use `impact` only for the consequence, risk, or scope of the decision, not as a second account of what happened. " +
+                           "In the user-facing `humanReview` fields, do not use internal phrases such as 'qualification deferral', 'declared deferral', or 'contracts consume qualification'. Name the concrete version, behavior, test, or future work instead; for example, say that exact 2.x release testing still needs an assigned step. " +
                            "Choose `recommendedAction` from `accept-step`, `continue-working`, `revise-plan`, or `retry-verification`. " +
                            "The recommendation must say why that action is appropriate; `alternativeGuidance` may explain when another action is preferable. " +
                            "Use `humanReview: null` for other verdicts.");
@@ -311,8 +318,8 @@ internal static class PlanTaskVerificationPromptBuilder
         builder.AppendLine("  \"reworkInstructions\": [\"<correction string; use [] unless verdict is rework-required>\"],");
         builder.AppendLine("  \"humanReview\": {");
         builder.AppendLine("    \"headline\": \"<short operator-facing title>\",");
-        builder.AppendLine("    \"situation\": \"<what happened in plain language>\",");
-        builder.AppendLine("    \"impact\": \"<what is and is not blocked or at risk>\",");
+        builder.AppendLine("    \"situation\": \"<standalone account of what happened; name the subject and avoid unclear pronouns>\",");
+        builder.AppendLine("    \"impact\": \"<consequence: what is and is not blocked or at risk>\",");
         builder.AppendLine("    \"recommendedAction\": \"accept-step|continue-working|revise-plan|retry-verification\",");
         builder.AppendLine("    \"recommendation\": \"<recommended next action and why>\",");
         builder.AppendLine("    \"alternativeGuidance\": \"<optional guidance for another action>\"");

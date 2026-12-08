@@ -321,6 +321,15 @@ internal static class PlanAutomatedReviewTerminalPresentationPolicy
 
 internal static class PlanAttentionCardPresentationBuilder
 {
+    internal static string ResolveDetailLabel(PlanAttentionCardPresentation presentation) =>
+        presentation.Category switch
+        {
+            PlanAttentionCategory.RecoveryDecisionRequired => "Impact",
+            PlanAttentionCategory.HumanVerificationRequired or
+                PlanAttentionCategory.HumanInputRequired => "Human check",
+            _ => "What happened",
+        };
+
     internal static PlanAttentionCardPresentation Build(
         Plan plan,
         string taskId,
@@ -517,7 +526,7 @@ internal static class PlanAttentionCardPresentationBuilder
             string.Empty,
             presentation.Explanation,
             string.Empty,
-            $"What happened: {presentation.RecordedReason}",
+            $"{ResolveDetailLabel(presentation)}: {presentation.RecordedReason}",
         };
         if (!string.IsNullOrWhiteSpace(technicalDetails))
         {

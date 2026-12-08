@@ -375,6 +375,17 @@ internal sealed class PlanCohesionTests
             Assert.That(spec, Does.Contain("materially broader repository state"));
             Assert.That(spec, Does.Contain("observable outcome"));
             Assert.That(spec, Does.Contain("Production consumer"));
+            Assert.That(spec, Does.Contain("Audit prerequisite ownership across the entire graph"));
+            Assert.That(spec, Does.Contain("is not its execution owner"));
+            Assert.That(spec, Does.Contain("Do not name downstream consumers as owners of deferred work"));
+            Assert.That(spec, Does.Contain("simplest complete delivery path"));
+            Assert.That(spec, Does.Contain("Do not target a fixed task count"));
+            Assert.That(spec, Does.Contain("specialist-owned testing, documentation, design, or release work"));
+            Assert.That(spec, Does.Contain("roughly twenty to twenty-five"));
+            Assert.That(spec, Does.Contain("machine-enforced cross-plan dependency field"));
+            Assert.That(spec, Does.Contain("Never submit a self-blocking plan"));
+            Assert.That(spec, Does.Match("not operating-system or\\s+tool permissions"));
+            Assert.That(spec, Does.Contain("does not by itself require certifying every historical version"));
         });
     }
 
