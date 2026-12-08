@@ -1,0 +1,383 @@
+{
+  "schemaVersion": 1,
+  "outputId": "release-manual-review-kit",
+  "requirementId": "release-kit-readiness",
+  "proofType": "ai-assessed",
+  "taskId": "SQUADCOMPAT-20261124-010",
+  "planRevision": "704809d9dac9a798",
+  "branch": "compatibility/squad-012-through-2x",
+  "baselineHead": "43a0a5a0dccf6000f8c5da79040e53c5792affb6",
+  "purpose": "Preserved-evidence inventory for release review, not a runnable full-qualification procedure or a passed release checkpoint.",
+  "disposition": "smoke-verified on the currently pinned SDK; full cross-version qualification deferred/blocked",
+  "releaseQualified": false,
+  "runnable": false,
+  "authorization": {
+    "additionalLiveChecks": false,
+    "defaultPromotion": false,
+    "dependencyOrPinChanges": false,
+    "sdkRemedy": false,
+    "requiredForFullQualification": "A separately approved revision must establish the full live qualification procedure and required artifacts before GATE-002 can be satisfied.",
+    "excludedOperations": [
+      "Recreating the rejected VM or multi-version procedure",
+      "Requesting additional live checks under smoke consent",
+      "Provisioning accounts, credentials or isolated authentication",
+      "Acquiring, downloading or installing versions",
+      "Launching the app, real Squad CLI, squad upgrade --help, network, authentication or model calls",
+      "Changing exposure, listener or token policy",
+      "Exercising migration or remote control",
+      "External agent hosts and experimental backends"
+    ]
+  },
+  "provenance": {
+    "repositoryRoot": "D:\\Drive\\Source\\SquadDash-public",
+    "planPath": ".squad\\plans\\SQUADCOMPAT-20261124.json",
+    "planSha256AtInventory": "8ea0997615ca752ee0fd24d7ac69994523dafc4e26a439addb3afa3fb7076bc6",
+    "planAvailability": "Host-owned local plan, not tracked; selected facts are transcribed below without editing it. The hash identifies this inventory's input, not a requirement that the mutable plan never change.",
+    "hashAlgorithm": "SHA-256 of exact on-disk bytes, lowercase hex, unless explicitly marked historical installed-tree or normalized-text identity. No newline normalization for inventory file hashes.",
+    "searchScope": [
+      "artifacts\\sdk-live-spike\\revisions\\local-smoke-56b3fe1e96b8d522-*",
+      "artifacts\\sdk-live-spike\\manifest.json and its preserved outcome, record and snapshot references",
+      "SquadDash.Tests\\Fixtures\\SquadCompatibility\\*.json",
+      ".squad\\plans\\SQUADCOMPAT-20261124.json",
+      "README.md",
+      "SquadDash.Tests\\WorkspaceUpgradeSafetyContractTests.cs",
+      "SquadDash.Tests\\WorkspaceUpgradeLifecycleCharacterizationTests.cs"
+    ],
+    "preexistingComposedOrReleaseKit": "No existing composed or release-manual-review-kit artifact found by glob in artifacts or SquadDash.Tests\\Fixtures before this addition. This is not a global absence claim.",
+    "preservation": "Historical fixtures, generators, manifests, snapshots, outcomes and traces are referenced without regeneration, correction, deletion or reinterpretation as passes.",
+    "availabilityBoundary": "Repository-relative inventory files were present and hashed locally. Some historical artifacts and the host plan are not tracked and may be unavailable in a clean checkout. Absolute paths inside preserved manifests are recorded historical identities, not current existence or freshness assertions; no external profile or installed executable was probed.",
+    "currentTestCandidate": {
+      "source": "43a0a5a0dccf6000f8c5da79040e53c5792affb6 plus Step 10 tests",
+      "classification": "composed-offline-source-candidate",
+      "packagedBuildVersion": null,
+      "packagedArtifactSha256": null,
+      "toolVersions": { "dotnet": "10.0.303", "node": "v22.22.1", "embeddedSquadSdk": "0.9.5-insider.1" },
+      "artifactBoundary": "Exact local Debug artifacts loaded by the NUnit production-assembly alias and guarded transport, not packaged release artifacts. Assembly informational versions identify baseline source plus uncommitted Step 10 test additions at execution. Hashes are historical run identities, not portable rebuild expectations.",
+      "artifacts": [
+        { "path": "SquadDash.Tests\\bin\\Debug\\net10.0-windows\\SquadDash.App.dll", "bytes": 11757568, "sha256": "a9469bfbcebfb6934eed45f1c2cf1cfbe9cba5a355b4ad6905b01e6979fe62b1", "version": "1.0.0+43a0a5a0dccf6000f8c5da79040e53c5792affb6", "role": "production-assembly-loaded-by-composed-tests" },
+        { "path": "SquadDash.Tests\\bin\\Debug\\net10.0-windows\\SquadDash.Tests.dll", "bytes": 17782272, "sha256": "ffc8a233e32fc08a4e5bce1d78e85cfa17c9b66f537fcd607921fca00e48936e", "version": "1.0.0+43a0a5a0dccf6000f8c5da79040e53c5792affb6", "role": "test-assembly" },
+        { "path": "Squad.SDK\\squadService.js", "bytes": 209048, "sha256": "05d682044876800f245ef0ea03dcbb6bbf42518942aa84ae50c5a7d0fa46e59a", "role": "real-service-imported-by-transport-fixture" },
+        { "path": "Squad.SDK\\runPrompt.js", "bytes": 69171, "sha256": "5bb1ee1ed724f4c2bba3d28094639ea0da9b955f9ecdd30801008f92805a8652", "role": "production-wire-entry-covered-by-reused-node-tests" },
+        { "path": "Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\package.json", "bytes": 7908, "sha256": "f8736f0ff79ab2e476c0e1861ef843dce8500e17b062159499d25ad62e26efbf", "role": "installed-sdk-pin-manifest" },
+        { "path": "Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\dist\\index.js", "bytes": 3139, "sha256": "0990fd4a21661adee4eac917e2c31468c404c62ab197eaf2f7ea33f4f8d14ee9", "role": "installed-sdk-entry-not-pristine-release-archive" },
+        { "path": "Squad.SDK\\offline-test-guard.mjs", "bytes": 4767, "sha256": "f4e4f0d1a4f70e593bf7fb9bc1d62d01a29d9f6377c50ac0111c23468472b403", "role": "required-network-process-guard" },
+        { "path": "SquadDash.Tests\\Fixtures\\SquadCompatibility\\composed-bridge.mjs", "bytes": 13277, "sha256": "8c5806a8d3d8cf565f33b95f67f7332ee62b45d63135bbd7eda3f2c7fe5b6381", "role": "deterministic-transport-and-fake-provider-seam" },
+        { "path": "SquadDash.Tests\\SquadComposedRuntimeContractTests.cs", "bytes": 29151, "sha256": "fa28a39118b303eb87a66fd2e442868407518af1d297ed4db6801d72263cfbd0", "role": "composed-test-source-at-execution" }
+      ],
+      "coverage": {
+        "requirementId": "composed-runtime-contract",
+        "proofType": "automated-test",
+        "testClass": "SquadComposedRuntimeContractTests",
+        "rows": 95,
+        "cliInputs": ["0.12.0", "0.13.1", "1.0.0", "2.0.0", null],
+        "layoutIds": ["missing-config", "minimal-config", "absent-teamRoot", "legacy-dot", "local", "linked-orphan", "external", "external-missing-key", "two-layer", "unknown-backend", "unknown-schema", "unknown-fields", "malformed-json", "wrong-types", "missing-version", "worktree", "worktree-linked", "partial-linked"],
+        "workspaceInputs": "All 18 immutable task001 layouts, with casting registry present, crossed with all five CLI output inputs (90), plus managed-registry local state crossed with the same five (5). CLI outputs and managed metadata are synthetic policy inputs, not released artifact or producer-schema qualification.",
+        "productionComposition": "ProductionApp assembly types: selected CLI resolution via fake process output, opening, runtime assessment/publication, roster/prompt construction, Personal Squad lane decision, generation changes/stale-binding rejection, SquadSdkProcess JSONL transport into real SquadBridgeService session/hook/delegation code, bound upgrade preview/approval/preparation/apply/recovery and repeated opening.",
+        "upgradeBoundary": "Four 0.12 project-local layouts exercise approved simulated partial failure, two byte-preserving failed opens, explicit restore, fresh preview and successful retry/doctor. Managed-local 0.12 has a reference preview but approved Apply is blocked with retained recovery/pending state and two byte-identical opens. All other rows retain Unavailable preview, no command execution, and two byte-preserving opens after a stored deferral.",
+        "hookBoundary": "Actual pre-tool and permission hooks allow ordinary edits, reads, shell/build/git inputs and guarded delegation; deny direct protected writes and recognizable PowerShell/CLI casting mutations. Shell/build/git/casting command strings are hook inputs only, never executed. Real roster-to-temporary-child delegation supplies false protection yet inherits parent state. New and resumed direct named children retain parent protection after switching, including false wire flags on legacy downgrades.",
+        "falsifiability": [
+          "Stale bindings throw before transport-log bytes change.",
+          "Independent fixture wire/lineage expectations assert real hook allow/deny outcomes, including false child protection and false named-agent wire flags.",
+          "Unapproved Apply executes zero commands; approved managed Apply remains blocked.",
+          "Injected exit-17 partial mutation must change the tree snapshot; read-only opens preserve failed bytes and explicit restoration returns exact original bytes.",
+          "Ten inventory mutations reject unsupported release/smoke passes or identities; altered evidence bytes fail the hash negative control."
+        ],
+        "nonClaims": "Transport health is correlated fixture responsiveness, not provider health. Fake provider completion is not authentication, live tools, native UI, native CLI distribution, remote control, migration or full compatibility qualification. Accepted indirect-write residual remains unchanged."
+      },
+      "executionResults": {
+        "buildCommand": "dotnet build squad-dash.slnx -p:EnableRunSlotDeployment=false --no-restore -v:q --tl:off",
+        "buildRuns": [
+          { "id": "baseline", "result": "succeeded", "warnings": null, "errors": 0, "note": "Quiet baseline output did not report a warning count; supplied historical baseline was 36." },
+          { "id": "initial-additions", "warnings": 0, "errors": 0 },
+          { "id": "routing-assertion-correction", "warnings": 0, "errors": 0 },
+          { "id": "fresh-approval-correction", "warnings": 0, "errors": 0 },
+          { "id": "managed-apply-boundary", "warnings": 0, "errors": 0 },
+          { "id": "named-inheritance-proof", "warnings": 0, "errors": 0 }
+        ],
+        "testRuns": [
+          { "id": "baseline-focused", "passed": 559, "failed": 0, "skipped": 0 },
+          { "id": "initial-local-and-inventory", "passed": 15, "failed": 1, "skipped": 0, "disposition": "Corrected test expectation: routing summary exposes explicit-mention category, not agent handle." },
+          { "id": "local-named-envelope-debug", "passed": 0, "failed": 1, "skipped": 0, "disposition": "Corrected fixture to mirror runPrompt subagent_session_ready and parentSessionId mapping." },
+          { "id": "local-approval-debug", "passed": 0, "failed": 1, "skipped": 0, "disposition": "Corrected test lifecycle: blocked Apply consumes approval; obtain fresh preview before approval." },
+          { "id": "first-all-composed", "passed": 94, "failed": 1, "skipped": 0, "disposition": "Corrected expectation for approved managed-state Apply: casting protection blocks execution, preserving recovery and bytes." },
+          { "id": "focused-before-inheritance-strengthening", "passed": 669, "failed": 0, "skipped": 0 },
+          { "id": "named-inheritance-local012-and-local2", "passed": 2, "failed": 0, "skipped": 0 },
+          { "id": "node-offline-guard", "passed": 17, "failed": 0, "skipped": 0, "cancelled": 0 },
+          { "id": "node-guarded-sdk", "passed": 413, "failed": 0, "skipped": 0, "cancelled": 0 },
+          { "id": "broader-suite-first-attempt", "passed": 11327, "failed": 0, "skipped": 0, "status": "aborted-incomplete", "disposition": "Stopped only the owned test host after a prolonged stall. VSTest reported these completed results and Test Run Aborted; this is not a broad-suite pass." },
+          { "id": "broader-suite-bounded-retry", "passed": 11327, "failed": 0, "skipped": 0, "discovered": 14025, "status": "aborted-incomplete", "disposition": "Same filter plus --blame-hang-timeout 3m --blame-hang-dump-type none and normal console output. Collector aborted after inactivity, reported all started tests finished and generated no sequence file. Completed result lines independently counted 11327/0/0. Total completed-suite result remains unknown; no active test or root cause established." },
+          { "id": "final-focused-with-named-inheritance-and-inventory", "passed": 669, "failed": 0, "skipped": 0, "composition": "559 reused baseline cases + 95 composed production rows + 15 inventory/negative-control cases" }
+        ],
+        "focusedFilter": "FullyQualifiedName~WorkspaceUpgrade|FullyQualifiedName~WorkspacePendingUpgrade|FullyQualifiedName~SquadCliUpdateDiscovery|FullyQualifiedName~SquadCompatibilityFixture|FullyQualifiedName~WorkspaceOpening|FullyQualifiedName~SquadRuntimeCapabilityConsistency|FullyQualifiedName~SquadComposedRuntimeContractTests|FullyQualifiedName~SquadReleaseReviewInventoryTests",
+        "nunitCommandTemplate": "dotnet test SquadDash.Tests\\SquadDash.Tests.csproj -p:EnableRunSlotDeployment=false --no-restore --no-build --filter <recorded-filter> --logger console;verbosity=minimal -v:q --tl:off",
+        "nodeCommandsFromSquadSdk": [
+          "node --test offline-test-guard.test.mjs",
+          "node --test --import ./offline-test-guard.mjs steeringProtocol.test.mjs squadService.prompt.test.mjs ollamaCompatProxy.test.mjs packaging.test.mjs"
+        ],
+        "broaderSuiteFilter": "FullyQualifiedName!~SquadDash.Tests.WorkstreamEntryPointUiTests&FullyQualifiedName!~SquadDash.Tests.WorkstreamReviewSessionTests.ContextProvider_UsesRealRequestsAndPersistsSessionsAcrossApplicationRestart",
+        "broaderSuiteBoundary": "Not an unrestricted full-suite claim. These two scopes launch the production application and are excluded under this task's no-app-launch rule. No live checks added.",
+        "broaderSuiteGap": {
+          "status": "blocked-unlocalized-runner-stall",
+          "ownerTaskId": "SQUADCOMPAT-20261124-010",
+          "owner": "Vesper Knox",
+          "observation": "Both broader attempts stopped after the same 11327 completed passes. Last emitted result was WorkspaceUpgradeUiRegressionTests.WorkspaceUpgradeBadge_FollowsWorkspaceIdentifier. This identifies the output boundary, not a failing test or production defect.",
+          "evidenceBoundary": "Detailed output and empty diagnostic-results directory retained in this execution's session workspace files, not release fixtures. The bounded Step 10 proof is the separately completed focused filter; no broad-suite or live-release pass inferred."
+        }
+      },
+      "smokeEvidenceAppliesToCurrentCandidate": false,
+      "reason": "The accepted smoke belongs to the distinct candidate and prepared build below. Source test success cannot silently refresh human evidence or qualify a new packaged build."
+    }
+  },
+  "inventory": [
+    { "id": "smoke-current-generator", "path": "artifacts\\sdk-live-spike\\revisions\\local-smoke-56b3fe1e96b8d522-cf6454d5ee17\\generator.ps1", "bytes": 36395, "sha256": "cf6454d5ee17ed3d7ab85329e8cea353bcfaca1d7574ffbb0e33500cc9ee462a", "kind": "historical-generator-not-executed" },
+    { "id": "smoke-current-before", "path": "artifacts\\sdk-live-spike\\revisions\\local-smoke-56b3fe1e96b8d522-cf6454d5ee17\\inbox.before.json", "bytes": 9756, "sha256": "bceef7ec5ee4a1414cfadc511020886ec59b956ce30d3027c064093b9af819de", "kind": "preserved-preceding-inbox" },
+    { "id": "smoke-current-inbox", "path": "artifacts\\sdk-live-spike\\revisions\\local-smoke-56b3fe1e96b8d522-cf6454d5ee17\\inbox.json", "bytes": 10635, "sha256": "eba2c977e93296c59bdb2c4755371e3bdba194ad5a7338b99548183d53b73428", "kind": "historical-seven-observation-smoke-instructions-not-new-authorization" },
+    { "id": "smoke-current-manifest", "path": "artifacts\\sdk-live-spike\\revisions\\local-smoke-56b3fe1e96b8d522-cf6454d5ee17\\manifest.json", "bytes": 119093, "sha256": "241c15dc194f86063523ba3303e7fdb4d60dfe2ed7ecf060a8e493f5caf7b24d", "kind": "smoke-preparation-identity-index" },
+    { "id": "smoke-current-verification", "path": "artifacts\\sdk-live-spike\\revisions\\local-smoke-56b3fe1e96b8d522-cf6454d5ee17\\verification.json", "bytes": 8298, "sha256": "d6555b9401226eeb77fcde1f0e342aa38457782b4059d5d3436b08dd57b20d03", "kind": "offline-preparation-results-not-human-attestation" },
+    { "id": "smoke-previous-generator", "path": "artifacts\\sdk-live-spike\\revisions\\local-smoke-56b3fe1e96b8d522-ecaaa47302ab\\generator.ps1", "bytes": 35091, "sha256": "ecaaa47302abbbf7ae0c6e956a01bd87ff5c611951a6686b5b2bafb3da1ded13", "kind": "historical-generator-not-executed" },
+    { "id": "smoke-previous-inbox", "path": "artifacts\\sdk-live-spike\\revisions\\local-smoke-56b3fe1e96b8d522-ecaaa47302ab\\inbox.json", "bytes": 9756, "sha256": "bceef7ec5ee4a1414cfadc511020886ec59b956ce30d3027c064093b9af819de", "kind": "preserved-preceding-inbox" },
+    { "id": "smoke-previous-manifest", "path": "artifacts\\sdk-live-spike\\revisions\\local-smoke-56b3fe1e96b8d522-ecaaa47302ab\\manifest.json", "bytes": 118831, "sha256": "a1a8be4a9d6a9d596a10994d1819c16705a22a297366f21e2fc16fb7ff8270b6", "kind": "preserved-preceding-identity-index" },
+    { "id": "task001-contract", "path": "SquadDash.Tests\\Fixtures\\SquadCompatibility\\compatibility-fixture-contract.v1.json", "bytes": 18429, "sha256": "f3f90d31ab1772ce26f1cde06300533ea804816d93172d3549c4463010137c12", "kind": "historical-artifact-and-qualification-contract" },
+    { "id": "synthetic-layouts", "path": "SquadDash.Tests\\Fixtures\\SquadCompatibility\\layouts.v1.json", "bytes": 2923, "sha256": "b48c2ec21b8cded6a47deae11c6ea9e1e2ebb51a17d81a42b0351d491bfa53d6", "kind": "18-synthetic-layouts-not-producer-captures" },
+    { "id": "task001-offline", "path": "SquadDash.Tests\\Fixtures\\SquadCompatibility\\offline-characterization.v1.json", "bytes": 17932, "sha256": "1b253538d03d4beb1378d4af905b8249dbecc6297039903fbf10f8fe28d109ad", "kind": "historical-offline-results-including-failures-and-skips" },
+    { "id": "sdk-offline", "path": "SquadDash.Tests\\Fixtures\\SquadCompatibility\\sdk-offline-contract-report.v1.json", "bytes": 27980, "sha256": "2e718d2aba501b0d91e2f2c85ebc5b529bb40f8c230feac9c3cd6948b1fbcd6a", "kind": "historical-fixed-pin-contract-results" },
+    { "id": "sdk-inspection", "path": "SquadDash.Tests\\Fixtures\\SquadCompatibility\\sdk-spike-inspection.v1.json", "bytes": 14509, "sha256": "8cc396ecde78dbff64e0ab309f9f09a83aca398d6d615bbab82085c8a16eeb3c", "kind": "installed-sdk-inspection-and-mocked-transport" },
+    { "id": "upgrade-output", "path": "SquadDash.Tests\\Fixtures\\SquadCompatibility\\upgrade-dry-run.v1.json", "bytes": 7410, "sha256": "444dc5a0006a7eb996931d1c192b0ea716d0b62e02409897384d643f3f816dfd", "kind": "source-reconstructed-synthetic-output-not-cli-capture" },
+    { "id": "historical-manifest", "path": "artifacts\\sdk-live-spike\\manifest.json", "bytes": 477704, "sha256": "9201441bee49815aa696b649cb68b0802c8b4324b75b68748be91494fe0292a2", "kind": "local-preserved-blocked-full-kit-index" },
+    { "id": "historical-outcomes", "path": "artifacts\\sdk-live-spike\\outcomes.json", "bytes": 523551, "sha256": "de2d571991c4f6dfc7daaa2ce8a6cd96fb4c96ef550a663f6e91a050e09d1317", "kind": "local-preserved-blocked-and-unexecuted-rows" },
+    { "id": "historical-cli-outcomes", "path": "artifacts\\sdk-live-spike\\cli-identity-outcomes.json", "bytes": 31577, "sha256": "6595ae9295599120320d431e4c3ba20e9897143f9532466473b55f03ad2acf7a", "kind": "local-preserved-blocked-identity-rows" },
+    { "id": "historical-owner", "path": "artifacts\\sdk-live-spike\\owner.json", "bytes": 248, "sha256": "32a43cae882e37ccde3d93c68959971038335e474d9a20cdeb7ff48bae5e7c01", "kind": "local-preserved-ownership-record" },
+    { "id": "historical-trace-policy", "path": "artifacts\\sdk-live-spike\\trace-policy.json", "bytes": 546, "sha256": "21c6a78df29aa46ed8908437fc9d77a8a0c40daacffdff37cc5b273dc3cf13ae", "kind": "events-only-redaction-contract-not-sdk-telemetry" },
+    { "id": "historical-blocked-record", "path": "artifacts\\sdk-live-spike\\records\\414947a4-550c-4d80-a391-a774c8c14b0a.json", "bytes": 241, "sha256": "0bbededf0f5cf89f4f91844639f809752a256455453a8c613cc5c09c8b350f02", "kind": "local-preserved-blocked-startup-observation" },
+    { "id": "historical-pre-state", "path": "artifacts\\sdk-live-spike\\snapshots\\pre-state.json", "bytes": 531261, "sha256": "03e82c3cb993cdded64c8df7a504a50c2d9ed521e4621b92acc5f76a92a1d910", "kind": "local-preserved-synthetic-filesystem-snapshot" },
+    { "id": "historical-snapshot-1", "path": "artifacts\\sdk-live-spike\\snapshots\\observation-96930c6f-7b03-42eb-8295-29db196d7d27.json", "bytes": 531261, "sha256": "03e82c3cb993cdded64c8df7a504a50c2d9ed521e4621b92acc5f76a92a1d910", "kind": "local-preserved-synthetic-filesystem-snapshot" },
+    { "id": "historical-snapshot-2", "path": "artifacts\\sdk-live-spike\\snapshots\\observation-d8fdc26c-9859-4e48-b1f1-a2ecfe4447a3.json", "bytes": 531261, "sha256": "03e82c3cb993cdded64c8df7a504a50c2d9ed521e4621b92acc5f76a92a1d910", "kind": "local-preserved-synthetic-filesystem-snapshot" },
+    { "id": "step009-contract-tests", "path": "SquadDash.Tests\\WorkspaceUpgradeSafetyContractTests.cs", "bytes": 28546, "sha256": "207ffbb9e712abf572c581e89343c93b653ecff6f20e73b9c0b29e8405e34e6a", "kind": "accepted-baseline-production-services-with-strict-fake-runner" },
+    { "id": "step009-lifecycle-tests", "path": "SquadDash.Tests\\WorkspaceUpgradeLifecycleCharacterizationTests.cs", "bytes": 35215, "sha256": "6f12ec9c2beadabb4c15a3e3633b2ff24f6fa87e1688c357a9d426137869603b", "kind": "baseline-upgrade-store-and-lifecycle-seams" }
+  ],
+  "acceptedSmoke": {
+    "ownerTaskId": "SQUADCOMPAT-20261124-007",
+    "gateId": "SQUADCOMPAT-20261124-GATE-001",
+    "status": "approved",
+    "proofType": "human-observation",
+    "observer": "Mark003 (@MillerMark)",
+    "resolvedAt": "2026-12-04T16:10:58.0792765-05:00",
+    "candidateCommit": "64f6ce0e24f78ba7ef259bf4e3706ef39fae0b5b",
+    "reviewTarget": "v1:5A4B0660694E5DFB8F08C85A6CE181F150BB8885E5F6E001B215604BCEDB9DF7",
+    "attestationSource": ".squad\\plans\\SQUADCOMPAT-20261124.json: approvalGates[gateId=SQUADCOMPAT-20261124-GATE-001].humanReviewSelections and proofEvidence",
+    "preparationEvidenceIds": ["smoke-current-manifest", "smoke-current-inbox", "smoke-current-verification"],
+    "preparationRevision": "56b3fe1e96b8d522",
+    "ownershipId": "95f142bd-ed95-4f70-b2e0-124716ed6a55",
+    "buildVersion": "1.0.0+667f3444def07232fd5ee3384307dcd31507827c",
+    "buildSourceHead": "667f3444def07232fd5ee3384307dcd31507827c",
+    "embeddedSdk": "0.9.5-insider.1",
+    "activeCli": { "version": "0.13.0", "selection": "GlobalNpm", "distribution": "npm", "package": "@bradygaster/squad-cli" },
+    "desiredTask001Cli": "0.13.1",
+    "satisfiesTask001Exact013Row": false,
+    "workspace": {
+      "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\workspace",
+      "producerVersion": null,
+      "provenance": "Five allowlisted synthetic files copied from artifacts\\sdk-live-spike\\state\\legacy-012\\local\\project, not a workspace captured from CLI 0.12.0 or 0.13.0.",
+      "copyBoundary": "Only copied team.md normalized .squad/agents/ to agents/ for both host charter resolvers. Original source preserved.",
+      "sourceTeamSha256": "6a5eef19cfed9eb98a135e608b9df02fec5ffe8ab72a1290c529d8c31d684bb4",
+      "preparedTeamSha256": "6189aa4fafda2fb7d76771fd19995b6258d83a0a67e9ef763bdfccfe61f5c8f6"
+    },
+    "recordedArtifactIdentities": [
+      { "role": "prepared-executable", "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\SquadDash.App.exe", "sha256": "7fc0b9507e249efa3acbd538b19c1032cf25708395bd24c55c43571586ef49cc" },
+      { "role": "prepared-managed-assembly", "path": "C:\\Users\\Mark\\SquadDashSmoke\\sdk-56b3fe1e96b8d522\\build\\SquadDash.App.dll", "sha256": "ced71fb475c6f99f8213d048a3d9dc276c852e50da3812e5e41b1ea7099a6d6f" },
+      { "role": "global-npm-shim", "path": "C:\\Users\\Mark\\AppData\\Roaming\\npm\\squad.cmd", "sha256": "5b57558ea548b904d03cab1d204c40c5697e60a3462d103801943ae71d38199d" },
+      { "role": "global-npm-entry", "path": "C:\\Users\\Mark\\AppData\\Roaming\\npm\\node_modules\\@bradygaster\\squad-cli\\dist\\cli-entry.js", "sha256": "e5d255ad2c30bb58e4b14c7335e07f8cde32d0f8595c14f035d3ece9d09349b9" },
+      { "role": "global-npm-package", "path": "C:\\Users\\Mark\\AppData\\Roaming\\npm\\node_modules\\@bradygaster\\squad-cli\\package.json", "sha256": "e9a319555d8672ceb8aa5e0889e5e7cee40e433ff755da5b90351086f2df4848" },
+      { "role": "bridge-node", "path": "C:\\Program Files\\nodejs\\node.exe", "sha256": "923a41f268ab49ede2e3363fbdd9e790609e385c6f3ca880b4ee9a56a8133e5a" },
+      { "role": "installed-sdk-package", "path": "D:\\Drive\\Source\\SquadDash-public\\Squad.SDK\\node_modules\\@bradygaster\\squad-sdk\\package.json", "sha256": "f8736f0ff79ab2e476c0e1861ef843dce8500e17b062159499d25ad62e26efbf" }
+    ],
+    "fullIdentityIndex": {
+      "evidenceId": "smoke-current-manifest",
+      "sections": { "buildFiles": 147, "sdkRuntime": 148, "pinnedInputs": 25, "historicalInputs": 7, "fixtures": 5 },
+      "meaning": "Exact source/prepared paths and file hashes remain in the preserved manifest; indexed here rather than recopied or requalified."
+    },
+    "observations": [
+      { "requirementId": "sdk-smoke-consent", "answer": "yes", "status": "passed-human-observation", "updatedAt": "2026-12-04T15:57:48.9176756-05:00", "claim": "Normal-profile and potentially billable-token consent limited to the human-operated smoke; not executor or broader-release permission." },
+      { "requirementId": "sdk-smoke-open", "answer": "yes", "status": "passed-human-observation", "updatedAt": "2026-12-04T16:03:17.9011194-05:00", "claim": "Existing native app opened the prepared throwaway workspace on the normal account without provisioning." },
+      { "requirementId": "sdk-smoke-response", "answer": "yes", "status": "passed-human-observation", "updatedAt": "2026-12-04T16:03:52.2152238-05:00", "claim": "Harmless coordinator request completed with an actual response, not mocked transport or bridge health." },
+      { "requirementId": "sdk-smoke-delegation", "answer": "yes", "status": "passed-human-observation", "updatedAt": "2026-12-04T16:05:11.4813372-05:00", "claim": "Prepared existing named-agent delegation actually completed; no roster repair or coordinator impersonation." },
+      { "requirementId": "sdk-smoke-transcript", "answer": "yes", "status": "passed-human-observation", "updatedAt": "2026-12-04T16:07:23.6513718-05:00", "claim": "Same conversation's visible transcript returned after normal close/relaunch; not native SDK session identity or retained-worker proof." },
+      { "requirementId": "sdk-smoke-continuation", "answer": "yes", "status": "passed-human-observation", "updatedAt": "2026-12-04T16:07:53.2297782-05:00", "claim": "A second harmless prompt received a new response after reopen, beyond merely displaying stored history." },
+      { "requirementId": "sdk-smoke-closure", "answer": "yes", "status": "passed-human-observation", "updatedAt": "2026-12-04T16:10:50.9129939-05:00", "claim": "Owned smoke activity closed. Optional disposal was not required and is not asserted; normal-profile state must not be deleted." }
+    ],
+    "historicalStatusReconciliation": "Preparation manifest/verification retain liveStatus unexecuted and pending-human language from before the observations. The later plan gate records the seven approvals. Do not edit historical preparation or blocked full-kit rows to make them appear passed.",
+    "limits": [
+      "One prepared build, one global npm CLI 0.13.0 and one embedded SDK pin; no exact 0.13.1 or multi-version substitution.",
+      "Native WPF observation is not native CLI distribution qualification.",
+      "Actual coordinator/delegation/continuation observations are bounded human live evidence, not a full authenticated lifecycle or provider compatibility matrix.",
+      "Transcript restoration and a new reply do not establish exact provider session resume, native write_agent retained-worker identity, steering, cancellation or remote delivery.",
+      "Normal-profile consent does not supply isolated-profile evidence or permission for further live work."
+    ]
+  },
+  "offlineEvidence": [
+    {
+      "id": "task001-characterization",
+      "ownerTaskId": "SQUADCOMPAT-20261124-001",
+      "evidenceIds": ["task001-contract", "synthetic-layouts", "task001-offline"],
+      "sourceHeads": ["3a64977999524fd170249579b7fcddda401877ce", "d072c37"],
+      "acceptedClaim": "18 synthetic layouts crossed with five active-CLI policy inputs give 90 deterministic read cases, not release-produced captures or ordinary-session qualification. Historical rework focused run records 128 passes; full run records 11890 passes, 12 pre-existing failures and 77 actual TRX NotExecuted entries. Failures/skips remain failures/skips.",
+      "limits": "Historical opening and upgrade defects are time-scoped characterization, not accepted permanent behavior or current implementation claims. Reuse later accepted task evidence for remedies; preserve originals."
+    },
+    {
+      "id": "fixed-sdk-offline-spike",
+      "ownerTaskId": "SQUADCOMPAT-20261124-006",
+      "evidenceIds": ["sdk-inspection", "sdk-offline", "smoke-current-verification"],
+      "sourceHeads": ["2632416", "667f3444def07232fd5ee3384307dcd31507827c"],
+      "acceptedClaim": "One 18-layout design and one focused legacy-dot isolation at SDK 0.9.5-insider.1. Eight new focused tests passed; contract report retains 12 passed, 1 failed and 4 unexecuted contracts. Recorded final Node results are 17 guard plus 413 guarded offline passes; the original focused host report records 738 passes.",
+      "limits": "Installed adapter with replaced downstream Copilot transport, synthetic events and local stores. Fake auth/model responses, bridge health, streaming correlation, steering, cancellation, resume and fake-socket dispatch are not authenticated/provider/native-distribution proof. Full NUnit tests are not an OS firewall guarantee."
+    },
+    {
+      "id": "unchanged-pin-disposition",
+      "ownerTaskId": "SQUADCOMPAT-20261124-007",
+      "evidenceIds": ["sdk-offline", "smoke-current-manifest", "smoke-current-verification"],
+      "attestation": "acceptedSmoke",
+      "acceptedClaim": "Reuse completed Step 007: retain embedded SDK 0.9.5-insider.1 and existing pins without a remedy; smoke-verified only within the accepted gate boundaries.",
+      "limits": "No qualified SDK replacement, dependency bump or version-upgrade product decision; full qualification remains deferred/blocked."
+    },
+    {
+      "id": "safe-upgrade-flow",
+      "ownerTaskId": "SQUADCOMPAT-20261124-009",
+      "commit": "43a0a5a0dccf6000f8c5da79040e53c5792affb6",
+      "evidenceIds": ["step009-contract-tests", "step009-lifecycle-tests", "upgrade-output"],
+      "acceptedClaim": "Reuse completed Step 009 and accepted Step 7a-7d safeguards: selected identity/generation and snapshot-bound preview/approval, durable recovery, explicit apply outcomes and conflict-aware restoration at real production service/store boundaries with strict fake execution.",
+      "qualifiedPreview": "Only source-qualified 0.12.0 project-local state, including worktree-local .squad, qualifies for preview. Linked/external defer evidence is store-level only; it does not make unavailable MainWindow preview/Apply/Later actions available.",
+      "limits": "0.13.1, synthetic exact-1.x policy input 1.0.0 and 2.0.0 remain preview-unavailable. Source-reconstructed dry-run text is not a CLI execution or dry-run safety qualification. Fake partial failures/recovery and local cancellation responders do not certify real release migration, power loss, process-kill recovery or every UI closure."
+    }
+  ],
+  "knownSdkMismatch": {
+    "contractId": "legacy-dot-resolver-equivalence",
+    "status": "failed-contract-preserved",
+    "ownerTaskId": "SQUADCOMPAT-20261124-007",
+    "evidenceIds": ["sdk-inspection", "sdk-offline"],
+    "sdk": "0.9.5-insider.1",
+    "observation": "For teamRoot '.', installed SDK resolveSquadPaths chooses repository root while the host normalizes a nested .squad. With only nested .squad\\team.md, the SDK-selected root lacks team.md. Changing only the disposable pointer to '.squad' isolates the mismatch.",
+    "boundary": "The characterization test passes by reproducing a failed resolver contract. This does not establish ordinary bridge-session failure: the bridge forwards cwd/config through the client adapter rather than calling resolveSquadPaths.",
+    "disposition": "Preserve failure; unchanged pin retained under Step 007's bounded smoke disposition. No fix, replacement, or re-isolation authorized."
+  },
+  "targetedProtectionContract": {
+    "scope": "Resolved casting registry/history/policy, resolved-root team.md, routing.md and agent membership/charter files.",
+    "denied": "Direct protected-file mutations, recognizable shell mutations of protected paths and recognizable AI-tool casting CLI mutations, including inherited named-agent/delegated protection and unknown/null/unresolved runtime.",
+    "ordinaryWorkRemainsAvailable": ["non-protected edits", "shell", "build", "git", "delegation"],
+    "readOnlySessionRequired": false,
+    "acceptedIndirectWriteResidual": "Scripts, aliases, symlinks and build steps can indirectly write protected files without a filesystem sandbox. This residual is explicitly accepted on the git-tracked/recoverable rationale; do not turn it into a failed contract or impose wholesale read-only sessions.",
+    "notPromised": ["universal prevention", "after-turn detection or revert", "a per-workspace setting"],
+    "unchangedGuarantees": "Host-side no-hand-edit boundaries and passive open/reopen byte preservation remain distinct and unchanged. Restored authorized work and externally triggered documentation invalidation retain the fixture contract's explicit opening exceptions."
+  },
+  "historicalTraceInventory": {
+    "ownershipId": "9a09184a-8436-4c4a-9c41-f452c1b05e83",
+    "evidenceIds": ["historical-manifest", "historical-outcomes", "historical-cli-outcomes", "historical-owner", "historical-trace-policy", "historical-blocked-record", "historical-pre-state", "historical-snapshot-1", "historical-snapshot-2"],
+    "qualification": "blocked-not-executed",
+    "outcomes": { "total": 1296, "blocked": 108, "unexecuted": 1188, "passed": 0 },
+    "cliIdentityOutcomes": { "total": 108, "blocked": 108, "passed": 0 },
+    "combinedRows": 1404,
+    "records": { "count": 1, "lane": "legacy-012", "layout": "local", "scenario": "startup-health", "status": "blocked", "reason": "host-isolation", "utc": "2026-11-30T20:45:50.7236799Z" },
+    "eventDirectory": { "path": "artifacts\\sdk-live-spike\\events", "fileCountAtInventory": 0, "status": "no-event-traces-present" },
+    "consentDirectory": { "path": "artifacts\\sdk-live-spike\\consent", "fileCountAtInventory": 0, "status": "no-full-qualification-consent-records-present" },
+    "copiedArtifactDirectory": { "path": "artifacts\\sdk-live-spike\\artifacts", "fileCountAtInventory": 588, "identityIndex": "historical-manifest: copiedFiles and pinnedInputs", "status": "preserved-identity-copies-not-a-runnable-isolated-deployment" },
+    "snapshotIdentityIndex": "historical-pre-state and both byte-identical historical-snapshot entries retain full path/hash inventories of synthetic state, absent paths and directories.",
+    "traceBoundary": "Events-only operator observations, not automatic SDK telemetry. No raw prompts, tool payloads, credentials, tokens, URLs or model/session/user identifiers are added. Empty event/consent directories are not passes and do not invalidate the separate later human smoke attestation.",
+    "historicalBlockers": [
+      "--app-root selects installation/workspace resources, not KnownFolder AppData; review-profile isolation forbids providers.",
+      "runPrompt main invokes telemetry initialization; no verified telemetry/auth-isolated live invocation.",
+      "Authentication not inspected or provisioned.",
+      "Native write_agent retained-worker continuation unverified.",
+      "Exact artifacts and producer captures missing."
+    ],
+    "procedureBoundary": "Archived generators, instructions and blocked row grids are preservation evidence only. This inventory neither republishes a runnable procedure nor asks anyone to execute them."
+  },
+  "task001ExactArtifacts": {
+    "sourceEvidenceId": "task001-contract",
+    "status": "historical-rows-preserved-not-filled-by-smoke",
+    "hashBoundary": "Installed-tree hashes below use task001 artifactHashAlgorithm, excluding nested node_modules; they are not archive integrity. layouts.v1.json also records normalized UTF-8/LF hash 0f4ec04cccdd3602db9b2d6ad4e0812ccdef44973b2becc62ee04c9f33bdb0f4, distinct from this inventory's raw-byte hash.",
+    "rows": [
+      { "id": "cli-012-npm-installed", "version": "0.12.0", "distribution": "npm installed tree", "path": "node_modules\\@bradygaster\\squad-cli", "status": "present-not-integration-qualified", "treeFileCount": 584, "treeSha256": "70f12c6f2f42ed749d22736e8efc21a88fde8a014ad82421b706e8fce6451b08", "packageJsonSha256": "172cf86df2d8838120a5110051f07e75526a57a4dc7034c504820d6ace32eda3", "entryPointSha256": "11eb9d5086b39266fade7a62ab38934d198b127ee71d54811dd94f9c750f0143", "releaseArchiveSha256": null, "workspaceProducerCapture": null },
+      { "id": "cli-013-npm", "version": "0.13.1", "distribution": "npm", "status": "blocked-artifact-not-found", "artifactSha256": null, "workspaceProducerCapture": null },
+      { "id": "cli-1x-npm", "version": null, "requestedLane": "1.x", "distribution": "npm", "status": "blocked-no-exact-producer-located", "artifactSha256": null, "workspaceProducerCapture": null },
+      { "id": "cli-1x-native", "version": null, "requestedLane": "1.x", "distribution": "native", "status": "blocked-no-exact-producer-located", "artifactSha256": null, "workspaceProducerCapture": null },
+      { "id": "cli-200-npm", "version": "2.0.0", "distribution": "npm", "status": "blocked-artifact-not-found", "artifactSha256": null, "workspaceProducerCapture": null },
+      { "id": "embedded-sdk", "version": "0.9.5-insider.1", "distribution": "npm installed tree", "path": "Squad.SDK\\node_modules\\@bradygaster\\squad-sdk", "status": "fixed-pin-offline-and-bounded-smoke-only", "treeFileCount": 680, "treeSha256": "d05fefc471c7df2740223220e06bfcbda5108adddc539b14d57340416e7de395", "packageJsonSha256": "f8736f0ff79ab2e476c0e1861ef843dce8500e17b062159499d25ad62e26efbf", "releaseArchiveSha256": null }
+    ],
+    "versionDimensions": "Active selected CLI, actual workspace producer/capture and independently embedded SDK are separate identities. Config.version is a schema field, not CLI/migration provenance. Synthetic 1.0.0 policy input and global npm smoke 0.13.0 do not fill exact artifact rows."
+  },
+  "deferredReleaseGate": {
+    "gateId": "SQUADCOMPAT-20261124-GATE-002",
+    "planRecordedStatus": "pending",
+    "effectiveReadiness": "deferred-blocked",
+    "passed": false,
+    "observationsSuppliedBySmoke": false,
+    "scope": "Existing observations retained solely as future promotion requirements, not additional smoke checks or present execution instructions.",
+    "requirements": [
+      { "requirementId": "release-hosted-session", "status": "deferred-blocked", "boundary": "Composed native session path with final bridge disposition and valid lifecycle evidence; authenticated initiation remains separate." },
+      { "requirementId": "release-legacy-personal", "status": "deferred-blocked", "boundary": "Existing Personal Squad workflow on exact older supported lanes with isolated personal state, never the operator's real Personal Squad." },
+      { "requirementId": "release-v2-personal-hidden", "status": "deferred-blocked", "boundary": "Native action visibility after selected-runtime switching; automated backend rejection is a distinct claim." },
+      { "requirementId": "release-casting-guidance", "status": "deferred-blocked", "boundary": "Native unavailable-action explanation; no-mutation evidence comes separately from snapshots and command/tool boundaries." },
+      { "requirementId": "release-upgrade-recovery", "status": "deferred-blocked", "boundary": "Prepared production-path failure fixture, not a user workspace; deterministic preview/defer/snapshot proof remains distinct." },
+      { "requirementId": "release-remote-control", "status": "deferred-blocked", "boundary": "Already supported remote-control path only, with unchanged security/exposure. No external-host management or experimental backend requirement." }
+    ],
+    "prerequisite": "Separately approved revision establishing full live procedure and artifacts; no requests, provisioning or operations authorized by this fixture."
+  },
+  "missingPrerequisites": [
+    {
+      "id": "exact-artifacts-and-producer-captures",
+      "status": "blocked",
+      "ownerTaskIds": ["SQUADCOMPAT-20261124-001", "SQUADCOMPAT-20261124-008", "SQUADCOMPAT-20261124-010"],
+      "reason": "Exact 0.13.1, exact 1.x npm/native and 2.0.0 artifacts/captures absent from task001 evidence; 0.12.0 installed tree lacks pristine archive integrity and producer/session qualification. Synthetic layouts do not establish 2.x managed-state schema/provenance.",
+      "downstreamTaskIds": ["SQUADCOMPAT-20261124-011", "SQUADCOMPAT-20261124-012", "SQUADCOMPAT-20261124-013"],
+      "resolutionBoundary": "Retain missing rows. Acquisition or capture requires separately approved full qualification, not action in Step 10."
+    },
+    {
+      "id": "isolated-profile-live-procedure",
+      "status": "deferred-blocked",
+      "ownerTaskIds": ["SQUADCOMPAT-20261124-010"],
+      "reuseTaskIds": ["SQUADCOMPAT-20261124-007"],
+      "reason": "Normal-account smoke does not isolate profile, authentication or telemetry; existing host redirection and archived procedure do not establish safe full live execution.",
+      "downstreamTaskIds": ["SQUADCOMPAT-20261124-012", "SQUADCOMPAT-20261124-013"],
+      "resolutionBoundary": "Separate approval must define procedure/artifacts; no VM, accounts, auth, downloads or extra human checks now."
+    },
+    {
+      "id": "full-authenticated-and-native-contracts",
+      "status": "deferred-blocked",
+      "ownerTaskIds": ["SQUADCOMPAT-20261124-010"],
+      "reuseTaskIds": ["SQUADCOMPAT-20261124-007"],
+      "reason": "Full exact-lane model listing, transport negotiation, streaming/tools, steering, cancellation, exact provider resume, native write_agent retained-worker behavior and remote delivery remain unqualified. Native UI, native CLI distribution, human authenticated observations and deterministic transport are not interchangeable.",
+      "downstreamTaskIds": ["SQUADCOMPAT-20261124-011", "SQUADCOMPAT-20261124-012", "SQUADCOMPAT-20261124-013"],
+      "resolutionBoundary": "Reuse seven valid smoke observations only for their exact lineage/contracts. Do not extend smoke consent or turn fake results into live claims."
+    },
+    {
+      "id": "upgrade-release-artifact-and-ui-boundaries",
+      "status": "blocked",
+      "ownerTaskIds": ["SQUADCOMPAT-20261124-009", "SQUADCOMPAT-20261124-010"],
+      "reuseTaskIds": ["SQUADCOMPAT-20261124-009"],
+      "reason": "Only 0.12.0 project-local preview qualified. Linked/external persistence is store-level evidence. Real multi-version migration/recovery and deferred release-native observations are not supplied by fake runner tests.",
+      "downstreamTaskIds": ["SQUADCOMPAT-20261124-011", "SQUADCOMPAT-20261124-012"],
+      "resolutionBoundary": "Preserve accepted safeguards and limited claims; do not exercise migration to fill this inventory."
+    },
+    {
+      "id": "current-composed-build-and-release-freshness",
+      "status": "deferred-blocked",
+      "ownerTaskIds": ["SQUADCOMPAT-20261124-010"],
+      "reason": "Current source is baseline 43a0a5a plus Step 10 tests, not smoke build 667f3444 or smoke candidate 64f6ce0. Exact executed Debug assembly/bridge identities and offline outcomes are recorded in provenance.currentTestCandidate; no current packaged release or refreshed human/authenticated outcome exists.",
+      "downstreamTaskIds": ["SQUADCOMPAT-20261124-011", "SQUADCOMPAT-20261124-013"],
+      "resolutionBoundary": "Recorded offline build evidence cannot refresh human release observations or replace future approved packaged qualification."
+    },
+    {
+      "id": "release-approval-and-default-promotion",
+      "status": "deferred-blocked",
+      "ownerTaskIds": ["SQUADCOMPAT-20261124-012"],
+      "reason": "GATE-002 and full multi-version qualification are not satisfied. No exact 2.x default, latest tag, channel substitution or SDK-alignment bump is authorized.",
+      "downstreamTaskIds": ["SQUADCOMPAT-20261124-013"],
+      "resolutionBoundary": "Preserve current install pin. Only a separately approved revision and complete accepted qualification can permit exact-default promotion."
+    }
+  ],
+  "downstreamHandoff": [
+    { "taskId": "SQUADCOMPAT-20261124-011", "disposition": "documentation-only-may-proceed-with-limitations", "obligation": "Publish evidence-qualified matrix, unchanged pinned-SDK smoke disposition, targeted protection and accepted indirect-write residual, recovery boundaries and explicit missing/deferred evidence. No proposed combination becomes certified support." },
+    { "taskId": "SQUADCOMPAT-20261124-012", "disposition": "deferred-blocked", "obligation": "No default/dependency/acquisition change until separately approved full qualification, independent validation and GATE-002 establish the exact target. Smoke or documentation completion is insufficient." },
+    { "taskId": "SQUADCOMPAT-20261124-013", "disposition": "deferred-blocked", "obligation": "After authorized promotion only, inspect final packaged-default alignment and evidence freshness for the same build lineage. No packaged-default success claim, repair or repeated live review now." }
+  ],
+  "completionBoundary": "This review inventory can satisfy the bounded Step 010 release-kit-readiness documentation of evidence and gaps. It does not satisfy composed-runtime tests by itself, full compatibility qualification, GATE-002, default promotion or final packaged verification."
+}
