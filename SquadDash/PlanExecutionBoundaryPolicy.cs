@@ -34,6 +34,19 @@ internal static class PlanExecutionBoundaryPolicy
                 PlanBoundarySurfaceOwner.Pause);
         }
 
+        if (plan is not null &&
+            plan.LifecycleStatus is (
+                PlanLifecycleStatus.Interrupted or
+                PlanLifecycleStatus.Blocked or
+                PlanLifecycleStatus.Executing) &&
+            PlanRevisionReviewPolicy.TrySelectStaleHumanReviewTask(plan, out var reviewTaskId))
+        {
+            return new PlanPreIterationBoundaryDecision(
+                PlanPreIterationBoundaryAction.Reverify,
+                PlanBoundarySurfaceOwner.None,
+                BoundaryTaskId: reviewTaskId);
+        }
+
         if (plan?.LifecycleStatus is PlanLifecycleStatus.Interrupted or PlanLifecycleStatus.Blocked)
         {
             return new PlanPreIterationBoundaryDecision(
@@ -302,27 +315,92 @@ internal static class PlanExecutionBoundaryPolicy
     /// activates a ready approval gate durably; presentation code must never recreate that state
     /// transition after the proposal has been deleted.
     /// </summary>
-    internal static PlanRevisionContinuationAction ResolveAfterAcceptedRevision(Plan plan)
+    internal static PlanRevisionContinuationDecision ResolveAfterAcceptedRevision(Plan plan)
     {
         if (PlanLifecycleStatus.IsTerminal(plan.LifecycleStatus) || plan.IsPaused)
-            return PlanRevisionContinuationAction.None;
+            return new PlanRevisionContinuationDecision(PlanRevisionContinuationAction.None);
         if (IsReadyToComplete(plan))
-            return PlanRevisionContinuationAction.Complete;
+            return new PlanRevisionContinuationDecision(PlanRevisionContinuationAction.Complete);
         if (plan.LifecycleStatus == PlanLifecycleStatus.AwaitingApproval)
         {
-            return plan.ApprovalGates.Any(gate => gate.Status == PlanGateStatus.AwaitingApproval)
-                ? PlanRevisionContinuationAction.RestoreApproval
-                : PlanRevisionContinuationAction.InvalidApprovalBoundary;
+            return new PlanRevisionContinuationDecision(
+                plan.ApprovalGates.Any(gate => gate.Status == PlanGateStatus.AwaitingApproval)
+                    ? PlanRevisionContinuationAction.RestoreApproval
+                    : PlanRevisionContinuationAction.InvalidApprovalBoundary);
         }
-        return plan.LifecycleStatus is PlanLifecycleStatus.Interrupted or PlanLifecycleStatus.Executing
-            ? PlanRevisionContinuationAction.ResumeExecution
-            : PlanRevisionContinuationAction.None;
+
+        if (PlanRevisionReviewPolicy.TrySelectStaleHumanReviewTask(plan, out var reviewTaskId))
+        {
+            return new PlanRevisionContinuationDecision(
+                PlanRevisionContinuationAction.ReverifyHumanReview,
+                reviewTaskId);
+        }
+
+        return new PlanRevisionContinuationDecision(
+            plan.LifecycleStatus is PlanLifecycleStatus.Interrupted or PlanLifecycleStatus.Executing
+                ? PlanRevisionContinuationAction.ResumeExecution
+                : PlanRevisionContinuationAction.None);
     }
+}
+
+/// <summary>
+/// Identifies a preserved implementation candidate whose human-review verdict predates the latest
+/// accepted plan revision. The implementation did not become runnable work again; its independent
+/// review became stale because the approved task or downstream ownership contracts changed.
+/// </summary>
+internal static class PlanRevisionReviewPolicy
+{
+    internal static bool TrySelectStaleHumanReviewTask(Plan plan, out string? taskId)
+    {
+        taskId = null;
+        if (plan.RevisedAt is not { } revisedAt)
+            return false;
+
+        var candidates = plan.Tasks.Where(task =>
+        {
+            if (task.Status != PlanTaskStatus.HumanReviewRequired ||
+                task.Handoff is not { } handoff ||
+                !string.Equals(
+                    handoff.Verification?.Status,
+                    "passed",
+                    StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            var report = task.VerificationHistory?.LastOrDefault();
+            if (report is null ||
+                !string.Equals(
+                    report.Verdict,
+                    PlanTaskVerificationVerdict.HumanReviewRequired,
+                    StringComparison.Ordinal) ||
+                report.CompletedAt >= revisedAt)
+                return false;
+
+            var candidateCommit = string.Equals(
+                handoff.CompletionKind,
+                DecomposeStepCompletionKind.VerifiedNoOp,
+                StringComparison.Ordinal)
+                ? handoff.EvaluatedCommit
+                : handoff.Commit;
+            return RecoveryCommitValidator.CommitIdentifiersMatch(
+                report.EvaluatedCommit,
+                candidateCommit);
+        }).ToArray();
+        if (candidates.Length != 1)
+            return false;
+
+        taskId = candidates[0].TaskId;
+        return true;
+    }
+
+    internal static bool IsStaleHumanReviewTask(Plan plan, string taskId) =>
+        TrySelectStaleHumanReviewTask(plan, out var selectedTaskId) &&
+        string.Equals(selectedTaskId, taskId, StringComparison.Ordinal);
 }
 
 internal enum PlanPreIterationBoundaryAction
 {
     Continue,
+    Reverify,
     ActivateApproval,
     Complete,
     Stop,
@@ -366,6 +444,11 @@ internal enum PlanRevisionContinuationAction
     None,
     Complete,
     RestoreApproval,
+    ReverifyHumanReview,
     ResumeExecution,
     InvalidApprovalBoundary,
 }
+
+internal sealed record PlanRevisionContinuationDecision(
+    PlanRevisionContinuationAction Action,
+    string? TaskId = null);

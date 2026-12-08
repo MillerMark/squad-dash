@@ -246,6 +246,7 @@ internal static class PlanAutomatedReviewInterruptionPolicy
                    StringComparison.OrdinalIgnoreCase) ||
                plan.Tasks.Any(task =>
                    task.Status == PlanTaskStatus.HumanReviewRequired &&
+                   !PlanRevisionReviewPolicy.IsStaleHumanReviewTask(plan, task.TaskId) &&
                    PlanRuntimeVerificationPolicy.TryGetRetryCandidate(
                        plan, task.TaskId, out _, out _, out _));
     }
@@ -336,6 +337,24 @@ internal static class PlanAttentionCardPresentationBuilder
         PlanHumanReviewCardPresentation? humanReview,
         bool hasHumanChecklist)
     {
+        if (PlanRevisionReviewPolicy.IsStaleHumanReviewTask(plan, taskId))
+        {
+            var task = plan.Tasks.First(candidate => string.Equals(
+                candidate.TaskId,
+                taskId,
+                StringComparison.Ordinal));
+            var stepLabel = PlanRecoveryPresentationBuilder.FormatStepLabel(
+                task.DisplayStepLabel,
+                task.Title ?? task.TaskId);
+            return new PlanAttentionCardPresentation(
+                PlanAttentionCategory.RecoveryDecisionRequired,
+                $"Recheck {stepLabel} Against the Revised Plan",
+                $"The plan changed after {stepLabel} was reviewed. The completed work has not changed.",
+                "SquadDash needs to check that same work against the revised plan, including what later steps are now responsible for. " +
+                "It will not redo the implementation. If the work passes, the plan will continue automatically.",
+                ShowDiagnosticsActions: false);
+        }
+
         if (PlanRecoveryResumePolicy.IsAcceptedWorkContinuation(plan))
         {
             var completedTask = plan.Tasks.FirstOrDefault(task => string.Equals(
@@ -1036,6 +1055,17 @@ internal static class PlanRecoveryActionPresentationBuilder
                 PlanRecoveryPrimaryActionKind.ResumeVerification,
                 $"Resume Verification for {stepLabel}",
                 $"Recover the saved verdict or send the preserved {stepLabel} candidate directly to independent verification. Implementation work will not be repeated, replaced, or reassessed first.",
+                "resume-verification");
+        }
+
+        if (PlanRevisionReviewPolicy.IsStaleHumanReviewTask(plan, taskId) &&
+            PlanVerificationRecoveryPolicy.CanResume(plan, taskId))
+        {
+            return new PlanRecoveryPrimaryActionPresentation(
+                PlanRecoveryPrimaryActionKind.ResumeVerification,
+                $"Recheck {stepLabel} Against Revised Plan",
+                $"Review the same completed {stepLabel} work using the revised plan. " +
+                "The implementation will not be repeated.",
                 "resume-verification");
         }
 

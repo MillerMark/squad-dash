@@ -70,12 +70,14 @@ internal static class PlanTaskVerificationBoundaryRecoveryPolicy
     }
 
     /// <summary>
-    /// Identifies the invalid persisted shape that previously produced a silent stop: the state
-    /// machine requested human review, but no approval gate or interruption owns a user surface.
+    /// Identifies an unsurfaced human-review boundary: the state machine requested human review,
+    /// but no approval gate or interruption owns a user surface. This can occur either immediately
+    /// after verification or when an older resume path temporarily restores executing lifecycle.
     /// </summary>
     internal static PlanTaskVerificationBoundaryRecovery? ResolveOrphaned(Plan plan)
     {
-        if (plan.LifecycleStatus != PlanLifecycleStatus.AwaitingApproval ||
+        if (plan.LifecycleStatus is not (
+                PlanLifecycleStatus.AwaitingApproval or PlanLifecycleStatus.Executing) ||
             plan.InterruptionData is not null ||
             plan.ApprovalGates.Any(gate => gate.Status == PlanGateStatus.AwaitingApproval))
             return null;

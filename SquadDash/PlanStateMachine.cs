@@ -449,7 +449,19 @@ internal sealed class PlanStateMachine
         RetryAutomatedReviewCommand input)
     {
         var recovery = state.Recovery ?? new PlanRuntimeRecoveryState();
-        if (recovery.AutomatedReviewAttempts >= recovery.MaxAutomatedReviewAttempts)
+        var reviewInvalidatedByRevision =
+            PlanRevisionReviewPolicy.IsStaleHumanReviewTask(plan, input.TaskId);
+        var firstReviewForAcceptedRevision = reviewInvalidatedByRevision &&
+            !(string.Equals(
+                  state.Verification?.TaskId,
+                  input.TaskId,
+                  StringComparison.Ordinal) &&
+              string.Equals(
+                  state.Verification?.Revision,
+                  plan.Revision,
+                  StringComparison.Ordinal));
+        if (!firstReviewForAcceptedRevision &&
+            recovery.AutomatedReviewAttempts >= recovery.MaxAutomatedReviewAttempts)
             return Reject(
                 plan,
                 $"Automated review retry limit reached ({recovery.MaxAutomatedReviewAttempts}). " +
@@ -481,7 +493,9 @@ internal sealed class PlanStateMachine
             Recovery = recovery with
             {
                 AutomatedReviewAttempts =
-                    recovery.AutomatedReviewAttempts + 1,
+                    firstReviewForAcceptedRevision
+                        ? 1
+                        : recovery.AutomatedReviewAttempts + 1,
             },
             Verification = verification,
         };

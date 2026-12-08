@@ -22,10 +22,13 @@ internal static class PlanRuntimeVerificationPolicy
             string.Equals(candidate.TaskId, taskId, StringComparison.Ordinal));
         candidateCommit = null;
         error = null;
+        var reviewInvalidatedByRevision =
+            PlanRevisionReviewPolicy.IsStaleHumanReviewTask(plan, taskId);
         if (plan.LifecycleStatus is not (
                 PlanLifecycleStatus.Interrupted or
                 PlanLifecycleStatus.Blocked or
-                PlanLifecycleStatus.WaitingForCleanWorktree))
+                PlanLifecycleStatus.WaitingForCleanWorktree) &&
+            !(plan.LifecycleStatus == PlanLifecycleStatus.Executing && reviewInvalidatedByRevision))
         {
             error = "Automated review can be retried only from a stopped recovery state.";
             return false;
@@ -51,6 +54,7 @@ internal static class PlanRuntimeVerificationPolicy
                                       ContainsKnownFailure(report.Summary);
         if (!interruptedDuringReview &&
             !hasBoundedReviewFailure &&
+            !reviewInvalidatedByRevision &&
             !ContainsKnownFailure(interruptionText) &&
             plan.InterruptionData?.AttentionCategory != PlanAttentionCategory.AutomatedReviewIncomplete)
         {

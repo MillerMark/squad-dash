@@ -1287,6 +1287,116 @@ internal sealed class PlanStateMachineTests
     }
 
     [Test]
+    public void RetryAutomatedReview_AcceptedRevisionRechecksStaleHumanReviewWithFreshBudget()
+    {
+        var reviewedAt = Now.AddMinutes(-2);
+        var source = MakePlan(PlanLifecycleStatus.Interrupted);
+        var task = source.Tasks[0] with
+        {
+            Status = PlanTaskStatus.HumanReviewRequired,
+            Handoff = new PlanTaskHandoff(
+                "abcdef1", "Candidate", ["Feature.cs"],
+                new DecomposeStepVerification("passed", "dotnet test", "Passed."),
+                reviewedAt,
+                BaselineCommit: "1234567"),
+            VerificationHistory =
+            [
+                new PlanTaskVerificationReport(
+                    PlanTaskVerificationVerdict.HumanReviewRequired,
+                    "The candidate is supported; the old plan left downstream ownership unclear.",
+                    [], [], "Focused tests passed.", [], "abcdef1", reviewedAt,
+                    new PlanTaskHumanReviewBrief(
+                        "Clarify downstream ownership",
+                        "A later task did not own the deferred work.",
+                        "The current implementation can be accepted.",
+                        PlanTaskHumanReviewRecommendedAction.AcceptStep,
+                        "Accept the current step and revise the downstream plan.")),
+            ],
+        };
+        var plan = source with
+        {
+            Revision = "revision-2",
+            RevisionNumber = 2,
+            RevisedAt = reviewedAt.AddMinutes(1),
+            Tasks = [task],
+            RuntimeState = PlanRuntimeState.FromLegacy(source) with
+            {
+                Recovery = new PlanRuntimeRecoveryState(
+                    AutomatedReviewAttempts: 2,
+                    MaxAutomatedReviewAttempts: 2),
+            },
+        };
+
+        var decision = _machine.Decide(plan, new RetryAutomatedReviewCommand(
+            "recheck-review", "review-operation-2", plan.PlanId, plan.Revision, Now, task.TaskId));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Applied, Is.True, decision.RejectionReason);
+            Assert.That(decision.Plan.RuntimeState!.Verification!.TaskId, Is.EqualTo(task.TaskId));
+            Assert.That(decision.Plan.RuntimeState.Recovery!.AutomatedReviewAttempts, Is.EqualTo(1));
+            Assert.That(decision.Effects.Single().Kind,
+                Is.EqualTo(PlanRuntimeEffectKind.PrepareAutomatedReviewCandidate));
+        });
+    }
+
+    [Test]
+    public void RetryAutomatedReview_FailedRevisionRecheckStillHonorsBoundedRetryLimit()
+    {
+        var reviewedAt = Now.AddMinutes(-2);
+        var source = MakePlan(PlanLifecycleStatus.Interrupted);
+        var task = source.Tasks[0] with
+        {
+            Status = PlanTaskStatus.HumanReviewRequired,
+            Handoff = new PlanTaskHandoff(
+                "abcdef1", "Candidate", ["Feature.cs"],
+                new DecomposeStepVerification("passed", "dotnet test", "Passed."),
+                reviewedAt,
+                BaselineCommit: "1234567"),
+            VerificationHistory =
+            [
+                new PlanTaskVerificationReport(
+                    PlanTaskVerificationVerdict.HumanReviewRequired,
+                    "The old plan left downstream ownership unclear.",
+                    [], [], "Focused tests passed.", [], "abcdef1", reviewedAt,
+                    new PlanTaskHumanReviewBrief(
+                        "Clarify downstream ownership",
+                        "A later task did not own the deferred work.",
+                        "The current implementation can be accepted.",
+                        PlanTaskHumanReviewRecommendedAction.AcceptStep,
+                        "Accept the current step and revise the downstream plan.")),
+            ],
+        };
+        var plan = source with
+        {
+            Revision = "revision-2",
+            RevisionNumber = 2,
+            RevisedAt = reviewedAt.AddMinutes(1),
+            Tasks = [task],
+            RuntimeState = PlanRuntimeState.FromLegacy(source) with
+            {
+                Verification = new PlanRuntimeVerificationState(
+                    "prior-recheck", task.TaskId, "revision-2",
+                    PlanRuntimeVerificationStatus.Failed, "abcdef1", 0),
+                Recovery = new PlanRuntimeRecoveryState(
+                    AutomatedReviewAttempts: 2,
+                    MaxAutomatedReviewAttempts: 2),
+            },
+        };
+
+        var decision = _machine.Decide(plan, new RetryAutomatedReviewCommand(
+            "recheck-review-3", "review-operation-3", plan.PlanId, plan.Revision, Now, task.TaskId));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Applied, Is.False);
+            Assert.That(decision.RejectionReason, Does.Contain("retry limit reached"));
+            Assert.That(decision.Plan.RuntimeState!.Recovery!.AutomatedReviewAttempts,
+                Is.EqualTo(2));
+        });
+    }
+
+    [Test]
     public void RecoverAutomatedReviewResult_ExactAcceptedVerdictBypassesFullReviewRetryBudget()
     {
         var priorOperation = new PlanRuntimeOperation(

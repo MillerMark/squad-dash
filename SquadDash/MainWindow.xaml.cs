@@ -4684,6 +4684,18 @@ public partial class MainWindow : Window
                 }
                 return;
             }
+            if (boundary.Action == PlanPreIterationBoundaryAction.Reverify &&
+                durablePlan is not null &&
+                !string.IsNullOrWhiteSpace(boundary.BoundaryTaskId))
+            {
+                SquadDashTrace.Write(
+                    "Loop",
+                    $"Executing Plan rechecking preserved candidate after accepted revision group={_activeDecomposeGroupId} task={boundary.BoundaryTaskId}.");
+                await ResumeInterruptedTaskVerificationAsync(
+                    durablePlan,
+                    boundary.BoundaryTaskId);
+                return;
+            }
             if (boundary.Action == PlanPreIterationBoundaryAction.ActivateApproval &&
                 durablePlan is not null)
             {
@@ -13479,7 +13491,8 @@ public partial class MainWindow : Window
     private async Task ContinueAfterApprovedPlanRevisionAsync(Plan updated)
     {
         var active = _planStore?.Load(updated.PlanId) ?? updated;
-        switch (PlanExecutionBoundaryPolicy.ResolveAfterAcceptedRevision(active))
+        var continuation = PlanExecutionBoundaryPolicy.ResolveAfterAcceptedRevision(active);
+        switch (continuation.Action)
         {
             case PlanRevisionContinuationAction.None:
                 return;
@@ -13506,6 +13519,12 @@ public partial class MainWindow : Window
                 await RestoreAwaitingApprovalGateUIAsync(active.PlanId);
                 ResolveRecoveryTranscript(
                     "↩ Revision approved. The approval checkpoint was restored.");
+                return;
+
+            case PlanRevisionContinuationAction.ReverifyHumanReview:
+                await ResumeInterruptedTaskVerificationAsync(active, continuation.TaskId!);
+                ResolveRecoveryTranscript(
+                    "↩ Revision approved. SquadDash is rechecking the preserved step against the revised plan; implementation will not repeat.");
                 return;
 
             case PlanRevisionContinuationAction.ResumeExecution:

@@ -41,6 +41,25 @@ internal sealed class PlanExecutionDecisionArchitectureTests
     }
 
     [Test]
+    public void AcceptedRevisionContinuation_DoesNotInspectPlanStateInsideMainWindow()
+    {
+        var source = ReadSource("MainWindow.xaml.cs");
+        var region = SourceRegion(
+            source,
+            "private async Task ContinueAfterApprovedPlanRevisionAsync(",
+            "private void AppendPlanRevisionApprovalCard(");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(region,
+                Does.Contain("PlanExecutionBoundaryPolicy.ResolveAfterAcceptedRevision("));
+            Assert.That(region, Does.Not.Contain("PlanTaskStatus."));
+            Assert.That(region, Does.Not.Contain("RevisedAt"));
+            Assert.That(region, Does.Not.Contain("VerificationHistory"));
+        });
+    }
+
+    [Test]
     public void StepResultRecovery_PrefersDurableRuntimeCounters()
     {
         var source = ReadSource("MainWindow.xaml.cs");

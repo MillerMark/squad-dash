@@ -1721,6 +1721,30 @@ internal sealed class PlanRecoveryPresentationTests
     }
 
     [Test]
+    public void AttentionCard_AcceptedRevisionExplainsAutomaticRecheckInPlainLanguage()
+    {
+        var plan = StaleRevisionReviewPlan();
+
+        var presentation = PlanAttentionCardPresentationBuilder.Build(
+            plan, "PLAN-001", humanReview: null, hasHumanChecklist: false);
+        var actions = PlanRecoveryActionSetBuilder.Build(plan, "PLAN-001");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(presentation.Title,
+                Is.EqualTo("Recheck Step 10 Against the Revised Plan"));
+            Assert.That(presentation.Explanation,
+                Does.Contain("completed work has not changed"));
+            Assert.That(presentation.RecordedReason,
+                Does.Contain("will not redo the implementation"));
+            Assert.That(actions.Actions[0].Kind,
+                Is.EqualTo(PlanRecoverySurfaceActionKind.ResumeVerification));
+            Assert.That(actions.Actions[0].Label,
+                Is.EqualTo("Recheck Step 10 Against Revised Plan"));
+        });
+    }
+
+    [Test]
     public void AttentionCard_HumanVerificationRequiresActionableChecklistNotQuestionAlone()
     {
         var plan = TestPlan(null) with
@@ -2401,6 +2425,46 @@ internal sealed class PlanRecoveryPresentationTests
             "Stopped", PlanRecoveryState.PendingRecovery, 1,
             InterruptedTaskId: "PLAN-001",
             TaskCommitEvidence: evidence));
+
+    private static Plan StaleRevisionReviewPlan()
+    {
+        var reviewedAt = DateTimeOffset.UtcNow.AddMinutes(-2);
+        var task = new PlanTask(
+            "PLAN-001", "Qualify composed flows", "Qualify composed flows", [], "high",
+            PlanTaskStatus.HumanReviewRequired,
+            Handoff: new PlanTaskHandoff(
+                "abcdef1234567", "Candidate", ["Feature.cs"],
+                new DecomposeStepVerification("passed", "dotnet test", "Passed."),
+                reviewedAt,
+                BaselineCommit: "1234567890abc"),
+            VerificationHistory:
+            [
+                new PlanTaskVerificationReport(
+                    PlanTaskVerificationVerdict.HumanReviewRequired,
+                    "The candidate is supported; downstream ownership was unclear.",
+                    [], [], "Focused tests passed.", [], "abcdef1234567", reviewedAt,
+                    new PlanTaskHumanReviewBrief(
+                        "Clarify downstream ownership",
+                        "A later task did not own the deferred work.",
+                        "The current implementation can be accepted.",
+                        PlanTaskHumanReviewRecommendedAction.AcceptStep,
+                        "Accept the current step and revise the downstream plan.")),
+            ],
+            DisplayStepLabel: "10");
+        return TestPlan(null) with
+        {
+            Revision = "revision-2",
+            RevisionNumber = 2,
+            RevisedAt = reviewedAt.AddMinutes(1),
+            Tasks = [task],
+            InterruptionData = TestPlan(null).InterruptionData! with
+            {
+                InterruptedTaskId = task.TaskId,
+                AttentionCategory = PlanAttentionCategory.UnexpectedState,
+                AttentionSummary = "SquadDash could not determine the next safe plan transition.",
+            },
+        };
+    }
 
     private static PlanTask ReviewTask() => new(
         "PLAN-007",

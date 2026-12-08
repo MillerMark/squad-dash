@@ -176,6 +176,99 @@ internal sealed class PlanExecutionBoundaryPolicyTests
         });
     }
 
+    [Test]
+    public void UnsatisfiedStop_ExecutingHumanReviewGetsSpecificReviewRecovery()
+    {
+        var reviewedTask = new PlanTask(
+            "B", "B", "B", ["A"], "high", PlanTaskStatus.HumanReviewRequired,
+            Handoff: new PlanTaskHandoff(
+                "abcdef1", "Candidate", ["Feature.cs"],
+                new DecomposeStepVerification("passed", "dotnet test", "Passed."),
+                DateTimeOffset.UtcNow,
+                BaselineCommit: "1234567"),
+            VerificationHistory:
+            [
+                new PlanTaskVerificationReport(
+                    PlanTaskVerificationVerdict.HumanReviewRequired,
+                    "A current-task decision remains ambiguous.",
+                    [], [], "Focused tests passed.", [], "abcdef1", DateTimeOffset.UtcNow,
+                    new PlanTaskHumanReviewBrief(
+                        "Choose the intended behavior",
+                        "The approved contract allows two incompatible outcomes.",
+                        "The implementation cannot be accepted until one outcome is selected.",
+                        PlanTaskHumanReviewRecommendedAction.RevisePlan,
+                        "Revise the plan to select the intended outcome.")),
+            ]);
+        var plan = MakePlan(PlanValidationStatus.Passed) with
+        {
+            LifecycleStatus = PlanLifecycleStatus.Executing,
+            Tasks =
+            [
+                new PlanTask("A", "A", "A", [], "high", PlanTaskStatus.Complete),
+                reviewedTask,
+            ],
+            Progress = new PlanProgress(1, 2, reviewedTask.TaskId),
+        };
+
+        var recovery = PlanExecutionBoundaryPolicy.ResolveUnsatisfiedStop(
+            plan,
+            DecomposeGroupExecutionState.Blocked);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(recovery, Is.Not.Null);
+            Assert.That(recovery!.TaskId, Is.EqualTo(reviewedTask.TaskId));
+            Assert.That(recovery.AttentionCategory,
+                Is.EqualTo(PlanAttentionCategory.RecoveryDecisionRequired));
+            Assert.That(recovery.AttentionSummary,
+                Is.EqualTo("Automated review could not safely accept the latest step candidate."));
+        });
+    }
+
+    [Test]
+    public void PreIteration_AcceptedRevisionWithStaleReviewReverifiesBeforeStoppedLifecycle()
+    {
+        var reviewedAt = DateTimeOffset.UtcNow.AddMinutes(-2);
+        var reviewedTask = new PlanTask(
+            "B", "B", "B", ["A"], "high", PlanTaskStatus.HumanReviewRequired,
+            Handoff: new PlanTaskHandoff(
+                "abcdef1", "Candidate", ["Feature.cs"],
+                new DecomposeStepVerification("passed", "dotnet test", "Passed."),
+                reviewedAt,
+                BaselineCommit: "1234567"),
+            VerificationHistory:
+            [
+                new PlanTaskVerificationReport(
+                    PlanTaskVerificationVerdict.HumanReviewRequired,
+                    "The implementation is supported; downstream ownership was unclear.",
+                    [], [], "Focused tests passed.", [], "abcdef1", reviewedAt,
+                    new PlanTaskHumanReviewBrief(
+                        "Clarify downstream ownership",
+                        "A later task did not own the deferred work.",
+                        "The current implementation can be accepted.",
+                        PlanTaskHumanReviewRecommendedAction.AcceptStep,
+                        "Accept the current step and revise the downstream plan.")),
+            ]);
+        var source = MakePlan(PlanValidationStatus.Passed);
+        var plan = source with
+        {
+            LifecycleStatus = PlanLifecycleStatus.Interrupted,
+            RevisionNumber = 2,
+            RevisedAt = reviewedAt.AddMinutes(1),
+            Tasks = [source.Tasks[0], reviewedTask],
+        };
+
+        var decision = PlanExecutionBoundaryPolicy.ResolvePreIterationDecision(
+            plan,
+            DecomposeGroupExecutionState.Blocked);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Action, Is.EqualTo(PlanPreIterationBoundaryAction.Reverify));
+            Assert.That(decision.BoundaryTaskId, Is.EqualTo(reviewedTask.TaskId));
+        });
+    }
+
     [TestCase(PlanLifecycleStatus.Interrupted)]
     [TestCase(PlanLifecycleStatus.Blocked)]
     [TestCase(PlanLifecycleStatus.Completed)]
@@ -502,7 +595,7 @@ internal sealed class PlanExecutionBoundaryPolicyTests
         };
 
         Assert.That(
-            PlanExecutionBoundaryPolicy.ResolveAfterAcceptedRevision(plan),
+            PlanExecutionBoundaryPolicy.ResolveAfterAcceptedRevision(plan).Action,
             Is.EqualTo(PlanRevisionContinuationAction.RestoreApproval));
     }
 
@@ -515,8 +608,53 @@ internal sealed class PlanExecutionBoundaryPolicyTests
         };
 
         Assert.That(
-            PlanExecutionBoundaryPolicy.ResolveAfterAcceptedRevision(plan),
+            PlanExecutionBoundaryPolicy.ResolveAfterAcceptedRevision(plan).Action,
             Is.EqualTo(PlanRevisionContinuationAction.InvalidApprovalBoundary));
+    }
+
+    [Test]
+    public void AcceptedRevision_WithStaleHumanReview_ReverifiesPreservedCandidate()
+    {
+        var reviewedAt = DateTimeOffset.UtcNow.AddMinutes(-2);
+        var source = MakePlan(PlanValidationStatus.Passed);
+        var reviewedTask = source.Tasks[1] with
+        {
+            Status = PlanTaskStatus.HumanReviewRequired,
+            Handoff = new PlanTaskHandoff(
+                "abcdef1", "Candidate", ["Feature.cs"],
+                new DecomposeStepVerification("passed", "dotnet test", "Passed."),
+                reviewedAt,
+                BaselineCommit: "1234567"),
+            VerificationHistory =
+            [
+                new PlanTaskVerificationReport(
+                    PlanTaskVerificationVerdict.HumanReviewRequired,
+                    "The implementation is supported; downstream ownership was unclear.",
+                    [], [], "Focused tests passed.", [], "abcdef1", reviewedAt,
+                    new PlanTaskHumanReviewBrief(
+                        "Clarify downstream ownership",
+                        "A later task did not own the deferred work.",
+                        "The current implementation can be accepted.",
+                        PlanTaskHumanReviewRecommendedAction.AcceptStep,
+                        "Accept the current step and revise the downstream plan.")),
+            ],
+        };
+        var plan = source with
+        {
+            LifecycleStatus = PlanLifecycleStatus.Interrupted,
+            RevisionNumber = 2,
+            RevisedAt = reviewedAt.AddMinutes(1),
+            Tasks = [source.Tasks[0], reviewedTask],
+        };
+
+        var decision = PlanExecutionBoundaryPolicy.ResolveAfterAcceptedRevision(plan);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Action,
+                Is.EqualTo(PlanRevisionContinuationAction.ReverifyHumanReview));
+            Assert.That(decision.TaskId, Is.EqualTo(reviewedTask.TaskId));
+        });
     }
 
     private static Plan MakePlan(string validationStatus, bool includeApprovalGate = false)
