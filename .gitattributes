@@ -80,3 +80,6 @@ docs/screenshots/**/*.png binary
 /tools/New-SdkSmokeApproval.ps1 -text whitespace=cr-at-eol
 /.squad/tmp/agent-artifacts/squadcompat-step7-smoke-kit.json -text whitespace=cr-at-eol
 /artifacts/sdk-live-spike/revisions/local-smoke-*/** -text whitespace=cr-at-eol
+/SquadDash.Tests/Fixtures/SquadCompatibility/step011/** -text whitespace=cr-at-eol
+/SquadDash.Tests/Fixtures/SquadCompatibility/step011/*.log -whitespace
+/SquadDash.Tests/Fixtures/SquadCompatibility/focused-default-qualification.v1.json -text whitespace=cr-at-eol

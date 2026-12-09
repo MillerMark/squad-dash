@@ -1,0 +1,200 @@
+{
+  "schemaVersion": 1,
+  "taskId": "SQUADCOMPAT-20261124-011",
+  "planRevision": "6939b4ed09bda7b8",
+  "startingHead": "dee66d88e656462b2bab4c79c5d67cd259c45fc1",
+  "status": "partial-promotion-blocked",
+  "previousDefault": "0.12.0",
+  "effectiveDefault": "0.12.0",
+  "promotedDefault": null,
+  "selectedCandidate": {
+    "name": "@bradygaster/squad-cli",
+    "version": "2.0.0",
+    "registry": "https://registry.npmjs.org",
+    "tarball": "https://registry.npmjs.org/@bradygaster/squad-cli/-/squad-cli-2.0.0.tgz",
+    "integrity": "sha512-0P2i1QTGeLl4VRCtqGFBZQPwKOba5cxT6B+sK+zTb7iSHSOtv6XKa8hAbhshgGN+Xt0i0y5J8XBTQqJ8EFmMEA==",
+    "shasum": "e821c7f0d72cdf05435f4b2bb288e0d989e44d22",
+    "nodeEngine": ">=22.5.0",
+    "bin": "dist/cli-entry.js",
+    "selection": "The sole published stable 2.x version, selected and recorded before artifact download. No alternative candidate is authorized.",
+    "metadataCommand": "npm view @bradygaster/squad-cli@2.0.0 version dist engines dependencies optionalDependencies bin scripts --json --registry=https://registry.npmjs.org --@bradygaster:registry=https://registry.npmjs.org"
+  },
+  "embeddedSdkVersion": "0.9.5-insider.1",
+  "legacyBaseline": "0.12.0",
+  "promotion": false,
+  "qualificationProducer": "SQUADCOMPAT-20261124-011",
+  "artifactManifest": "step011\\artifact-hashes.v1.json",
+  "history": {
+    "inventory": "release-manual-review-kit.v1.json",
+    "inventoryRevision": "704809d9dac9a798",
+    "supersededReferences": ["GATE-002", "qualification deferred to tasks 012/013"],
+    "applicability": "Step 11 owns this bounded qualification attempt. This record supersedes the historical gate/ownership references for current disposition only; it does not turn that inventory, historical failures or authenticated observations into a pass. Promotion is blocked, not deferred to documentation.",
+    "historicalFilesChanged": false
+  },
+  "installation": {
+    "status": "passed-isolated-installation-only",
+    "root": "C:\\Users\\Mark\\AppData\\Local\\Temp\\squadcompat-011-180bf936",
+    "prefix": "C:\\Users\\Mark\\AppData\\Local\\Temp\\squadcompat-011-180bf936\\prefix",
+    "isolation": "Fresh prefix, cache, empty user/global npmrc, HOME/USERPROFILE/APPDATA/LOCALAPPDATA under disposable profile. No user global prefix or existing installation changed.",
+    "reproductionEnvironment": {
+      "npm_config_userconfig": "$root\\user.npmrc (empty)",
+      "npm_config_globalconfig": "$root\\global.npmrc (empty)",
+      "npm_config_cache": "$root\\cache",
+      "npm_config_update_notifier": "false",
+      "HOME": "$root\\profile",
+      "USERPROFILE": "$root\\profile",
+      "APPDATA": "$root\\profile\\AppData\\Roaming",
+      "LOCALAPPDATA": "$root\\profile\\AppData\\Local"
+    },
+    "node": {"version": "22.22.1", "executable": "C:\\Program Files\\nodejs\\node.exe"},
+    "npmVersion": "10.9.4",
+    "closureNodeRequirement": ">=22.12.0 (CLI >=22.5.0 plus Copilot SDK ^20.19.0 || >=22.12.0)",
+    "resolutionCommand": "npm install --prefix \"$root\\prefix\" --save-exact --package-lock-only --ignore-scripts --engine-strict --no-audit --no-fund --registry=https://registry.npmjs.org --@bradygaster:registry=https://registry.npmjs.org @bradygaster/squad-cli@2.0.0",
+    "installationCommand": "npm ci --prefix \"$root\\prefix\" --ignore-scripts=false --engine-strict --no-audit --no-fund --registry=https://registry.npmjs.org --@bradygaster:registry=https://registry.npmjs.org",
+    "exitCodes": {"resolution": 0, "installation": 0, "version": 0, "topLevelHelp": 0},
+    "installedPackages": 221,
+    "postinstall": "node scripts/patch-esm-imports.mjs && node scripts/patch-ink-rendering.mjs",
+    "closure": {
+      "path": "step011\\candidate-package-lock.json",
+      "sha256": "99d61de824cd91788a5eadb5aa210f1585375a5160969b488d3d38126e4a1ff4",
+      "note": "Exact resolved versions, tarball sources and integrities, including platform-optional entries, are retained in the lock. Only the selected candidate and its required closure were acquired.",
+      "selectedResolvedDependencies": {
+        "@bradygaster/squad-sdk": "2.0.0",
+        "@github/copilot-sdk": "1.0.28",
+        "ink": "7.1.1",
+        "react": "19.3.1",
+        "@modelcontextprotocol/sdk": "1.32.2"
+      }
+    },
+    "executableIdentity": {
+      "entry": "node_modules\\@bradygaster\\squad-cli\\dist\\cli-entry.js",
+      "entrySha256": "9cb3f7b62e969f99f90a7029e1275e0d02c397045849e4d47f1c3f5794c9db9b",
+      "packageJsonSha256": "b1d45a7e12673f52ddd05fc2c89051d41f99e001c6da49b2588cdc012587ff9e",
+      "versionOutput": "2.0.0",
+      "probeCommands": [
+        "node \"$root\\prefix\\node_modules\\@bradygaster\\squad-cli\\dist\\cli-entry.js\" --version",
+        "node \"$root\\prefix\\node_modules\\@bradygaster\\squad-cli\\dist\\cli-entry.js\" --help"
+      ],
+      "logs": ["step011\\version.log", "step011\\help.log"]
+    }
+  },
+  "blockers": [
+    {
+      "id": "INSTALL-011",
+      "outcome": "Production InstallAsync with the actual 2.0.0 candidate refuses even an empty disposable project before running init. New-install acquisition also validates the acquired version against the 0.12.0 baseline. A pin-only change would not deliver a working new-install path.",
+      "productionSource": "SquadDash\\SquadInstallerService.cs: InstallViaWorkspaceNpmAsync, InitializeWorkspaceAsync, GetHostMutationBlockReason",
+      "proof": "SquadAcquisitionQualificationTests.CandidateBootstrapBlocker_IsNotPermissionToWeakenManagedStateProtection and RealCandidate_ProductionResolutionOpeningAndUpgradeSafety",
+      "result": "Success=false; Host workspace repairs require a qualified legacy runtime; zero mutation runner calls; unchanged directory snapshot.",
+      "disposition": "Retain the prior pin and all existing managed-state guards; do not mark a blocked bootstrap as a qualified installation experience."
+    },
+    {
+      "id": "BOUNDARY-011",
+      "outcome": "The exact artifact's vanilla init unconditionally manages external-host state. Enabling it unchanged exceeds this task's exclusion of external-host management and preservation of existing user state.",
+      "sourceInspectionOnly": true,
+      "sources": [
+        {
+          "path": "dist\\cli\\core\\init.js",
+          "sha256": "ca625afd4c8f2647cb113b21ff7a298468caab00db63afcf9d1265d2b29a7cc8",
+          "lines": "460-484",
+          "finding": "Vanilla init calls resolveCommittedSquadStateMcpSpec and reconcileSquadStateUserConfig, not just project-local initialization."
+        },
+        {
+          "path": "dist\\cli\\core\\mcp-root.js",
+          "sha256": "2e756cbafd7ae306450ed79a69b230f724a36f79e44bd8d01c49b75bf1716ad0",
+          "lines": "215-250",
+          "finding": "Reconciliation reads HOME or USERPROFILE, writes .copilot\\mcp-config.json.squad-backup, removes recognized per-project Squad entries and rewrites the user's .copilot\\mcp-config.json. The vanilla caller does not request dryRun."
+        },
+        {
+          "path": "dist\\cli\\core\\mcp-spec.js",
+          "sha256": "1996fb0b64bf5a24db85480822a2f5baba29b3646edb748a65e7b07ef9267101",
+          "lines": "192-218",
+          "finding": "Resolving the committed MCP spec for a nontransient installed CLI calls recordSquadCli, writing SQUAD_HOME\\cli.json or the user's .squad\\cli.json with this CLI entry/version."
+        }
+      ],
+      "disposition": "No init was executed and no external-host settings were touched. Do not patch the candidate, substitute a different version, weaken casting protection, or introduce unqualified host-isolation semantics to manufacture a pass."
+    }
+  ],
+  "runtimeQualification": {
+    "realCandidate": [
+      "Production WorkspaceLocal resolution runs only installed entry --version and Node --version, resolves exactly 2.0.0 and validates installed CLI/SDK/Copilot SDK engine requirements.",
+      "Production opening of representative legacy-local and minimal managed 2.x state is repeated after deferred and blocked upgrades. Directory entries and file-byte SHA256 snapshots remain equal.",
+      "Production preview is Unavailable with null approval, Prepare is false and no-consent Upgrade is Blocked; zero CLI mutation commands and no recovery journal. No real CLI dry-run/apply is claimed.",
+      "Production bootstrap blocker is reproduced with the real resolved identity and a fresh disposable project."
+    ],
+    "deterministicFixtures": [
+      "Existing SquadComposedRuntimeContractTests exercise guarded production session startup/transport/prompt/direct and delegated casting protection with embedded SDK 0.9.5-insider.1; ordinary non-protected coding remains available.",
+      "Existing WorkspaceUpgrade tests exercise identity/workspace invalidation, explicit-consent requirements, supported 0.12.0 successful apply, backup/journal guarantees, failure/restore and reopen. These are not successful applies by real CLI 2.0.0."
+    ],
+    "realCandidateTestEnvironment": {
+      "SQUADCOMPAT_011_PREFIX": "C:\\Users\\Mark\\AppData\\Local\\Temp\\squadcompat-011-180bf936\\prefix",
+      "SQUADCOMPAT_011_NODE": "C:\\Program Files\\nodejs\\node.exe"
+    }
+  },
+  "verification": {
+    "buildCommand": "dotnet build squad-dash.slnx -p:EnableRunSlotDeployment=false --no-restore",
+    "buildRuns": [
+      {"phase": "baseline", "errors": 0, "warnings": 36, "log": "step011\\squadcompat-011-baseline-build.log"},
+      {"phase": "initial new-test compile", "errors": 1, "warnings": 36, "disposition": "New test environment omitted FileExists interface implementation; corrected before any test run."},
+      {"phase": "after initial new tests", "errors": 0, "warnings": 36, "log": "step011\\squadcompat-011-after-build.log"},
+      {"phase": "final tests and evidence", "errors": 0, "warnings": 36, "log": "step011\\squadcompat-011-final-build.log"}
+    ],
+    "baselineFilter": "FullyQualifiedName~WorkspaceUpgrade|FullyQualifiedName~WorkspacePendingUpgrade|FullyQualifiedName~SquadCliUpdateDiscovery|FullyQualifiedName~SquadCompatibilityFixture|FullyQualifiedName~WorkspaceOpening|FullyQualifiedName~SquadRuntimeCapabilityConsistency|FullyQualifiedName~SquadComposedRuntimeContract|FullyQualifiedName~SquadReleaseReviewInventory|FullyQualifiedName~SquadInstallerService|FullyQualifiedName~SquadInstallationCompatibility|FullyQualifiedName~SquadAcquisition|FullyQualifiedName~SquadCliCommands",
+    "extendedFilter": "baselineFilter + |FullyQualifiedName~SquadCliResolutionService",
+    "nunitCommandTemplate": "dotnet test SquadDash.Tests\\SquadDash.Tests.csproj --no-build --no-restore --filter <filter> --logger \"trx;LogFileName=<result>\" --results-directory \"$env:TEMP\\squadcompat-011-results\"",
+    "nunitRuns": [
+      {"phase": "baseline", "filter": "baselineFilter", "result": "squadcompat-011-baseline.trx", "total": 866, "passed": 866, "failed": 0, "skipped": 0},
+      {"phase": "initial regression tests", "filter": "FullyQualifiedName~SquadAcquisitionQualificationTests", "result": "squadcompat-011-candidate.trx", "total": 2, "passed": 2, "failed": 0, "skipped": 0},
+      {"phase": "initial real candidate", "filter": "FullyQualifiedName=SquadDash.Tests.SquadAcquisitionQualificationTests.RealCandidate_ProductionResolutionOpeningAndUpgradeSafety", "result": "squadcompat-011-real-candidate.trx", "total": 1, "passed": 1, "failed": 0, "skipped": 0},
+      {"phase": "after initial tests, extended focused filter", "filter": "extendedFilter", "result": "squadcompat-011-after.trx", "total": 958, "passed": 958, "failed": 0, "skipped": 0},
+      {"phase": "final extended focused filter", "filter": "extendedFilter", "result": "squadcompat-011-final.trx", "total": 959, "passed": 959, "failed": 0, "skipped": 0},
+      {"phase": "final real candidate with recorded snapshots", "filter": "FullyQualifiedName=SquadDash.Tests.SquadAcquisitionQualificationTests.RealCandidate_ProductionResolutionOpeningAndUpgradeSafety", "result": "squadcompat-011-final-real-candidate.trx", "total": 1, "passed": 1, "failed": 0, "skipped": 0},
+      {"phase": "final evidence consistency", "filter": "FullyQualifiedName~SquadAcquisitionQualificationTests", "result": "squadcompat-011-evidence.trx", "total": 3, "passed": 3, "failed": 0, "skipped": 0}
+    ],
+    "nodeCommand": "npm --prefix Squad.SDK test",
+    "nodeScripts": [
+      "node --test offline-test-guard.test.mjs",
+      "node --test --import ./offline-test-guard.mjs steeringProtocol.test.mjs squadService.prompt.test.mjs ollamaCompatProxy.test.mjs packaging.test.mjs"
+    ],
+    "nodeRuns": [
+      {"phase": "baseline guard", "total": 17, "passed": 17, "failed": 0, "skipped": 0},
+      {"phase": "baseline guarded session/packaging", "total": 413, "passed": 413, "failed": 0, "skipped": 0},
+      {"phase": "after guard", "total": 17, "passed": 17, "failed": 0, "skipped": 0},
+      {"phase": "after guarded session/packaging", "total": 413, "passed": 413, "failed": 0, "skipped": 0}
+    ]
+  },
+  "finalPackage": {
+    "qualified": false,
+    "artifactPath": null,
+    "sha256": null,
+    "reason": "No promoted release package was produced: the required new-install behavior failed qualification. Debug builds and source packaging tests are not final-package evidence. The old default remains effective.",
+    "productionAcquisitionResourceSha256": "e4a41a3d6e0e0a684543b2262d0584e7ece335be02e3deda836ce02093a22a75",
+    "embeddedSdkManifestSha256": "598797e7925c3f1df5fc17d008fb7dca5462998e386fdceb5b76ac265ac897f2",
+    "embeddedSdkLockSha256": "6346383a92045ddb3dfa43f02361ed6aa674b6f1d1ccdf459eaa3368265cfb9c",
+    "unchangedSourcePatches": {
+      "@bradygaster+squad-sdk+0.9.5-insider.1.patch": "cb3a452fba2d27c6a837f541a1548815621e69d16671856f1874cbdedd1e3017",
+      "@github+copilot-sdk+0.1.32.patch": "8139868852d9253eba840ce017a6736f80f5c50a97ec5066ae2f3a5a4a2e3f03"
+    }
+  },
+  "rollback": {
+    "requiredNow": false,
+    "procedure": "No production rollback or user reinstall is needed: the effective pin was never changed. The candidate resides only in the recorded disposable prefix. For a future promotion, restore the exact 0.12.0 acquisition policy/resource/consumer contract from startingHead in a new reviewed commit, rebuild and inspect the published resource. Do not downgrade or modify existing user installations/workspaces automatically.",
+    "disposableCleanup": "The task-owned squadcompat-011-180bf936 temporary directory is removed after evidence retention. No user npm prefix/cache or Run slot is removed.",
+    "reproduce": "In a fresh disposable root, set reproductionEnvironment, create the empty npmrc files, copy step011\\candidate-package-lock.json to prefix\\package-lock.json and generate prefix\\package.json from its packages[\"\"] root manifest. Run the recorded npm ci command to replay the exact closure, then set the realCandidateTestEnvironment variables to that prefix and a compatible Node executable and select the explicit test by exact FullyQualifiedName."
+  },
+  "remainingWork": [
+    "Step 11: establish a bounded 2.0.0 new-workspace initialization route that does not manage external-host state and preserves managed casting; retain 0.12.0 until that requirement is met.",
+    "Step 11: separate the qualified new-install pin from the legacy baseline and update every production acquisition consumer/resource and corresponding tests only after qualification succeeds.",
+    "Step 11: produce and inspect final Release application/bridge payloads, exact acquisition resource, embedded SDK and patch hashes, including package-mismatch negative controls.",
+    "Step 11: complete the promotion handoff only after all required evidence passes. No implementation or qualification work is assigned to Step 12."
+  ],
+  "deferredWork": [
+    {"requirement": "Compatibility and recovery documentation", "reason": "Step 12 is documentation-only; it must describe this blocked disposition rather than a promoted 2.x default.", "ownerTaskId": "SQUADCOMPAT-20261124-012"}
+  ],
+  "residuals": [
+    "No new authenticated/model calls, native UI, remote-control, native distribution, other exact CLI versions or experimental backend certification.",
+    "Indirect writes through scripts, aliases, symlinks and build steps remain an accepted residual; targeted casting protection is not a filesystem sandbox.",
+    "Only npm artifact installation/version/help and production safe resolution/opening were exercised with the actual candidate. Init, migration, force and real upgrade apply were not executed.",
+    "Historical smoke observations are unchanged and are not a substitute for current qualification.",
+    "The root development CLI dependency remains 0.12.0; the independent embedded SDK remains 0.9.5-insider.1; user installations/workspaces and Run slots are unchanged."
+  ]
+}

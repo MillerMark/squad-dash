@@ -1,0 +1,86 @@
+[
+  {
+    "path": "step011\\baseline-trx.zip",
+    "sha256": "b41491f3ef0b53deed48559b26921a9e11921a05cc89311463801ce37de48450"
+  },
+  {
+    "path": "step011\\candidate-package-lock.json",
+    "sha256": "99d61de824cd91788a5eadb5aa210f1585375a5160969b488d3d38126e4a1ff4"
+  },
+  {
+    "path": "step011\\evidence-trx.zip",
+    "sha256": "122c777737da7486ceb9905634703e6b4fda682f3ffdde6d3099d05cfde62afb"
+  },
+  {
+    "path": "step011\\final-trx.zip",
+    "sha256": "d1fc4e01eab75ebe97e8d5a42c536988cd9a2ab5c57f9053be2617280b59c9ab"
+  },
+  {
+    "path": "step011\\help.log",
+    "sha256": "d86bb87703626f31edebb2a99f86a49cddb8fdea2fea9faaa0b31f1e44251527"
+  },
+  {
+    "path": "step011\\initial-after-trx.zip",
+    "sha256": "606b195cea4868bc0ed88c8f267bb9aa6224e2e68700d8774247e9fae8222973"
+  },
+  {
+    "path": "step011\\install.log",
+    "sha256": "cbb44612f904ad9a1c17871b1ffa2170070224d7c0aa5a1bf80fbf26f18f8c77"
+  },
+  {
+    "path": "step011\\resolve.log",
+    "sha256": "2ff610b6380df3ecb1a404007932239b30d7e13511e898e78ebb7a0b57da2500"
+  },
+  {
+    "path": "step011\\squadcompat-011-after-build.log",
+    "sha256": "7689660ab4e562dbcf9e1fa56802eb59868b06261adb82388abcefdd1bfd1cca"
+  },
+  {
+    "path": "step011\\squadcompat-011-after-node.log",
+    "sha256": "c2e9c8c2b99cc566ddd7dd7dc9e723be6063bb62aca48272d5caed4dc7ff9e4d"
+  },
+  {
+    "path": "step011\\squadcompat-011-after-nunit.log",
+    "sha256": "d9dae55292a845576e25684d901d61355700244c935479fd10f4e07b006c66ee"
+  },
+  {
+    "path": "step011\\squadcompat-011-baseline-build.log",
+    "sha256": "ea2c9de4f0384bea95c12729da02796a1c009e619b7f5fe044585da064270379"
+  },
+  {
+    "path": "step011\\squadcompat-011-baseline-node.log",
+    "sha256": "3eb616d43dff96e00375fc25dcd68cb5eb5b37e8dc0b9b6aeb581d1b57ed77ef"
+  },
+  {
+    "path": "step011\\squadcompat-011-baseline-nunit.log",
+    "sha256": "a8641d0d7872826a8d90fe2c788955f44c8850a21780ce3ec2a54936ffe70fd4"
+  },
+  {
+    "path": "step011\\squadcompat-011-candidate-tests.log",
+    "sha256": "83a94ea8b3d2bc72771d6c37896914ca3c573f8530f77551447380ef1654a0c1"
+  },
+  {
+    "path": "step011\\squadcompat-011-evidence.log",
+    "sha256": "0aef1588a7ede961e752898eb94e57e50909d04e592cf522a5e8b70eb39ca595"
+  },
+  {
+    "path": "step011\\squadcompat-011-final-build.log",
+    "sha256": "61c7b02adce4271f03d3e7726d7f314cdc1dfc50cc372b92eb488d714ba25ca5"
+  },
+  {
+    "path": "step011\\squadcompat-011-final-nunit.log",
+    "sha256": "201d7df29e98fb65c00daf198cd64a3d9db2d2dd58bc66aa88327afb6de1ef27"
+  },
+  {
+    "path": "step011\\squadcompat-011-final-real-candidate.log",
+    "sha256": "854efb85488b56c56eb3229fdea7e7c54d58d8277de40180ad57cf2593028725"
+  },
+  {
+    "path": "step011\\squadcompat-011-real-candidate-tests.log",
+    "sha256": "8cd678dc4bc10961dc7a2f48e221f20357f80595600350ddc6bd28dcb1c8809b"
+  },
+  {
+    "path": "step011\\version.log",
+    "sha256": "efdfae9d0dc9b09f9524df6c401bf7143a882469c6243bfbcb0bbeaefe9aa3c1"
+  }
+]

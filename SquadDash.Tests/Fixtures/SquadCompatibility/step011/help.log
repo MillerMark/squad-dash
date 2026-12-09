@@ -1,0 +1,158 @@
+
+[1msquad[0m v2.0.0 ΓÇö Add an AI agent team to any project
+
+Usage: squad [command] [options]
+
+Commands:
+  [1m(default)[0m  Launch interactive shell (no args)
+  [1minit[0m       Initialize Squad (markdown-only, default)
+             Flags: --sdk (SDK builder syntax)
+                    --roles (use base roles)
+                    --no-workflows (skip CI setup)
+                    --no-vscode-default (skip .vscode/settings.json update)
+                    --preset <name> (apply a preset after init)
+                    --state-backend <type> (local|orphan|two-layer)
+                    --client <list> (hosts, or "all"); --claude-plugin
+             Usage: init --mode remote <team-repo-path>
+             Creates .squad/config.json pointing to an external team root
+  [1mupgrade[0m    Update Squad-owned files to latest version
+             Overwrites (content-compared, customized copies backed up to
+             <file>.local-backup first): .github/agents/squad.agent.md,
+             .github/skills/*, .github/workflows/squad-*.yml, .squad/templates/
+             Never touches: team.md, routing.md, decisions, agents/*/history.md,
+             casting registry/history, config.json, .ai-team/ (your team state)
+                    --dry-run (preview; writes nothing, installs nothing)
+                    --migrate-directory (rename .ai-team/ ΓåÆ .squad/)
+                    --state-backend <type> (migrate to orphan|two-layer)
+                    --client <list> (add hosts); --[no-]claude-plugin
+                    --self (upgrade the CLI itself on its own channel)
+                    --insider (with --self: force the insider channel)
+                    --force (with --self: allow a downgrade)
+  [1mclient[0m     Manage client host projections (Copilot, Claude, Kiro, ΓÇª)
+             Usage: client list [--json] | client add <list> | client sync
+  [1mroster[0m     Explicitly opt optional built-ins into team.md
+             Usage: roster add|remove <rai|fact-checker|all> [--dry-run]
+  [1mupdate-check[0m Report cached CLI update status (for tooling/CI)
+             Flags: --json (structured output), --refresh (bypass cache)
+  [1mmigrate[0m    Convert between markdown and SDK-First squad formats
+             Flags: --to sdk|markdown, --from ai-team, --dry-run
+  [1msync[0m       Sync squad-state branch(es) with remote (push/pull/both)
+             Flags: --push, --pull, --remote <name>, --quiet
+             No-op for local/worktree backends. Invoked by git hooks.
+  [1mstatus[0m     Show which squad is active and why
+  [1mroles[0m      List built-in Squad roles
+             Usage: roles [--category <name>] [--search <query>]
+  [1mcost[0m       Report token usage from orchestration logs
+             Flags: --all, --agent <name>
+  [1mtriage[0m     Scan for work and categorize issues
+             Usage: triage [--interval <minutes>] [--execute]
+             Default: checks every 10 minutes (Ctrl+C to stop)
+             Core flags:
+                    --execute (spawn agents to work on issues)
+                    --copilot-flags "..." (extra copilot CLI flags)
+                    --max-concurrent N (parallel issue limit, default 1)
+                    --timeout N (max minutes per issue, default 30)
+                    --max-rounds N (stop after N completed rounds)
+                    --max-duration 8h (stop after elapsed time)
+                    --claims <none|git-ref> (work claims, default none)
+             Capabilities (opt-in via --<name> or config.json):
+                    --self-pull       git fetch/pull at round start
+                    --board           project board lifecycle + reconciliation
+                    --board-project N project number (default 1)
+                    --monitor-teams   scan Teams for actionable messages
+                    --monitor-email   scan email for actionable items
+                    --two-pass        lightweight list then hydrate actionable
+                    --wave-dispatch   wave-based parallel sub-task dispatch
+                    --retro           enforce retrospective checks
+                    --decision-hygiene auto-merge decision inbox
+             Disable: --no-<capability> overrides config.json
+             Logging: --log-file <path> tee output to file with timestamps
+  [1mloop[0m       Prompt-driven continuous work loop
+             Usage: loop [--init] [--file <path>] [--interval <min>]
+             Reads loop.md and runs it each cycle (no issues needed)
+             Flags: --init (generate boilerplate loop.md)
+                    --file <path> (custom loop file)
+                    --monitor-email, --monitor-teams (add monitoring)
+  [1mcast[0m       Show current session cast
+             Usage: cast [--name <name>] [--role <role>] (alias: hire)
+  [1mcopilot[0m    Add/remove the Copilot coding agent (@copilot)
+             Usage: copilot [--off] [--auto-assign]
+  [1mplugin[0m     Manage plugin marketplaces
+             Usage: plugin marketplace add|remove|list|browse
+  [1mexport[0m     Export squad to a portable JSON snapshot
+             Default: squad-export.json (use --out <path> to override)
+  [1mimport[0m     Import squad from an export file
+             Usage: import <file> [--force]
+  [1mscrub-emails[0m  Remove email addresses from Squad state files
+             Usage: scrub-emails [directory] (default: .ai-team/)
+  [1mstart[0m      Start Copilot with remote access from phone/browser
+             Usage: start [--tunnel] [--port <n>] [--command <cmd>]
+                    [copilot flags...]
+             Examples: start --tunnel --yolo
+                       start --tunnel --model claude-sonnet-4.6
+                       start --tunnel --command "gh copilot"
+  [1mnap[0m        Context hygiene (compress, prune, archive .squad/ state)
+             Usage: nap [--deep] [--dry-run]
+             Flags: --deep (thorough cleanup), --dry-run (preview only)
+  [1mmemory[0m     Governed memory operations
+             Usage: memory write --content "..." --class LOCAL
+             Diagnostics: --log-level info|debug or --verbose
+  [1mstate-mcp[0m  MCP bridge exposing Squad runtime state tools
+  [1mlockout[0m    Reviewer lockouts: reject|assign|submit|approve|override|status
+  [1mdashboard[0m  Live local view of the Claude Code session [stop|status]
+  [1mdoctor[0m     Validate squad setup (check files, config, health)
+  [1mhealth[0m     Validate team state for CI (team/registry/routing/backend/env)
+             Flags: --json (structured output for CI)
+  [1msubsquads[0m  Manage Squad SubSquads (multi-Codespace scaling)
+             Usage: subsquads <list|status|activate <name>>
+             Aliases: workstreams, streams (deprecated)
+  [1mlink[0m       Link project to a remote team root
+             Usage: link <team-repo-path>
+  [1mexternalize[0m  Move local squad state to an external team root
+             Stores state in platform-local storage
+             Flags: --key <name> (explicit project key)
+  [1minternalize[0m  Pull an external team root back into the project
+  [1mbuild[0m      Compile squad.config.ts into .squad/ markdown
+             Flags: --check (validate only), --dry-run (preview)
+                    --watch (rebuild on change)
+  [1maspire[0m     Launch Aspire dashboard for observability
+             Flags: --docker (force Docker), --port <n> (dashboard port)
+  [1mschedule[0m   Manage scheduled tasks
+             Usage: schedule list | run <id> | init | status
+  [1mpreset[0m     Manage squad presets (curated agent collections)
+             Usage: preset list | show <name>
+                    apply <name> [--force] | save <name>
+                    init [--remote]
+  [1mrc[0m         Start Remote Control bridge (phone/browser ΓåÆ Copilot)
+             Usage: rc [--tunnel] [--port <n>] [--path <dir>]
+  [1mcopilot-bridge[0m  Check Copilot ACP stdio compatibility
+  [1minit-remote[0m    Link project to remote team root (shorthand)
+             Usage: init-remote <team-repo-path>
+  [1mrc-tunnel[0m      Check devtunnel CLI availability
+  [1mdiscover[0m   List known squads and their capabilities
+  [1mdelegate[0m   Create work in another squad
+             Usage: delegate <squad-name> <description>
+  [1mregistry[0m   Manage peer squads for cross-squad discovery (no inheritance)
+             Usage: registry add <name> <path>
+                    registry list
+                    registry remove <name>
+  [1mupstream[0m    Manage upstream Squad sources
+             Usage: upstream add <source> [--name <n>] [--ref <branch>]
+                    upstream remove <name>
+                    upstream list
+                    upstream sync [name]
+  [1meconomy[0m    Toggle economy mode (cost-conscious model selection)
+             Usage: economy [on|off]
+  [1mversion[0m    Print installed version
+  [1mhelp[0m       Show this help message
+
+Flags:
+  [1m--version, -v[0m  Print version
+  [1m--help, -h[0m     Show help
+  [1m--economy[0m      Activate economy mode for this session (cheaper models)
+  [1m--team-root[0m    Override team root path for resolution
+
+Installation:
+  npm install --save-dev @bradygaster/squad-cli
+  npm install --save-dev @bradygaster/squad-cli@insider
+

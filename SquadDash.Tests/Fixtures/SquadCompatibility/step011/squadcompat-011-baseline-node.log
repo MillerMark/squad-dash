@@ -1,0 +1,2607 @@
+
+> squad.sdk@1.0.0 test
+> node --test offline-test-guard.test.mjs && node --test --import ./offline-test-guard.mjs steeringProtocol.test.mjs squadService.prompt.test.mjs ollamaCompatProxy.test.mjs packaging.test.mjs
+
+TAP version 13
+# Subtest: caught child_process.spawnSync violation still fails the guarded child
+ok 1 - caught child_process.spawnSync violation still fails the guarded child
+  ---
+  duration_ms: 92.3776
+  type: 'test'
+  ...
+# Subtest: caught child_process.execFileSync violation still fails the guarded child
+ok 2 - caught child_process.execFileSync violation still fails the guarded child
+  ---
+  duration_ms: 95.8019
+  type: 'test'
+  ...
+# Subtest: caught ChildProcess.spawn violation still fails the guarded child
+ok 3 - caught ChildProcess.spawn violation still fails the guarded child
+  ---
+  duration_ms: 98.3942
+  type: 'test'
+  ...
+# Subtest: caught fetch violation still fails the guarded child
+ok 4 - caught fetch violation still fails the guarded child
+  ---
+  duration_ms: 95.4279
+  type: 'test'
+  ...
+# Subtest: caught dgram.Socket violation still fails the guarded child
+ok 5 - caught dgram.Socket violation still fails the guarded child
+  ---
+  duration_ms: 97.3968
+  type: 'test'
+  ...
+# Subtest: caught dgram.Socket.bind violation still fails the guarded child
+ok 6 - caught dgram.Socket.bind violation still fails the guarded child
+  ---
+  duration_ms: 89.1665
+  type: 'test'
+  ...
+# Subtest: caught dgram.Socket.connect violation still fails the guarded child
+ok 7 - caught dgram.Socket.connect violation still fails the guarded child
+  ---
+  duration_ms: 83.5993
+  type: 'test'
+  ...
+# Subtest: caught dgram.Socket.send violation still fails the guarded child
+ok 8 - caught dgram.Socket.send violation still fails the guarded child
+  ---
+  duration_ms: 83.7611
+  type: 'test'
+  ...
+# Subtest: caught dns.Resolver violation still fails the guarded child
+ok 9 - caught dns.Resolver violation still fails the guarded child
+  ---
+  duration_ms: 85.3359
+  type: 'test'
+  ...
+# Subtest: caught dns.promises.Resolver violation still fails the guarded child
+ok 10 - caught dns.promises.Resolver violation still fails the guarded child
+  ---
+  duration_ms: 83.6294
+  type: 'test'
+  ...
+# Subtest: caught Worker violation still fails the guarded child
+ok 11 - caught Worker violation still fails the guarded child
+  ---
+  duration_ms: 89.6178
+  type: 'test'
+  ...
+# Subtest: offline npm child preload fails even a caught network attempt
+ok 12 - offline npm child preload fails even a caught network attempt
+  ---
+  duration_ms: 67.8455
+  type: 'test'
+  ...
+# Subtest: offline npm preload rejects descendant escape: require('node:child_process').spawnSync(process.execPath, ['-e', 'process.exit(0)'], { env: { NODE_OPTIONS: '' } })
+ok 13 - offline npm preload rejects descendant escape: require('node:child_process').spawnSync(process.execPath, ['-e', 'process.exit(0)'], { env: { NODE_OPTIONS: '' } })
+  ---
+  duration_ms: 65.3001
+  type: 'test'
+  ...
+# Subtest: offline npm preload rejects descendant escape: require('node:child_process').spawn(process.execPath, ['-e', 'process.exit(0)'], { env: { NODE_OPTIONS: '' } })
+ok 14 - offline npm preload rejects descendant escape: require('node:child_process').spawn(process.execPath, ['-e', 'process.exit(0)'], { env: { NODE_OPTIONS: '' } })
+  ---
+  duration_ms: 69.4789
+  type: 'test'
+  ...
+# Subtest: offline npm preload rejects descendant escape: require('node:child_process').spawn('curl', ['--version'])
+ok 15 - offline npm preload rejects descendant escape: require('node:child_process').spawn('curl', ['--version'])
+  ---
+  duration_ms: 65.7716
+  type: 'test'
+  ...
+# Subtest: offline npm capability rejects non-allowlisted commands
+ok 16 - offline npm capability rejects non-allowlisted commands
+  ---
+  duration_ms: 92.1593
+  type: 'test'
+  ...
+# Subtest: approved scoped registry overrides conflicting npm configuration without network access
+ok 17 - approved scoped registry overrides conflicting npm configuration without network access
+  ---
+  duration_ms: 730.4658
+  type: 'test'
+  ...
+1..17
+# tests 17
+# suites 0
+# pass 17
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 2161.7869
+TAP version 13
+# Subtest: Local provider profile defaults to balanced capacity
+ok 1 - Local provider profile defaults to balanced capacity
+  ---
+  duration_ms: 1.407
+  type: 'test'
+  ...
+# Subtest: Local provider profile accepts conservative preset and explicit overrides
+ok 2 - Local provider profile accepts conservative preset and explicit overrides
+  ---
+  duration_ms: 0.2217
+  type: 'test'
+  ...
+# Subtest: Local provider profile exposes named local capacity profiles
+ok 3 - Local provider profile exposes named local capacity profiles
+  ---
+  duration_ms: 0.105
+  type: 'test'
+  ...
+# Subtest: Foundry server status parser reads active web URL
+ok 4 - Foundry server status parser reads active web URL
+  ---
+  duration_ms: 0.169
+  type: 'test'
+  ...
+# Subtest: Foundry server status parser rejects stopped server
+ok 5 - Foundry server status parser rejects stopped server
+  ---
+  duration_ms: 0.3468
+  type: 'test'
+  ...
+# Subtest: Foundry target resolver uses server status URL
+ok 6 - Foundry target resolver uses server status URL
+  ---
+  duration_ms: 0.2066
+  type: 'test'
+  ...
+# Subtest: Target resolver accepts Foundry local target alias
+ok 7 - Target resolver accepts Foundry local target alias
+  ---
+  duration_ms: 0.1213
+  type: 'test'
+  ...
+# Subtest: Default Foundry target remains refreshable after worker parsing
+ok 8 - Default Foundry target remains refreshable after worker parsing
+  ---
+  duration_ms: 0.0897
+  type: 'test'
+  ...
+# Subtest: Local capability profile defaults to full tool access
+ok 9 - Local capability profile defaults to full tool access
+  ---
+  duration_ms: 0.2215
+  type: 'test'
+  ...
+# Subtest: Local-lite capability profile keeps only read-only coordination tools
+ok 10 - Local-lite capability profile keeps only read-only coordination tools
+  ---
+  duration_ms: 0.4956
+  type: 'test'
+  ...
+# Subtest: Named local capability profiles expose read-only and full tool modes
+ok 11 - Named local capability profiles expose read-only and full tool modes
+  ---
+  duration_ms: 0.2051
+  type: 'test'
+  ...
+# Subtest: Local-lite capability profile preserves forced model probe tool choice
+ok 12 - Local-lite capability profile preserves forced model probe tool choice
+  ---
+  duration_ms: 0.1095
+  type: 'test'
+  ...
+# Subtest: Text-only capability profile removes tool declarations
+ok 13 - Text-only capability profile removes tool declarations
+  ---
+  duration_ms: 0.0742
+  type: 'test'
+  ...
+# Subtest: Last user prefix applies only to the current non-continuation user message
+ok 14 - Last user prefix applies only to the current non-continuation user message
+  ---
+  duration_ms: 0.2252
+  type: 'test'
+  ...
+# Subtest: Foundry simple prompt profile keeps only compact system and latest user prompt
+ok 15 - Foundry simple prompt profile keeps only compact system and latest user prompt
+  ---
+  duration_ms: 0.5517
+  type: 'test'
+  ...
+# Subtest: Foundry tools prompt profile keeps compact prompt and tool declarations
+ok 16 - Foundry tools prompt profile keeps compact prompt and tool declarations
+  ---
+  duration_ms: 0.2632
+  type: 'test'
+  ...
+# Subtest: Non-streaming completion with tool calls converts to OpenAI SSE
+ok 17 - Non-streaming completion with tool calls converts to OpenAI SSE
+  ---
+  duration_ms: 0.354
+  type: 'test'
+  ...
+# Subtest: Non-streaming textual tool call converts to OpenAI SSE tool call
+ok 18 - Non-streaming textual tool call converts to OpenAI SSE tool call
+  ---
+  duration_ms: 0.6967
+  type: 'test'
+  ...
+# Subtest: Non-streaming textual tool call accepts parameters as arguments
+ok 19 - Non-streaming textual tool call accepts parameters as arguments
+  ---
+  duration_ms: 0.1795
+  type: 'test'
+  ...
+# Subtest: Non-streaming textual tool call repairs raw Windows path backslashes
+ok 20 - Non-streaming textual tool call repairs raw Windows path backslashes
+  ---
+  duration_ms: 0.1978
+  type: 'test'
+  ...
+# Subtest: Non-streaming textual tool call repairs arguments stutter
+ok 21 - Non-streaming textual tool call repairs arguments stutter
+  ---
+  duration_ms: 0.1831
+  type: 'test'
+  ...
+# Subtest: Non-streaming textual tool call is used when provider sends empty tool_calls
+ok 22 - Non-streaming textual tool call is used when provider sends empty tool_calls
+  ---
+  duration_ms: 0.2724
+  type: 'test'
+  ...
+# Subtest: Non-streaming text completion drops only empty leading think block
+ok 23 - Non-streaming text completion drops only empty leading think block
+  ---
+  duration_ms: 0.1954
+  type: 'test'
+  ...
+# Subtest: Non-streaming text completion repairs one surplus inbox JSON closing brace
+ok 24 - Non-streaming text completion repairs one surplus inbox JSON closing brace
+  ---
+  duration_ms: 0.9121
+  type: 'test'
+  ...
+# Subtest: Local provider profile clamps OpenAI output budgets
+ok 25 - Local provider profile clamps OpenAI output budgets
+  ---
+  duration_ms: 0.2569
+  type: 'test'
+  ...
+# Subtest: Local provider profile truncates oversized non-GPT local requests
+ok 26 - Local provider profile truncates oversized non-GPT local requests
+  ---
+  duration_ms: 0.1617
+  type: 'test'
+  ...
+# Subtest: Foundry SSE chunks are normalized to plain OpenAI stream chunks
+ok 27 - Foundry SSE chunks are normalized to plain OpenAI stream chunks
+  ---
+  duration_ms: 0.4994
+  type: 'test'
+  ...
+# Subtest: Foundry SSE normalization preserves existing finish reason chunks
+ok 28 - Foundry SSE normalization preserves existing finish reason chunks
+  ---
+  duration_ms: 0.1343
+  type: 'test'
+  ...
+# Subtest: Foundry SSE normalization keeps assistant role only once
+ok 29 - Foundry SSE normalization keeps assistant role only once
+  ---
+  duration_ms: 0.171
+  type: 'test'
+  ...
+# Subtest: Local model scheduler queues a second request for a single worker
+ok 30 - Local model scheduler queues a second request for a single worker
+  ---
+  duration_ms: 10.1609
+  type: 'test'
+  ...
+# Subtest: Local model scheduler uses multiple workers before queueing
+ok 31 - Local model scheduler uses multiple workers before queueing
+  ---
+  duration_ms: 0.2286
+  type: 'test'
+  ...
+# Subtest: Local model target parser accepts named semicolon-separated workers
+ok 32 - Local model target parser accepts named semicolon-separated workers
+  ---
+  duration_ms: 0.4669
+  type: 'test'
+  ...
+# Subtest: GPT-OSS requests replace failed raw apply_patch history with recovery guidance
+ok 33 - GPT-OSS requests replace failed raw apply_patch history with recovery guidance
+  ---
+  duration_ms: 1.0098
+  type: 'test'
+  ...
+# Subtest: GPT-OSS apply_patch recovery handles aliased assistant tool calls
+ok 34 - GPT-OSS apply_patch recovery handles aliased assistant tool calls
+  ---
+  duration_ms: 0.4203
+  type: 'test'
+  ...
+# Subtest: GPT-OSS apply_patch recovery summarizes successful patch tool results
+ok 35 - GPT-OSS apply_patch recovery summarizes successful patch tool results
+  ---
+  duration_ms: 0.3772
+  type: 'test'
+  ...
+# Subtest: GPT-OSS apply_patch recovery handles alternate patch parser failures
+ok 36 - GPT-OSS apply_patch recovery handles alternate patch parser failures
+  ---
+  duration_ms: 0.1921
+  type: 'test'
+  ...
+# Subtest: fixed-pin spike: embedded root, client, resolution and personal imports are independent of workspace CLI
+ok 37 - fixed-pin spike: embedded root, client, resolution and personal imports are independent of workspace CLI
+  ---
+  duration_ms: 133.7446
+  type: 'test'
+  ...
+# Subtest: real offline npm production lifecycle omits dev, retains patch runner, applies patches and fails broken patches
+ok 38 - real offline npm production lifecycle omits dev, retains patch runner, applies patches and fails broken patches
+  ---
+  duration_ms: 17257.4403
+  type: 'test'
+  ...
+# Subtest: root CLI is exactly locked and has no stale SDK patch lifecycle
+ok 39 - root CLI is exactly locked and has no stale SDK patch lifecycle
+  ---
+  duration_ms: 2.0553
+  type: 'test'
+  ...
+# Subtest: embedded manifest, lock and exact required patch set agree
+ok 40 - embedded manifest, lock and exact required patch set agree
+  ---
+  duration_ms: 1.9243
+  type: 'test'
+  ...
+# Subtest: production pruning retains the entire patch runner dependency closure
+ok 41 - production pruning retains the entire patch runner dependency closure
+  ---
+  duration_ms: 7.0852
+  type: 'test'
+  ...
+# Subtest: declared Node ranges reflect all locked engines, including production ESLint parsers
+ok 42 - declared Node ranges reflect all locked engines, including production ESLint parsers
+  ---
+  duration_ms: 12.4941
+  type: 'test'
+  ...
+# Subtest: @bradygaster/squad-sdk: exact hunks apply, survive packaging and reapply idempotently
+ok 43 - @bradygaster/squad-sdk: exact hunks apply, survive packaging and reapply idempotently
+  ---
+  duration_ms: 21.0416
+  type: 'test'
+  ...
+# Subtest: @github/copilot-sdk: exact hunks apply, survive packaging and reapply idempotently
+ok 44 - @github/copilot-sdk: exact hunks apply, survive packaging and reapply idempotently
+  ---
+  duration_ms: 16.9452
+  type: 'test'
+  ...
+# Subtest: installer stages reproducible build and production installs with lock, patches and runtime mjs
+ok 45 - installer stages reproducible build and production installs with lock, patches and runtime mjs
+  ---
+  duration_ms: 0.6787
+  type: 'test'
+  ...
+# Subtest: installer's actual validator rejects missing patches, lock drift and installed drift offline
+ok 46 - installer's actual validator rejects missing patches, lock drift and installed drift offline
+  ---
+  duration_ms: 10.5156
+  type: 'test'
+  ...
+# Subtest: production patch runner fails closed: valid
+ok 47 - production patch runner fails closed: valid
+  ---
+  duration_ms: 12.9216
+  type: 'test'
+  ...
+# Subtest: production patch runner fails closed: missing package
+ok 48 - production patch runner fails closed: missing package
+  ---
+  duration_ms: 10.638
+  type: 'test'
+  ...
+# Subtest: production patch runner fails closed: incompatible content
+ok 49 - production patch runner fails closed: incompatible content
+  ---
+  duration_ms: 10.9046
+  type: 'test'
+  ...
+# Subtest: production patch runner fails closed: version drift
+ok 50 - production patch runner fails closed: version drift
+  ---
+  duration_ms: 12.0365
+  type: 'test'
+  ...
+# Subtest: fixed-pin spike: 18 synthetic layouts characterize installed resolution without workspace writes
+ok 51 - fixed-pin spike: 18 synthetic layouts characterize installed resolution without workspace writes
+  ---
+  duration_ms: 2266.721
+  type: 'test'
+  ...
+# Subtest: fixed-pin spike: first incompatibility isolates legacy dot teamRoot rather than missing SDK imports
+ok 52 - fixed-pin spike: first incompatibility isolates legacy dot teamRoot rather than missing SDK imports
+  ---
+  duration_ms: 24.7387
+  type: 'test'
+  ...
+# Subtest: fixed-pin spike: personal discovery creates only global root and preserves legacy ghost merge semantics
+ok 53 - fixed-pin spike: personal discovery creates only global root and preserves legacy ghost merge semantics
+  ---
+  duration_ms: 53.8392
+  type: 'test'
+  ...
+# Subtest: fixed-pin spike: installed adapter forwards mocked metadata without live authentication or provider calls
+ok 54 - fixed-pin spike: installed adapter forwards mocked metadata without live authentication or provider calls
+  ---
+  duration_ms: 2.7759
+  type: 'test'
+  ...
+# Subtest: fixed-pin spike: coordinator and named requests cross installed adapter without template loads or internal roster writes
+ok 55 - fixed-pin spike: coordinator and named requests cross installed adapter without template loads or internal roster writes
+  ---
+  duration_ms: 17.7005
+  type: 'test'
+  ...
+# Subtest: fixed-pin spike: installed adapter preserves streaming tool correlation, steering identity, abort and exact resume
+ok 56 - fixed-pin spike: installed adapter preserves streaming tool correlation, steering identity, abort and exact resume
+  ---
+  duration_ms: 5.3729
+  type: 'test'
+  ...
+# Subtest: fixed-pin spike: remote command and broadcast seams execute without sockets or private-delivery claims
+ok 57 - fixed-pin spike: remote command and broadcast seams execute without sockets or private-delivery claims
+  ---
+  duration_ms: 1.2367
+  type: 'test'
+  ...
+# Subtest: casting guard targets mutations without lockdown for managed
+ok 58 - casting guard targets mutations without lockdown for managed
+  ---
+  duration_ms: 45.5839
+  type: 'test'
+  ...
+# Subtest: casting guard targets mutations without lockdown for missing assessment
+ok 59 - casting guard targets mutations without lockdown for missing assessment
+  ---
+  duration_ms: 27.2698
+  type: 'test'
+  ...
+# Subtest: casting guard targets mutations without lockdown for unknown state
+ok 60 - casting guard targets mutations without lockdown for unknown state
+  ---
+  duration_ms: 31.035
+  type: 'test'
+  ...
+# Subtest: casting guard targets mutations without lockdown for string false
+ok 61 - casting guard targets mutations without lockdown for string false
+  ---
+  duration_ms: 31.0367
+  type: 'test'
+  ...
+# Subtest: casting guard targets mutations without lockdown for numeric false
+ok 62 - casting guard targets mutations without lockdown for numeric false
+  ---
+  duration_ms: 35.9839
+  type: 'test'
+  ...
+# Subtest: casting guard targets mutations without lockdown for unknown version
+ok 63 - casting guard targets mutations without lockdown for unknown version
+  ---
+  duration_ms: 38.6411
+  type: 'test'
+  ...
+# Subtest: casting guard leaves reads and guarded host delegation exposed
+ok 64 - casting guard leaves reads and guarded host delegation exposed
+  ---
+  duration_ms: 0.4092
+  type: 'test'
+  ...
+# Subtest: explicit host legacy assessment preserves the existing unrestricted tool path
+ok 65 - explicit host legacy assessment preserves the existing unrestricted tool path
+  ---
+  duration_ms: 7.655
+  type: 'test'
+  ...
+# Subtest: casting assessment reaches named route (true)
+ok 66 - casting assessment reaches named route (true)
+  ---
+  duration_ms: 0.5635
+  type: 'test'
+  ...
+# Subtest: casting assessment reaches named route (false)
+ok 67 - casting assessment reaches named route (false)
+  ---
+  duration_ms: 0.185
+  type: 'test'
+  ...
+# Subtest: casting assessment reaches named route (undefined)
+ok 68 - casting assessment reaches named route (undefined)
+  ---
+  duration_ms: 0.1417
+  type: 'test'
+  ...
+# Subtest: casting assessment reaches named route (null)
+ok 69 - casting assessment reaches named route (null)
+  ---
+  duration_ms: 0.1375
+  type: 'test'
+  ...
+# Subtest: casting assessment reaches named route (false)
+ok 70 - casting assessment reaches named route (false)
+  ---
+  duration_ms: 0.124
+  type: 'test'
+  ...
+# Subtest: casting assessment reaches named route (0)
+ok 71 - casting assessment reaches named route (0)
+  ---
+  duration_ms: 0.1306
+  type: 'test'
+  ...
+# Subtest: casting assessment reaches named route ([object Object])
+ok 72 - casting assessment reaches named route ([object Object])
+  ---
+  duration_ms: 0.1224
+  type: 'test'
+  ...
+# Subtest: casting assessment reaches delegation route (true)
+ok 73 - casting assessment reaches delegation route (true)
+  ---
+  duration_ms: 0.4964
+  type: 'test'
+  ...
+# Subtest: casting assessment reaches delegation route (false)
+ok 74 - casting assessment reaches delegation route (false)
+  ---
+  duration_ms: 0.1514
+  type: 'test'
+  ...
+# Subtest: casting assessment reaches delegation route (undefined)
+ok 75 - casting assessment reaches delegation route (undefined)
+  ---
+  duration_ms: 0.1288
+  type: 'test'
+  ...
+# Subtest: casting assessment reaches delegation route (null)
+ok 76 - casting assessment reaches delegation route (null)
+  ---
+  duration_ms: 0.1099
+  type: 'test'
+  ...
+# Subtest: casting assessment reaches delegation route (false)
+ok 77 - casting assessment reaches delegation route (false)
+  ---
+  duration_ms: 0.0965
+  type: 'test'
+  ...
+# Subtest: casting assessment reaches delegation route (0)
+ok 78 - casting assessment reaches delegation route (0)
+  ---
+  duration_ms: 0.0999
+  type: 'test'
+  ...
+# Subtest: casting assessment reaches delegation route ([object Object])
+ok 79 - casting assessment reaches delegation route ([object Object])
+  ---
+  duration_ms: 0.1658
+  type: 'test'
+  ...
+# Subtest: casting assessment reaches prepare route (true)
+ok 80 - casting assessment reaches prepare route (true)
+  ---
+  duration_ms: 0.0846
+  type: 'test'
+  ...
+# Subtest: casting assessment reaches prepare route (false)
+ok 81 - casting assessment reaches prepare route (false)
+  ---
+  duration_ms: 0.0529
+  type: 'test'
+  ...
+# Subtest: casting assessment reaches prepare route (undefined)
+ok 82 - casting assessment reaches prepare route (undefined)
+  ---
+  duration_ms: 0.0508
+  type: 'test'
+  ...
+# Subtest: casting assessment reaches prepare route (null)
+ok 83 - casting assessment reaches prepare route (null)
+  ---
+  duration_ms: 0.0553
+  type: 'test'
+  ...
+# Subtest: casting assessment reaches prepare route (false)
+ok 84 - casting assessment reaches prepare route (false)
+  ---
+  duration_ms: 0.0552
+  type: 'test'
+  ...
+# Subtest: casting assessment reaches prepare route (0)
+ok 85 - casting assessment reaches prepare route (0)
+  ---
+  duration_ms: 0.0974
+  type: 'test'
+  ...
+# Subtest: casting assessment reaches prepare route ([object Object])
+ok 86 - casting assessment reaches prepare route ([object Object])
+  ---
+  duration_ms: 0.0616
+  type: 'test'
+  ...
+# Subtest: casting protection survives direct tool handlers, named and temporary descendants, and cached sessions
+ok 87 - casting protection survives direct tool handlers, named and temporary descendants, and cached sessions
+  ---
+  duration_ms: 2.1644
+  type: 'test'
+  ...
+# Subtest: missing reassessment tightens cached legacy sessions and their existing host-routed children
+ok 88 - missing reassessment tightens cached legacy sessions and their existing host-routed children
+  ---
+  duration_ms: 0.5182
+  type: 'test'
+  ...
+# Subtest: direct named children share parent protection despite a fresh false assessment (true)
+ok 89 - direct named children share parent protection despite a fresh false assessment (true)
+  ---
+  duration_ms: 0.3851
+  type: 'test'
+  ...
+# Subtest: direct named children share parent protection despite a fresh false assessment (false)
+ok 90 - direct named children share parent protection despite a fresh false assessment (false)
+  ---
+  duration_ms: 2.9517
+  type: 'test'
+  ...
+# Subtest: an unknown direct parent fails closed without protecting an unrelated new legacy root
+ok 91 - an unknown direct parent fails closed without protecting an unrelated new legacy root
+  ---
+  duration_ms: 2.8027
+  type: 'test'
+  ...
+# Subtest: a protected parent steer tightens existing and future direct named children before delivery
+ok 92 - a protected parent steer tightens existing and future direct named children before delivery
+  ---
+  duration_ms: 0.725
+  type: 'test'
+  ...
+# Subtest: cached prompt rejects a different workspace before reuse (false)
+ok 93 - cached prompt rejects a different workspace before reuse (false)
+  ---
+  duration_ms: 0.4771
+  type: 'test'
+  ...
+# Subtest: cached prompt rejects a different workspace before reuse (true)
+ok 94 - cached prompt rejects a different workspace before reuse (true)
+  ---
+  duration_ms: 0.3651
+  type: 'test'
+  ...
+# Subtest: cached prompt rejects a different workspace before reuse (undefined)
+ok 95 - cached prompt rejects a different workspace before reuse (undefined)
+  ---
+  duration_ms: 0.2591
+  type: 'test'
+  ...
+# Subtest: cached prepare rejects a different workspace before reuse (false)
+ok 96 - cached prepare rejects a different workspace before reuse (false)
+  ---
+  duration_ms: 0.2206
+  type: 'test'
+  ...
+# Subtest: cached prepare rejects a different workspace before reuse (true)
+ok 97 - cached prepare rejects a different workspace before reuse (true)
+  ---
+  duration_ms: 0.2121
+  type: 'test'
+  ...
+# Subtest: cached prepare rejects a different workspace before reuse (undefined)
+ok 98 - cached prepare rejects a different workspace before reuse (undefined)
+  ---
+  duration_ms: 0.2791
+  type: 'test'
+  ...
+# Subtest: cached delegation rejects a different workspace before reuse (false)
+ok 99 - cached delegation rejects a different workspace before reuse (false)
+  ---
+  duration_ms: 0.2619
+  type: 'test'
+  ...
+# Subtest: cached delegation rejects a different workspace before reuse (true)
+ok 100 - cached delegation rejects a different workspace before reuse (true)
+  ---
+  duration_ms: 0.2764
+  type: 'test'
+  ...
+# Subtest: cached delegation rejects a different workspace before reuse (undefined)
+ok 101 - cached delegation rejects a different workspace before reuse (undefined)
+  ---
+  duration_ms: 0.2562
+  type: 'test'
+  ...
+# Subtest: cached named rejects a different workspace before reuse (false)
+ok 102 - cached named rejects a different workspace before reuse (false)
+  ---
+  duration_ms: 0.2535
+  type: 'test'
+  ...
+# Subtest: cached named rejects a different workspace before reuse (true)
+ok 103 - cached named rejects a different workspace before reuse (true)
+  ---
+  duration_ms: 0.1941
+  type: 'test'
+  ...
+# Subtest: cached named rejects a different workspace before reuse (undefined)
+ok 104 - cached named rejects a different workspace before reuse (undefined)
+  ---
+  duration_ms: 0.2543
+  type: 'test'
+  ...
+# Subtest: direct named children reject mismatched parent workspaces and tighten the parent tree
+ok 105 - direct named children reject mismatched parent workspaces and tighten the parent tree
+  ---
+  duration_ms: 0.3781
+  type: 'test'
+  ...
+# Subtest: tool named children reject mismatched parent workspaces and tighten the parent tree
+ok 106 - tool named children reject mismatched parent workspaces and tighten the parent tree
+  ---
+  duration_ms: 0.2045
+  type: 'test'
+  ...
+# Subtest: cached direct named sessions cannot be rebound to a different parent protection tree
+ok 107 - cached direct named sessions cannot be rebound to a different parent protection tree
+  ---
+  duration_ms: 0.3367
+  type: 'test'
+  ...
+# Subtest: cached and parent workspace comparisons use native path normalization: relative
+ok 108 - cached and parent workspace comparisons use native path normalization: relative
+  ---
+  duration_ms: 0.2906
+  type: 'test'
+  ...
+# Subtest: cached and parent workspace comparisons use native path normalization: dot-segments
+ok 109 - cached and parent workspace comparisons use native path normalization: dot-segments
+  ---
+  duration_ms: 0.1414
+  type: 'test'
+  ...
+# Subtest: cached and parent workspace comparisons use native path normalization: trailing-separator
+ok 110 - cached and parent workspace comparisons use native path normalization: trailing-separator
+  ---
+  duration_ms: 0.122
+  type: 'test'
+  ...
+# Subtest: cached and parent workspace comparisons use native path normalization: case
+ok 111 - cached and parent workspace comparisons use native path normalization: case
+  ---
+  duration_ms: 0.2141
+  type: 'test'
+  ...
+# Subtest: Windows workspace identity preserves drive and UNC roots: D:\\Workspace\\
+ok 112 - Windows workspace identity preserves drive and UNC roots: D:\\Workspace\\
+  ---
+  duration_ms: 0.1953
+  type: 'test'
+  ...
+# Subtest: Windows workspace identity preserves drive and UNC roots: \\\\server\\share\\Workspace
+ok 113 - Windows workspace identity preserves drive and UNC roots: \\\\server\\share\\Workspace
+  ---
+  duration_ms: 0.1385
+  type: 'test'
+  ...
+# Subtest: Windows workspace identity preserves drive and UNC roots: D:\\
+ok 114 - Windows workspace identity preserves drive and UNC roots: D:\\
+  ---
+  duration_ms: 0.0885
+  type: 'test'
+  ...
+# Subtest: active steer shares fail-closed protection with existing and future descendants (true)
+ok 115 - active steer shares fail-closed protection with existing and future descendants (true)
+  ---
+  duration_ms: 3.2973
+  type: 'test'
+  ...
+# Subtest: active steer shares fail-closed protection with existing and future descendants (false)
+ok 116 - active steer shares fail-closed protection with existing and future descendants (false)
+  ---
+  duration_ms: 4.4368
+  type: 'test'
+  ...
+# Subtest: active steer shares fail-closed protection with existing and future descendants (undefined)
+ok 117 - active steer shares fail-closed protection with existing and future descendants (undefined)
+  ---
+  duration_ms: 2.1986
+  type: 'test'
+  ...
+# Subtest: active steer shares fail-closed protection with existing and future descendants (null)
+ok 118 - active steer shares fail-closed protection with existing and future descendants (null)
+  ---
+  duration_ms: 1.9103
+  type: 'test'
+  ...
+# Subtest: active steer shares fail-closed protection with existing and future descendants ("false")
+ok 119 - active steer shares fail-closed protection with existing and future descendants ("false")
+  ---
+  duration_ms: 2.1391
+  type: 'test'
+  ...
+# Subtest: active steer shares fail-closed protection with existing and future descendants (0)
+ok 120 - active steer shares fail-closed protection with existing and future descendants (0)
+  ---
+  duration_ms: 2.0187
+  type: 'test'
+  ...
+# Subtest: active steer shares fail-closed protection with existing and future descendants ({})
+ok 121 - active steer shares fail-closed protection with existing and future descendants ({})
+  ---
+  duration_ms: 2.2554
+  type: 'test'
+  ...
+# Subtest: failed steer delivery still tightens protection and stale steering cannot reopen it
+ok 122 - failed steer delivery still tightens protection and stale steering cannot reopen it
+  ---
+  duration_ms: 0.7969
+  type: 'test'
+  ...
+# (node:29128) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: queued protected steer tightens parent and child hooks before a hung legacy delivery completes
+ok 123 - queued protected steer tightens parent and child hooks before a hung legacy delivery completes
+  ---
+  duration_ms: 10.5048
+  type: 'test'
+  ...
+# Subtest: new explicit-false prompt session is independent of protected cached sessions
+ok 124 - new explicit-false prompt session is independent of protected cached sessions
+  ---
+  duration_ms: 3.5384
+  type: 'test'
+  ...
+# Subtest: new explicit-false named session is independent of protected cached sessions
+ok 125 - new explicit-false named session is independent of protected cached sessions
+  ---
+  duration_ms: 3.1143
+  type: 'test'
+  ...
+# Subtest: new explicit-false delegation session is independent of protected cached sessions
+ok 126 - new explicit-false delegation session is independent of protected cached sessions
+  ---
+  duration_ms: 3.8189
+  type: 'test'
+  ...
+# Subtest: new explicit-false prepare session is independent of protected cached sessions
+ok 127 - new explicit-false prepare session is independent of protected cached sessions
+  ---
+  duration_ms: 3.4725
+  type: 'test'
+  ...
+# Subtest: casting mutations distinguish targets from quoted mentions and read sources
+ok 128 - casting mutations distinguish targets from quoted mentions and read sources
+  ---
+  duration_ms: 1.4979
+  type: 'test'
+  ...
+# Subtest: casting path normalization
+ok 129 - casting path normalization
+  ---
+  duration_ms: 3.6624
+  type: 'test'
+  ...
+# Subtest: casting shell targets: copy destinations
+ok 130 - casting shell targets: copy destinations
+  ---
+  duration_ms: 8.3925
+  type: 'test'
+  ...
+# Subtest: casting shell targets: agent wildcards
+ok 131 - casting shell targets: agent wildcards
+  ---
+  duration_ms: 34.5331
+  type: 'test'
+  ...
+# Subtest: casting shell targets: rename destinations
+ok 132 - casting shell targets: rename destinations
+  ---
+  duration_ms: 6.4068
+  type: 'test'
+  ...
+# Subtest: casting shell targets: PowerShell path arrays
+ok 133 - casting shell targets: PowerShell path arrays
+  ---
+  duration_ms: 9.3753
+  type: 'test'
+  ...
+# Subtest: casting shell targets: PowerShell named input values
+ok 134 - casting shell targets: PowerShell named input values
+  ---
+  duration_ms: 9.1204
+  type: 'test'
+  ...
+# Subtest: casting shell targets: git command directory isolation
+ok 135 - casting shell targets: git command directory isolation
+  ---
+  duration_ms: 5.2738
+  type: 'test'
+  ...
+# Subtest: casting shell targets: git global options
+ok 136 - casting shell targets: git global options
+  ---
+  duration_ms: 8.8369
+  type: 'test'
+  ...
+# Subtest: production casting hooks: semicolon and newline literal arrays (true)
+ok 137 - production casting hooks: semicolon and newline literal arrays (true)
+  ---
+  duration_ms: 44.1387
+  type: 'test'
+  ...
+# Subtest: production casting hooks: direct backtick escapes and continuations (true)
+ok 138 - production casting hooks: direct backtick escapes and continuations (true)
+  ---
+  duration_ms: 40.9954
+  type: 'test'
+  ...
+# Subtest: production casting hooks: bracket class wildcards (true)
+ok 139 - production casting hooks: bracket class wildcards (true)
+  ---
+  duration_ms: 81.4786
+  type: 'test'
+  ...
+# Subtest: production casting hooks: effective copy and move destinations (true)
+ok 140 - production casting hooks: effective copy and move destinations (true)
+  ---
+  duration_ms: 93.4557
+  type: 'test'
+  ...
+# Subtest: production casting hooks: literal path arrays and lists (true)
+ok 141 - production casting hooks: literal path arrays and lists (true)
+  ---
+  duration_ms: 27.4434
+  type: 'test'
+  ...
+# Subtest: production casting hooks: effective create destinations (true)
+ok 142 - production casting hooks: effective create destinations (true)
+  ---
+  duration_ms: 73.1998
+  type: 'test'
+  ...
+# Subtest: production casting hooks: semicolon and newline literal arrays (null)
+ok 143 - production casting hooks: semicolon and newline literal arrays (null)
+  ---
+  duration_ms: 57.1035
+  type: 'test'
+  ...
+# Subtest: production casting hooks: direct backtick escapes and continuations (null)
+ok 144 - production casting hooks: direct backtick escapes and continuations (null)
+  ---
+  duration_ms: 41.9298
+  type: 'test'
+  ...
+# Subtest: production casting hooks: bracket class wildcards (null)
+ok 145 - production casting hooks: bracket class wildcards (null)
+  ---
+  duration_ms: 66.2179
+  type: 'test'
+  ...
+# Subtest: production casting hooks: effective copy and move destinations (null)
+ok 146 - production casting hooks: effective copy and move destinations (null)
+  ---
+  duration_ms: 86.8283
+  type: 'test'
+  ...
+# Subtest: production casting hooks: literal path arrays and lists (null)
+ok 147 - production casting hooks: literal path arrays and lists (null)
+  ---
+  duration_ms: 33.9461
+  type: 'test'
+  ...
+# Subtest: production casting hooks: effective create destinations (null)
+ok 148 - production casting hooks: effective create destinations (null)
+  ---
+  duration_ms: 74.8592
+  type: 'test'
+  ...
+# Subtest: production casting hooks: semicolon and newline literal arrays (undefined)
+ok 149 - production casting hooks: semicolon and newline literal arrays (undefined)
+  ---
+  duration_ms: 49.7379
+  type: 'test'
+  ...
+# Subtest: production casting hooks: direct backtick escapes and continuations (undefined)
+ok 150 - production casting hooks: direct backtick escapes and continuations (undefined)
+  ---
+  duration_ms: 47.1927
+  type: 'test'
+  ...
+# Subtest: production casting hooks: bracket class wildcards (undefined)
+ok 151 - production casting hooks: bracket class wildcards (undefined)
+  ---
+  duration_ms: 75.9331
+  type: 'test'
+  ...
+# Subtest: production casting hooks: effective copy and move destinations (undefined)
+ok 152 - production casting hooks: effective copy and move destinations (undefined)
+  ---
+  duration_ms: 97.2095
+  type: 'test'
+  ...
+# Subtest: production casting hooks: literal path arrays and lists (undefined)
+ok 153 - production casting hooks: literal path arrays and lists (undefined)
+  ---
+  duration_ms: 29.2692
+  type: 'test'
+  ...
+# Subtest: production casting hooks: effective create destinations (undefined)
+ok 154 - production casting hooks: effective create destinations (undefined)
+  ---
+  duration_ms: 86.7814
+  type: 'test'
+  ...
+# Subtest: production casting hooks resolve relocated directory destinations (true)
+ok 155 - production casting hooks resolve relocated directory destinations (true)
+  ---
+  duration_ms: 46.3452
+  type: 'test'
+  ...
+# Subtest: production native launch boundary and guarded descendants (true, inherited)
+ok 156 - production native launch boundary and guarded descendants (true, inherited)
+  ---
+  duration_ms: 1.274
+  type: 'test'
+  ...
+# Subtest: production native launch boundary and guarded descendants (true, same)
+ok 157 - production native launch boundary and guarded descendants (true, same)
+  ---
+  duration_ms: 0.4862
+  type: 'test'
+  ...
+# Subtest: production native launch boundary and guarded descendants (true, separate)
+ok 158 - production native launch boundary and guarded descendants (true, separate)
+  ---
+  duration_ms: 0.5449
+  type: 'test'
+  ...
+# Subtest: production casting hooks resolve relocated directory destinations (null)
+ok 159 - production casting hooks resolve relocated directory destinations (null)
+  ---
+  duration_ms: 52.2108
+  type: 'test'
+  ...
+# Subtest: production native launch boundary and guarded descendants (null, inherited)
+ok 160 - production native launch boundary and guarded descendants (null, inherited)
+  ---
+  duration_ms: 1.0152
+  type: 'test'
+  ...
+# Subtest: production native launch boundary and guarded descendants (null, same)
+ok 161 - production native launch boundary and guarded descendants (null, same)
+  ---
+  duration_ms: 0.5569
+  type: 'test'
+  ...
+# Subtest: production native launch boundary and guarded descendants (null, separate)
+ok 162 - production native launch boundary and guarded descendants (null, separate)
+  ---
+  duration_ms: 0.4867
+  type: 'test'
+  ...
+# Subtest: production casting hooks resolve relocated directory destinations (undefined)
+ok 163 - production casting hooks resolve relocated directory destinations (undefined)
+  ---
+  duration_ms: 33.3428
+  type: 'test'
+  ...
+# Subtest: production native launch boundary and guarded descendants (undefined, inherited)
+ok 164 - production native launch boundary and guarded descendants (undefined, inherited)
+  ---
+  duration_ms: 0.5504
+  type: 'test'
+  ...
+# Subtest: production native launch boundary and guarded descendants (undefined, same)
+ok 165 - production native launch boundary and guarded descendants (undefined, same)
+  ---
+  duration_ms: 0.4127
+  type: 'test'
+  ...
+# Subtest: production native launch boundary and guarded descendants (undefined, separate)
+ok 166 - production native launch boundary and guarded descendants (undefined, separate)
+  ---
+  duration_ms: 0.2632
+  type: 'test'
+  ...
+# Subtest: guarded temporary fallback inherits the parent's custom provider across generations
+ok 167 - guarded temporary fallback inherits the parent's custom provider across generations
+  ---
+  duration_ms: 0.779
+  type: 'test'
+  ...
+# Subtest: installed CLI native child loses ad-hoc hooks but its real pre-tool runner blocks protected launches
+ok 168 - installed CLI native child loses ad-hoc hooks but its real pre-tool runner blocks protected launches
+  ---
+  duration_ms: 913.8972
+  type: 'test'
+  ...
+# Subtest: casting patch headers preserve literal a and b directories
+ok 169 - casting patch headers preserve literal a and b directories
+  ---
+  duration_ms: 1.1454
+  type: 'test'
+  ...
+# Subtest: casting shared path state
+ok 170 - casting shared path state
+  ---
+  duration_ms: 0.3187
+  type: 'test'
+  ...
+# Subtest: casting paths across prompt
+ok 171 - casting paths across prompt
+  ---
+  duration_ms: 1.8798
+  type: 'test'
+  ...
+# Subtest: casting paths across named
+ok 172 - casting paths across named
+  ---
+  duration_ms: 1.1908
+  type: 'test'
+  ...
+# Subtest: casting paths across delegation
+ok 173 - casting paths across delegation
+  ---
+  duration_ms: 1.7027
+  type: 'test'
+  ...
+# Subtest: casting paths across prepare
+ok 174 - casting paths across prepare
+  ---
+  duration_ms: 20.4003
+  type: 'test'
+  ...
+# Subtest: casting paths across descendants
+ok 175 - casting paths across descendants
+  ---
+  duration_ms: 17.0087
+  type: 'test'
+  ...
+# Subtest: casting paths across steering
+ok 176 - casting paths across steering
+  ---
+  duration_ms: 3.6404
+  type: 'test'
+  ...
+# Subtest: plan completion contract is injected only for plan execution delegation
+ok 177 - plan completion contract is injected only for plan execution delegation
+  ---
+  duration_ms: 0.2989
+  type: 'test'
+  ...
+# (node:29128) ExperimentalWarning: The MockTimers API is an experimental feature and might change at any time
+# Subtest: request-tree activity from descendants extends the shared inactivity lease
+ok 178 - request-tree activity from descendants extends the shared inactivity lease
+  ---
+  duration_ms: 283.4611
+  type: 'test'
+  ...
+# Subtest: plan delegation authorization validates the active phase, branch, worktree, and roster agent
+ok 179 - plan delegation authorization validates the active phase, branch, worktree, and roster agent
+  ---
+  duration_ms: 1.1921
+  type: 'test'
+  ...
+# Subtest: known plan task references do not turn ordinary roster delegation into plan execution
+ok 180 - known plan task references do not turn ordinary roster delegation into plan execution
+  ---
+  duration_ms: 0.3951
+  type: 'test'
+  ...
+# Subtest: one host request deduplicates prompt rewrites while a later request can launch
+ok 181 - one host request deduplicates prompt rewrites while a later request can launch
+  ---
+  duration_ms: 4.5869
+  type: 'test'
+  ...
+# Subtest: a failed plan delegation is retained for its host request and can launch next request
+ok 182 - a failed plan delegation is retained for its host request and can launch next request
+  ---
+  duration_ms: 2.6461
+  type: 'test'
+  ...
+# Subtest: delegate_roster_agent problematic plan launch receives one correction before requiring human approval
+ok 183 - delegate_roster_agent problematic plan launch receives one correction before requiring human approval
+  ---
+  duration_ms: 0.5928
+  type: 'test'
+  ...
+# Subtest: delegate_temporary_agent problematic plan launch receives one correction before requiring human approval
+ok 184 - delegate_temporary_agent problematic plan launch receives one correction before requiring human approval
+  ---
+  duration_ms: 0.2222
+  type: 'test'
+  ...
+# Subtest: temporary delegation rejects counterfeit and host-owned launches at both hook and handler boundaries
+ok 185 - temporary delegation rejects counterfeit and host-owned launches at both hook and handler boundaries
+  ---
+  duration_ms: 2.6203
+  type: 'test'
+  ...
+# Subtest: auth diagnostics preserve a recent Copilot service failure instead of demanding sign-in
+ok 186 - auth diagnostics preserve a recent Copilot service failure instead of demanding sign-in
+  ---
+  duration_ms: 36.2376
+  type: 'test'
+  ...
+# Subtest: auth diagnostics remain conservative when no recent provider evidence exists
+ok 187 - auth diagnostics remain conservative when no recent provider evidence exists
+  ---
+  duration_ms: 1.3801
+  type: 'test'
+  ...
+# Subtest: runPrompt enriches authentication failures raised after session creation
+ok 188 - runPrompt enriches authentication failures raised after session creation
+  ---
+  duration_ms: 1.1477
+  type: 'test'
+  ...
+# Subtest: permission approval supports legacy Copilot runtime response shape
+ok 189 - permission approval supports legacy Copilot runtime response shape
+  ---
+  duration_ms: 0.2622
+  type: 'test'
+  ...
+# Subtest: permission approval supports current Copilot runtime response shape
+ok 190 - permission approval supports current Copilot runtime response shape
+  ---
+  duration_ms: 0.3008
+  type: 'test'
+  ...
+# Subtest: permission approval detects legacy Copilot schema
+ok 191 - permission approval detects legacy Copilot schema
+  ---
+  duration_ms: 0.3425
+  type: 'test'
+  ...
+# Subtest: permission approval detects current Copilot schema
+ok 192 - permission approval detects current Copilot schema
+  ---
+  duration_ms: 0.1825
+  type: 'test'
+  ...
+# Subtest: permission approval returns a supported response shape
+ok 193 - permission approval returns a supported response shape
+  ---
+  duration_ms: 4.4378
+  type: 'test'
+  ...
+# Subtest: runPrompt passes explicit model to session config
+ok 194 - runPrompt passes explicit model to session config
+  ---
+  duration_ms: 0.8288
+  type: 'test'
+  ...
+# Subtest: runPrompt passes explicit reasoning effort to session config
+ok 195 - runPrompt passes explicit reasoning effort to session config
+  ---
+  duration_ms: 0.395
+  type: 'test'
+  ...
+# Subtest: runPrompt passes max reasoning effort to session config
+ok 196 - runPrompt passes max reasoning effort to session config
+  ---
+  duration_ms: 0.4717
+  type: 'test'
+  ...
+# Subtest: runPrompt omits auto reasoning effort from session config
+ok 197 - runPrompt omits auto reasoning effort from session config
+  ---
+  duration_ms: 0.3416
+  type: 'test'
+  ...
+# Subtest: runPrompt retries without reasoning effort on downlevel CLI
+ok 198 - runPrompt retries without reasoning effort on downlevel CLI
+  ---
+  duration_ms: 1.0276
+  type: 'test'
+  ...
+# Subtest: reasoning summaries are requested only for Azure Responses profiles
+ok 199 - reasoning summaries are requested only for Azure Responses profiles
+  ---
+  duration_ms: 0.1713
+  type: 'test'
+  ...
+# Subtest: Azure URL fallback is limited to OpenAI-compatible or missing provider types
+ok 200 - Azure URL fallback is limited to OpenAI-compatible or missing provider types
+  ---
+  duration_ms: 0.1422
+  type: 'test'
+  ...
+# Subtest: reasoning-summary rejection detection does not catch unrelated provider failures
+ok 201 - reasoning-summary rejection detection does not catch unrelated provider failures
+  ---
+  duration_ms: 0.1584
+  type: 'test'
+  ...
+# Subtest: Azure Responses retries once without summaries before any model activity
+ok 202 - Azure Responses retries once without summaries before any model activity
+  ---
+  duration_ms: 0.8537
+  type: 'test'
+  ...
+# Subtest: reasoning-summary fallback preserves steering-tightened protection without making new legacy sessions sticky
+ok 203 - reasoning-summary fallback preserves steering-tightened protection without making new legacy sessions sticky
+  ---
+  duration_ms: 1.1575
+  type: 'test'
+  ...
+# Subtest: Azure Responses does not automatically replay a resumed turn after summary rejection
+ok 204 - Azure Responses does not automatically replay a resumed turn after summary rejection
+  ---
+  duration_ms: 1.0552
+  type: 'test'
+  ...
+# Subtest: Azure Responses does not retry a summary rejection after visible activity
+ok 205 - Azure Responses does not retry a summary rejection after visible activity
+  ---
+  duration_ms: 0.577
+  type: 'test'
+  ...
+# Subtest: context usage telemetry forwards exact provider values and reports unavailable data
+ok 206 - context usage telemetry forwards exact provider values and reports unavailable data
+  ---
+  duration_ms: 0.8205
+  type: 'test'
+  ...
+# Subtest: runPrompt enforces exact provider session identity for supplied session ids
+ok 207 - runPrompt enforces exact provider session identity for supplied session ids
+  ---
+  duration_ms: 0.348
+  type: 'test'
+  ...
+# Subtest: named roster tool preserves max reasoning effort in delegated session config
+ok 208 - named roster tool preserves max reasoning effort in delegated session config
+  ---
+  duration_ms: 0.6137
+  type: 'test'
+  ...
+# Subtest: named roster tool forwards completion-only reasoning as subagent thinking
+ok 209 - named roster tool forwards completion-only reasoning as subagent thinking
+  ---
+  duration_ms: 1.1213
+  type: 'test'
+  ...
+# Subtest: named roster tool launches exact agent with its own provider profile
+ok 210 - named roster tool launches exact agent with its own provider profile
+  ---
+  duration_ms: 0.7825
+  type: 'test'
+  ...
+# Subtest: temporary task tool uses the separately assigned profile without limiting launches
+ok 211 - temporary task tool uses the separately assigned profile without limiting launches
+  ---
+  duration_ms: 0.6734
+  type: 'test'
+  ...
+# Subtest: provider throttling distinguishes transient rate limits from terminal quota failures
+ok 212 - provider throttling distinguishes transient rate limits from terminal quota failures
+  ---
+  duration_ms: 1.3074
+  type: 'test'
+  ...
+# Subtest: roster parent profile-b compares temporary A against itself, not coordinator A
+ok 213 - roster parent profile-b compares temporary A against itself, not coordinator A
+  ---
+  duration_ms: 9.9347
+  type: 'test'
+  ...
+# Subtest: roster parent PROFILE-A compares temporary A against itself, not coordinator A
+ok 214 - roster parent PROFILE-A compares temporary A against itself, not coordinator A
+  ---
+  duration_ms: 0.4168
+  type: 'test'
+  ...
+# Subtest: direct parent profile-b compares temporary A against itself, not coordinator A
+ok 215 - direct parent profile-b compares temporary A against itself, not coordinator A
+  ---
+  duration_ms: 0.4101
+  type: 'test'
+  ...
+# Subtest: direct parent PROFILE-A compares temporary A against itself, not coordinator A
+ok 216 - direct parent PROFILE-A compares temporary A against itself, not coordinator A
+  ---
+  duration_ms: 0.2593
+  type: 'test'
+  ...
+# Subtest: successful workers release only their reservations without shortening sibling backoff
+ok 217 - successful workers release only their reservations without shortening sibling backoff
+  ---
+  duration_ms: 11.2477
+  type: 'test'
+  ...
+# Subtest: named roster tool waits and resumes the same session after transient throttling
+ok 218 - named roster tool waits and resumes the same session after transient throttling
+  ---
+  duration_ms: 14.9516
+  type: 'test'
+  ...
+# Subtest: named roster tool resets its throttle streak after meaningful resumed work
+ok 219 - named roster tool resets its throttle streak after meaningful resumed work
+  ---
+  duration_ms: 58.7285
+  type: 'test'
+  ...
+# Subtest: named roster tool keeps the same session through more than four consecutive throttle cooldowns
+ok 220 - named roster tool keeps the same session through more than four consecutive throttle cooldowns
+  ---
+  duration_ms: 57.9647
+  type: 'test'
+  ...
+# Subtest: staged plan revision request correlation accepts marked and unmarked routing envelopes
+ok 221 - staged plan revision request correlation accepts marked and unmarked routing envelopes
+  ---
+  duration_ms: 1.026
+  type: 'test'
+  ...
+# Subtest: staged plan revision candidate must match the routed group and base revision
+ok 222 - staged plan revision candidate must match the routed group and base revision
+  ---
+  duration_ms: 0.3173
+  type: 'test'
+  ...
+# Subtest: verified roster revisions use structural or tool-metadata correlation and bypass coordinator JSON
+ok 223 - verified roster revisions use structural or tool-metadata correlation and bypass coordinator JSON
+  ---
+  duration_ms: 1.8112
+  type: 'test'
+  ...
+# Subtest: verified Rory task plans are collected directly and return a host receipt
+ok 224 - verified Rory task plans are collected directly and return a host receipt
+  ---
+  duration_ms: 1.0026
+  type: 'test'
+  ...
+# Subtest: provider retry budget counts only retries in its recent rolling window
+ok 225 - provider retry budget counts only retries in its recent rolling window
+  ---
+  duration_ms: 0.3497
+  type: 'test'
+  ...
+# Subtest: counterfeit roster detection rejects roster-like and plan-bearing generic tasks
+ok 226 - counterfeit roster detection rejects roster-like and plan-bearing generic tasks
+  ---
+  duration_ms: 0.171
+  type: 'test'
+  ...
+# Subtest: CLI child environment does not inherit a coordinator session provider
+ok 227 - CLI child environment does not inherit a coordinator session provider
+  ---
+  duration_ms: 0.2625
+  type: 'test'
+  ...
+# Subtest: normalizes raw report tool JSON into assistant body text
+ok 228 - normalizes raw report tool JSON into assistant body text
+  ---
+  duration_ms: 0.1449
+  type: 'test'
+  ...
+# Subtest: suppresses raw report_intent tool JSON when it appears as assistant text
+ok 229 - suppresses raw report_intent tool JSON when it appears as assistant text
+  ---
+  duration_ms: 0.1115
+  type: 'test'
+  ...
+# Subtest: normalizes raw report_progress message JSON into assistant text
+ok 230 - normalizes raw report_progress message JSON into assistant text
+  ---
+  duration_ms: 0.1537
+  type: 'test'
+  ...
+# Subtest: suppresses raw report_model and task tool JSON when they appear as assistant text
+ok 231 - suppresses raw report_model and task tool JSON when they appear as assistant text
+  ---
+  duration_ms: 0.1007
+  type: 'test'
+  ...
+# Subtest: runPrompt buffers streamed raw report JSON and emits assistant body text
+ok 232 - runPrompt buffers streamed raw report JSON and emits assistant body text
+  ---
+  duration_ms: 0.6267
+  type: 'test'
+  ...
+# Subtest: reconciles stale streamed progress with the authoritative final response
+ok 233 - reconciles stale streamed progress with the authoritative final response
+  ---
+  duration_ms: 0.1166
+  type: 'test'
+  ...
+# Subtest: runPrompt preserves cached visible response when final message is system notification only
+ok 234 - runPrompt preserves cached visible response when final message is system notification only
+  ---
+  duration_ms: 0.8784
+  type: 'test'
+  ...
+# Subtest: runPrompt keeps visible final response authoritative over cached visible message
+ok 235 - runPrompt keeps visible final response authoritative over cached visible message
+  ---
+  duration_ms: 0.3878
+  type: 'test'
+  ...
+# Subtest: reconcileEmittedAndFinalReasoning treats an exact match as fully streamed
+ok 236 - reconcileEmittedAndFinalReasoning treats an exact match as fully streamed
+  ---
+  duration_ms: 0.0997
+  type: 'test'
+  ...
+# Subtest: reconcileEmittedAndFinalReasoning does not re-emit the full final text when only whitespace differs
+ok 237 - reconcileEmittedAndFinalReasoning does not re-emit the full final text when only whitespace differs
+  ---
+  duration_ms: 0.1958
+  type: 'test'
+  ...
+# Subtest: reconcileEmittedAndFinalReasoning emits only the genuinely new tail when final adds a paragraph with different whitespace
+ok 238 - reconcileEmittedAndFinalReasoning emits only the genuinely new tail when final adds a paragraph with different whitespace
+  ---
+  duration_ms: 0.1638
+  type: 'test'
+  ...
+# Subtest: reconcileEmittedAndFinalReasoning emits only the new tail for a partial overlap with whitespace differences
+ok 239 - reconcileEmittedAndFinalReasoning emits only the new tail for a partial overlap with whitespace differences
+  ---
+  duration_ms: 0.1302
+  type: 'test'
+  ...
+# Subtest: reconcileEmittedAndFinalReasoning preserves unrelated final content when there is no meaningful overlap
+ok 240 - reconcileEmittedAndFinalReasoning preserves unrelated final content when there is no meaningful overlap
+  ---
+  duration_ms: 0.1735
+  type: 'test'
+  ...
+# Subtest: reconcileEmittedAndFinalReasoning emits the whole final block when nothing was streamed yet
+ok 241 - reconcileEmittedAndFinalReasoning emits the whole final block when nothing was streamed yet
+  ---
+  duration_ms: 0.0788
+  type: 'test'
+  ...
+# Subtest: runNamedAgent returns and emits the complete final response after partial streaming
+ok 242 - runNamedAgent returns and emits the complete final response after partial streaming
+  ---
+  duration_ms: 0.4128
+  type: 'test'
+  ...
+# Subtest: runPrompt routes streamed local think tags as thinking deltas
+ok 243 - runPrompt routes streamed local think tags as thinking deltas
+  ---
+  duration_ms: 0.8101
+  type: 'test'
+  ...
+# Subtest: runPrompt emits final message reasoningText when no reasoning delta was streamed
+ok 244 - runPrompt emits final message reasoningText when no reasoning delta was streamed
+  ---
+  duration_ms: 0.4514
+  type: 'test'
+  ...
+# Subtest: runPrompt emits only the unseen suffix from final reasoning
+ok 245 - runPrompt emits only the unseen suffix from final reasoning
+  ---
+  duration_ms: 0.5289
+  type: 'test'
+  ...
+# Subtest: runPrompt keeps commentary separate while cumulative reasoning blocks are deduplicated
+ok 246 - runPrompt keeps commentary separate while cumulative reasoning blocks are deduplicated
+  ---
+  duration_ms: 0.6759
+  type: 'test'
+  ...
+# Subtest: runPrompt preserves a non-overlapping reasoning-only final message
+ok 247 - runPrompt preserves a non-overlapping reasoning-only final message
+  ---
+  duration_ms: 0.4778
+  type: 'test'
+  ...
+# Subtest: runPrompt keeps overlapping text from separate reasoning blocks
+ok 248 - runPrompt keeps overlapping text from separate reasoning blocks
+  ---
+  duration_ms: 0.3711
+  type: 'test'
+  ...
+# Subtest: runPrompt keeps identical text from distinct reasoning blocks
+ok 249 - runPrompt keeps identical text from distinct reasoning blocks
+  ---
+  duration_ms: 0.4734
+  type: 'test'
+  ...
+# Subtest: runPrompt emits only new suffixes from cumulative streamed reasoning blocks
+ok 250 - runPrompt emits only new suffixes from cumulative streamed reasoning blocks
+  ---
+  duration_ms: 1.0234
+  type: 'test'
+  ...
+# Subtest: runPrompt suppresses an exact streamed replay of the prior reasoning block
+ok 251 - runPrompt suppresses an exact streamed replay of the prior reasoning block
+  ---
+  duration_ms: 0.6575
+  type: 'test'
+  ...
+# Subtest: runPrompt preserves a distinct streamed block that only shares an opening
+ok 252 - runPrompt preserves a distinct streamed block that only shares an opening
+  ---
+  duration_ms: 0.3166
+  type: 'test'
+  ...
+# Subtest: runPrompt recognizes cumulative reasoning across whitespace differences
+ok 253 - runPrompt recognizes cumulative reasoning across whitespace differences
+  ---
+  duration_ms: 0.7206
+  type: 'test'
+  ...
+# Subtest: runPrompt correlates batched message and reasoning finals by exact text
+ok 254 - runPrompt correlates batched message and reasoning finals by exact text
+  ---
+  duration_ms: 0.5787
+  type: 'test'
+  ...
+# Subtest: runPrompt preserves multiplicity for identical batched reasoning blocks
+ok 255 - runPrompt preserves multiplicity for identical batched reasoning blocks
+  ---
+  duration_ms: 0.4969
+  type: 'test'
+  ...
+# Subtest: runPrompt deduplicates reasoning event before its matching final message
+ok 256 - runPrompt deduplicates reasoning event before its matching final message
+  ---
+  duration_ms: 0.3148
+  type: 'test'
+  ...
+# Subtest: runPrompt associates pending final reasoning only on an exact match
+ok 257 - runPrompt associates pending final reasoning only on an exact match
+  ---
+  duration_ms: 0.3338
+  type: 'test'
+  ...
+# Subtest: runPrompt emits fuller returned reasoning for the same message
+ok 258 - runPrompt emits fuller returned reasoning for the same message
+  ---
+  duration_ms: 0.252
+  type: 'test'
+  ...
+# Subtest: runPrompt preserves a revised final block with incidental boundary overlap
+ok 259 - runPrompt preserves a revised final block with incidental boundary overlap
+  ---
+  duration_ms: 0.3233
+  type: 'test'
+  ...
+# Subtest: runPrompt keeps identical local think blocks from separate messages
+ok 260 - runPrompt keeps identical local think blocks from separate messages
+  ---
+  duration_ms: 0.3591
+  type: 'test'
+  ...
+# Subtest: pending restart self-build hook disables run-slot deployment
+ok 261 - pending restart self-build hook disables run-slot deployment
+  ---
+  duration_ms: 0.3218
+  type: 'test'
+  ...
+# Subtest: powershell hook enables run-slot deployment for implicit release self-build
+ok 262 - powershell hook enables run-slot deployment for implicit release self-build
+  ---
+  duration_ms: 0.4403
+  type: 'test'
+  ...
+# Subtest: powershell hook suppresses implicit self-build when restart is already pending
+ok 263 - powershell hook suppresses implicit self-build when restart is already pending
+  ---
+  duration_ms: 0.1556
+  type: 'test'
+  ...
+# Subtest: powershell hook preserves dotnet pipeline exit codes without enabling deployment for tests
+ok 264 - powershell hook preserves dotnet pipeline exit codes without enabling deployment for tests
+  ---
+  duration_ms: 0.2112
+  type: 'test'
+  ...
+# Subtest: powershell hook does not enable deployment for other explicit project builds
+ok 265 - powershell hook does not enable deployment for other explicit project builds
+  ---
+  duration_ms: 0.108
+  type: 'test'
+  ...
+# Subtest: pending restart self-build hook preserves explicit run-slot deployment choice
+ok 266 - pending restart self-build hook preserves explicit run-slot deployment choice
+  ---
+  duration_ms: 0.0603
+  type: 'test'
+  ...
+# Subtest: pending restart self-build hook ignores work outside the app root
+ok 267 - pending restart self-build hook ignores work outside the app root
+  ---
+  duration_ms: 0.0839
+  type: 'test'
+  ...
+# Subtest: pending restart self-build hook requires an existing restart request
+ok 268 - pending restart self-build hook requires an existing restart request
+  ---
+  duration_ms: 0.0441
+  type: 'test'
+  ...
+# Subtest: named-agent quick-reply prompt includes handoff in the submitted prompt
+ok 269 - named-agent quick-reply prompt includes handoff in the submitted prompt
+  ---
+  duration_ms: 0.1816
+  type: 'test'
+  ...
+# Subtest: named-agent prompt includes injected approval group context
+ok 270 - named-agent prompt includes injected approval group context
+  ---
+  duration_ms: 0.0819
+  type: 'test'
+  ...
+# Subtest: delegation hidden context includes injected approval group context
+ok 271 - delegation hidden context includes injected approval group context
+  ---
+  duration_ms: 0.0503
+  type: 'test'
+  ...
+# Subtest: background task cancellation retries paired tool call id when agent id is rejected
+ok 272 - background task cancellation retries paired tool call id when agent id is rejected
+  ---
+  duration_ms: 0.3484
+  type: 'test'
+  ...
+# Subtest: steerPrompt sends an immediate message with attachments during an active turn
+ok 273 - steerPrompt sends an immediate message with attachments during an active turn
+  ---
+  duration_ms: 0.2938
+  type: 'test'
+  ...
+# Subtest: Ollama-compatible custom-provider sessions use the same immediate steering path
+ok 274 - Ollama-compatible custom-provider sessions use the same immediate steering path
+  ---
+  duration_ms: 0.8356
+  type: 'test'
+  ...
+# Subtest: Azure profile sessions preserve their provider binding when steered
+ok 275 - Azure profile sessions preserve their provider binding when steered
+  ---
+  duration_ms: 0.7256
+  type: 'test'
+  ...
+# Subtest: steerPrompt bypasses the running request rather than starting another request
+ok 276 - steerPrompt bypasses the running request rather than starting another request
+  ---
+  duration_ms: 0.2511
+  type: 'test'
+  ...
+# Subtest: steerPrompt rejects unknown and inactive sessions
+ok 277 - steerPrompt rejects unknown and inactive sessions
+  ---
+  duration_ms: 0.3306
+  type: 'test'
+  ...
+# Subtest: steerPrompt rejects a stale turn token before sending to a reused session
+ok 278 - steerPrompt rejects a stale turn token before sending to a reused session
+  ---
+  duration_ms: 1.1747
+  type: 'test'
+  ...
+# Subtest: background task cancellation retries remembered task name for tool call id
+ok 279 - background task cancellation retries remembered task name for tool call id
+  ---
+  duration_ms: 0.3879
+  type: 'test'
+  ...
+# Subtest: background task cancel diagnostics include remembered mapping and snapshot matches
+ok 280 - background task cancel diagnostics include remembered mapping and snapshot matches
+  ---
+  duration_ms: 0.5287
+  type: 'test'
+  ...
+# Subtest: subagent reasoning deltas stream as thinking without duplicating final reasoning
+ok 281 - subagent reasoning deltas stream as thinking without duplicating final reasoning
+  ---
+  duration_ms: 0.9991
+  type: 'test'
+  ...
+# Subtest: steer protocol parses all SDK-supported attachment forms
+ok 282 - steer protocol parses all SDK-supported attachment forms
+  ---
+  duration_ms: 2.5438
+  type: 'test'
+  ...
+# Subtest: steer protocol rejects malformed requests and attachments
+ok 283 - steer protocol rejects malformed requests and attachments
+  ---
+  duration_ms: 0.2649
+  type: 'test'
+  ...
+# Subtest: a hung steer dispatch does not block a command for another session
+ok 284 - a hung steer dispatch does not block a command for another session
+  ---
+  duration_ms: 10.4928
+  type: 'test'
+  ...
+# Subtest: steer dispatch reports late rejection as an isolated steer result
+ok 285 - steer dispatch reports late rejection as an isolated steer result
+  ---
+  duration_ms: 0.919
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes prompt casting flag: true
+ok 286 - runPrompt parser normalizes prompt casting flag: true
+  ---
+  duration_ms: 7.0672
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards prompt casting flag: true
+ok 287 - runPrompt main forwards prompt casting flag: true
+  ---
+  duration_ms: 2.4497
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes prompt casting flag: missing
+ok 288 - runPrompt parser normalizes prompt casting flag: missing
+  ---
+  duration_ms: 2.1222
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards prompt casting flag: missing
+ok 289 - runPrompt main forwards prompt casting flag: missing
+  ---
+  duration_ms: 2.1478
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes prompt casting flag: false
+ok 290 - runPrompt parser normalizes prompt casting flag: false
+  ---
+  duration_ms: 1.8066
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards prompt casting flag: false
+ok 291 - runPrompt main forwards prompt casting flag: false
+  ---
+  duration_ms: 1.969
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes prompt casting flag: null
+ok 292 - runPrompt parser normalizes prompt casting flag: null
+  ---
+  duration_ms: 2.497
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards prompt casting flag: null
+ok 293 - runPrompt main forwards prompt casting flag: null
+  ---
+  duration_ms: 2.7789
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes prompt casting flag: string false
+ok 294 - runPrompt parser normalizes prompt casting flag: string false
+  ---
+  duration_ms: 1.7953
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards prompt casting flag: string false
+ok 295 - runPrompt main forwards prompt casting flag: string false
+  ---
+  duration_ms: 1.9409
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes prompt casting flag: zero
+ok 296 - runPrompt parser normalizes prompt casting flag: zero
+  ---
+  duration_ms: 1.8405
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards prompt casting flag: zero
+ok 297 - runPrompt main forwards prompt casting flag: zero
+  ---
+  duration_ms: 2.3513
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes prompt casting flag: empty string
+ok 298 - runPrompt parser normalizes prompt casting flag: empty string
+  ---
+  duration_ms: 1.6066
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards prompt casting flag: empty string
+ok 299 - runPrompt main forwards prompt casting flag: empty string
+  ---
+  duration_ms: 1.5206
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes prompt casting flag: object
+ok 300 - runPrompt parser normalizes prompt casting flag: object
+  ---
+  duration_ms: 2.2073
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards prompt casting flag: object
+ok 301 - runPrompt main forwards prompt casting flag: object
+  ---
+  duration_ms: 2.2468
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes prompt casting flag: array
+ok 302 - runPrompt parser normalizes prompt casting flag: array
+  ---
+  duration_ms: 1.7803
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards prompt casting flag: array
+ok 303 - runPrompt main forwards prompt casting flag: array
+  ---
+  duration_ms: 2.0586
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes prepare_session casting flag: true
+ok 304 - runPrompt parser normalizes prepare_session casting flag: true
+  ---
+  duration_ms: 1.8998
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards prepare_session casting flag: true
+ok 305 - runPrompt main forwards prepare_session casting flag: true
+  ---
+  duration_ms: 1.876
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes prepare_session casting flag: missing
+ok 306 - runPrompt parser normalizes prepare_session casting flag: missing
+  ---
+  duration_ms: 2.405
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards prepare_session casting flag: missing
+ok 307 - runPrompt main forwards prepare_session casting flag: missing
+  ---
+  duration_ms: 2.3505
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes prepare_session casting flag: false
+ok 308 - runPrompt parser normalizes prepare_session casting flag: false
+  ---
+  duration_ms: 2.2532
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards prepare_session casting flag: false
+ok 309 - runPrompt main forwards prepare_session casting flag: false
+  ---
+  duration_ms: 2.8516
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes prepare_session casting flag: null
+ok 310 - runPrompt parser normalizes prepare_session casting flag: null
+  ---
+  duration_ms: 2.0336
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards prepare_session casting flag: null
+ok 311 - runPrompt main forwards prepare_session casting flag: null
+  ---
+  duration_ms: 2.1448
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes prepare_session casting flag: string false
+ok 312 - runPrompt parser normalizes prepare_session casting flag: string false
+  ---
+  duration_ms: 1.7544
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards prepare_session casting flag: string false
+ok 313 - runPrompt main forwards prepare_session casting flag: string false
+  ---
+  duration_ms: 2.2737
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes prepare_session casting flag: zero
+ok 314 - runPrompt parser normalizes prepare_session casting flag: zero
+  ---
+  duration_ms: 2.1644
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards prepare_session casting flag: zero
+ok 315 - runPrompt main forwards prepare_session casting flag: zero
+  ---
+  duration_ms: 1.8618
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes prepare_session casting flag: empty string
+ok 316 - runPrompt parser normalizes prepare_session casting flag: empty string
+  ---
+  duration_ms: 1.8271
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards prepare_session casting flag: empty string
+ok 317 - runPrompt main forwards prepare_session casting flag: empty string
+  ---
+  duration_ms: 2.4311
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes prepare_session casting flag: object
+ok 318 - runPrompt parser normalizes prepare_session casting flag: object
+  ---
+  duration_ms: 1.9898
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards prepare_session casting flag: object
+ok 319 - runPrompt main forwards prepare_session casting flag: object
+  ---
+  duration_ms: 1.6044
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes prepare_session casting flag: array
+ok 320 - runPrompt parser normalizes prepare_session casting flag: array
+  ---
+  duration_ms: 1.9161
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards prepare_session casting flag: array
+ok 321 - runPrompt main forwards prepare_session casting flag: array
+  ---
+  duration_ms: 1.77
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes delegate casting flag: true
+ok 322 - runPrompt parser normalizes delegate casting flag: true
+  ---
+  duration_ms: 2.0027
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards delegate casting flag: true
+ok 323 - runPrompt main forwards delegate casting flag: true
+  ---
+  duration_ms: 2.4776
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes delegate casting flag: missing
+ok 324 - runPrompt parser normalizes delegate casting flag: missing
+  ---
+  duration_ms: 1.7409
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards delegate casting flag: missing
+ok 325 - runPrompt main forwards delegate casting flag: missing
+  ---
+  duration_ms: 1.6499
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes delegate casting flag: false
+ok 326 - runPrompt parser normalizes delegate casting flag: false
+  ---
+  duration_ms: 1.5997
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards delegate casting flag: false
+ok 327 - runPrompt main forwards delegate casting flag: false
+  ---
+  duration_ms: 2.0187
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes delegate casting flag: null
+ok 328 - runPrompt parser normalizes delegate casting flag: null
+  ---
+  duration_ms: 1.5107
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards delegate casting flag: null
+ok 329 - runPrompt main forwards delegate casting flag: null
+  ---
+  duration_ms: 1.4586
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes delegate casting flag: string false
+ok 330 - runPrompt parser normalizes delegate casting flag: string false
+  ---
+  duration_ms: 2.3687
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards delegate casting flag: string false
+ok 331 - runPrompt main forwards delegate casting flag: string false
+  ---
+  duration_ms: 1.7568
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes delegate casting flag: zero
+ok 332 - runPrompt parser normalizes delegate casting flag: zero
+  ---
+  duration_ms: 1.7717
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards delegate casting flag: zero
+ok 333 - runPrompt main forwards delegate casting flag: zero
+  ---
+  duration_ms: 1.7847
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes delegate casting flag: empty string
+ok 334 - runPrompt parser normalizes delegate casting flag: empty string
+  ---
+  duration_ms: 1.6458
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards delegate casting flag: empty string
+ok 335 - runPrompt main forwards delegate casting flag: empty string
+  ---
+  duration_ms: 1.7161
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes delegate casting flag: object
+ok 336 - runPrompt parser normalizes delegate casting flag: object
+  ---
+  duration_ms: 1.8136
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards delegate casting flag: object
+ok 337 - runPrompt main forwards delegate casting flag: object
+  ---
+  duration_ms: 1.7822
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes delegate casting flag: array
+ok 338 - runPrompt parser normalizes delegate casting flag: array
+  ---
+  duration_ms: 1.8024
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards delegate casting flag: array
+ok 339 - runPrompt main forwards delegate casting flag: array
+  ---
+  duration_ms: 2.3189
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes named_agent casting flag: true
+ok 340 - runPrompt parser normalizes named_agent casting flag: true
+  ---
+  duration_ms: 2.3634
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards named_agent casting flag: true
+ok 341 - runPrompt main forwards named_agent casting flag: true
+  ---
+  duration_ms: 3.1361
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes named_agent casting flag: missing
+ok 342 - runPrompt parser normalizes named_agent casting flag: missing
+  ---
+  duration_ms: 2.5971
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards named_agent casting flag: missing
+ok 343 - runPrompt main forwards named_agent casting flag: missing
+  ---
+  duration_ms: 2.0784
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes named_agent casting flag: false
+ok 344 - runPrompt parser normalizes named_agent casting flag: false
+  ---
+  duration_ms: 2.5512
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards named_agent casting flag: false
+ok 345 - runPrompt main forwards named_agent casting flag: false
+  ---
+  duration_ms: 2.4221
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes named_agent casting flag: null
+ok 346 - runPrompt parser normalizes named_agent casting flag: null
+  ---
+  duration_ms: 2.0306
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards named_agent casting flag: null
+ok 347 - runPrompt main forwards named_agent casting flag: null
+  ---
+  duration_ms: 2.3527
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes named_agent casting flag: string false
+ok 348 - runPrompt parser normalizes named_agent casting flag: string false
+  ---
+  duration_ms: 2.081
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards named_agent casting flag: string false
+ok 349 - runPrompt main forwards named_agent casting flag: string false
+  ---
+  duration_ms: 2.5565
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes named_agent casting flag: zero
+ok 350 - runPrompt parser normalizes named_agent casting flag: zero
+  ---
+  duration_ms: 1.9246
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards named_agent casting flag: zero
+ok 351 - runPrompt main forwards named_agent casting flag: zero
+  ---
+  duration_ms: 2.2724
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes named_agent casting flag: empty string
+ok 352 - runPrompt parser normalizes named_agent casting flag: empty string
+  ---
+  duration_ms: 2.5291
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards named_agent casting flag: empty string
+ok 353 - runPrompt main forwards named_agent casting flag: empty string
+  ---
+  duration_ms: 2.0863
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes named_agent casting flag: object
+ok 354 - runPrompt parser normalizes named_agent casting flag: object
+  ---
+  duration_ms: 2.2082
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards named_agent casting flag: object
+ok 355 - runPrompt main forwards named_agent casting flag: object
+  ---
+  duration_ms: 3.1576
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes named_agent casting flag: array
+ok 356 - runPrompt parser normalizes named_agent casting flag: array
+  ---
+  duration_ms: 1.8667
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards named_agent casting flag: array
+ok 357 - runPrompt main forwards named_agent casting flag: array
+  ---
+  duration_ms: 2.3825
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes steer casting flag: true
+ok 358 - runPrompt parser normalizes steer casting flag: true
+  ---
+  duration_ms: 2.0965
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards steer casting flag: true
+ok 359 - runPrompt main forwards steer casting flag: true
+  ---
+  duration_ms: 2.0632
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes steer casting flag: missing
+ok 360 - runPrompt parser normalizes steer casting flag: missing
+  ---
+  duration_ms: 1.9428
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards steer casting flag: missing
+ok 361 - runPrompt main forwards steer casting flag: missing
+  ---
+  duration_ms: 1.8483
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes steer casting flag: false
+ok 362 - runPrompt parser normalizes steer casting flag: false
+  ---
+  duration_ms: 1.7342
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards steer casting flag: false
+ok 363 - runPrompt main forwards steer casting flag: false
+  ---
+  duration_ms: 2.3928
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes steer casting flag: null
+ok 364 - runPrompt parser normalizes steer casting flag: null
+  ---
+  duration_ms: 2.2137
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards steer casting flag: null
+ok 365 - runPrompt main forwards steer casting flag: null
+  ---
+  duration_ms: 1.9718
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes steer casting flag: string false
+ok 366 - runPrompt parser normalizes steer casting flag: string false
+  ---
+  duration_ms: 2.1513
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards steer casting flag: string false
+ok 367 - runPrompt main forwards steer casting flag: string false
+  ---
+  duration_ms: 1.7878
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes steer casting flag: zero
+ok 368 - runPrompt parser normalizes steer casting flag: zero
+  ---
+  duration_ms: 2.0636
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards steer casting flag: zero
+ok 369 - runPrompt main forwards steer casting flag: zero
+  ---
+  duration_ms: 2.3497
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes steer casting flag: empty string
+ok 370 - runPrompt parser normalizes steer casting flag: empty string
+  ---
+  duration_ms: 1.9099
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards steer casting flag: empty string
+ok 371 - runPrompt main forwards steer casting flag: empty string
+  ---
+  duration_ms: 2.0842
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes steer casting flag: object
+ok 372 - runPrompt parser normalizes steer casting flag: object
+  ---
+  duration_ms: 2.1658
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards steer casting flag: object
+ok 373 - runPrompt main forwards steer casting flag: object
+  ---
+  duration_ms: 2.0493
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes steer casting flag: array
+ok 374 - runPrompt parser normalizes steer casting flag: array
+  ---
+  duration_ms: 6.2125
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards steer casting flag: array
+ok 375 - runPrompt main forwards steer casting flag: array
+  ---
+  duration_ms: 2.7257
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes run_loop casting flag: true
+ok 376 - runPrompt parser normalizes run_loop casting flag: true
+  ---
+  duration_ms: 1.9619
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards run_loop casting flag: true
+ok 377 - runPrompt main forwards run_loop casting flag: true
+  ---
+  duration_ms: 2.1914
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes run_loop casting flag: missing
+ok 378 - runPrompt parser normalizes run_loop casting flag: missing
+  ---
+  duration_ms: 1.871
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards run_loop casting flag: missing
+ok 379 - runPrompt main forwards run_loop casting flag: missing
+  ---
+  duration_ms: 2.1434
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes run_loop casting flag: false
+ok 380 - runPrompt parser normalizes run_loop casting flag: false
+  ---
+  duration_ms: 2.0665
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards run_loop casting flag: false
+ok 381 - runPrompt main forwards run_loop casting flag: false
+  ---
+  duration_ms: 3.1269
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes run_loop casting flag: null
+ok 382 - runPrompt parser normalizes run_loop casting flag: null
+  ---
+  duration_ms: 1.9085
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards run_loop casting flag: null
+ok 383 - runPrompt main forwards run_loop casting flag: null
+  ---
+  duration_ms: 2.5789
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes run_loop casting flag: string false
+ok 384 - runPrompt parser normalizes run_loop casting flag: string false
+  ---
+  duration_ms: 1.8628
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards run_loop casting flag: string false
+ok 385 - runPrompt main forwards run_loop casting flag: string false
+  ---
+  duration_ms: 1.6703
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes run_loop casting flag: zero
+ok 386 - runPrompt parser normalizes run_loop casting flag: zero
+  ---
+  duration_ms: 1.6923
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards run_loop casting flag: zero
+ok 387 - runPrompt main forwards run_loop casting flag: zero
+  ---
+  duration_ms: 2.1858
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes run_loop casting flag: empty string
+ok 388 - runPrompt parser normalizes run_loop casting flag: empty string
+  ---
+  duration_ms: 2.351
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards run_loop casting flag: empty string
+ok 389 - runPrompt main forwards run_loop casting flag: empty string
+  ---
+  duration_ms: 3.0423
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes run_loop casting flag: object
+ok 390 - runPrompt parser normalizes run_loop casting flag: object
+  ---
+  duration_ms: 2.4085
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards run_loop casting flag: object
+ok 391 - runPrompt main forwards run_loop casting flag: object
+  ---
+  duration_ms: 2.6617
+  type: 'test'
+  ...
+# Subtest: runPrompt parser normalizes run_loop casting flag: array
+ok 392 - runPrompt parser normalizes run_loop casting flag: array
+  ---
+  duration_ms: 2.0186
+  type: 'test'
+  ...
+# Subtest: runPrompt main forwards run_loop casting flag: array
+ok 393 - runPrompt main forwards run_loop casting flag: array
+  ---
+  duration_ms: 1.819
+  type: 'test'
+  ...
+# Subtest: runPrompt preserves resolved casting paths through prompt
+ok 394 - runPrompt preserves resolved casting paths through prompt
+  ---
+  duration_ms: 2.3762
+  type: 'test'
+  ...
+# Subtest: runPrompt preserves resolved casting paths through prepare_session
+ok 395 - runPrompt preserves resolved casting paths through prepare_session
+  ---
+  duration_ms: 2.6347
+  type: 'test'
+  ...
+# Subtest: runPrompt preserves resolved casting paths through delegate
+ok 396 - runPrompt preserves resolved casting paths through delegate
+  ---
+  duration_ms: 2.1506
+  type: 'test'
+  ...
+# Subtest: runPrompt preserves resolved casting paths through named_agent
+ok 397 - runPrompt preserves resolved casting paths through named_agent
+  ---
+  duration_ms: 2.5691
+  type: 'test'
+  ...
+# Subtest: runPrompt preserves resolved casting paths through steer
+ok 398 - runPrompt preserves resolved casting paths through steer
+  ---
+  duration_ms: 1.951
+  type: 'test'
+  ...
+# Subtest: runPrompt preserves resolved casting paths through run_loop
+ok 399 - runPrompt preserves resolved casting paths through run_loop
+  ---
+  duration_ms: 2.1415
+  type: 'test'
+  ...
+# Subtest: handleRunLoop enforces casting protection without parser: true
+ok 400 - handleRunLoop enforces casting protection without parser: true
+  ---
+  duration_ms: 2.2611
+  type: 'test'
+  ...
+# Subtest: handleRunLoop enforces casting protection without parser: missing
+ok 401 - handleRunLoop enforces casting protection without parser: missing
+  ---
+  duration_ms: 1.6425
+  type: 'test'
+  ...
+# Subtest: handleRunLoop enforces casting protection without parser: false
+ok 402 - handleRunLoop enforces casting protection without parser: false
+  ---
+  duration_ms: 2.9224
+  type: 'test'
+  ...
+# Subtest: handleRunLoop enforces casting protection without parser: null
+ok 403 - handleRunLoop enforces casting protection without parser: null
+  ---
+  duration_ms: 2.2629
+  type: 'test'
+  ...
+# Subtest: handleRunLoop enforces casting protection without parser: string false
+ok 404 - handleRunLoop enforces casting protection without parser: string false
+  ---
+  duration_ms: 2.7158
+  type: 'test'
+  ...
+# Subtest: handleRunLoop enforces casting protection without parser: zero
+ok 405 - handleRunLoop enforces casting protection without parser: zero
+  ---
+  duration_ms: 1.8838
+  type: 'test'
+  ...
+# Subtest: handleRunLoop enforces casting protection without parser: empty string
+ok 406 - handleRunLoop enforces casting protection without parser: empty string
+  ---
+  duration_ms: 1.845
+  type: 'test'
+  ...
+# Subtest: handleRunLoop enforces casting protection without parser: object
+ok 407 - handleRunLoop enforces casting protection without parser: object
+  ---
+  duration_ms: 1.7467
+  type: 'test'
+  ...
+# Subtest: handleRunLoop enforces casting protection without parser: array
+ok 408 - handleRunLoop enforces casting protection without parser: array
+  ---
+  duration_ms: 1.6972
+  type: 'test'
+  ...
+# Subtest: handlePrompt forwards the entire parsed request by identity
+ok 409 - handlePrompt forwards the entire parsed request by identity
+  ---
+  duration_ms: 1.8395
+  type: 'test'
+  ...
+# Subtest: handleDelegate forwards the entire parsed request by identity
+ok 410 - handleDelegate forwards the entire parsed request by identity
+  ---
+  duration_ms: 1.7642
+  type: 'test'
+  ...
+# Subtest: direct CLI main leaves casting protected by the service default despite prompt text
+ok 411 - direct CLI main leaves casting protected by the service default despite prompt text
+  ---
+  duration_ms: 2.467
+  type: 'test'
+  ...
+# Subtest: main steer dispatcher preserves protection on service rejection
+ok 412 - main steer dispatcher preserves protection on service rejection
+  ---
+  duration_ms: 2.1566
+  type: 'test'
+  ...
+# Subtest: steer dispatcher reports synchronous assessment rejection without queueing delivery
+ok 413 - steer dispatcher reports synchronous assessment rejection without queueing delivery
+  ---
+  duration_ms: 0.3937
+  type: 'test'
+  ...
+1..413
+# tests 413
+# suites 0
+# pass 413
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 17978.1042

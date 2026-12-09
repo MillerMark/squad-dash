@@ -1,0 +1,5 @@
+Test run for D:\Drive\Source\SquadDash-public\SquadDash.Tests\bin\Debug\net10.0-windows\SquadDash.Tests.dll (.NETCoreApp,Version=v10.0)
+A total of 1 test files matched the specified pattern.
+Results File: C:\Users\Mark\AppData\Local\Temp\squadcompat-011-results\squadcompat-011-candidate.trx
+
+Passed!  - Failed:     0, Passed:     2, Skipped:     0, Total:     2, Duration: 30 ms - SquadDash.Tests.dll (net10.0)
