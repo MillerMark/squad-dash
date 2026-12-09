@@ -1,0 +1,233 @@
+{
+  "schemaVersion": 1,
+  "qualificationProducer": "SQUADCOMPAT-20261124-011",
+  "nunit": [
+    {
+      "result": "runs.zip!final-focused.trx",
+      "total": 1024,
+      "passed": 1024,
+      "failed": 0,
+      "skipped": 0,
+      "aborted": 0,
+      "outcome": "Completed",
+      "classes": [
+        "SquadDash.Tests.PreferencesWindowCliSectionTests",
+        "SquadDash.Tests.SquadAcquisitionQualificationTests",
+        "SquadDash.Tests.SquadCliCommandsTests",
+        "SquadDash.Tests.SquadCliResolutionServiceTests",
+        "SquadDash.Tests.SquadCliUpdateDiscoveryStateTests",
+        "SquadDash.Tests.SquadCompatibilityFixtureTests",
+        "SquadDash.Tests.SquadComposedRuntimeContractTests",
+        "SquadDash.Tests.SquadInstallationCompatibilityTests",
+        "SquadDash.Tests.SquadInstallerServiceTests",
+        "SquadDash.Tests.SquadReleaseReviewInventoryTests",
+        "SquadDash.Tests.SquadRuntimeCapabilityConsistencyTests",
+        "SquadDash.Tests.WorkspaceIssueFactoryTests",
+        "SquadDash.Tests.WorkspaceOpeningOrchestrationTests",
+        "SquadDash.Tests.WorkspacePendingUpgradeStoreTests",
+        "SquadDash.Tests.WorkspaceUpgradeBindingTests",
+        "SquadDash.Tests.WorkspaceUpgradeCancellationRunnerTests",
+        "SquadDash.Tests.WorkspaceUpgradeFilePreviewServiceTests",
+        "SquadDash.Tests.WorkspaceUpgradeLifecycleCharacterizationTests",
+        "SquadDash.Tests.WorkspaceUpgradeOutputFixtureTests",
+        "SquadDash.Tests.WorkspaceUpgradeRecoveryTests",
+        "SquadDash.Tests.WorkspaceUpgradeRestoreTests",
+        "SquadDash.Tests.WorkspaceUpgradeSafetyContractTests",
+        "SquadDash.Tests.WorkspaceUpgradeServiceTests",
+        "SquadDash.Tests.WorkspaceUpgradeUiRegressionTests"
+      ]
+    },
+    {
+      "result": "runs.zip!final-package-policy.trx",
+      "total": 5,
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0,
+      "aborted": 0,
+      "outcome": "Completed",
+      "classes": [
+        "SquadDash.Tests.SquadFinalPackageQualificationTests"
+      ]
+    },
+    {
+      "result": "runs.zip!final-package.trx",
+      "total": 5,
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0,
+      "aborted": 0,
+      "outcome": "Completed",
+      "classes": [
+        "SquadDash.Tests.SquadFinalPackageQualificationTests"
+      ]
+    },
+    {
+      "result": "runs.zip!focused.trx",
+      "total": 984,
+      "passed": 984,
+      "failed": 0,
+      "skipped": 0,
+      "aborted": 0,
+      "outcome": "Completed",
+      "classes": [
+        "SquadDash.Tests.PreferencesWindowCliSectionTests",
+        "SquadDash.Tests.SquadAcquisitionQualificationTests",
+        "SquadDash.Tests.SquadCliCommandsTests",
+        "SquadDash.Tests.SquadCliResolutionServiceTests",
+        "SquadDash.Tests.SquadCliUpdateDiscoveryStateTests",
+        "SquadDash.Tests.SquadCompatibilityFixtureTests",
+        "SquadDash.Tests.SquadComposedRuntimeContractTests",
+        "SquadDash.Tests.SquadInstallationCompatibilityTests",
+        "SquadDash.Tests.SquadInstallerServiceTests",
+        "SquadDash.Tests.SquadReleaseReviewInventoryTests",
+        "SquadDash.Tests.SquadRuntimeCapabilityConsistencyTests",
+        "SquadDash.Tests.WorkspaceOpeningOrchestrationTests",
+        "SquadDash.Tests.WorkspacePendingUpgradeStoreTests",
+        "SquadDash.Tests.WorkspaceUpgradeBindingTests",
+        "SquadDash.Tests.WorkspaceUpgradeCancellationRunnerTests",
+        "SquadDash.Tests.WorkspaceUpgradeFilePreviewServiceTests",
+        "SquadDash.Tests.WorkspaceUpgradeLifecycleCharacterizationTests",
+        "SquadDash.Tests.WorkspaceUpgradeOutputFixtureTests",
+        "SquadDash.Tests.WorkspaceUpgradeRecoveryTests",
+        "SquadDash.Tests.WorkspaceUpgradeRestoreTests",
+        "SquadDash.Tests.WorkspaceUpgradeSafetyContractTests",
+        "SquadDash.Tests.WorkspaceUpgradeServiceTests",
+        "SquadDash.Tests.WorkspaceUpgradeUiRegressionTests"
+      ]
+    },
+    {
+      "result": "runs.zip!handoff.trx",
+      "total": 62,
+      "passed": 62,
+      "failed": 0,
+      "skipped": 0,
+      "aborted": 0,
+      "outcome": "Completed",
+      "classes": [
+        "SquadDash.Tests.SquadAcquisitionQualificationTests",
+        "SquadDash.Tests.WorkspaceIssueFactoryTests"
+      ]
+    },
+    {
+      "result": "runs.zip!step11-after.trx",
+      "total": 305,
+      "passed": 304,
+      "failed": 1,
+      "skipped": 0,
+      "aborted": 0,
+      "outcome": "Failed",
+      "classes": [
+        "SquadDash.Tests.SquadAcquisitionQualificationTests",
+        "SquadDash.Tests.SquadCliCommandsTests",
+        "SquadDash.Tests.SquadCliResolutionServiceTests",
+        "SquadDash.Tests.SquadInstallationCompatibilityTests",
+        "SquadDash.Tests.SquadInstallerServiceTests"
+      ]
+    },
+    {
+      "result": "runs.zip!step11-baseline.trx",
+      "total": 184,
+      "passed": 184,
+      "failed": 0,
+      "skipped": 0,
+      "aborted": 0,
+      "outcome": "Completed",
+      "classes": [
+        "SquadDash.Tests.SquadAcquisitionQualificationTests",
+        "SquadDash.Tests.SquadCliCommandsTests",
+        "SquadDash.Tests.SquadInstallerServiceTests"
+      ]
+    },
+    {
+      "result": "runs.zip!step11-final.trx",
+      "total": 312,
+      "passed": 312,
+      "failed": 0,
+      "skipped": 0,
+      "aborted": 0,
+      "outcome": "Completed",
+      "classes": [
+        "SquadDash.Tests.SquadAcquisitionQualificationTests",
+        "SquadDash.Tests.SquadCliCommandsTests",
+        "SquadDash.Tests.SquadCliResolutionServiceTests",
+        "SquadDash.Tests.SquadInstallationCompatibilityTests",
+        "SquadDash.Tests.SquadInstallerServiceTests"
+      ]
+    }
+  ],
+  "solutionBuilds": [
+    {
+      "log": "runs.zip!final-build.log",
+      "warnings": 36,
+      "errors": 0
+    },
+    {
+      "log": "runs.zip!handoff-build.log",
+      "warnings": 36,
+      "errors": 0
+    },
+    {
+      "log": "runs.zip!step11-after-build.log",
+      "warnings": 36,
+      "errors": 0
+    },
+    {
+      "log": "runs.zip!step11-baseline-build.log",
+      "warnings": 36,
+      "errors": 0
+    },
+    {
+      "log": "runs.zip!step11-final-build.log",
+      "warnings": 36,
+      "errors": 0
+    }
+  ],
+  "node": [
+    {
+      "log": "runs.zip!final-node.log",
+      "command": "npm --prefix Squad.SDK test",
+      "runs": [
+        {
+          "total": 17,
+          "passed": 17,
+          "failed": 0,
+          "cancelled": 0,
+          "skipped": 0
+        },
+        {
+          "total": 414,
+          "passed": 414,
+          "failed": 0,
+          "cancelled": 0,
+          "skipped": 0
+        }
+      ]
+    },
+    {
+      "log": "runs.zip!node.log",
+      "command": "npm --prefix Squad.SDK test",
+      "runs": [
+        {
+          "total": 17,
+          "passed": 17,
+          "failed": 0,
+          "cancelled": 0,
+          "skipped": 0
+        },
+        {
+          "total": 414,
+          "passed": 414,
+          "failed": 0,
+          "cancelled": 0,
+          "skipped": 0
+        }
+      ]
+    }
+  ],
+  "packaging": {
+    "inspection": "final-package-inspection.json",
+    "finalCommand": ".\\installer\\build-installer.ps1 -StagingName squadcompat-011-final",
+    "log": "runs.zip!final-release-package.log",
+    "exitCode": 0
+  }
+}

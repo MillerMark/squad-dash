@@ -16,7 +16,8 @@
 # should document installing it first.
 
 param(
-    [string]$Version = ""
+    [string]$Version = "",
+    [string]$StagingName = ""
 )
 
 Set-StrictMode -Version Latest
@@ -24,6 +25,15 @@ $ErrorActionPreference = "Stop"
 
 $root      = Split-Path $PSScriptRoot -Parent
 $artifacts = Join-Path $root "artifacts"
+if ($StagingName) {
+    if ($StagingName -notmatch '^[A-Za-z0-9][A-Za-z0-9_-]*$') {
+        throw "StagingName must be a simple directory name."
+    }
+    $artifacts = Join-Path $artifacts $StagingName
+    if (Test-Path -LiteralPath $artifacts) {
+        throw "Named staging directory already exists: $artifacts. Choose a fresh name."
+    }
+}
 $logs      = Join-Path $artifacts "logs"
 
 # Keep build output friendly to transcript renderers. MSBuild's terminal logger
@@ -51,7 +61,9 @@ if (-not $Version) {
 # ---------------------------------------------------------------------------
 # 1. Clean staging directories
 # ---------------------------------------------------------------------------
-Remove-Item $artifacts -Recurse -Force -ErrorAction SilentlyContinue
+if (-not $StagingName) {
+    Remove-Item $artifacts -Recurse -Force -ErrorAction SilentlyContinue
+}
 New-Item -ItemType Directory -Force "$artifacts\publish\launcher" | Out-Null
 New-Item -ItemType Directory -Force "$artifacts\publish\app"      | Out-Null
 New-Item -ItemType Directory -Force "$artifacts\publish\sdk"      | Out-Null
@@ -63,6 +75,7 @@ New-Item -ItemType Directory -Force $logs                         | Out-Null
 Write-Host "`n▶ Publishing launcher..."
 dotnet publish "$root\SquadDashLauncher\SquadDashLauncher.csproj" `
     -c Release -r win-x64 --no-self-contained `
+    -p:EnableRunSlotDeployment=false `
     -p:VersionPrefix=$Version `
     -o "$artifacts\publish\launcher" `
     @dotnetLogOptions `
@@ -73,13 +86,12 @@ if ($LASTEXITCODE -ne 0) { Write-Error "Launcher publish failed."; exit 1 }
 # ---------------------------------------------------------------------------
 # 3. Publish app payload  (SquadDash.App.exe + all DLLs / assets)
 #
-#    EnableRunSlotDeployment defaults to false in Release already (see
-#    SquadDash.csproj), so no extra property is needed.  The flag is
-#    only true in Debug to support the A/B hot-swap dev workflow.
+#    Explicitly disable run-slot deployment even if an inherited property changes.
 # ---------------------------------------------------------------------------
 Write-Host "`n▶ Publishing app payload..."
 dotnet publish "$root\SquadDash\SquadDash.csproj" `
     -c Release -r win-x64 --no-self-contained `
+    -p:EnableRunSlotDeployment=false `
     -p:VersionPrefix=$Version `
     -o "$artifacts\publish\app" `
     @dotnetLogOptions `
@@ -180,7 +192,7 @@ if (-not (Test-Path $iscc)) {
 }
 
 Write-Host "`n▶ Compiling installer..."
-& $iscc /DAppVersion=$Version "$root\installer\SquadDash.iss" *>&1 | Tee-Object -FilePath "$logs\inno-setup.log"
+& $iscc /DAppVersion=$Version "/DArtifactsDirectory=$artifacts" "$root\installer\SquadDash.iss" *>&1 | Tee-Object -FilePath "$logs\inno-setup.log"
 if ($LASTEXITCODE -ne 0) { Write-Error "ISCC compilation failed."; exit 1 }
 
 # ---------------------------------------------------------------------------

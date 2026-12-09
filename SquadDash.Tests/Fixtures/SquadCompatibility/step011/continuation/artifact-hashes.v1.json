@@ -1,0 +1,18 @@
+[
+  {
+    "path": "step011\\continuation\\commands-results.v1.json",
+    "sha256": "4cb8e1334c88226efea21256f73131ea08347aaedfc41c481fbb012ab669a0a9"
+  },
+  {
+    "path": "step011\\continuation\\final-package-inspection.json",
+    "sha256": "6ab8196bfa111c2476099e9a657574a67e3ba46ad6aaea6ad35e0a153d07be79"
+  },
+  {
+    "path": "step011\\continuation\\provisional-package-inspection.json",
+    "sha256": "29c92c3d1465a960cd818e7c23fe7c21135277fba667adbaeff3966a63227593"
+  },
+  {
+    "path": "step011\\continuation\\runs.zip",
+    "sha256": "64fdb560d65da0bfd0656d1d54ce492cded139341593757a55d0bca68cd1653d"
+  }
+]

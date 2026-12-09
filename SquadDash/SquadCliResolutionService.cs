@@ -370,8 +370,8 @@ internal sealed class SquadCliResolutionService : ISquadCliResolutionService
             throw new InvalidOperationException("Global acquisition requires a verified Node executable and npm-cli.js.");
         var node = await RunSafeProbeAsync(() => _processRunner.RunAsync(npm.Node, ["--version"], ProbeTimeout)).ConfigureAwait(false);
         if (node.TimedOut || node.ExitCode != 0 ||
-            !SquadNodePrerequisites.SatisfiesEngine(node.Stdout?.Trim(), SquadNodePrerequisites.BaselineAcquisitionNodeEngine))
-            throw new InvalidOperationException($"Global Squad CLI acquisition requires Node {SquadNodePrerequisites.BaselineAcquisitionNodeEngine} for its locked dependency graph; " +
+            !SquadNodePrerequisites.SatisfiesEngine(node.Stdout?.Trim(), SquadAcquisitionPolicy.DefaultNpmNodeEngine))
+            throw new InvalidOperationException($"Global Squad CLI acquisition requires Node {SquadAcquisitionPolicy.DefaultNpmNodeEngine} for its qualified dependency graph; " +
                 $"'{npm.Node}' reported '{node.Stdout?.Trim()}': {node.Stderr}");
         static string Quote(string value) => "'" + value.Replace("'", "''") + "'";
         return $"& {Quote(npm.Node)} {Quote(npm.Script)} install --global --prefix {Quote(candidate.ProvenancePath!)} " +

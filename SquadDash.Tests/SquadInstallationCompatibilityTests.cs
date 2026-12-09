@@ -5,32 +5,32 @@ namespace SquadDash.Tests;
 [TestFixture]
 internal sealed class SquadInstallationCompatibilityTests {
     [Test]
-    public void AcquisitionEvidence_MatchesLockedAndInstalledArtifacts_WithoutNetwork() {
+    public void HistoricalBaselineEvidence_MatchesRootLockedAndInstalledArtifacts_WithoutNetwork() {
         var root = FindRepositoryRoot();
-        using var evidence = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "SquadDash", "Assets",
-            "squad-acquisition-evidence.v1.json")));
         using var locked = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "package-lock.json")));
         using var contract = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "SquadDash.Tests", "Fixtures",
             "SquadCompatibility", "compatibility-fixture-contract.v1.json")));
-        var npm = evidence.RootElement.GetProperty("npm");
-        Assert.That(SquadAcquisitionPolicy.NpmVersion, Is.EqualTo(npm.GetProperty("approvedVersion").GetString()));
-        Assert.That(SquadAcquisitionPolicy.NpmRegistry, Is.EqualTo(npm.GetProperty("registry").GetString()));
-        foreach (var package in npm.GetProperty("packages").EnumerateArray()) {
-            var name = package.GetProperty("name").GetString()!;
+        var historicalPackages = new[] {
+            (Name: "@bradygaster/squad-cli",
+                Integrity: "sha512-EK4eaquow9jeByr/HGmXnsMDeRC+8iiJ0N9mYSDBMnZKD3hp4zP8BzE6F7TfC9El8jaAlXvofiCsUTUC+CNMyw==",
+                Sha256: "172cf86df2d8838120a5110051f07e75526a57a4dc7034c504820d6ace32eda3"),
+            (Name: "@bradygaster/squad-sdk",
+                Integrity: "sha512-U7BWSsu5YmLiuoA1/qRqw1qK0ST+DpJ5ebDtRutJY5txkgGh6lmdbyZt/JSZo3yBOV3HPq1aPE8cielIiLabiw==",
+                Sha256: "00bd3b42b867b36279f5b4f7d0a236ed480c9df92270762005ba436a654069f7")
+        };
+        foreach (var package in historicalPackages) {
+            var name = package.Name;
             var entry = locked.RootElement.GetProperty("packages").GetProperty("node_modules/" + name);
             var bytes = File.ReadAllBytes(Path.Combine(root, "node_modules", name.Replace('/', Path.DirectorySeparatorChar), "package.json"));
             using var installed = JsonDocument.Parse(bytes);
-            Assert.That(entry.GetProperty("version").GetString(), Is.EqualTo(package.GetProperty("version").GetString()));
-            Assert.That(entry.GetProperty("integrity").GetString(), Is.EqualTo(package.GetProperty("integrity").GetString()));
-            Assert.That(installed.RootElement.GetProperty("version").GetString(), Is.EqualTo(package.GetProperty("version").GetString()));
+            Assert.That(entry.GetProperty("version").GetString(), Is.EqualTo("0.12.0"));
+            Assert.That(entry.GetProperty("integrity").GetString(), Is.EqualTo(package.Integrity));
+            Assert.That(installed.RootElement.GetProperty("version").GetString(), Is.EqualTo("0.12.0"));
             Assert.That(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)),
-                Is.EqualTo(package.GetProperty("installedPackageJsonSha256").GetString()));
+                Is.EqualTo(package.Sha256));
         }
-        Assert.That(npm.GetProperty("packages")[0].GetProperty("installedPackageJsonSha256").GetString(),
+        Assert.That(historicalPackages[0].Sha256,
             Is.EqualTo(contract.RootElement.GetProperty("artifacts")[0].GetProperty("packageJsonSha256").GetString()));
-        Assert.That(evidence.RootElement.GetProperty("winget").GetProperty("approvedVersion").ValueKind,
-            Is.EqualTo(JsonValueKind.Null));
-        Assert.That(npm.GetProperty("doesNotProve").GetString(), Does.Contain("integration qualification"));
     }
 
     [TestCase("v20.19.0", false)]

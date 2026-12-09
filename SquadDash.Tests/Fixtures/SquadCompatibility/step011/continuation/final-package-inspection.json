@@ -1,0 +1,84 @@
+{
+  "schemaVersion": 1,
+  "qualificationProducer": "SQUADCOMPAT-20261124-011",
+  "configuration": "Release",
+  "qualified": true,
+  "packageDirectory": "D:\\Drive\\Source\\SquadDash-public\\artifacts\\squadcompat-011-final",
+  "acquisitionVersion": "2.0.0",
+  "acquisitionResourceSha256": "31e479c680ddf383381c034051fc24dc4cdf31745b6a69119b7d8e8f68a72f0c",
+  "embeddedSdkVersion": "0.9.5-insider.1",
+  "patchHashesNormalizedLf": {
+    "@bradygaster+squad-sdk+0.9.5-insider.1.patch": "cb3a452fba2d27c6a837f541a1548815621e69d16671856f1874cbdedd1e3017",
+    "@github+copilot-sdk+0.1.32.patch": "8139868852d9253eba840ce017a6736f80f5c50a97ec5066ae2f3a5a4a2e3f03"
+  },
+  "artifacts": [
+    {
+      "path": "artifacts\\squadcompat-011-final\\publish\\app\\SquadDash.App.dll",
+      "sha256": "8af65d793b9cdacbe6d1e9a5c2874442f9f06b95620fcafe6398d4e913e561ea"
+    },
+    {
+      "path": "artifacts\\squadcompat-011-final\\SquadDash-1.0.0.4859-Setup.exe",
+      "sha256": "a070b9bd384cc48fdbced2353767df576c8a52cf1c19ee8b66f7192fe370d4f3"
+    },
+    {
+      "path": "artifacts\\squadcompat-011-final\\publish\\launcher\\SquadDash.exe",
+      "sha256": "8b95939b2d8d5bf5a8ac1b1c404abb8a3807385c444bd70e03bc4127c38ac43c"
+    },
+    {
+      "path": "artifacts\\squadcompat-011-final\\publish\\sdk\\package.json",
+      "sha256": "598797e7925c3f1df5fc17d008fb7dca5462998e386fdceb5b76ac265ac897f2"
+    },
+    {
+      "path": "artifacts\\squadcompat-011-final\\publish\\sdk\\package-lock.json",
+      "sha256": "6346383a92045ddb3dfa43f02361ed6aa674b6f1d1ccdf459eaa3368265cfb9c"
+    },
+    {
+      "path": "artifacts\\squadcompat-011-final\\publish\\sdk\\node_modules\\@bradygaster\\squad-sdk\\package.json",
+      "sha256": "f8736f0ff79ab2e476c0e1861ef843dce8500e17b062159499d25ad62e26efbf"
+    },
+    {
+      "path": "artifacts\\squadcompat-011-final\\publish\\sdk\\runPrompt.js",
+      "sha256": "5bb1ee1ed724f4c2bba3d28094639ea0da9b955f9ecdd30801008f92805a8652"
+    },
+    {
+      "path": "artifacts\\squadcompat-011-final\\publish\\sdk\\squadService.js",
+      "sha256": "05d682044876800f245ef0ea03dcbb6bbf42518942aa84ae50c5a7d0fa46e59a"
+    },
+    {
+      "path": "artifacts\\squadcompat-011-final\\publish\\sdk\\steeringProtocol.js",
+      "sha256": "ad71edb6eaa23f0a9ce273cc3120ead566d8ab058315762fd9442108897c5d2c"
+    },
+    {
+      "path": "artifacts\\squadcompat-011-final\\publish\\sdk\\ollamaCompatProxy.mjs",
+      "sha256": "6054fcc5c841d96044955a34384180269ebfd9daec5242d8a375a9d725b6807b"
+    },
+    {
+      "path": "artifacts\\squadcompat-011-final\\publish\\sdk\\patches\\@bradygaster+squad-sdk+0.9.5-insider.1.patch",
+      "sha256": "cb3a452fba2d27c6a837f541a1548815621e69d16671856f1874cbdedd1e3017"
+    },
+    {
+      "path": "artifacts\\squadcompat-011-final\\publish\\sdk\\patches\\@github+copilot-sdk+0.1.32.patch",
+      "sha256": "8139868852d9253eba840ce017a6736f80f5c50a97ec5066ae2f3a5a4a2e3f03"
+    },
+    {
+      "path": "artifacts\\squadcompat-011-final\\publish\\sdk\\node_modules\\@bradygaster\\squad-sdk\\dist\\remote\\bridge.d.ts",
+      "sha256": "2a7f5dd46e20437c4b945c76fe97a869a3b392ba4c205005cd7b52e5564c22d2"
+    },
+    {
+      "path": "artifacts\\squadcompat-011-final\\publish\\sdk\\node_modules\\@bradygaster\\squad-sdk\\dist\\remote\\bridge.js",
+      "sha256": "7b8d8bdcf50b551961b79c1618dfbdc02a42315d256606cec78446433e219a3e"
+    },
+    {
+      "path": "artifacts\\squadcompat-011-final\\publish\\sdk\\node_modules\\@bradygaster\\squad-sdk\\dist\\remote\\types.d.ts",
+      "sha256": "1bcfa8012fb955bcc79330dba9ceaf6e1f0f63fbbf9538a718015da1878bebe4"
+    },
+    {
+      "path": "artifacts\\squadcompat-011-final\\publish\\sdk\\node_modules\\@github\\copilot-sdk\\dist\\session.d.ts",
+      "sha256": "d28c126b8149cb3cdcf49bb3c238bd69522f8a1b2843301df5b5ce8b5df944f8"
+    },
+    {
+      "path": "artifacts\\squadcompat-011-final\\publish\\sdk\\node_modules\\@github\\copilot-sdk\\dist\\session.js",
+      "sha256": "7ecd24ef62c2363625df30692f796cf635232f90b205b6701e4e1bf5ae0151e6"
+    }
+  ]
+}

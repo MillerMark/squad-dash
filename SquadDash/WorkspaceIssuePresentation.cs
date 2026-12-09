@@ -92,6 +92,15 @@ internal static class WorkspaceIssueFactory {
             return null;
 
         if (!installationState.IsWorkspaceInitialized && installationState.HasLocalCliCommand) {
+            if (installationState.RuntimeAssessment?.Lane == SquadRuntimeLane.Two) {
+                return new WorkspaceIssuePresentation(
+                    Title: "Squad CLI available; workspace initialization unavailable",
+                    Message: SquadInstallerService.TwoXInitializationUnavailableMessage,
+                    DetailText: "Acquiring the CLI does not initialize this folder. Existing workspaces and explicit CLI selections have not been changed.",
+                    HelpButtonLabel: "View Diagnostics",
+                    HelpWindowTitle: "Squad Workspace Diagnostics",
+                    HelpWindowContent: SquadInstallDiagnosticsFormatter.Build(installationState));
+            }
             return new WorkspaceIssuePresentation(
                 Title: "Initialize Squad workspace for this folder",
                 Message: $"Squad CLI is already available ({DescribeCliSource(installationState.DetectedCliSource)}), but this repo has not been initialized yet.",
@@ -116,9 +125,7 @@ internal static class WorkspaceIssueFactory {
         return new WorkspaceIssuePresentation(
             Title: "The Squad CLI isn't installed in this folder yet",
             Message: "This repo needs Squad setup before prompts can run here.",
-            DetailText: installationState.HasPackageManifest
-                ? "Install Squad to create the missing .squad files and finish setup."
-                : "Install Squad to set up the CLI and initialize .squad.",
+            DetailText: $"Install Squad acquires CLI {SquadAcquisitionPolicy.NpmVersion} only. Workspace initialization remains unavailable for 2.x.",
             ShowInstallButton: true,
             HelpButtonLabel: "What Install Does",
             HelpWindowTitle: "Install Squad",
@@ -421,9 +428,9 @@ internal static class WorkspaceIssueFactory {
         builder.AppendLine($"Folder: {installationState.ActiveDirectory}");
         builder.AppendLine();
         builder.AppendLine("Install Squad will:");
-        builder.AppendLine("1. Detect a usable Squad CLI (native first when available, otherwise npm-based fallback).");
-        builder.AppendLine("2. Prepare any required workspace files for the selected install path.");
-        builder.AppendLine("3. Initialize the .squad workspace for this repo.");
+        builder.AppendLine("1. Reuse an existing selected CLI without replacing it.");
+        builder.AppendLine($"2. If no CLI is present, acquire exact npm CLI {SquadAcquisitionPolicy.NpmVersion}; native acquisition remains blocked.");
+        builder.AppendLine("3. Acquisition does not initialize .squad. Workspace initialization remains unavailable for 2.x because vanilla init can modify external-host state.");
         return builder.ToString().TrimEnd();
     }
 

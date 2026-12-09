@@ -331,6 +331,18 @@ test("installer stages reproducible build and production installs with lock, pat
     }
 });
 
+test("installer supports fresh isolated staging and explicitly disables run-slot deployment", () => {
+    const installer = readFileSync(path.join(root, "installer", "build-installer.ps1"), "utf8");
+    const spec = readFileSync(path.join(root, "installer", "SquadDash.iss"), "utf8");
+    assert.match(installer, /\[string\]\$StagingName = ""/);
+    assert.match(installer, /if \(Test-Path -LiteralPath \$artifacts\) \{\s*throw "Named staging directory already exists/);
+    assert.match(installer, /if \(-not \$StagingName\) \{\s*Remove-Item \$artifacts/);
+    assert.equal((installer.match(/-p:EnableRunSlotDeployment=false/g) ?? []).length, 2);
+    assert.match(installer, /"\/DArtifactsDirectory=\$artifacts"/);
+    assert.match(spec, /OutputDir=\{#ArtifactsDirectory\}/);
+    assert.equal((spec.match(/Source: "\{#ArtifactsDirectory\}\\publish\\/g) ?? []).length, 3);
+});
+
 test("installer's actual validator rejects missing patches, lock drift and installed drift offline", () => {
     const installer = readFileSync(path.join(root, "installer", "build-installer.ps1"), "utf8");
     const validator = installer.match(/\$validate = @'\r?\n([\s\S]*?)\r?\n'@/);

@@ -337,11 +337,14 @@ internal sealed class SquadInstallerServiceTests {
         });
     }
 
-    [Test]
-    public async Task InstallAsync_CreatesPackageManifest_InstallsCli_AndRunsInitForNewWorkspace() {
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task InstallAsync_CreatesPackageManifest_AcquiresDefault_WithoutClaimingWorkspaceInitialized(bool managedState) {
         using var workspace = new TestWorkspace();
+        if (managedState)
+            workspace.CreateFile(@".squad\casting\registry.json", """{"managed":true,"agents":{}}""");
         var unavailable = CreateUnavailableCandidate();
-        var workspaceCandidate = CreateNodeScriptCandidate(workspace.RootPath);
+        var workspaceCandidate = CreateNodeScriptCandidate(workspace.RootPath) with { Version = "2.0.0" };
         var resolvingService = new SequenceResolutionService([unavailable, unavailable], workspaceCandidate);
         var runner = new FakeCommandRunner((command, activeDirectory) => {
             if (command.DisplayName.StartsWith("Locate "))
@@ -378,22 +381,32 @@ internal sealed class SquadInstallerServiceTests {
         Assert.Multiple(() => {
             Assert.That(result.Success, Is.True);
             Assert.That(File.Exists(workspace.GetPath("package.json")), Is.True);
-            Assert.That(File.Exists(workspace.GetPath(".squad", "team.md")), Is.True);
+            Assert.That(result.AcquisitionOnly, Is.True);
+            Assert.That(result.Message, Does.Contain("2.0.0 acquired successfully").And.Contain("initialization is unavailable"));
+            Assert.That(File.Exists(workspace.GetPath(".squad", "team.md")), Is.False);
+            Assert.That(Directory.Exists(workspace.GetPath(".squad", "agents")), Is.False);
+            if (managedState)
+                Assert.That(File.ReadAllText(workspace.GetPath(".squad", "casting", "registry.json")),
+                    Is.EqualTo("""{"managed":true,"agents":{}}"""));
+            else
+                Assert.That(Directory.Exists(workspace.GetPath(".squad")), Is.False);
+            Assert.That(new SquadInstallationStateService().GetState(workspace.RootPath, workspaceCandidate)
+                .IsWorkspaceInitialized, Is.False);
             var callNames = runner.Calls.Select(call => call.DisplayName).ToArray();
             Assert.That(callNames, Does.Not.Contain("Locate winget"));
             Assert.That(callNames, Does.Contain("Locate node"));
             Assert.That(callNames, Does.Contain("Locate npm"));
             Assert.That(runner.Calls.Any(c => c.FileName == "winget.exe"), Is.False);
             Assert.That(callNames, Does.Contain(SquadCliCommands.InstallLocalCli.DisplayName));
-            Assert.That(callNames, Does.Contain(SquadCliCommands.Init.DisplayName));
+            Assert.That(callNames, Does.Not.Contain(SquadCliCommands.Init.DisplayName));
         });
     }
 
     [Test]
-    public async Task InstallAsync_WorkspaceIsInstalled_WhenLocalCliEntryExistsWithoutBinShim() {
+    public async Task InstallAsync_CliIsAcquiredWithoutBinShim_ButWorkspaceIsNotInitialized() {
         using var workspace = new TestWorkspace();
         var unavailable = CreateUnavailableCandidate();
-        var workspaceCandidate = CreateNodeScriptCandidate(workspace.RootPath);
+        var workspaceCandidate = CreateNodeScriptCandidate(workspace.RootPath) with { Version = "2.0.0" };
         var resolvingService = new SequenceResolutionService([unavailable, unavailable], workspaceCandidate);
         var runner = new FakeCommandRunner((command, activeDirectory) => {
             if (command.DisplayName.StartsWith("Locate "))
@@ -426,23 +439,26 @@ internal sealed class SquadInstallerServiceTests {
         var result = await service.InstallAsync(workspace.RootPath);
         var state = new SquadInstallationStateService().GetState(
             workspace.RootPath,
-            CreateNodeScriptCandidate(workspace.RootPath));
+            workspaceCandidate);
 
         Assert.Multiple(() => {
             Assert.That(result.Success, Is.True);
             Assert.That(File.Exists(workspace.GetPath("node_modules", ".bin", "squad.cmd")), Is.False);
             Assert.That(File.Exists(workspace.GetPath("node_modules", "@bradygaster", "squad-cli", "dist", "cli-entry.js")), Is.True);
             Assert.That(state.HasLocalCliCommand, Is.True);
-            Assert.That(state.IsSquadInstalledForActiveDirectory, Is.True);
+            Assert.That(result.AcquisitionOnly, Is.True);
+            Assert.That(state.IsSquadInstalledForActiveDirectory, Is.False);
+            Assert.That(state.IsWorkspaceInitialized, Is.False);
+            Assert.That(runner.Calls, Does.Not.Contain(SquadCliCommands.Init));
         });
     }
 
     [Test]
-    public async Task InstallAsync_SkipsInitWhenWorkspaceAlreadyInitialized_ButRepairsLocalCli() {
+    public async Task InstallAsync_NewAcquisitionPreservesExistingTeamAndDoesNotRepairDependencies() {
         using var workspace = new TestWorkspace();
         workspace.CreateFile(Path.Combine(".squad", "team.md"), "# Existing team");
         var unavailable = CreateUnavailableCandidate();
-        var workspaceCandidate = CreateNodeScriptCandidate(workspace.RootPath);
+        var workspaceCandidate = CreateNodeScriptCandidate(workspace.RootPath) with { Version = "2.0.0" };
         var resolvingService = new SequenceResolutionService([unavailable, unavailable], workspaceCandidate);
 
         var runner = new FakeCommandRunner((command, activeDirectory) => {
@@ -469,6 +485,11 @@ internal sealed class SquadInstallerServiceTests {
 
         Assert.Multiple(() => {
             Assert.That(result.Success, Is.True);
+            Assert.That(result.AcquisitionOnly, Is.True);
+            Assert.That(File.ReadAllText(workspace.GetPath(".squad", "team.md")), Is.EqualTo("# Existing team"));
+            Assert.That(Directory.Exists(workspace.GetPath(".squad", "agents")), Is.False);
+            Assert.That(File.ReadAllText(workspace.GetPath("node_modules", "vscode-jsonrpc", "package.json")),
+                Does.Not.Contain("\"exports\""));
             Assert.That(runner.Calls.Any(call => call.DisplayName == SquadCliCommands.InstallLocalCli.DisplayName), Is.True);
             Assert.That(runner.Calls.Any(call => call.DisplayName == SquadCliCommands.Init.DisplayName), Is.False);
             Assert.That(File.Exists(workspace.GetPath("node_modules", ".bin", "squad.cmd")), Is.True);
@@ -552,7 +573,7 @@ internal sealed class SquadInstallerServiceTests {
             AgentCmdSupport: CliCapabilityStatus.Unknown,
             ProbeError: null,
             UpdateInstruction: new CliUpdateInstruction(null, false, null, null));
-        var workspaceCandidate = CreateNodeScriptCandidate(workspace.RootPath);
+        var workspaceCandidate = CreateNodeScriptCandidate(workspace.RootPath) with { Version = "2.0.0" };
         var resolvingService = new SequenceResolutionService([unavailable, unavailable], workspaceCandidate);
 
         var runner = new FakeCommandRunner((command, activeDirectory) => {
@@ -593,7 +614,8 @@ internal sealed class SquadInstallerServiceTests {
             Assert.That(callNames, Does.Contain("Locate node"));
             Assert.That(callNames, Does.Contain("Locate npm"));
             Assert.That(callNames, Does.Contain(SquadCliCommands.InstallLocalCli.DisplayName));
-            Assert.That(callNames, Does.Contain(SquadCliCommands.Init.DisplayName));
+            Assert.That(callNames, Does.Not.Contain(SquadCliCommands.Init.DisplayName));
+            Assert.That(result.AcquisitionOnly, Is.True);
             Assert.That(result.ToDisplayText(), Does.Contain("Install source: workspace npm"));
         });
     }
@@ -649,7 +671,7 @@ internal sealed class SquadInstallerServiceTests {
                 Assert.That(install.FileName, Is.EqualTo(@"C:\node\node.exe"));
                 Assert.That(install.Arguments, Is.EqualTo(
                     $"\"{workspace.GetPath("npm & tools", "node_modules", "npm", "bin", "npm-cli.js")}\" " +
-                    "install --save-dev --save-exact --registry=https://registry.npmjs.org --@bradygaster:registry=https://registry.npmjs.org @bradygaster/squad-cli@0.12.0"));
+                    "install --save-dev --save-exact --registry=https://registry.npmjs.org --@bradygaster:registry=https://registry.npmjs.org @bradygaster/squad-cli@2.0.0"));
             }
             else {
                 Assert.That(result.Message, Does.Contain(">=22.12.0").And.Contain(@"C:\node\node.exe"));
@@ -685,7 +707,7 @@ internal sealed class SquadInstallerServiceTests {
         var roots = new Dictionary<string, string> { ["workspace"] = workspace.RootPath };
         var before = CompatibilityTreeSnapshot.Capture(roots);
         var unavailable = CreateUnavailableCandidate();
-        var installed = CreateNodeScriptCandidate(workspace.RootPath) with { ExecutablePath = npmNode };
+        var installed = CreateNodeScriptCandidate(workspace.RootPath) with { ExecutablePath = npmNode, Version = "2.0.0" };
         var runner = new FakeCommandRunner((command, _) => {
             if (command.DisplayName == "Locate winget")
                 return Task.FromResult(new SquadCommandResult(false, 1, "", "", "Unavailable"));
@@ -717,13 +739,14 @@ internal sealed class SquadInstallerServiceTests {
             Assert.That(probe.FileName, Is.EqualTo(npmNode));
             Assert.That(probe.Arguments, Is.EqualTo("--version"));
             Assert.That(runner.Calls.Any(IsWorkspaceNpmInstall), Is.EqualTo(canInstall));
-            Assert.That(runner.Calls.Contains(SquadCliCommands.Init), Is.EqualTo(canInstall));
+            Assert.That(runner.Calls.Contains(SquadCliCommands.Init), Is.False);
+            Assert.That(result.AcquisitionOnly, Is.EqualTo(canInstall));
             if (canInstall) {
                 var install = runner.Calls.Single(IsWorkspaceNpmInstall);
                 Assert.That(install.FileName, Is.EqualTo(probe.FileName));
                 Assert.That(install.Arguments, Is.EqualTo(
                     $"\"{workspace.GetPath("npm & tools", "node_modules", "npm", "bin", "npm-cli.js")}\" " +
-                    "install --save-dev --save-exact --registry=https://registry.npmjs.org --@bradygaster:registry=https://registry.npmjs.org @bradygaster/squad-cli@0.12.0"));
+                    "install --save-dev --save-exact --registry=https://registry.npmjs.org --@bradygaster:registry=https://registry.npmjs.org @bradygaster/squad-cli@2.0.0"));
             }
             else {
                 Assert.That(result.Message, Does.Contain(npmNode).And.Contain(">=22.12.0"));
@@ -799,11 +822,14 @@ internal sealed class SquadInstallerServiceTests {
         });
     }
 
-    [Test]
-    public async Task InstallAsync_NpmAcquisitionReturnsDifferentVersion_StopsWithoutInitialization() {
+    [TestCase("0.12.0")]
+    [TestCase("2.0.0-preview.1")]
+    [TestCase("2.0.1")]
+    [TestCase(null)]
+    public async Task InstallAsync_NpmAcquisitionReturnsDifferentVersion_StopsWithoutInitialization(string? version) {
         using var workspace = new TestWorkspace();
         var unavailable = CreateUnavailableCandidate();
-        var wrongVersion = CreateNodeScriptCandidate(workspace.RootPath) with { Version = "2.0.0" };
+        var wrongVersion = CreateNodeScriptCandidate(workspace.RootPath) with { Version = version };
         var runner = new FakeCommandRunner((command, _) => {
             if (IsWorkspaceNpmInstall(command))
                 CreateRepairableDependencies(workspace);
@@ -815,11 +841,38 @@ internal sealed class SquadInstallerServiceTests {
 
         Assert.Multiple(() => {
             Assert.That(result.Success, Is.False);
-            Assert.That(result.Message, Does.Contain("0.12.0").And.Contain("2.0.0").And.Contain("Initialization was stopped"));
+            Assert.That(result.AcquisitionOnly, Is.False);
+            Assert.That(result.Message, Does.Contain(version ?? "unknown").And.Contain("required 2.0.0").And.Contain("Initialization was stopped"));
             Assert.That(runner.Calls.Count(IsWorkspaceNpmInstall), Is.EqualTo(1));
             Assert.That(runner.Calls.Any(c => c.FileName == "winget.exe"), Is.False);
             Assert.That(runner.Calls, Does.Not.Contain(SquadCliCommands.Init));
         });
+    }
+
+    [TestCase("unavailable")]
+    [TestCase("probe error")]
+    [TestCase("wrong source")]
+    public async Task InstallAsync_ExactVersionWithoutUsableWorkspaceIdentity_IsNotAcquisitionSuccess(string failure) {
+        using var workspace = new TestWorkspace();
+        var unavailable = CreateUnavailableCandidate();
+        var acquired = CreateNodeScriptCandidate(workspace.RootPath) with {
+            Version = "2.0.0",
+            IsAvailable = failure != "unavailable",
+            ProbeError = failure == "probe error" ? "Runtime probe failed" : null,
+            DetectedSource = failure == "wrong source" ? CliInstallSource.GlobalNpm : CliInstallSource.WorkspaceNpm
+        };
+        var runner = new FakeCommandRunner((command, _) => Task.FromResult(Success(command.DisplayName)),
+            CreateNpmTooling(workspace));
+        var service = new SquadInstallerService(runner, new SequenceResolutionService([unavailable], acquired));
+
+        var result = await service.InstallAsync(workspace.RootPath);
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.AcquisitionOnly, Is.False);
+        Assert.That(result.Message, Does.Contain("acquisition required 2.0.0"));
+        Assert.That(runner.Calls.Count(IsWorkspaceNpmInstall), Is.EqualTo(1));
+        Assert.That(runner.Calls, Does.Not.Contain(SquadCliCommands.Init));
+        Assert.That(Directory.Exists(workspace.GetPath(".squad")), Is.False);
     }
 
     [Test]

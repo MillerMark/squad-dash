@@ -3,10 +3,10 @@
   "taskId": "SQUADCOMPAT-20261124-011",
   "planRevision": "6939b4ed09bda7b8",
   "startingHead": "dee66d88e656462b2bab4c79c5d67cd259c45fc1",
-  "status": "partial-promotion-blocked",
+  "status": "complete-acquisition-default-promoted",
   "previousDefault": "0.12.0",
-  "effectiveDefault": "0.12.0",
-  "promotedDefault": null,
+  "effectiveDefault": "2.0.0",
+  "promotedDefault": "2.0.0",
   "selectedCandidate": {
     "name": "@bradygaster/squad-cli",
     "version": "2.0.0",
@@ -21,14 +21,14 @@
   },
   "embeddedSdkVersion": "0.9.5-insider.1",
   "legacyBaseline": "0.12.0",
-  "promotion": false,
+  "promotion": true,
   "qualificationProducer": "SQUADCOMPAT-20261124-011",
   "artifactManifest": "step011\\artifact-hashes.v1.json",
   "history": {
     "inventory": "release-manual-review-kit.v1.json",
     "inventoryRevision": "704809d9dac9a798",
     "supersededReferences": ["GATE-002", "qualification deferred to tasks 012/013"],
-    "applicability": "Step 11 owns this bounded qualification attempt. This record supersedes the historical gate/ownership references for current disposition only; it does not turn that inventory, historical failures or authenticated observations into a pass. Promotion is blocked, not deferred to documentation.",
+    "applicability": "Step 11 is the qualification producer and now supersedes release-manual-review-kit.v1.json GATE-002 and deferred-to-012/013 qualification ownership for exact npm acquisition 2.0.0 only. Historical inventory, failed attempts and authenticated observations are not rewritten as passes. Step 12 receives documentation only. Original startingHead, installation, historicalBlockers, runtimeQualification, verification and priorAttemptFinalPackage below preserve the bb8df8c attempt; continuation records the promotion.",
     "historicalFilesChanged": false
   },
   "installation": {
@@ -78,7 +78,8 @@
       "logs": ["step011\\version.log", "step011\\help.log"]
     }
   },
-  "blockers": [
+  "blockers": [],
+  "historicalBlockers": [
     {
       "id": "INSTALL-011",
       "outcome": "Production InstallAsync with the actual 2.0.0 candidate refuses even an empty disposable project before running init. New-install acquisition also validates the acquired version against the 0.12.0 baseline. A pin-only change would not deliver a working new-install path.",
@@ -162,7 +163,7 @@
       {"phase": "after guarded session/packaging", "total": 413, "passed": 413, "failed": 0, "skipped": 0}
     ]
   },
-  "finalPackage": {
+  "priorAttemptFinalPackage": {
     "qualified": false,
     "artifactPath": null,
     "sha256": null,
@@ -175,26 +176,91 @@
       "@github+copilot-sdk+0.1.32.patch": "8139868852d9253eba840ce017a6736f80f5c50a97ec5066ae2f3a5a4a2e3f03"
     }
   },
+  "finalPackage": {
+    "qualified": true,
+    "configuration": "Release",
+    "artifactPath": "artifacts\\squadcompat-011-final\\SquadDash-1.0.0.4859-Setup.exe",
+    "sha256": "a070b9bd384cc48fdbced2353767df576c8a52cf1c19ee8b66f7192fe370d4f3",
+    "assemblyPath": "artifacts\\squadcompat-011-final\\publish\\app\\SquadDash.App.dll",
+    "assemblySha256": "8af65d793b9cdacbe6d1e9a5c2874442f9f06b95620fcafe6398d4e913e561ea",
+    "productionAcquisitionResourceSha256": "31e479c680ddf383381c034051fc24dc4cdf31745b6a69119b7d8e8f68a72f0c",
+    "inspectionReport": "step011\\continuation\\final-package-inspection.json",
+    "command": ".\\installer\\build-installer.ps1 -StagingName squadcompat-011-final",
+    "inspectionCommand": ".\\tools\\Test-SquadDefaultPackage.ps1 -PackageDirectory artifacts\\squadcompat-011-final",
+    "packaging": "Existing installer pipeline: Release win-x64 framework-dependent launcher/app publish, explicit -p:EnableRunSlotDeployment=false on both publishes, isolated SDK npm ci/build and production npm ci with patches, Inno Setup compilation. Fresh named staging preserves unrelated artifacts. The inspected published inputs are the paths consumed by SquadDash.iss; the resulting installer is hashed, not executed.",
+    "provenance": "Built from this continuation's production source changes on bb8df8c before their containing commit; generated app version uses starting commit count 4859. A subsequent Debug post-commit rebuild is not substituted for this Release evidence.",
+    "negativeControls": "Explicit final-package NUnit: accepts the actual Release package; rejects a Debug application assembly, SDK version drift, missing patch and modified patch. Production acquisition resource reader independently rejects 14 resource/policy mismatches.",
+    "embeddedSdkVersion": "0.9.5-insider.1",
+    "runSlotDeployment": false
+  },
+  "continuation": {
+    "attemptId": "bbc3e5cea1c9472699a49387fa1a1063",
+    "startingHead": "bb8df8cfa21da9d1e5b533908776113134aa86f1",
+    "canonicalBranch": "compatibility/squad-012-through-2x",
+    "qualificationProducer": "SQUADCOMPAT-20261124-011",
+    "artifactManifest": "step011\\continuation\\artifact-hashes.v1.json",
+    "runInventory": "step011\\continuation\\commands-results.v1.json",
+    "logsAndTrx": "step011\\continuation\\runs.zip",
+    "adoption": "The starting commit's exact candidate selection, integrity, lock, isolated installation, top-level help/version, production resolution, repeated opening snapshots and zero-mutation unsupported-upgrade results are retained unchanged. No candidate reinstall or repeated actual-candidate checks were needed.",
+    "boundaryDisposition": {
+      "INSTALL-011": "Resolved for acquisition: InstallViaWorkspaceNpmAsync validates the independent evidence-backed exact 2.0.0 pin, not BaselineCliVersion, and returns AcquisitionOnly without invoking host repair/init. MainWindow and persistent startup presentation do not claim workspace readiness. Production session startup with a Two runtime binding is separately exercised through the real host/fake transport and keeps casting protection.",
+      "BOUNDARY-011": "Not waived. Adopted exact-artifact source inspection in historicalBlockers still establishes external writes by vanilla init. The bounded path is acquisition only: no vanilla init is invoked for a new 2.x acquisition; explicit init on existing 2.x remains unavailable before any mutating command. No claim is made that redirected HOME alone is a qualified sandbox. This excluded operation does not block the explicitly authorized acquisition-default promotion."
+    },
+    "contractExamples": {
+      "default-is-not-baseline": "AcquisitionDefault_IsNotLegacyBaselineOrEmbeddedSdk; compiled Release policy inspection reads NpmVersion 2.0.0 and BaselineCliVersion 0.12.0; root development CLI and SDK manifests/locks are unchanged.",
+      "unsupported-upgrade-stays-safe": "PromotedDefault_DoesNotEnableUnsupportedUpgradeDoctorOrHostRepair asserts unavailable preview, null approval, no preparation, blocked apply, blocked doctor/host repair, unchanged snapshots and zero mutation calls.",
+      "package-mismatch-blocks-promotion": "Four real-package negative controls plus 14 production resource-reader mismatches; the actual final Release assembly/resource, SDK, applied runtime files and retained patch hashes match the qualification."
+    },
+    "commands": {
+      "build": "dotnet build squad-dash.slnx -p:EnableRunSlotDeployment=false --no-restore",
+      "baselineFilter": "FullyQualifiedName~SquadAcquisitionQualificationTests|FullyQualifiedName~SquadCliCommandsTests|FullyQualifiedName~SquadInstallerServiceTests",
+      "workerFilter": "FullyQualifiedName~SquadAcquisitionQualificationTests|FullyQualifiedName~SquadInstallerServiceTests|FullyQualifiedName~SquadCliCommandsTests|FullyQualifiedName~SquadInstallationCompatibilityTests|FullyQualifiedName~SquadCliResolutionServiceTests",
+      "focusedFilter": "FullyQualifiedName~WorkspaceUpgrade|FullyQualifiedName~WorkspacePendingUpgrade|FullyQualifiedName~SquadCliUpdateDiscovery|FullyQualifiedName~SquadCompatibilityFixture|FullyQualifiedName~WorkspaceOpening|FullyQualifiedName~SquadRuntimeCapabilityConsistency|FullyQualifiedName~SquadComposedRuntimeContract|FullyQualifiedName~SquadReleaseReviewInventory|FullyQualifiedName~SquadInstallerService|FullyQualifiedName~SquadInstallationCompatibility|FullyQualifiedName~SquadAcquisition|FullyQualifiedName~SquadCliCommands|FullyQualifiedName~SquadCliResolutionService",
+      "finalFocusedFilter": "focusedFilter + |FullyQualifiedName~WorkspaceIssueFactory",
+      "nunitTemplate": "dotnet test SquadDash.Tests\\SquadDash.Tests.csproj --no-build --no-restore --filter '<filter>' --logger 'trx;LogFileName=<run>.trx' --results-directory SquadDash.Tests\\Fixtures\\SquadCompatibility\\step011\\continuation",
+      "finalFocusedDiagnosticOptions": "--blame-hang-timeout 120s --blame-hang-dump-type none --logger 'console;verbosity=normal'",
+      "handoffFilter": "FullyQualifiedName~SquadAcquisitionQualificationTests|FullyQualifiedName~WorkspaceIssueFactoryTests",
+      "finalPackageFilter": "FullyQualifiedName~SquadFinalPackageQualificationTests",
+      "finalPackageEnvironment": "SQUADCOMPAT_011_PACKAGE=D:\\Drive\\Source\\SquadDash-public\\artifacts\\squadcompat-011-final",
+      "node": "npm --prefix Squad.SDK test",
+      "package": ".\\installer\\build-installer.ps1 -StagingName squadcompat-011-final",
+      "inspection": ".\\tools\\Test-SquadDefaultPackage.ps1 -PackageDirectory artifacts\\squadcompat-011-final"
+    },
+    "runDispositions": [
+      "Baseline build and three-class baseline: 0 errors/36 warnings; 184/184 passed.",
+      "Intermediate five-class run: 305 total/304 passed/1 failed/0 skipped due to a stale baseline-pinned guidance assertion. Corrected to assert the independent acquisition pin; preserved as failure evidence.",
+      "Worker final five-class run: 312/312 passed; build 0 errors/36 warnings.",
+      "First extended focused run: durable TRX outcome Completed, 984/984 passed, no aborted tests. Console completion was delayed and a stop request raced with completion; the TRX, not the incomplete console log, is authoritative.",
+      "After startup-presentation fix: build 0 errors/36 warnings; final extended focused run including WorkspaceIssueFactory: 1024/1024 passed. No hang timeout fired.",
+      "Both guarded Node runs: guard 17/17 and session/packaging 414/414 passed, zero failures/skips.",
+      "Final package inspection and four mismatch controls: 5/5 passed. Provisional package inspection initially referenced nonexistent steeringProtocol.mjs; the inspector was corrected to the actual compiled steeringProtocol.js before final qualification.",
+      "Final evidence-only additions: handoff build 0 errors/36 warnings; acquisition/handoff and persistent UI rerun 62 total/62 passed/0 failed/0 skipped. Compiled Release policy inspection with mismatch controls rerun 5 total/5 passed/0 failed/0 skipped; details retained in runInventory."
+    ],
+    "proofBoundaries": {
+      "actualCandidate": "Historical isolated exact 2.0.0 package install/version/help, production resolution and nonmutating opening/upgrade safeguards adopted from bb8df8c; no newly authenticated calls.",
+      "fixtures": "Current installer acquisition/selection/identity failure cases, protected session startup fake transport, persistent startup UI and upgrade/doctor/host repair denial.",
+      "actualFinalPackage": "Release installer and its actual published inputs, compiled policy getter, embedded resource bytes, SDK production installation, both reviewed patches and patched runtime file hashes. No installer execution or Run deployment.",
+      "handoff": "This task owns all qualification and promotion. GATE-002/deferred qualification ownership in the historical review kit is superseded only for this scope; historical evidence remains unchanged."
+    }
+  },
   "rollback": {
     "requiredNow": false,
-    "procedure": "No production rollback or user reinstall is needed: the effective pin was never changed. The candidate resides only in the recorded disposable prefix. For a future promotion, restore the exact 0.12.0 acquisition policy/resource/consumer contract from startingHead in a new reviewed commit, rebuild and inspect the published resource. Do not downgrade or modify existing user installations/workspaces automatically.",
+    "procedure": "If this acquisition promotion must be withdrawn, create a reviewed follow-up commit restoring SquadAcquisitionPolicy, squad-acquisition-evidence.v1.json and acquisition consumer/installer expectations to the exact 0.12.0 policy at bb8df8cfa21da9d1e5b533908776113134aa86f1. Restore the matching legacy acquisition/init behavior and UI contracts together, not the pin alone. Keep BaselineCliVersion 0.12.0, SDK 0.9.5-insider.1 and all casting/upgrade guards intact. Repeat focused qualification and build/inspect a fresh Release installer with EnableRunSlotDeployment=false. Do not automatically downgrade existing installations, migrate workspaces, install globally, or deploy Run slots.",
     "disposableCleanup": "The task-owned squadcompat-011-180bf936 temporary directory is removed after evidence retention. No user npm prefix/cache or Run slot is removed.",
     "reproduce": "In a fresh disposable root, set reproductionEnvironment, create the empty npmrc files, copy step011\\candidate-package-lock.json to prefix\\package-lock.json and generate prefix\\package.json from its packages[\"\"] root manifest. Run the recorded npm ci command to replay the exact closure, then set the realCandidateTestEnvironment variables to that prefix and a compatible Node executable and select the explicit test by exact FullyQualifiedName."
   },
-  "remainingWork": [
-    "Step 11: establish a bounded 2.0.0 new-workspace initialization route that does not manage external-host state and preserves managed casting; retain 0.12.0 until that requirement is met.",
-    "Step 11: separate the qualified new-install pin from the legacy baseline and update every production acquisition consumer/resource and corresponding tests only after qualification succeeds.",
-    "Step 11: produce and inspect final Release application/bridge payloads, exact acquisition resource, embedded SDK and patch hashes, including package-mismatch negative controls.",
-    "Step 11: complete the promotion handoff only after all required evidence passes. No implementation or qualification work is assigned to Step 12."
-  ],
+  "remainingWork": [],
   "deferredWork": [
-    {"requirement": "Compatibility and recovery documentation", "reason": "Step 12 is documentation-only; it must describe this blocked disposition rather than a promoted 2.x default.", "ownerTaskId": "SQUADCOMPAT-20261124-012"}
+    {"requirement": "Compatibility and recovery documentation", "reason": "Document promoted exact npm acquisition 2.0.0 separately from legacy baseline 0.12.0, unchanged embedded SDK, explicitly unavailable 2.x init/upgrade/doctor/native acquisition, rollback and retained residuals. No implementation or qualification is deferred.", "ownerTaskId": "SQUADCOMPAT-20261124-012"}
   ],
   "residuals": [
     "No new authenticated/model calls, native UI, remote-control, native distribution, other exact CLI versions or experimental backend certification.",
     "Indirect writes through scripts, aliases, symlinks and build steps remain an accepted residual; targeted casting protection is not a filesystem sandbox.",
-    "Only npm artifact installation/version/help and production safe resolution/opening were exercised with the actual candidate. Init, migration, force and real upgrade apply were not executed.",
+    "Only the prior isolated npm artifact installation/version/help and production safe resolution/opening used the actual candidate; these confirmed checks were adopted without reinstalling. Continuation service acquisition, session startup and unavailable-operation checks use deterministic fixtures; final package inspection uses the actual Release package. Init, migration, force and real upgrade apply were not executed.",
     "Historical smoke observations are unchanged and are not a substitute for current qualification.",
-    "The root development CLI dependency remains 0.12.0; the independent embedded SDK remains 0.9.5-insider.1; user installations/workspaces and Run slots are unchanged."
+    "The root development CLI dependency remains 0.12.0; the independent embedded SDK remains 0.9.5-insider.1; user installations/workspaces and Run slots are unchanged.",
+    "New-install acquisition does not create a ready workspace: SquadDash explicitly reports acquired-only and leaves 2.x workspace initialization unavailable, including on refresh/reopen. Existing selected CLI 2.x init remains blocked before any command. No HOME-isolation semantics or upstream flags are presumed safe.",
+    "Exact CLI pinning does not freeze future transitive npm resolution. The retained lock records the qualified closure, not an automatic change to each user's dependency graph.",
+    "The solution retains 36 existing build warnings. No native UI, authenticated provider or installer execution certification is claimed."
   ]
 }

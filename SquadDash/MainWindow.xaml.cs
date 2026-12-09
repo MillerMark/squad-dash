@@ -36357,6 +36357,14 @@ public partial class MainWindow : Window
             if (!string.IsNullOrWhiteSpace(result.InstallSource))
                 installSourceLabel = result.InstallSource;
 
+            if (result.Success && result.AcquisitionOnly)
+            {
+                WorkspaceIssueTitleTextBlock.Text = "Squad CLI acquired; workspace initialization remains unavailable.";
+                SetInstallUiState(isInstalling: false,
+                    InstallStatusTextFormatter.BuildStatusText(result.Message, installSourceLabel));
+                return;
+            }
+
             if (result.Success && _currentInstallationState?.IsSquadInstalledForActiveDirectory == true)
             {
                 WorkspaceIssueTitleTextBlock.Text = "Squad workspace successfully installed.";

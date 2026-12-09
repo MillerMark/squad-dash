@@ -452,7 +452,7 @@ internal sealed class SquadCliResolutionServiceTests
         var command = await fixture.Service.PrepareNewGlobalInstallAsync();
         Assert.That(command, Does.StartWith($"& '{node}' '{script}'"));
         Assert.That(command, Does.Contain("--prefix '" + prefix.Replace("'", "''") + "'"));
-        Assert.That(command, Does.EndWith("@bradygaster/squad-cli@0.12.0"));
+        Assert.That(command, Does.EndWith("@bradygaster/squad-cli@2.0.0"));
         Assert.That(command, Does.Contain("--registry=https://registry.npmjs.org"));
         Assert.That(command, Does.Contain("--@bradygaster:registry=https://registry.npmjs.org"));
         Assert.That(fixture.Calls.Any(call => call.Args.Contains("install")), Is.False);
@@ -480,12 +480,13 @@ internal sealed class SquadCliResolutionServiceTests
     }
 
     [Test]
-    public async Task MissingWorkspace_GuidanceUsesExactBaseline_WithoutRegistry()
+    public async Task MissingWorkspace_GuidanceUsesExactAcquisitionDefault_WithoutRegistryProbe()
     {
         using var fixture = new Fixture();
         var result = await fixture.Service.ResolveWithModeAsync(CliSelectionMode.WorkspaceLocal, fixture.Root);
         Assert.That(result.IsAvailable, Is.False);
-        Assert.That(result.UpdateInstruction.DisplayMessage, Does.Contain("@" + SquadRuntimeCompatibility.BaselineCliVersion));
+        Assert.That(result.UpdateInstruction.DisplayMessage, Does.Contain("@2.0.0")
+            .And.Contain(SquadAcquisitionPolicy.NpmRegistryArguments).And.Not.Contain("@0.12.0"));
         Assert.That(fixture.Calls, Is.Empty);
     }
 

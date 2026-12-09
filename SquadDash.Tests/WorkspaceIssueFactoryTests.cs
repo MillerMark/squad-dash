@@ -2,6 +2,30 @@ namespace SquadDash.Tests;
 
 [TestFixture]
 internal sealed class WorkspaceIssueFactoryTests {
+    [Test]
+    public void CreateStartupIssue_TwoXAcquiredOnly_RemainsExplicitAfterRefresh() {
+        using var workspace = new TestWorkspace();
+        var candidate = new ResolvedCliCandidate(
+            CliSelectionMode.WorkspaceLocal, CliInstallSource.WorkspaceNpm, CliRuntimeType.NodeScript,
+            @"C:\qualification\node.exe", @"C:\qualification\cli-entry.js", "2.0.0", true,
+            CliCapabilityStatus.Supported, null, new CliUpdateInstruction(null, false, null, null));
+        var service = new SquadInstallationStateService();
+        for (var refresh = 0; refresh < 2; refresh++) {
+            var state = service.GetState(workspace.RootPath, candidate);
+            var issue = WorkspaceIssueFactory.CreateStartupIssue(state);
+            Assert.That(issue, Is.Not.Null);
+            Assume.That(issue!.Title, Does.Not.Contain("Node.js").And.Not.Contain("PowerShell"));
+            Assert.Multiple(() => {
+                Assert.That(issue.Title, Does.Contain("workspace initialization unavailable"));
+                Assert.That(issue.Message, Does.Contain("No init command was run"));
+                Assert.That(issue.ShowInstallButton, Is.False);
+                Assert.That(issue.ShowDoctorButton, Is.False);
+                Assert.That(state.IsSquadInstalledForActiveDirectory, Is.False);
+                Assert.That(Directory.Exists(workspace.GetPath(".squad")), Is.False);
+            });
+        }
+    }
+
     // ── CreateSimulatedRuntimeErrorMessage ─────────────────────────────────
 
     [Test]

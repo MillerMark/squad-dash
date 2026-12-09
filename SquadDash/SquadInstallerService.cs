@@ -108,34 +108,23 @@ internal sealed class SquadInstallerService {
             }).ToArray());
         }
 
-        progress?.Report("Applying Windows compatibility fixes...");
-        var compatibilityResult = SquadRuntimeCompatibility.Repair(
-            activeDirectory,
-            "Workspace Squad CLI");
-        if (!compatibilityResult.Success) {
-            return CombineInstallResults(priorSteps.Concat(new[] {
-                TagSource(packageManifestResult, "workspace npm"),
-                TagSource(installCliResult, "workspace npm"),
-                TagSource(compatibilityResult, "workspace npm")
-            }).ToArray());
-        }
-
         var resolvedWorkspaceCli = await _cliResolutionService
             .ResolveWithModeAsync(CliSelectionMode.WorkspaceLocal, activeDirectory)
             .ConfigureAwait(false);
         binding?.EnsureCurrent();
         if (!resolvedWorkspaceCli.IsAvailable ||
-            resolvedWorkspaceCli.Version != SquadRuntimeCompatibility.BaselineCliVersion) {
+            !string.IsNullOrWhiteSpace(resolvedWorkspaceCli.ProbeError) ||
+            resolvedWorkspaceCli.DetectedSource != CliInstallSource.WorkspaceNpm ||
+            resolvedWorkspaceCli.Version != SquadAcquisitionPolicy.NpmVersion) {
             return CombineInstallResults(priorSteps.Concat(new[] {
                 TagSource(packageManifestResult, "workspace npm"),
                 TagSource(installCliResult, "workspace npm"),
-                TagSource(compatibilityResult, "workspace npm"),
                 new SquadCommandResult(
                     false,
                     null,
                     string.Empty,
                     resolvedWorkspaceCli.ProbeError ?? string.Empty,
-                     $"Workspace Squad CLI acquisition required {SquadRuntimeCompatibility.BaselineCliVersion}; " +
+                     $"Workspace Squad CLI acquisition required {SquadAcquisitionPolicy.NpmVersion}; " +
                      $"resolved '{resolvedWorkspaceCli.ExecutablePath}' version '{resolvedWorkspaceCli.Version ?? "unknown"}'. " +
                      (resolvedWorkspaceCli.ProbeError ?? "Initialization was stopped."),
                     null,
@@ -143,18 +132,20 @@ internal sealed class SquadInstallerService {
             }).ToArray());
         }
 
-        return await InitializeWorkspaceAsync(
-                activeDirectory,
-                resolvedWorkspaceCli,
-                progress,
-                binding,
-                priorSteps.Concat(new[] {
-                    TagSource(packageManifestResult, "workspace npm"),
-                    TagSource(installCliResult, "workspace npm"),
-                    TagSource(compatibilityResult, "workspace npm")
-                }).ToArray())
-            .ConfigureAwait(false);
+        var message = $"Squad CLI {resolvedWorkspaceCli.Version} acquired successfully via workspace npm. " +
+            "No workspace initialization or host repair was performed. " + TwoXInitializationUnavailableMessage;
+        progress?.Report(message);
+        return CombineInstallResults(priorSteps.Concat(new[] {
+            TagSource(packageManifestResult, "workspace npm"),
+            TagSource(installCliResult, "workspace npm"),
+            new SquadCommandResult(true, 0, string.Empty, string.Empty, message,
+                InstallSource: "workspace npm", AcquisitionOnly: true)
+        }).ToArray());
     }
+
+    internal const string TwoXInitializationUnavailableMessage =
+        "Workspace initialization is unavailable for Squad 2.x: vanilla init can modify external-host state. " +
+        "No init command was run; managed-state protections remain enabled.";
 
     public async Task<SquadCommandResult> RunDoctorAsync(
         string activeDirectory,
@@ -225,6 +216,9 @@ internal sealed class SquadInstallerService {
         params SquadCommandResult[] priorSteps) {
         binding?.EnsureCurrent();
         var sourceLabel = GetInstallSourceLabel(resolvedCandidate);
+        if (SquadRuntimeCompatibility.Assess(resolvedCandidate).Lane == SquadRuntimeLane.Two)
+            return CombineInstallResults(priorSteps.Append(TagSource(
+                HostRepairFailure(TwoXInitializationUnavailableMessage), sourceLabel)).ToArray());
         var blocked = GetHostMutationBlockReason(activeDirectory, SquadRuntimeCompatibility.Assess(resolvedCandidate));
         if (blocked is not null)
             return CombineInstallResults(priorSteps.Append(TagSource(HostRepairFailure(blocked), sourceLabel)).ToArray());
@@ -317,12 +311,12 @@ internal sealed class SquadInstallerService {
         var versionResult = await _commandRunner.RunAsync(
             new SquadCliCommandDefinition(nodeExecutable, "--version", "Check acquisition Node.js version"),
             activeDirectory).ConfigureAwait(false);
-        // Locked CLI 0.12.0's Copilot SDK 1.0.11 raises its package-only Node floor.
+        // The qualified acquisition closure raises the CLI package-only Node floor.
         if (!versionResult.Success ||
             !SquadNodePrerequisites.SatisfiesEngine(versionResult.StandardOutput.Trim(),
-                SquadNodePrerequisites.BaselineAcquisitionNodeEngine))
+                SquadAcquisitionPolicy.DefaultNpmNodeEngine))
             return (new SquadPrerequisiteCheckResult(false,
-                $"Squad CLI {SquadRuntimeCompatibility.BaselineCliVersion} npm acquisition requires Node.js {SquadNodePrerequisites.BaselineAcquisitionNodeEngine} for its locked dependency graph. " +
+                $"Squad CLI {SquadAcquisitionPolicy.NpmVersion} npm acquisition requires Node.js {SquadAcquisitionPolicy.DefaultNpmNodeEngine} for its qualified dependency graph. " +
                 $"Executable '{nodeExecutable}' reported '{versionResult.StandardOutput.Trim()}'. " +
                 versionResult.StandardError, ["node"]), null);
 
@@ -759,9 +753,10 @@ internal sealed class SquadInstallerService {
             terminalStep?.ExitCode ?? 0,
             combinedOutput.ToString().TrimEnd(),
             combinedError.ToString().TrimEnd(),
-            "Squad is installed and ready to run locally.",
+            terminalStep?.AcquisitionOnly == true ? terminalStep.Message : "Squad is installed and ready to run locally.",
             null,
-            source);
+            source,
+            terminalStep?.AcquisitionOnly == true);
     }
 
     private static void AppendSection(StringBuilder builder, string title, string content) {
@@ -968,7 +963,8 @@ internal sealed record SquadCommandResult(
     string StandardError,
     string Message,
     IReadOnlyList<string>? MissingTools = null,
-    string? InstallSource = null) {
+    string? InstallSource = null,
+    bool AcquisitionOnly = false) {
 
     public string ToDisplayText() {
         var builder = new StringBuilder();
