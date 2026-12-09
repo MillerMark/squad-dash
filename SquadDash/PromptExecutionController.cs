@@ -2500,7 +2500,8 @@ internal sealed class PromptExecutionController {
         string? displayPrompt = null,
         bool preserveExistingRecovery = false,
         string? targetWorkstreamIdOverride = null,
-        PlanRuntimeDispatchContext? planRuntimeDispatch = null) {
+        PlanRuntimeDispatchContext? planRuntimeDispatch = null,
+        bool revealSubmittedPrompt = false) {
         var capture = new PromptDispatchCapture(planRuntimeDispatch);
         await ExecuteCoordinatorTurnAsync(
             displayPrompt ?? prompt,
@@ -2549,7 +2550,8 @@ internal sealed class PromptExecutionController {
                     runtimeBinding);
                 EnsureAdmittedRuntimeCurrent(runtimeBinding);
             },
-            capture);
+            dispatchCapture: capture,
+            revealSubmittedPrompt: revealSubmittedPrompt);
         return capture.ToOutcome();
     }
 
@@ -2725,7 +2727,8 @@ internal sealed class PromptExecutionController {
         bool allowLocalCommandHandling,
         InterruptedPromptDispatch recoveryDispatch,
         Func<SessionWorkspace, string?, bool, SquadRuntimeBinding?, Task> runBridgeTurnAsync,
-        PromptDispatchCapture? dispatchCapture = null) {
+        PromptDispatchCapture? dispatchCapture = null,
+        bool revealSubmittedPrompt = false) {
         if (CurrentDispatchedItem?.IsSimEntry != true && _activeDraftSimEntry is null)
             WorkstreamReviewSession.ThrowIfProviderExecutionForbidden();
         var runtimeBinding = _squadCliAdapter.RuntimeBinding;
@@ -2797,6 +2800,15 @@ internal sealed class PromptExecutionController {
                 }
             }
             return;
+        }
+
+        // A direct user submission is already captured in visiblePrompt. Clear the composer
+        // before coordinator admission so gate contention or workstream setup cannot leave
+        // apparently-unsent text on screen. Queued dispatches pass false and retain their
+        // transactional queue ownership.
+        if (clearPromptBox) {
+            _promptBoxState.ClearPromptTextBox();
+            clearPromptBox = false;
         }
 
         var queuedAt = DateTimeOffset.UtcNow;
@@ -2895,7 +2907,7 @@ internal sealed class PromptExecutionController {
             }
 
             _transcriptSink.SelectTranscriptThread(_transcriptSink.CoordinatorThread);
-            _transcriptSink.BeginTranscriptTurn(visiblePrompt);
+            _transcriptSink.BeginTranscriptTurn(visiblePrompt, revealSubmittedPrompt);
 
             if (clearPromptBox)
                 _promptBoxState.ClearPromptTextBox();

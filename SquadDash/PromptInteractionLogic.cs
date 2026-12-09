@@ -39,6 +39,22 @@ internal enum PromptInputAction {
     AddQueueSlot
 }
 
+internal static class PromptSubmissionPresentationPolicy {
+    public static bool CanSendActiveDraftImmediately(
+        bool hasActiveQueueTab,
+        int queueCount,
+        bool isPromptRunning,
+        bool isNativeLoopRunning,
+        bool isQueueDispatchHeld,
+        bool hasPendingDirectQuickReplyFollowUp) =>
+        !hasActiveQueueTab &&
+        queueCount == 0 &&
+        !isPromptRunning &&
+        !isNativeLoopRunning &&
+        !isQueueDispatchHeld &&
+        !hasPendingDirectQuickReplyFollowUp;
+}
+
 internal sealed record PromptHistoryEntry(
     string Text,
     IReadOnlyList<FollowUpAttachment> Attachments,

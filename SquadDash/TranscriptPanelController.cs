@@ -25,6 +25,7 @@ internal sealed class TranscriptPanelController : ITranscriptRenderSink
     private readonly Func<IEnumerable<ToolTranscriptEntry>> _getToolEntries;
     private readonly Action<ToolTranscriptEntry> _renderToolEntry;
     private readonly Action _updateToolSpinnerState;
+    private readonly Action _revealSubmittedPrompt;
 
     internal TranscriptPanelController(
         Func<string, TranscriptTurnView> beginTranscriptTurn,
@@ -39,7 +40,8 @@ internal sealed class TranscriptPanelController : ITranscriptRenderSink
         Action scrollToEndIfAtBottom,
         Func<IEnumerable<ToolTranscriptEntry>> getToolEntries,
         Action<ToolTranscriptEntry> renderToolEntry,
-        Action updateToolSpinnerState)
+        Action updateToolSpinnerState,
+        Action? revealSubmittedPrompt = null)
     {
         ArgumentNullException.ThrowIfNull(beginTranscriptTurn);
         ArgumentNullException.ThrowIfNull(finalizeCurrentTurnResponse);
@@ -68,10 +70,17 @@ internal sealed class TranscriptPanelController : ITranscriptRenderSink
         _getToolEntries              = getToolEntries;
         _renderToolEntry             = renderToolEntry;
         _updateToolSpinnerState      = updateToolSpinnerState;
+        _revealSubmittedPrompt       = revealSubmittedPrompt ?? (() => { });
     }
 
     // ── ITranscriptRenderSink ─────────────────────────────────────────────
-    TranscriptTurnView ITranscriptRenderSink.BeginTranscriptTurn(string prompt)        => _beginTranscriptTurn(prompt);
+    TranscriptTurnView ITranscriptRenderSink.BeginTranscriptTurn(string prompt, bool revealSubmittedPrompt)
+    {
+        var turn = _beginTranscriptTurn(prompt);
+        if (revealSubmittedPrompt)
+            _revealSubmittedPrompt();
+        return turn;
+    }
     void ITranscriptRenderSink.FinalizeCurrentTurnResponse()                           => _finalizeCurrentTurnResponse();
     void ITranscriptRenderSink.AppendLine(string text, Brush? brush)                  => _appendLine(text, brush);
     void ITranscriptRenderSink.SelectTranscriptThread(TranscriptThreadState thread)    => _selectTranscriptThread(thread);

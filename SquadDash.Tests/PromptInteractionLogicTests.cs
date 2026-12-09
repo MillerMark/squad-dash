@@ -3,6 +3,43 @@ namespace SquadDash.Tests;
 [TestFixture]
 internal sealed class PromptInteractionLogicTests {
     [Test]
+    public void DirectSubmissionPolicy_AllowsIdleVoiceDraftWithEmptyQueue() {
+        Assert.That(
+            PromptSubmissionPresentationPolicy.CanSendActiveDraftImmediately(
+                hasActiveQueueTab: false,
+                queueCount: 0,
+                isPromptRunning: false,
+                isNativeLoopRunning: false,
+                isQueueDispatchHeld: false,
+                hasPendingDirectQuickReplyFollowUp: false),
+            Is.True);
+    }
+
+    [TestCase(true, 0, false, false, false, false)]
+    [TestCase(false, 1, false, false, false, false)]
+    [TestCase(false, 0, true, false, false, false)]
+    [TestCase(false, 0, false, true, false, false)]
+    [TestCase(false, 0, false, false, true, false)]
+    [TestCase(false, 0, false, false, false, true)]
+    public void DirectSubmissionPolicy_QueuesWhenAnotherOwnerOrItemExists(
+        bool hasActiveQueueTab,
+        int queueCount,
+        bool isPromptRunning,
+        bool isNativeLoopRunning,
+        bool isQueueDispatchHeld,
+        bool hasPendingDirectQuickReplyFollowUp) {
+        Assert.That(
+            PromptSubmissionPresentationPolicy.CanSendActiveDraftImmediately(
+                hasActiveQueueTab,
+                queueCount,
+                isPromptRunning,
+                isNativeLoopRunning,
+                isQueueDispatchHeld,
+                hasPendingDirectQuickReplyFollowUp),
+            Is.False);
+    }
+
+    [Test]
     public void PromptSubmissionGate_ManualSendCancelsPendingPttAutoSend() {
         var gate = new PromptSubmissionGate();
         var pendingPttVersion = gate.Capture();

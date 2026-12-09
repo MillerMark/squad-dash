@@ -77,6 +77,38 @@ internal sealed class TranscriptScrollControllerTests
     }
 
     [Test]
+    public void RevealDirectSubmission_OverridesReadingLock_WithoutChangingOrdinaryTailFollow()
+    {
+        WpfTestContext.Run(() =>
+        {
+            using var host = BuildHostWithTranscript();
+            var sv = host.ScrollViewer;
+            var controller = new TranscriptScrollController(host.RichTextBox, Dispatcher.CurrentDispatcher);
+
+            controller.ScrollToBottom();
+            PumpDispatcher();
+            controller.ScrollToOffset(Math.Max(50, sv.ScrollableHeight * 0.35));
+            PumpDispatcher();
+            var readingOffset = sv.VerticalOffset;
+
+            controller.RequestScrollToEnd();
+            PumpDispatcher();
+            Assert.That(sv.VerticalOffset, Is.EqualTo(readingOffset).Within(2.0),
+                "Ordinary streaming and queue dispatch must preserve a scrolled-away viewport.");
+
+            controller.RevealDirectSubmission();
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Render);
+            PumpDispatcherThroughBackground();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(sv.VerticalOffset, Is.EqualTo(sv.ScrollableHeight).Within(2.0));
+                Assert.That(controller.IsUserScrolledAway, Is.False);
+            });
+        });
+    }
+
+    [Test]
     public void ThrottledScrollRichTextBox_DisablesInputMethodForReadOnlyTranscriptViewer()
     {
         WpfTestContext.Run(() =>

@@ -1764,7 +1764,8 @@ public partial class MainWindow : Window
             scrollToEndIfAtBottom:       () => ScrollToEndIfAtBottom(),
             getToolEntries:              () => _agentThreadRegistry.ToolEntries.Values,
             renderToolEntry:             entry => RenderToolEntry(entry),
-            updateToolSpinnerState:      () => UpdateToolSpinnerState());
+            updateToolSpinnerState:      () => UpdateToolSpinnerState(),
+            revealSubmittedPrompt:       () => ActiveScrollController.RevealDirectSubmission());
 
         _agentRosterController = new AgentRosterController(
             getAgents:               () => _agents,
@@ -3023,7 +3024,11 @@ public partial class MainWindow : Window
                 _ = _bridge.BroadcastRcPromptAsync(prompt);
             AutoActivateCoordinatorTranscriptOnPromptSubmit();
             HandleOpenEditorsBeforeSend("");
-            await _pec.ExecutePromptAsync(ApplyFollowUpHeader(prompt, ""), addToHistory: true, clearPromptBox: true);
+            await _pec.ExecutePromptAsync(
+                ApplyFollowUpHeader(prompt, ""),
+                addToHistory: true,
+                clearPromptBox: true,
+                revealSubmittedPrompt: _promptQueue.Count == 0);
 
             // In fullscreen mode the prompt was peeked temporarily — hide it again now.
             if (_transcriptFullScreenEnabled && _fullScreenPromptVisible)
@@ -3102,6 +3107,15 @@ public partial class MainWindow : Window
             _ = DrainQueueIfNeededAsync();
         return item;
     }
+
+    private bool CanSubmitActiveDraftImmediately() =>
+        PromptSubmissionPresentationPolicy.CanSendActiveDraftImmediately(
+            hasActiveQueueTab: _activeTabId is not null,
+            queueCount: _promptQueue.Count,
+            isPromptRunning: _isPromptRunning,
+            isNativeLoopRunning: IsNativeLoopRunning,
+            isQueueDispatchHeld: IsQueueDispatchHeld,
+            hasPendingDirectQuickReplyFollowUp: HasPendingDirectQuickReplyAgentFollowUp());
 
     private void EnqueueCurrentPrompt()
     {
@@ -33772,8 +33786,17 @@ public partial class MainWindow : Window
                         return;
                     }
                     // No quick reply entry to attach to — fall back to queue.
-                    EnqueueCurrentPrompt();
-                    _ = DrainQueueIfNeededAsync();
+                    if (CanSubmitActiveDraftImmediately())
+                    {
+                        // Reuse the explicit-send path so an immediately eligible voice release
+                        // gets the same composer clear and transcript reveal as pressing Enter.
+                        RunButton_Click(this, new RoutedEventArgs());
+                    }
+                    else
+                    {
+                        EnqueueCurrentPrompt();
+                        _ = DrainQueueIfNeededAsync();
+                    }
                 }
             });
         }
@@ -33802,8 +33825,17 @@ public partial class MainWindow : Window
                         SquadDashTrace.Write("UI", "PTT send suppressed: prompt was already submitted during settle delay.");
                         return;
                     }
-                    EnqueueCurrentPrompt();
-                    _ = DrainQueueIfNeededAsync();
+                    if (CanSubmitActiveDraftImmediately())
+                    {
+                        // The final voice text is ready and no work is ahead of it. Route it
+                        // through the same direct submission path as Enter.
+                        RunButton_Click(this, new RoutedEventArgs());
+                    }
+                    else
+                    {
+                        EnqueueCurrentPrompt();
+                        _ = DrainQueueIfNeededAsync();
+                    }
                 }
             });
         }
@@ -49465,21 +49497,10 @@ public partial class MainWindow : Window
             SquadDashTrace.Write("Persistence", $"Coordinator CurrentTurn created promptChars={prompt.Length} started={thread.CurrentTurn.StartedAt:O}");
         thread.ResponseStreamed = false;
 
-        // Prompt submission scrolls the viewport so the user can see what was just submitted.
-        // For direct sends (Enter/Send/PTT) always force to bottom even if scrolled away.
-        // For queue-drain auto-dispatch, only scroll if the user is already near the bottom.
-        if (!string.IsNullOrEmpty(prompt) && ReferenceEquals(_selectedTranscriptThread ?? CoordinatorThread, thread))
-        {
-            EnsureThreadFooterAtEnd(thread);
-            if (_queueDrainActive && ActiveScrollController.IsUserScrolledAway)
-                ActiveScrollController.RequestScrollToEnd();
-            else
-                ActiveScrollController.ForceScrollToBottom();
-        }
-        else
-        {
-            ScrollToEndIfAtBottom(thread);
-        }
+        // Ordinary transcript updates, including automatic and manual queue dispatch, respect a
+        // user who is reading above the tail. Explicit direct submissions request their one-shot
+        // reveal separately through ITranscriptRenderSink after this turn has been constructed.
+        ScrollToEndIfAtBottom(thread);
 
         return thread.CurrentTurn;
     }

@@ -363,6 +363,9 @@ internal sealed class TranscriptScrollController
     /// </para>
     /// </summary>
     public void RequestScrollToEnd()
+        => RequestScrollToEnd(DispatcherPriority.ContextIdle);
+
+    private void RequestScrollToEnd(DispatcherPriority priority)
     {
         if (IsUserScrolledAway)
         {
@@ -382,7 +385,7 @@ internal sealed class TranscriptScrollController
         _pendingScrollQueuedAt = Stopwatch.GetTimestamp();
         ScrollTrace("SCROLL → END", "auto-scroll to bottom");
         _pendingScrollRequest = true;
-        _dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, ExecutePendingScrollToEnd);
+        _dispatcher.BeginInvoke(priority, ExecutePendingScrollToEnd);
     }
 
     /// <summary>
@@ -628,6 +631,23 @@ internal sealed class TranscriptScrollController
         _pendingLockedViewportReanchor = false;
         _forceScrollPending = true;
         RequestScrollToEnd();
+    }
+
+    /// <summary>
+    /// Reveals a prompt that the user explicitly submitted for immediate execution. This is a
+    /// one-shot, active-transcript operation; ordinary streaming and queue-drain scrolling keep
+    /// the existing ContextIdle path so transcript virtualization and multi-panel layout remain
+    /// coalesced. Render priority prevents the confirmation from being starved by background work.
+    /// </summary>
+    public void RevealDirectSubmission()
+    {
+        CancelPendingViewportPreservation("direct prompt submission");
+        ScrollTrace("DIRECT PROMPT SUBMITTED", "forced render-priority reveal");
+        IsUserScrolledAway = false;
+        _pendingScrollRequest = false;
+        _pendingLockedViewportReanchor = false;
+        _forceScrollPending = true;
+        RequestScrollToEnd(DispatcherPriority.Render);
     }
 
     /// <summary>

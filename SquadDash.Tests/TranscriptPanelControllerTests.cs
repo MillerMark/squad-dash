@@ -32,7 +32,8 @@ internal sealed class TranscriptPanelControllerTests
         Action?                                  scrollToEndIfAtBottom       = null,
         Func<IEnumerable<ToolTranscriptEntry>>? getToolEntries              = null,
         Action<ToolTranscriptEntry>?            renderToolEntry             = null,
-        Action?                                  updateToolSpinnerState      = null)
+        Action?                                  updateToolSpinnerState      = null,
+        Action?                                  revealSubmittedPrompt       = null)
     {
         return new TranscriptPanelController(
             beginTranscriptTurn:         beginTranscriptTurn         ?? NoOpBeginTurn,
@@ -47,7 +48,8 @@ internal sealed class TranscriptPanelControllerTests
             scrollToEndIfAtBottom:       scrollToEndIfAtBottom       ?? NoOpAction,
             getToolEntries:              getToolEntries              ?? NoOpGetTools,
             renderToolEntry:             renderToolEntry             ?? NoOpRenderTool,
-            updateToolSpinnerState:      updateToolSpinnerState      ?? NoOpAction);
+            updateToolSpinnerState:      updateToolSpinnerState      ?? NoOpAction,
+            revealSubmittedPrompt:       revealSubmittedPrompt);
     }
 
     /// <summary>
@@ -89,6 +91,35 @@ internal sealed class TranscriptPanelControllerTests
     [Test] public void Constructor_NullUpdateToolSpinnerState_Throws()     => AssertNullGuard(12);
 
     // ── delegate routing ──────────────────────────────────────────────────
+
+    [Test]
+    public void BeginTranscriptTurn_DirectReveal_RunsAfterTurnCreation()
+    {
+        var calls = new List<string>();
+        ITranscriptRenderSink sink = BuildNoOp(
+            beginTranscriptTurn: _ =>
+            {
+                calls.Add("turn");
+                return null!;
+            },
+            revealSubmittedPrompt: () => calls.Add("reveal"));
+
+        sink.BeginTranscriptTurn("hello", revealSubmittedPrompt: true);
+
+        Assert.That(calls, Is.EqualTo(new[] { "turn", "reveal" }));
+    }
+
+    [Test]
+    public void BeginTranscriptTurn_OrdinaryQueueDispatch_DoesNotForceReveal()
+    {
+        var revealCount = 0;
+        ITranscriptRenderSink sink = BuildNoOp(
+            revealSubmittedPrompt: () => revealCount++);
+
+        sink.BeginTranscriptTurn("queued");
+
+        Assert.That(revealCount, Is.Zero);
+    }
 
     [Test]
     public void FinalizeCurrentTurnResponse_InvokesDelegateExactlyOnce()

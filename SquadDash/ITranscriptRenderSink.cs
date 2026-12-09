@@ -4,7 +4,7 @@ using System.Windows.Media;
 namespace SquadDash;
 
 internal interface ITranscriptRenderSink {
-    TranscriptTurnView BeginTranscriptTurn(string prompt);
+    TranscriptTurnView BeginTranscriptTurn(string prompt, bool revealSubmittedPrompt = false);
     void FinalizeCurrentTurnResponse();
     void AppendLine(string text, Brush? brush);
     void SelectTranscriptThread(TranscriptThreadState thread);
