@@ -446,6 +446,36 @@ public class DurableApprovalRequestManagerTests
     }
 
     [Test]
+    public void BuildBody_NumbersGatesByExecutionOrderRatherThanDeclarationOrder()
+    {
+        var tasks = new[]
+        {
+            new PlanTask("T1", "Task 1", "Desc", [], "high", PlanTaskStatus.Complete),
+            new PlanTask("T2", "Task 2", "Desc", ["T1"], "high", PlanTaskStatus.Complete),
+            new PlanTask("T3", "Task 3", "Desc", ["T2"], "high", PlanTaskStatus.Complete),
+        };
+        var late1 = new PlanApprovalGate(
+            "GATE-001", "Late review 1", ["T3"], [], PlanGateStatus.Approved);
+        var late2 = new PlanApprovalGate(
+            "GATE-002", "Late review 2", ["T3"], [], PlanGateStatus.Approved,
+            DependsOnGateIds: [late1.GateId]);
+        var final = new PlanApprovalGate(
+            "GATE-003", "Final review", ["T3"], [], PlanGateStatus.AwaitingApproval,
+            DependsOnGateIds: [late2.GateId]);
+        var early = new PlanApprovalGate(
+            "GATE-004", "Early review", ["T1"], ["T2"], PlanGateStatus.Approved);
+        var plan = MakePlan(gates: [late1, late2, final, early], tasks: tasks) with
+        {
+            LifecycleStatus = PlanLifecycleStatus.AwaitingApproval,
+            Progress = new PlanProgress(3, 3),
+        };
+
+        var body = DurableApprovalRequestManager.BuildBody(plan, [final.GateId], []);
+
+        Assert.That(body, Does.Contain("## Gate 4 of 4"));
+    }
+
+    [Test]
     public void BuildBody_ShowsApprovalQuestionWhenSupplied()
     {
         var original = MakePlan();
