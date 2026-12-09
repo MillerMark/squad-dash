@@ -361,6 +361,34 @@ internal sealed class PlansPanelControllerTests
     }
 
     [Test]
+    public void ArchiveTransition_UserPausedPlanWithStaleActiveOperation_ClosesOperation()
+    {
+        var plan = MakePlan(status: PlanLifecycleStatus.AwaitingApproval) with
+        {
+            IsPaused = true,
+            RuntimeState = new PlanRuntimeState(
+                5,
+                PlanRuntimePhase.Paused,
+                CurrentOperation: new PlanRuntimeOperation(
+                    "op-resume",
+                    PlanRuntimeOperationKind.Resume,
+                    PlanRuntimeOperationStatus.Active,
+                    DateTimeOffset.UtcNow.AddDays(-3))),
+        };
+        Assert.That(PlanArchivePolicy.IsAvailable(plan), Is.True);
+
+        var decision = new PlanStateMachine().Decide(plan, new ApplyPlanProjectionEvent(
+            "archive-cmd", "op-resume", plan.PlanId, plan.Revision, DateTimeOffset.UtcNow,
+            new ArchivePlanProjection()));
+
+        Assert.That(decision.Applied, Is.True, decision.RejectionReason);
+        Assert.That(decision.Plan.LifecycleStatus, Is.EqualTo(PlanLifecycleStatus.Archived));
+        Assert.That(decision.Plan.RuntimeState!.CurrentOperation!.Status,
+            Is.EqualTo(PlanRuntimeOperationStatus.Failed));
+        Assert.That(PlanAggregateInvariantValidator.Validate(decision.Plan), Is.Empty);
+    }
+
+    [Test]
     public void ArchiveMenu_UserPausedExecutingPlanShowsArchive() =>
         WpfTestContext.Run(() =>
         {

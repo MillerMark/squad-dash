@@ -11,12 +11,11 @@ internal static class PlanArchivePolicy
         };
 
     // A user-paused plan keeps its Executing/AwaitingApproval lifecycle; it is archivable only
-    // once the pause has fully applied and no runtime operation or provider send is in flight.
+    // once the pause has fully applied and no provider send is in flight. A stale active
+    // operation from the paused boundary is closed by the archive transition itself.
     private static bool IsQuiescentlyPaused(Plan plan) =>
         plan.IsPaused &&
         plan.RuntimeState?.Phase != PlanRuntimePhase.PauseRequested &&
-        plan.RuntimeState?.CurrentOperation?.Status is not (PlanRuntimeOperationStatus.Pending or
-            PlanRuntimeOperationStatus.Active) &&
         plan.RuntimeState?.CurrentSend?.Status != PlanRuntimeSendStatus.Pending;
 
     internal static bool RequiresConfirmation(Plan plan) =>

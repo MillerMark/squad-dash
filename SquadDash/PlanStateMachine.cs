@@ -402,6 +402,24 @@ internal sealed class PlanStateMachine
                 PlanLifecycleStatus.Interrupted or PlanLifecycleStatus.Blocked => PlanRuntimePhase.Interrupted,
                 _ => state.Phase,
             };
+        if (input.Transition is ArchivePlanProjection)
+        {
+            // A user-paused plan can retain a stale active operation from the boundary it paused at.
+            // Archiving is terminal, so close it rather than leaving work that could be replayed.
+            phase = PlanRuntimePhase.Stopped;
+            if (state.CurrentOperation?.Status is PlanRuntimeOperationStatus.Pending or PlanRuntimeOperationStatus.Active)
+            {
+                state = state with
+                {
+                    CurrentOperation = state.CurrentOperation with
+                    {
+                        Status = PlanRuntimeOperationStatus.Failed,
+                        CompletedAt = input.OccurredAt,
+                    },
+                    PendingEffects = [],
+                };
+            }
+        }
         return Apply(updated, state with { Phase = phase }, input);
     }
 
