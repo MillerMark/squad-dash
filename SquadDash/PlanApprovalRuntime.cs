@@ -395,8 +395,29 @@ internal sealed class PlanApprovalRuntime
                 .ConfigureAwait(false);
 
         ApprovalClickToken? nextToken = null;
+        var hasNewlyReadyGate = ApprovalGateReadinessEvaluator.EvaluateGates(updated)
+            .Any(state => state.IsReady && updated.ApprovalGates.Any(gate =>
+                string.Equals(gate.GateId, state.GateId, StringComparison.Ordinal) &&
+                gate.Status == PlanGateStatus.Pending));
+        if (hasNewlyReadyGate)
+        {
+            // A dependent checkpoint can become ready as a direct consequence of this
+            // approval. Open that boundary before the host tries to resume provider work;
+            // otherwise a plan with no runnable task is recorded as interrupted even though
+            // its next durable action is another human review.
+            var advance = await AdvanceAsync(updated, cancellationToken).ConfigureAwait(false);
+            if (!ReferenceEquals(advance.UpdatedPlan, updated))
+            {
+                if (!persistPlan(advance.UpdatedPlan))
+                    return new ApprovalRuntimeResolutionResult(
+                        ApprovalClickResult.PersistenceFailed, null, false);
+                updated = advance.UpdatedPlan;
+            }
+            nextToken = advance.ClickToken;
+        }
+
         var remainingState = _requests.GetState(updated.PlanId);
-        if (remainingState is { ActiveGateIds.Count: > 0 })
+        if (nextToken is null && remainingState is { ActiveGateIds.Count: > 0 })
         {
             nextToken = await _actions.RestoreAsync(
                 updated.PlanId,

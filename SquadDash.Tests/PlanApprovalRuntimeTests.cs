@@ -705,6 +705,69 @@ public sealed class PlanApprovalRuntimeTests
     }
 
     [Test]
+    public async Task Approve_SequentialGate_OpensDependentReviewWithoutResumingProviderWork()
+    {
+        var tasks = new[]
+        {
+            new PlanTask("A", "Task A", "Complete A", [], "high", PlanTaskStatus.Complete),
+            new PlanTask("B", "Task B", "Complete B", ["A"], "high", PlanTaskStatus.Complete),
+        };
+        var proof = new[]
+        {
+            new PlanTaskProofRequirement(
+                "human-check", "human-observation", "Reviewer confirms the completed behavior."),
+        };
+        var firstGate = new PlanApprovalGate(
+            "GATE-A", "Review A", ["A"], [], PlanGateStatus.Pending,
+            ProofRequirements: proof);
+        var secondGate = new PlanApprovalGate(
+            "GATE-B", "Review B after A", ["B"], [], PlanGateStatus.Pending,
+            DependsOnGateIds: ["GATE-A"], ProofRequirements: proof);
+        var plan = new Plan(
+            "SEQUENTIAL-PLAN", "rev-1", PlanSource.DecomposeDecision,
+            PlanLifecycleStatus.Executing, "Sequential review plan", "feature/sequential",
+            "All implementation work is complete; reviews are ordered.",
+            tasks, [firstGate, secondGate], new PlanProgress(2, 2),
+            new PlanTimestamps(DateTimeOffset.UtcNow));
+        var firstReview = await _runtime.AdvanceAsync(plan);
+        var interruptedReview = firstReview.UpdatedPlan with
+        {
+            LifecycleStatus = PlanLifecycleStatus.Interrupted,
+            InterruptionData = new PlanInterruptionData(
+                "The loop stopped before its first provider turn was dispatched.",
+                PlanRecoveryState.PendingRecovery,
+                0),
+        };
+        Plan? persisted = null;
+
+        var resolution = await _runtime.ApproveAsync(
+            firstReview.ClickToken!,
+            interruptedReview,
+            null,
+            updated =>
+            {
+                persisted = updated;
+                return true;
+            });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(resolution.Result, Is.EqualTo(ApprovalClickResult.Approved));
+            Assert.That(resolution.ShouldResume, Is.False,
+                "A newly ready dependent review owns the next boundary; no provider turn is needed.");
+            Assert.That(resolution.UpdatedPlan!.LifecycleStatus,
+                Is.EqualTo(PlanLifecycleStatus.AwaitingApproval));
+            Assert.That(resolution.UpdatedPlan.ApprovalGates.Single(gate => gate.GateId == "GATE-A").Status,
+                Is.EqualTo(PlanGateStatus.Approved));
+            Assert.That(resolution.UpdatedPlan.ApprovalGates.Single(gate => gate.GateId == "GATE-B").Status,
+                Is.EqualTo(PlanGateStatus.AwaitingApproval));
+            Assert.That(resolution.NextClickToken, Is.Not.Null);
+            Assert.That(resolution.NextClickToken!.GateIds, Is.EqualTo(new[] { "GATE-B" }));
+            Assert.That(persisted, Is.SameAs(resolution.UpdatedPlan));
+        });
+    }
+
+    [Test]
     public async Task Restore_PreservesDurableVersionAndRejectsOldAction()
     {
         var first = await _runtime.AdvanceAsync(MakePlan(taskBStatus: PlanTaskStatus.Pending));
