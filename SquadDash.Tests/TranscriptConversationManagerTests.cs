@@ -2328,15 +2328,19 @@ internal sealed class TranscriptConversationManagerTests {
             })
             .ToArray();
         var rendered = new List<string>();
+        var reportedViewportTop = 0;
         TranscriptConversationManager? manager = null;
         manager = MakeManager(
             renderPersistedTurn: (_, turn, _) => rendered.Add(turn.ResponseText),
             getViewportHeight: () => 60,
             getCoordinatorViewportTopPointer: () =>
-                manager!.GetCoordinatorTurnPointer(turns[3].StartedAt));
+                manager!.GetCoordinatorTurnPointer(turns[reportedViewportTop].StartedAt));
         manager.ConversationState = manager.ConversationState with { Turns = turns };
 
         manager.ResetCoordinatorWindowAroundAnchor(turns[5].StartedAt);
+        _ = Dispatcher.CurrentDispatcher.BeginInvoke(
+            DispatcherPriority.ContextIdle,
+            () => reportedViewportTop = 3);
         CompleteDispatcherTask(manager.StartCoordinatorIdleBackfillAsync());
 
         Assert.Multiple(() =>

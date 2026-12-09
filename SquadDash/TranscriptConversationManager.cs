@@ -1189,6 +1189,13 @@ internal sealed class TranscriptConversationManager {
                 if (!await MaterializeCoordinatorIndicesAsync([visibleIndex], DispatcherPriority.Background,
                         preserveViewport: false, CancellationToken.None) &&
                     !_coordinatorMaterialization.IsMaterialized(visibleIndex)) {
+                    if (_isClosing() || generation != _idleBackfillGeneration) {
+                        SquadDashTrace.Write(TraceCategory.Performance,
+                            $"VIRTUAL_VIEWPORT_FILL_SUPERSEDED generation={generation} " +
+                            $"currentGeneration={_idleBackfillGeneration} index={visibleIndex} " +
+                            $"pending={_coordinatorMaterialization.PendingVisibleFillCount}");
+                        return;
+                    }
                     SquadDashTrace.Write(TraceCategory.Performance,
                         $"VIRTUAL_VIEWPORT_FILL_STALLED generation={generation} index={visibleIndex} " +
                         $"pending={_coordinatorMaterialization.PendingVisibleFillCount} " +
@@ -1211,6 +1218,12 @@ internal sealed class TranscriptConversationManager {
             // reveal another older placeholder after the estimated fill queue drains.
             // Re-read the real viewport and continue bottom-up until its visible range
             // contains no placeholders (with a safety cap against a stale scroll owner).
+            // The initial load's ScrollToEnd request is itself queued at ContextIdle;
+            // let it run before trusting the viewport-top pointer.
+            await _dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle);
+            if (_isClosing() || generation != _idleBackfillGeneration)
+                return;
+
             var tailFillCount = 0;
             while (tailFillCount < MaxTailViewportFillTurns) {
                 var tailDemand = await CaptureTailViewportDemandAsync(generation);
@@ -1222,6 +1235,8 @@ internal sealed class TranscriptConversationManager {
                     .ToArray();
                 if (!await MaterializeCoordinatorIndicesAsync(
                         batch, DispatcherPriority.Background, preserveViewport: false, CancellationToken.None)) {
+                    if (_isClosing() || generation != _idleBackfillGeneration)
+                        return;
                     var unresolved = batch.FirstOrDefault(
                         index => !_coordinatorMaterialization.IsMaterialized(index), -1);
                     if (unresolved >= 0) {
