@@ -12,6 +12,41 @@ namespace SquadDash.Tests;
 internal sealed class TranscriptMaterializationStateTests
 {
     [Test]
+    public void TailAnchor_QueuesNearestPredecessorsToFillVisibleViewport()
+    {
+        var started = DateTimeOffset.UtcNow.AddMinutes(-7);
+        var records = Enumerable.Range(0, 7)
+            .Select(index => MakeRecord(started.AddMinutes(index), index, boundary: index == 6))
+            .ToArray();
+        var thread = new TranscriptThreadState(
+            "coordinator", TranscriptThreadKind.Coordinator, "Squad", started);
+        var state = new TranscriptMaterializationState();
+
+        state.Reset(thread, records, anchorIndex: 5, viewportHeight: 190, viewportWidth: 640);
+        foreach (var index in state.GetImmediateIndices())
+            state.Materialize(index, RenderRecord, allowActionableTail: true);
+
+        var queued = new List<int>();
+        while (state.TryTakeVisibleFill(out var index))
+            queued.Add(index);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(queued, Is.EqualTo(new[] { 4, 3, 2, 1 }),
+                "A tail viewport must fill upward from the newest visible predecessor.");
+            Assert.That(state.IsMaterialized(5), Is.True);
+            Assert.That(state.IsMaterialized(6), Is.True);
+            Assert.That(state.IsMaterialized(0), Is.False,
+                "History outside the estimated viewport must remain virtualized.");
+        });
+
+        static void RenderRecord(TranscriptThreadState owner, TranscriptTurnRecord record, bool _)
+        {
+            owner.Document.Blocks.Add(new Paragraph(new Run(record.ResponseText)));
+        }
+    }
+
+    [Test]
     public void RealFlowDocument_MiddleAnchorLiveTailAndIdleBackfill_PreserveOrderAndRegistrations()
     {
         var started = DateTimeOffset.UtcNow.AddMinutes(-10);

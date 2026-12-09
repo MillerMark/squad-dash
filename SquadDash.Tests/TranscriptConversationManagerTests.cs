@@ -2283,6 +2283,76 @@ internal sealed class TranscriptConversationManagerTests {
     }
 
     [Test, Apartment(ApartmentState.STA)]
+    public void VirtualWindow_TailAnchorBackfillsVisiblePredecessorsNearestFirst()
+    {
+        var origin = new DateTimeOffset(2026, 12, 9, 8, 0, 0, TimeSpan.Zero);
+        var turns = Enumerable.Range(0, 7)
+            .Select(index => MakeTurn(index == 6 ? "boundary-6" : $"response-{index}") with
+            {
+                StartedAt = origin.AddMinutes(index),
+                IsSessionBoundary = index == 6,
+            })
+            .ToArray();
+        var rendered = new List<string>();
+        var manager = MakeManager(
+            renderPersistedTurn: (_, turn, _) => rendered.Add(turn.ResponseText),
+            getViewportHeight: () => 190);
+        manager.ConversationState = manager.ConversationState with { Turns = turns };
+
+        manager.ResetCoordinatorWindowAroundAnchor(turns[5].StartedAt);
+        CompleteDispatcherTask(manager.StartCoordinatorIdleBackfillAsync());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(rendered, Is.EqualTo(new[]
+            {
+                "response-5", "boundary-6", "response-4", "response-3", "response-2", "response-1",
+            }));
+            Assert.That(manager.IsTurnRendered(4), Is.True);
+            Assert.That(manager.IsTurnRendered(1), Is.True);
+            Assert.That(manager.IsTurnRendered(0), Is.False,
+                "The tail fill must stop after covering the viewport estimate.");
+            Assert.That(manager.IsCoordinatorFullyRendered, Is.False);
+        });
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
+    public void VirtualWindow_TailFillRechecksViewportAfterActualHeightChanges()
+    {
+        var origin = new DateTimeOffset(2026, 12, 9, 8, 0, 0, TimeSpan.Zero);
+        var turns = Enumerable.Range(0, 7)
+            .Select(index => MakeTurn(index == 6 ? "boundary-6" : $"response-{index}") with
+            {
+                StartedAt = origin.AddMinutes(index),
+                IsSessionBoundary = index == 6,
+            })
+            .ToArray();
+        var rendered = new List<string>();
+        TranscriptConversationManager? manager = null;
+        manager = MakeManager(
+            renderPersistedTurn: (_, turn, _) => rendered.Add(turn.ResponseText),
+            getViewportHeight: () => 60,
+            getCoordinatorViewportTopPointer: () =>
+                manager!.GetCoordinatorTurnPointer(turns[3].StartedAt));
+        manager.ConversationState = manager.ConversationState with { Turns = turns };
+
+        manager.ResetCoordinatorWindowAroundAnchor(turns[5].StartedAt);
+        CompleteDispatcherTask(manager.StartCoordinatorIdleBackfillAsync());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(rendered, Is.EqualTo(new[]
+            {
+                "response-5", "boundary-6", "response-4", "response-3",
+            }));
+            Assert.That(manager.IsTurnRendered(3), Is.True,
+                "A predecessor revealed by actual layout must be materialized without user scroll.");
+            Assert.That(manager.IsTurnRendered(2), Is.False,
+                "The actual viewport recheck must remain bounded at its reported top turn.");
+        });
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
     public void VirtualWindow_IdlePreparationLeavesOffscreenHistoryVirtualized()
     {
         var origin = new DateTimeOffset(2026, 11, 20, 8, 0, 0, TimeSpan.Zero);

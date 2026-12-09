@@ -96,6 +96,7 @@ internal sealed class TranscriptConversationManager {
     // always win. Near-top scrolling and search accelerate the same pipeline.
     private readonly TranscriptMaterializationState _coordinatorMaterialization = new();
     private const int PrependBatchSize  = 8;
+    private const int MaxTailViewportFillTurns = 32;
     private static readonly TimeSpan AgentThreadSnapshotPersistDebounce = TimeSpan.FromMilliseconds(1000);
     private readonly SemaphoreSlim _prependGate = new(1, 1);
     private int _idleBackfillGeneration;
@@ -891,7 +892,8 @@ internal sealed class TranscriptConversationManager {
         }, DispatcherPriority.Send);
 
         SquadDashTrace.Write(TraceCategory.Performance,
-            $"VIRTUAL_RESET turns={turns.Count} anchor={anchorIndex} queue={queuedAt.ElapsedMilliseconds}ms data={dataLoadMs}ms");
+            $"VIRTUAL_RESET turns={turns.Count} anchor={anchorIndex} visibleQueued={_coordinatorMaterialization.PendingVisibleFillCount} " +
+            $"queue={queuedAt.ElapsedMilliseconds}ms data={dataLoadMs}ms");
 
         if (scrollToEnd)
             await _dispatcher.InvokeAsync(() => _scrollOutputToEnd(thread), DispatcherPriority.ContextIdle);
@@ -1172,8 +1174,12 @@ internal sealed class TranscriptConversationManager {
     /// virtualization and makes each later FlowDocument layout progressively slower.
     /// </summary>
     internal void StartCoordinatorIdleBackfill() {
+        _ = StartCoordinatorIdleBackfillAsync();
+    }
+
+    internal Task StartCoordinatorIdleBackfillAsync() {
         var generation = ++_idleBackfillGeneration;
-        _ = BackfillCoordinatorAtIdleAsync(generation);
+        return BackfillCoordinatorAtIdleAsync(generation);
     }
 
     private async Task BackfillCoordinatorAtIdleAsync(int generation) {
@@ -1182,13 +1188,69 @@ internal sealed class TranscriptConversationManager {
                    _coordinatorMaterialization.TryTakeVisibleFill(out var visibleIndex)) {
                 if (!await MaterializeCoordinatorIndicesAsync([visibleIndex], DispatcherPriority.Background,
                         preserveViewport: false, CancellationToken.None) &&
-                    !_coordinatorMaterialization.IsMaterialized(visibleIndex))
-                    break;
+                    !_coordinatorMaterialization.IsMaterialized(visibleIndex)) {
+                    SquadDashTrace.Write(TraceCategory.Performance,
+                        $"VIRTUAL_VIEWPORT_FILL_STALLED generation={generation} index={visibleIndex} " +
+                        $"pending={_coordinatorMaterialization.PendingVisibleFillCount} " +
+                        $"rendered={_coordinatorMaterialization.Slots.Count(slot => slot.IsMaterialized)} " +
+                        $"total={_coordinatorMaterialization.Count}");
+                    return;
+                }
                 await Task.Yield();
             }
 
+            if (_isClosing() || generation != _idleBackfillGeneration) {
+                SquadDashTrace.Write(TraceCategory.Performance,
+                    $"VIRTUAL_VIEWPORT_FILL_SUPERSEDED generation={generation} currentGeneration={_idleBackfillGeneration} " +
+                    $"pending={_coordinatorMaterialization.PendingVisibleFillCount}");
+                return;
+            }
+
+            // Placeholder estimates deliberately avoid constructing WPF content, but
+            // the actual rendered height can be smaller. At the followed tail that can
+            // reveal another older placeholder after the estimated fill queue drains.
+            // Re-read the real viewport and continue bottom-up until its visible range
+            // contains no placeholders (with a safety cap against a stale scroll owner).
+            var tailFillCount = 0;
+            while (tailFillCount < MaxTailViewportFillTurns) {
+                var tailDemand = await CaptureTailViewportDemandAsync(generation);
+                if (!tailDemand.IsTailViewport || tailDemand.Indices.Length == 0)
+                    break;
+
+                var batch = tailDemand.Indices
+                    .Take(MaxTailViewportFillTurns - tailFillCount)
+                    .ToArray();
+                if (!await MaterializeCoordinatorIndicesAsync(
+                        batch, DispatcherPriority.Background, preserveViewport: false, CancellationToken.None)) {
+                    var unresolved = batch.FirstOrDefault(
+                        index => !_coordinatorMaterialization.IsMaterialized(index), -1);
+                    if (unresolved >= 0) {
+                        SquadDashTrace.Write(TraceCategory.Performance,
+                            $"VIRTUAL_TAIL_FILL_STALLED generation={generation} top={tailDemand.TopIndex} " +
+                            $"index={unresolved} batch={batch.Length}");
+                        return;
+                    }
+                }
+
+                tailFillCount += batch.Length;
+                await _dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle);
+                if (_isClosing() || generation != _idleBackfillGeneration)
+                    return;
+            }
+
+            var remainingTailDemand = await CaptureTailViewportDemandAsync(generation);
+            if (remainingTailDemand.IsTailViewport && remainingTailDemand.Indices.Length > 0) {
+                SquadDashTrace.Write(TraceCategory.Performance,
+                    $"VIRTUAL_TAIL_FILL_LIMIT generation={generation} top={remainingTailDemand.TopIndex} " +
+                    $"visiblePending={remainingTailDemand.Indices.Length} materialized={tailFillCount} " +
+                    $"limit={MaxTailViewportFillTurns}");
+                return;
+            }
+
             SquadDashTrace.Write(TraceCategory.Performance,
-                $"VIRTUAL_VIEWPORT_READY generation={generation} rendered={_coordinatorMaterialization.Slots.Count(slot => slot.IsMaterialized)} total={_coordinatorMaterialization.Count}");
+                $"VIRTUAL_VIEWPORT_READY generation={generation} pending={_coordinatorMaterialization.PendingVisibleFillCount} " +
+                $"tailMaterialized={tailFillCount} " +
+                $"rendered={_coordinatorMaterialization.Slots.Count(slot => slot.IsMaterialized)} total={_coordinatorMaterialization.Count}");
         }
         catch (OperationCanceledException) {
             // Workspace/search replacement cancels this best-effort backfill.
@@ -1197,6 +1259,30 @@ internal sealed class TranscriptConversationManager {
             SquadDashTrace.Write(TraceCategory.Performance,
                 $"VIRTUAL_IDLE_BACKFILL_FAILED error={ex.GetType().Name}: {ex.Message}");
         }
+    }
+
+    private async Task<(bool IsTailViewport, int TopIndex, int[] Indices)> CaptureTailViewportDemandAsync(
+        int generation)
+    {
+        return await _dispatcher.InvokeAsync(() =>
+        {
+            if (_isClosing() || generation != _idleBackfillGeneration ||
+                !_isCoordinatorViewportOwned() || _isCoordinatorScrolledAway())
+                return (false, -1, Array.Empty<int>());
+
+            _updateScrollLayout();
+            var pointer = _getCoordinatorViewportTopPointer();
+            var topIndex = pointer is null ? -1 : _coordinatorMaterialization.FindIndex(pointer);
+            if (topIndex < 0)
+                return (false, -1, Array.Empty<int>());
+
+            var indices = Enumerable.Range(topIndex, _coordinatorMaterialization.Count - topIndex)
+                .Where(index => !_coordinatorMaterialization.IsMaterialized(index))
+                .Reverse()
+                .Take(PrependBatchSize)
+                .ToArray();
+            return (true, topIndex, indices);
+        }, DispatcherPriority.Background);
     }
 
     /// <summary>

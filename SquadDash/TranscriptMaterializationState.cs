@@ -54,6 +54,7 @@ internal sealed class TranscriptMaterializationState
     internal int Count => _slots.Count;
     internal bool IsFullyMaterialized => _slots.All(slot => slot.IsMaterialized);
     internal bool HasVisibleFill => _visibleFill.Count > 0;
+    internal int PendingVisibleFillCount => _visibleFill.Count(index => !IsMaterialized(index));
 
     internal IReadOnlySet<Block> GetExternalTailBlocks(TranscriptThreadState thread)
     {
@@ -153,9 +154,23 @@ internal sealed class TranscriptMaterializationState
         // records to cover roughly one viewport; the renderer will replace these
         // at Background priority before true idle backfill begins.
         var estimated = 0d;
-        for (var index = AnchorIndex + 1; index < records.Count && estimated < Math.Max(1, viewportHeight); index++)
+        var targetHeight = Math.Max(1, viewportHeight);
+        for (var index = AnchorIndex + 1; index < records.Count && estimated < targetHeight; index++)
         {
             if (index == LastInteractiveIndex || index == records.Count - 1)
+                continue;
+            _visibleFill.Enqueue(index);
+            estimated += _slots[index].EstimatedHeight;
+        }
+
+        // Startup anchors at the newest interactive turn and then scrolls to the
+        // document end. There may be no records after that anchor beyond the trailing
+        // boundary, while the viewport still extends upward across older placeholders.
+        // Use any unfilled viewport budget on the nearest preceding records so the
+        // visible tail is materialized bottom-up instead of waiting for user scroll.
+        for (var index = AnchorIndex - 1; index >= 0 && estimated < targetHeight; index--)
+        {
+            if (index == LastInteractiveIndex || index == records.Count - 1 || IsMaterialized(index))
                 continue;
             _visibleFill.Enqueue(index);
             estimated += _slots[index].EstimatedHeight;
