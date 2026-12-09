@@ -187,6 +187,11 @@ internal static class TranscriptApprovalCardBuilder
             .Where(candidate => candidate.Status == PlanGateStatus.AwaitingApproval)
             .OrderBy(candidate => GetGateOrder(plan, candidate))
             .ToArray();
+        var gatePosition = ApprovalGatePositionPresentation.Build(
+            plan,
+            activeGates.Length > 0
+                ? activeGates.Select(candidate => candidate.GateId).ToArray()
+                : [gate.GateId]);
         var commitLinks = new List<Hyperlink>();
         Hyperlink? inboxLink = null;
         Hyperlink? inboxMessageLink = null;
@@ -213,7 +218,9 @@ internal static class TranscriptApprovalCardBuilder
 
         var titleBlock = new TextBlock
         {
-            Text = "Review Required",
+            Text = gatePosition is null
+                ? "Review Required"
+                : $"{gatePosition} · Review Required",
             FontSize = fontSize + 2,
             FontWeight = FontWeights.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
@@ -935,6 +942,7 @@ internal static class TranscriptApprovalCardBuilder
         AutomationProperties.SetName(border, $"Approval card for {snapshot.PlanTitle}");
         var questionSummary = string.Join(" ", checklistItems.Select(item => item.Text));
         AutomationProperties.SetHelpText(border,
+            (gatePosition is null ? string.Empty : gatePosition + ". ") +
             $"{snapshot.CompletedTaskCount} of {snapshot.TotalTaskCount} steps complete. " +
             (string.IsNullOrWhiteSpace(questionSummary)
                 ? $"Checkpoint: {snapshot.GateReason}"

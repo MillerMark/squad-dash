@@ -216,6 +216,22 @@ internal static class PlanExecutionBoundaryPolicy
         (plan.Validations ?? []).Any(validation =>
             validation.Status == PlanValidationStatus.Failed);
 
+    /// <summary>
+    /// Returns true when startup should restore the durable approval surface. The interrupted
+    /// case is the bounded legacy/failure shape produced when a dependent gate became ready but
+    /// the host nevertheless attempted a provider turn with no remaining task. A real task-owned
+    /// interruption keeps its recovery surface and is never reclassified as an approval stop.
+    /// </summary>
+    internal static bool HasRestorableApprovalBoundary(Plan plan)
+    {
+        if (!plan.ApprovalGates.Any(gate => gate.Status == PlanGateStatus.AwaitingApproval))
+            return false;
+
+        return plan.LifecycleStatus == PlanLifecycleStatus.AwaitingApproval ||
+               plan.LifecycleStatus == PlanLifecycleStatus.Interrupted &&
+               !PlanRecoveryControlPolicy.HasActionableInterruption(plan);
+    }
+
     private static string ResolveApprovalBoundaryTaskId(Plan plan)
     {
         var readyGateIds = ApprovalGateReadinessEvaluator.GetReadyGateIds(

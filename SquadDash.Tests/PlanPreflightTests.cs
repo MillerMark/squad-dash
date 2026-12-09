@@ -373,6 +373,60 @@ internal sealed class PlanPreflightTests
     }
 
     [Test]
+    public void RestorableApprovalBoundary_IncludesTasklessInterruptedGate()
+    {
+        var task = new PlanTask(
+            "P-1", "Completed work", "Description", [], "high", PlanTaskStatus.Complete,
+            Commit: "abcdef1");
+        var gate = new PlanApprovalGate(
+            "P-GATE", "Review completed work", [task.TaskId], [],
+            PlanGateStatus.AwaitingApproval,
+            ProofRequirements:
+            [
+                new PlanTaskProofRequirement(
+                    "human-check", "human-observation", "Reviewer confirms the behavior."),
+            ]);
+        var plan = new Plan(
+            "P", "rev", PlanSource.Manual, PlanLifecycleStatus.Interrupted,
+            "Plan", "feature/plan", "Summary", [task], [gate],
+            new PlanProgress(1, 1), new PlanTimestamps(System.DateTimeOffset.UtcNow),
+            InterruptionData: new PlanInterruptionData(
+                "The loop stopped before its first provider turn was dispatched.",
+                PlanRecoveryState.PendingRecovery,
+                0));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(PlanRecoveryControlPolicy.HasActionableInterruption(plan), Is.False);
+            Assert.That(PlanExecutionBoundaryPolicy.HasRestorableApprovalBoundary(plan), Is.True,
+                "Startup must restore the gate card even though the stale top-level lifecycle says interrupted.");
+        });
+    }
+
+    [Test]
+    public void RestorableApprovalBoundary_DoesNotReplaceTaskOwnedInterruption()
+    {
+        var task = new PlanTask(
+            "P-1", "Interrupted work", "Description", [], "high", PlanTaskStatus.Pending);
+        var gate = new PlanApprovalGate(
+            "P-GATE", "Independent review", [], [], PlanGateStatus.AwaitingApproval);
+        var plan = new Plan(
+            "P", "rev", PlanSource.Manual, PlanLifecycleStatus.Interrupted,
+            "Plan", "feature/plan", "Summary", [task], [gate],
+            new PlanProgress(0, 1), new PlanTimestamps(System.DateTimeOffset.UtcNow),
+            InterruptionData: new PlanInterruptionData(
+                "Task execution failed.", PlanRecoveryState.PendingRecovery, 0,
+                InterruptedTaskId: task.TaskId));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(PlanRecoveryControlPolicy.HasActionableInterruption(plan), Is.True);
+            Assert.That(PlanExecutionBoundaryPolicy.HasRestorableApprovalBoundary(plan), Is.False,
+                "A real task interruption must retain its recovery owner.");
+        });
+    }
+
+    [Test]
     public void WaitingForCleanWorktree_IsSafelyResumableWithoutTaskFailure()
     {
         var task = new PlanTask(

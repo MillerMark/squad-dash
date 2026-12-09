@@ -934,6 +934,12 @@ internal sealed class DurableApprovalRequestManager
         var parts = new List<string>();
 
         parts.Add($"**Approval requested: {plan.Title}**");
+        var gatePosition = ApprovalGatePositionPresentation.Build(plan, activeGateIds);
+        if (gatePosition is not null)
+        {
+            parts.Add("");
+            parts.Add($"## {gatePosition}");
+        }
 
         if (activeGateIds.Count > 0)
         {

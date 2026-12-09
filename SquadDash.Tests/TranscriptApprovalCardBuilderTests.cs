@@ -113,6 +113,27 @@ public class TranscriptApprovalCardBuilderTests
     }
 
     [Test, Apartment(ApartmentState.STA)]
+    public void Header_ShowsCurrentGatePositionWithinPlan()
+    {
+        var original = BuildTestPlan();
+        var current = original.ApprovalGates[0] with { GateId = "gate-2" };
+        var plan = original with
+        {
+            ApprovalGates =
+            [
+                new PlanApprovalGate("gate-1", "First review", ["task-1"], [], PlanGateStatus.Approved),
+                current,
+                new PlanApprovalGate("gate-3", "Final review", ["task-2"], [], PlanGateStatus.Pending),
+            ],
+        };
+
+        var card = TranscriptApprovalCardBuilder.Build(
+            BuildTestSnapshot(), plan, current, 14, _ => { });
+
+        Assert.That(card.TitleBlock.Text, Is.EqualTo("Gate 2 of 3 · Review Required"));
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
     public void ApprovalNoteSection_OnlyShowsWhenEveryReviewItemIsApproved()
     {
         var plan = BuildTestPlan();

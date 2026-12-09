@@ -397,6 +397,55 @@ public class DurableApprovalRequestManagerTests
     }
 
     [Test]
+    public void BuildBody_ShowsGatePositionAtTopWithoutChangingSubjectContract()
+    {
+        var original = MakePlan();
+        var current = original.ApprovalGates[0] with { GateId = "GATE-002" };
+        var plan = original with
+        {
+            ApprovalGates =
+            [
+                new PlanApprovalGate("GATE-001", "First review", ["T1"], [], PlanGateStatus.Approved),
+                current,
+                new PlanApprovalGate("GATE-003", "Final review", ["T2"], [], PlanGateStatus.Pending),
+            ],
+        };
+
+        var body = DurableApprovalRequestManager.BuildBody(plan, [current.GateId], []);
+
+        Assert.That(body, Does.StartWith($"**Approval requested: {plan.Title}**\n\n## Gate 2 of 3"));
+    }
+
+    [Test]
+    public async Task AppendCheckpoint_KeepsGatePositionOutOfInboxSubject()
+    {
+        var original = MakePlan();
+        var current = original.ApprovalGates[0] with { GateId = "GATE-002" };
+        var plan = original with
+        {
+            ApprovalGates =
+            [
+                new PlanApprovalGate("GATE-001", "First review", ["T1"], [], PlanGateStatus.Approved),
+                current,
+                new PlanApprovalGate("GATE-003", "Final review", ["T2"], [], PlanGateStatus.Pending),
+            ],
+        };
+
+        var messageId = await _manager.AppendCheckpointAsync(
+            plan,
+            current,
+            MakeSnapshot(gateId: current.GateId));
+        var message = _inbox.GetById(messageId)!;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(message.Subject, Is.EqualTo($"Approval needed: {plan.Title}"));
+            Assert.That(message.Subject, Does.Not.Contain("Gate 2 of 3"));
+            Assert.That(message.Body, Does.Contain("## Gate 2 of 3"));
+        });
+    }
+
+    [Test]
     public void BuildBody_ShowsApprovalQuestionWhenSupplied()
     {
         var original = MakePlan();

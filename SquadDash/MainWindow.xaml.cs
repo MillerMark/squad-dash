@@ -20777,7 +20777,7 @@ public partial class MainWindow : Window
                 if (onlyPlanId is not null &&
                     !string.Equals(plan.PlanId, onlyPlanId, StringComparison.Ordinal))
                     return false;
-                if (plan.LifecycleStatus != PlanLifecycleStatus.AwaitingApproval)
+                if (!PlanExecutionBoundaryPolicy.HasRestorableApprovalBoundary(plan))
                     return false;
                 if (ShouldSuppressApprovalCardForPausedPlan(plan.PlanId))
                     return false;

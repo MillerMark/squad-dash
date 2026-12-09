@@ -145,9 +145,7 @@ internal sealed class PlanExecutionWpfHost
     /// </summary>
     internal int ReconcileRestoredApprovalQueues(IEnumerable<Plan> plans) =>
         plans
-            .Where(plan =>
-                plan.LifecycleStatus == PlanLifecycleStatus.AwaitingApproval &&
-                plan.ApprovalGates.Any(gate => gate.Status == PlanGateStatus.AwaitingApproval))
+            .Where(PlanExecutionBoundaryPolicy.HasRestorableApprovalBoundary)
             .Sum(ReconcileApprovalQueue);
 }
 
