@@ -49412,10 +49412,17 @@ public partial class MainWindow : Window
             flushImmediately: startOnNewLine || ShouldRenderResponseEntryImmediately(entry, text));
     }
 
-    private TranscriptTurnView BeginTranscriptTurn(string prompt) =>
-        BeginTranscriptTurn(CoordinatorThread, prompt);
+    private TranscriptTurnView BeginTranscriptTurn(
+        string prompt,
+        bool preserveApprovalTranscriptCards = false) =>
+        BeginTranscriptTurn(
+            CoordinatorThread,
+            prompt,
+            preserveApprovalTranscriptCards: preserveApprovalTranscriptCards);
 
-    private TranscriptTurnView BeginTranscriptTurn(TranscriptThreadState thread, string? prompt, DateTimeOffset? startedAt = null)
+    private TranscriptTurnView BeginTranscriptTurn(TranscriptThreadState thread, string? prompt,
+        DateTimeOffset? startedAt = null,
+        bool preserveApprovalTranscriptCards = false)
     {
         prompt ??= string.Empty;
         if (ReferenceEquals(thread, CoordinatorThread))
@@ -49429,10 +49436,12 @@ public partial class MainWindow : Window
             }
             else
             {
-                // Approval actions answer only the immediately preceding response. Interrupted-plan
-                // recovery is different: its card projects durable plan state and must survive
-                // unrelated queued/system turns until an explicit plan transition retires it.
-                RetireHistoricalApprovalTranscriptCards();
+                // Approval actions answer only the immediately preceding response. A host-only
+                // status entry is not a new response and explicitly preserves the current card.
+                // Interrupted-plan recovery is different: its card projects durable plan state and
+                // must survive unrelated queued/system turns until an explicit transition retires it.
+                if (!preserveApprovalTranscriptCards)
+                    RetireHistoricalApprovalTranscriptCards();
                 RemovePendingDecomposeExecutionButtons();
                 TranscriptQuickReplyFactory.RemoveProtocolJsonIndicators(CoordinatorThread.Document.Blocks);
                 var isOrdinaryUserTurn = !_pendingPromptIsSystemInjected &&
@@ -55163,7 +55172,12 @@ public partial class MainWindow : Window
         SelectTranscriptThread(CoordinatorThread);
         try
         {
-            var turn = BeginTranscriptTurn(string.Empty);
+            // This is a host-owned status item, not a conversation turn that supersedes the
+            // current approval request. In particular, an automatic-continuation failure can
+            // arrive immediately after the next gate's replacement card is rendered.
+            var turn = BeginTranscriptTurn(
+                string.Empty,
+                preserveApprovalTranscriptCards: true);
             AppendLine(text);
             FinalizeCurrentTurnResponse();
             return turn.ResponseEntries.LastOrDefault();

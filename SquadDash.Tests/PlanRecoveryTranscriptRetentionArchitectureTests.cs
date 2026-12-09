@@ -4,6 +4,44 @@ namespace SquadDash.Tests;
 internal sealed class PlanRecoveryTranscriptRetentionArchitectureTests
 {
     [Test]
+    public void HostStatusEntry_DoesNotRetireCurrentApprovalCard()
+    {
+        var source = ReadSource("MainWindow.xaml.cs");
+        var systemEntry = SourceRegion(
+            source,
+            "private TranscriptResponseEntry? ShowSystemTranscriptEntry(string text)",
+            "private void MaybePublishRoutingIssueSystemEntry(");
+
+        Assert.That(
+            systemEntry,
+            Does.Contain("preserveApprovalTranscriptCards: true"),
+            "A host-owned status item must not consume a replacement approval card.");
+    }
+
+    [Test]
+    public void ConversationTurn_StillRetiresEarlierApprovalCards()
+    {
+        var source = ReadSource("MainWindow.xaml.cs");
+        var turnStart = SourceRegion(
+            source,
+            "private TranscriptTurnView BeginTranscriptTurn(TranscriptThreadState thread, string? prompt",
+            "private TranscriptTurnView CreateTranscriptTurnView(");
+        var guard = turnStart.IndexOf("if (!preserveApprovalTranscriptCards)", StringComparison.Ordinal);
+        var retirement = turnStart.IndexOf(
+            "RetireHistoricalApprovalTranscriptCards();",
+            StringComparison.Ordinal);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(source, Does.Contain("bool preserveApprovalTranscriptCards = false"),
+                "Normal coordinator turns must retain the historical-card default.");
+            Assert.That(guard, Is.GreaterThanOrEqualTo(0));
+            Assert.That(retirement, Is.GreaterThan(guard),
+                "Only the explicit host-status exception may bypass approval-card retirement.");
+        });
+    }
+
+    [Test]
     public void CoordinatorTurnStart_DoesNotRetireDurableInterruptedPlanRecoveryCard()
     {
         var source = ReadSource("MainWindow.xaml.cs");
