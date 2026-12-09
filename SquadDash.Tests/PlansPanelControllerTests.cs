@@ -340,6 +340,38 @@ internal sealed class PlansPanelControllerTests
         Assert.That(allowed, Is.EqualTo(expected));
     }
 
+    [TestCase(PlanLifecycleStatus.Executing)]
+    [TestCase(PlanLifecycleStatus.AwaitingApproval)]
+    public void ArchivePolicy_UserPausedPlanIsArchivableWithConfirmation(string status)
+    {
+        var plan = MakePlan(status: status) with { IsPaused = true };
+        Assert.That(PlanArchivePolicy.IsAvailable(plan), Is.True);
+        Assert.That(PlanArchivePolicy.RequiresConfirmation(plan), Is.True);
+    }
+
+    [Test]
+    public void ArchivePolicy_PausePendingInFlightSendIsNotArchivable()
+    {
+        var plan = MakePlan(status: PlanLifecycleStatus.Executing) with
+        {
+            IsPaused = true,
+            RuntimeState = new PlanRuntimeState(1, PlanRuntimePhase.PauseRequested),
+        };
+        Assert.That(PlanArchivePolicy.IsAvailable(plan), Is.False);
+    }
+
+    [Test]
+    public void ArchiveMenu_UserPausedExecutingPlanShowsArchive() =>
+        WpfTestContext.Run(() =>
+        {
+            var (controller, active, _, _) = BuildController(archivePlan: _ => { });
+            controller.Refresh([MakePlan(status: PlanLifecycleStatus.Executing) with { IsPaused = true }]);
+
+            var menu = active.Children.OfType<Border>().Single().ContextMenu!;
+            Assert.That(menu.Items.OfType<MenuItem>()
+                .Any(item => item.Header is string header && header.StartsWith("Archive")), Is.True);
+        });
+
     // ── Hidden panel is revealed ──────────────────────────────────────────────
 
     [Test]
