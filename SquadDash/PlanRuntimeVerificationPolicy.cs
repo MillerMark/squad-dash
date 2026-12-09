@@ -201,8 +201,32 @@ internal static class PlanRuntimeVerificationPolicy
     {
         var state = plan.RuntimeState;
         var verification = state?.Verification;
-        return IsReviewInProgress(plan, taskId) &&
-               verification?.Status == PlanRuntimeVerificationStatus.Preparing;
+        var operation = state?.CurrentOperation;
+        var ownsReviewPreparation = IsReviewInProgress(plan, taskId) &&
+                                    verification?.Status == PlanRuntimeVerificationStatus.Preparing;
+        var ownsAcceptedReviewCompletion = verification is not null &&
+                                           operation is not null &&
+                                           verification.Status == PlanRuntimeVerificationStatus.PreparingCompletion &&
+                                           operation.Status is (
+                                               PlanRuntimeOperationStatus.Pending or
+                                               PlanRuntimeOperationStatus.Active) &&
+                                           string.Equals(
+                                               operation.Kind,
+                                               PlanRuntimeOperationKind.CompleteAcceptedReview,
+                                               StringComparison.Ordinal) &&
+                                           string.Equals(
+                                               operation.OperationId,
+                                               verification.OperationId,
+                                               StringComparison.Ordinal) &&
+                                           string.Equals(operation.TaskId, taskId, StringComparison.Ordinal) &&
+                                           string.Equals(verification.TaskId, taskId, StringComparison.Ordinal) &&
+                                           string.Equals(
+                                               verification.Revision,
+                                               plan.Revision,
+                                               StringComparison.Ordinal) &&
+                                           TryGetAcceptedCandidate(
+                                               plan, taskId, out _, out _, out _);
+        return ownsReviewPreparation || ownsAcceptedReviewCompletion;
     }
 
     /// <summary>

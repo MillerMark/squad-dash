@@ -879,6 +879,61 @@ internal sealed class PlanRecoveryAssessmentTests
     }
 
     [Test]
+    public void VerificationRecovery_RuntimeOwnedAcceptedCompletionCanReconstructWhilePlanIsExecuting()
+    {
+        const string commit = "abcdef1234567890";
+        var now = DateTimeOffset.UtcNow;
+        var task = new PlanTask(
+            "TASK-1", "Task", "Task", [], "high", PlanTaskStatus.Executing,
+            Handoff: new PlanTaskHandoff(
+                commit, "Candidate", ["Feature.cs"],
+                new DecomposeStepVerification("passed", "dotnet test", "Passed."),
+                now,
+                BaselineCommit: "1234567"),
+            VerificationHistory:
+            [
+                new PlanTaskVerificationReport(
+                    PlanTaskVerificationVerdict.Accepted,
+                    "Independent verification accepted the candidate.",
+                    [],
+                    [],
+                    "Focused tests passed.",
+                    [],
+                    commit,
+                    now),
+            ]);
+        var source = new Plan(
+            "PLAN-1", "rev-1", PlanSource.Inbox, PlanLifecycleStatus.Executing,
+            "Plan", "feature/plan", "Summary", [task], [], new PlanProgress(0, 1),
+            new PlanTimestamps(now));
+        var plan = source with
+        {
+            RuntimeState = PlanRuntimeState.FromLegacy(source) with
+            {
+                CurrentOperation = new PlanRuntimeOperation(
+                    "completion-operation", PlanRuntimeOperationKind.CompleteAcceptedReview,
+                    PlanRuntimeOperationStatus.Pending, now, task.TaskId),
+                Verification = new PlanRuntimeVerificationState(
+                    "completion-operation", task.TaskId, source.Revision,
+                    PlanRuntimeVerificationStatus.PreparingCompletion, commit, 0),
+            },
+        };
+
+        var created = PlanVerificationRecoveryPolicy.TryCreateCandidate(
+            plan, task.TaskId, commit, out var candidate, out var error);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(PlanVerificationRecoveryPolicy.CanResume(plan, task.TaskId), Is.False);
+            Assert.That(
+                PlanRuntimeVerificationPolicy.OwnsCandidatePreparation(plan, task.TaskId),
+                Is.True);
+            Assert.That(created, Is.True, error);
+            Assert.That(candidate!.Commit, Is.EqualTo(commit));
+        });
+    }
+
+    [Test]
     public void VerificationRecovery_LegacySynthesizedHumanReviewCanRetryAutomatedReview()
     {
         var handoff = new PlanTaskHandoff(

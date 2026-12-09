@@ -923,16 +923,23 @@ internal static class PlanRecoveryActionSetBuilder
                 ? $"The preserved work for {stepLabel} still needs current verification."
                 : actions.Count > 1
                     ? "Choose how to continue from the preserved plan state."
-                    : BuildSingleActionPrompt(actions.SingleOrDefault(), stepLabel);
+                    : BuildSingleActionPrompt(
+                        actions.SingleOrDefault(),
+                        stepLabel,
+                        PlanRuntimeVerificationPolicy.TryGetAcceptedCandidate(
+                            plan, taskId, out _, out _, out _));
         return new PlanRecoveryActionSetPresentation(prompt, actions);
     }
 
     private static string BuildSingleActionPrompt(
         PlanRecoverySurfaceActionPresentation? action,
-        string stepLabel) => action?.Kind switch
+        string stepLabel,
+        bool hasAcceptedCandidate) => action?.Kind switch
         {
+            PlanRecoverySurfaceActionKind.ResumeVerification when hasAcceptedCandidate =>
+                $"Independent verification already accepted the preserved {stepLabel} candidate. Finish recording that acceptance and continue; verification and implementation will not repeat.",
             PlanRecoverySurfaceActionKind.ResumeVerification =>
-                $"Automatic result recovery is exhausted. Resume independent verification for the preserved {stepLabel} candidate; implementation will not repeat.",
+                $"Resume independent verification for the preserved {stepLabel} candidate; implementation will not repeat.",
             PlanRecoverySurfaceActionKind.ResumePlan =>
                 $"Resume the preserved plan to start {stepLabel}.",
             PlanRecoverySurfaceActionKind.ContinueWorking =>
@@ -1049,6 +1056,17 @@ internal static class PlanRecoveryActionPresentationBuilder
         // recover) the verifier verdict before offering the human a completion shortcut.
         var verificationWasInProgress = task?.Status is
             PlanTaskStatus.VerificationPending or PlanTaskStatus.Verifying;
+        if (PlanRuntimeVerificationPolicy.TryGetAcceptedCandidate(
+                plan, taskId, out _, out _, out _))
+        {
+            return new PlanRecoveryPrimaryActionPresentation(
+                PlanRecoveryPrimaryActionKind.ResumeVerification,
+                $"Finish Accepting {stepLabel}",
+                $"Independent verification already accepted the preserved {stepLabel} candidate. " +
+                "Finish recording that acceptance and continue without repeating verification or implementation.",
+                "resume-verification");
+        }
+
         if (verificationWasInProgress && PlanVerificationRecoveryPolicy.CanResume(plan, taskId))
         {
             return new PlanRecoveryPrimaryActionPresentation(

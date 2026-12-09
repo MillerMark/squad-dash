@@ -989,7 +989,66 @@ internal sealed class PlanRecoveryPresentationTests
                     candidate.Kind == PlanRecoverySurfaceActionKind.AcceptStep));
             Assert.That(actionSet.DecisionPrompt,
                 Is.EqualTo(
-                    "Automatic result recovery is exhausted. Resume independent verification for the preserved Step 4 candidate; implementation will not repeat."));
+                    "Resume independent verification for the preserved Step 4 candidate; implementation will not repeat."));
+        });
+    }
+
+    [Test]
+    public void RecoveryAction_AcceptedCandidateFinishesAcceptanceWithoutRepeatingVerification()
+    {
+        const string commit = "ba178610112bf6d7cbc8237eabbaad21465bdfd3";
+        var now = DateTimeOffset.UtcNow;
+        var verification = new DecomposeStepVerification(
+            "passed", "dotnet test", "Tests passed.");
+        var task = new PlanTask(
+            "PLAN-001", "Verify me", "Work", [], "high",
+            PlanTaskStatus.Executing,
+            Handoff: new PlanTaskHandoff(
+                commit,
+                "Implemented the task.",
+                ["Feature.cs"],
+                verification,
+                now,
+                BaselineCommit: "300baebabd377af8f47d10fa02c35512323b53ca"),
+            VerificationHistory:
+            [
+                new PlanTaskVerificationReport(
+                    PlanTaskVerificationVerdict.Accepted,
+                    "Independent verification accepted the candidate.",
+                    [],
+                    [],
+                    "Focused tests passed.",
+                    [],
+                    commit,
+                    now),
+            ],
+            DisplayStepLabel: "10");
+        var plan = TestPlan(null) with
+        {
+            Tasks = [task],
+            InterruptionData = TestPlan(null).InterruptionData! with
+            {
+                InterruptedTaskId = task.TaskId,
+            },
+        };
+
+        var action = PlanRecoveryActionPresentationBuilder.Build(plan, task.TaskId);
+        var actionSet = PlanRecoveryActionSetBuilder.Build(plan, task.TaskId);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(action.Kind, Is.EqualTo(PlanRecoveryPrimaryActionKind.ResumeVerification));
+            Assert.That(action.Label, Is.EqualTo("Finish Accepting Step 10"));
+            Assert.That(action.Hint, Does.Contain("already accepted"));
+            Assert.That(action.Hint, Does.Contain("without repeating verification or implementation"));
+            Assert.That(actionSet.Actions.Select(candidate => (candidate.Kind, candidate.Label)),
+                Is.EqualTo(new[]
+                {
+                    (PlanRecoverySurfaceActionKind.ResumeVerification, "Finish Accepting Step 10"),
+                }));
+            Assert.That(actionSet.DecisionPrompt,
+                Is.EqualTo(
+                    "Independent verification already accepted the preserved Step 10 candidate. Finish recording that acceptance and continue; verification and implementation will not repeat."));
         });
     }
 
