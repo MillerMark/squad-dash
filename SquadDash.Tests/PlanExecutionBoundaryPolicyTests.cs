@@ -613,6 +613,23 @@ internal sealed class PlanExecutionBoundaryPolicyTests
     }
 
     [Test]
+    public void AcceptedRevision_ResumeExecutionNamesTheNextEligibleTask()
+    {
+        var plan = MakePlan(PlanValidationStatus.Passed) with
+        {
+            LifecycleStatus = PlanLifecycleStatus.Interrupted,
+        };
+
+        var decision = PlanExecutionBoundaryPolicy.ResolveAfterAcceptedRevision(plan);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.Action, Is.EqualTo(PlanRevisionContinuationAction.ResumeExecution));
+            Assert.That(decision.TaskId, Is.EqualTo("B"));
+        });
+    }
+
+    [Test]
     public void AcceptedRevision_WithStaleHumanReview_ReverifiesPreservedCandidate()
     {
         var reviewedAt = DateTimeOffset.UtcNow.AddMinutes(-2);

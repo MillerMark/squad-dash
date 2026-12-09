@@ -352,10 +352,18 @@ internal static class PlanExecutionBoundaryPolicy
                 reviewTaskId);
         }
 
-        return new PlanRevisionContinuationDecision(
-            plan.LifecycleStatus is PlanLifecycleStatus.Interrupted or PlanLifecycleStatus.Executing
-                ? PlanRevisionContinuationAction.ResumeExecution
-                : PlanRevisionContinuationAction.None);
+        if (plan.LifecycleStatus is PlanLifecycleStatus.Interrupted or PlanLifecycleStatus.Executing)
+        {
+            var blockedTaskIds = ApprovalGateReadinessEvaluator.ComputeAllBlockedTaskIds(plan)
+                .Concat(PlanValidationScheduler.ComputeBlockedTaskIds(plan))
+                .ToHashSet(StringComparer.Ordinal);
+            var nextTaskId = PlanExecutionSchedulePolicy.SelectNext(plan, blockedTaskIds).NextTaskId;
+            return new PlanRevisionContinuationDecision(
+                PlanRevisionContinuationAction.ResumeExecution,
+                nextTaskId);
+        }
+
+        return new PlanRevisionContinuationDecision(PlanRevisionContinuationAction.None);
     }
 }
 

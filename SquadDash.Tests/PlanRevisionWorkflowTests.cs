@@ -9,7 +9,7 @@ namespace SquadDash.Tests;
 internal sealed class PlanRevisionWorkflowTests
 {
     [Test]
-    public void TranscriptPresentation_UsesExplicitNoChangeAndAppliedSummaries()
+    public void TranscriptPresentation_UsesSingularAndPluralNoChangeSummaries()
     {
         Assert.Multiple(() =>
         {
@@ -17,12 +17,103 @@ internal sealed class PlanRevisionWorkflowTests
                 PlanRevisionTranscriptPresentation.BuildNoChanges(0),
                 Is.EqualTo("No changes found in the plan revision."));
             Assert.That(
-                PlanRevisionTranscriptPresentation.BuildApplied(4, 6, 2),
-                Is.EqualTo("✅ Plan updated to revision 4. Applied 6 downstream changes. Preserved 2 completed or active tasks."));
+                PlanRevisionTranscriptPresentation.BuildNoChanges(1),
+                Is.EqualTo("No changes found in the plan revision. Preserved 1 completed or active task."));
             Assert.That(
-                PlanRevisionTranscriptPresentation.BuildApplied(4, 6, 0),
-                Is.EqualTo("✅ Plan updated to revision 4. Applied 6 downstream changes."));
+                PlanRevisionTranscriptPresentation.BuildNoChanges(2),
+                Is.EqualTo("No changes found in the plan revision. Preserved 2 completed or active tasks."));
         });
+    }
+
+    [Test]
+    public void TranscriptPresentation_DeterministicallyNamesPreservedReopenedAndUpdatedSteps()
+    {
+        var group = MakeGroup() with
+        {
+            Tasks =
+            [
+                .. MakeGroup().Tasks,
+                MakeTask("004", "Prepare release", ["REVISION-20260806-003"]),
+            ],
+        };
+        var revision = PendingDecomposePlanStore.ComputeRevision(group);
+        var original = PendingDecomposePlanAdapter.ToPlan(
+            new PendingDecomposePlan(revision, group),
+            new DateTimeOffset(2026, 8, 6, 12, 0, 0, TimeSpan.Zero));
+        var before = original with
+        {
+            RevisionNumber = 1,
+            Tasks = original.Tasks.Select((task, index) => index is 0 or 1
+                ? task with { Status = PlanTaskStatus.Complete }
+                : task).ToArray(),
+            Progress = new PlanProgress(2, 4),
+        };
+        var after = before with
+        {
+            Revision = "revision-2",
+            RevisionNumber = 2,
+            Tasks = before.Tasks.Select((task, index) => index switch
+            {
+                1 => task with
+                {
+                    Description = "Run revised safe gaze",
+                    Status = PlanTaskStatus.Pending,
+                },
+                2 => task with { Description = "Verify revised gaze behavior" },
+                3 => task with { Description = "Prepare revised release" },
+                _ => task,
+            }).ToArray(),
+            Progress = new PlanProgress(1, 4),
+        };
+
+        var summary = PlanRevisionTranscriptPresentation.BuildApplied(
+            before,
+            after,
+            new HashSet<string>([before.Tasks[1].TaskId], StringComparer.Ordinal));
+
+        Assert.That(summary, Is.EqualTo(
+            "✅ Plan revision 2 approved. Step 1 remains complete. " +
+            "Step 2 was reopened because its requirements changed; Steps 3–4 were updated."));
+    }
+
+    [Test]
+    public void TranscriptPresentation_UsesSingularStepGrammarForOneUpdatedStep()
+    {
+        var before = MakePlan() with
+        {
+            RevisionNumber = 2,
+            Tasks = MakePlan().Tasks.Select((task, index) => index == 2
+                ? task with { DisplayStepLabel = "7" }
+                : task).ToArray(),
+        };
+        var after = before with
+        {
+            Revision = "revision-3",
+            RevisionNumber = 3,
+            Tasks = before.Tasks.Select((task, index) => index == 2
+                ? task with { Description = "Revised final verification" }
+                : task).ToArray(),
+        };
+
+        var summary = PlanRevisionTranscriptPresentation.BuildApplied(
+            before,
+            after,
+            new HashSet<string>(StringComparer.Ordinal));
+
+        Assert.That(summary, Is.EqualTo(
+            "✅ Plan revision 3 approved. Step 7 was updated."));
+    }
+
+    [Test]
+    public void TranscriptPresentation_NamesTheStepWhereExecutionResumed()
+    {
+        var plan = MakePlan();
+
+        Assert.That(
+            PlanRevisionTranscriptPresentation.BuildExecutionResumed(
+                plan,
+                plan.Tasks[1].TaskId),
+            Is.EqualTo("↩ Execution resumed at Step 2."));
     }
 
     [Test]

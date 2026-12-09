@@ -13435,9 +13435,9 @@ public partial class MainWindow : Window
         status.Text = "✓ Revision approved.";
         actions.Visibility = Visibility.Collapsed;
         AppendLine(PlanRevisionTranscriptPresentation.BuildApplied(
-            updated.RevisionNumber,
-            result.AppliedChangeCount,
-            result.PreservedLockedTaskCount));
+            current,
+            updated,
+            prepared.ReopenedTaskIds));
         SquadDashTrace.Write("PlanRevision",
             $"Applied plan={updated.PlanId} displayRevision={updated.RevisionNumber} " +
             $"changes={result.AppliedChangeCount} locked={result.PreservedLockedTaskCount} " +
@@ -13548,7 +13548,9 @@ public partial class MainWindow : Window
                 {
                     await StartOrResumeDurablePlanAsync(active);
                     ResolveRecoveryTranscript(
-                        "↩ Revision approved. The remaining plan was revised and execution continued.");
+                        PlanRevisionTranscriptPresentation.BuildExecutionResumed(
+                            active,
+                            continuation.TaskId));
                 }
                 catch (PlanPreflightBlockedException blocked)
                 {
