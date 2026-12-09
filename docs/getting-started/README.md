@@ -25,13 +25,13 @@ This section covers installation, building, and first run of SquadDash.
 |---|---|
 | **Windows** | WPF app — Windows only |
 | **.NET 10 SDK** | `net10.0-windows` target |
-| **Node.js LTS** | `node`, `npm`, and `npx` must be on `PATH` — required at runtime |
+| **Node.js** | Embedded bridge: 22.13+ within 22.x, or 24+; source development also needs npm tooling on `PATH` |
 
 ### Why Node.js?
 
-SquadDash shells out to `node`/`npm`/`npx` at runtime to install and run the Squad CLI inside each workspace. The app checks for all three on startup and shows an error if any are missing.
+SquadDash's embedded SDK bridge uses Node independently of the selected CLI. Explicit new npm acquisition selects **Squad CLI 2.0.0** with a closure floor of Node **22.12.0**; the bridge remains **SDK 0.9.5-insider.1** and needs the higher floor above. Existing standalone CLI selections use their bundled runtime; new native acquisition is blocked.
 
-Node.js is **not** required to build SquadDash — only to run it with Squad workspaces.
+Source/SDK builds also use Node/npm. Opening a workspace does not install or upgrade anything; new 2.x acquisition reports **acquired-only**, without initialization. See [installation, compatibility and recovery](installation.md).
 
 ---
 

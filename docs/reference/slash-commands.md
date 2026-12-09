@@ -24,22 +24,26 @@ Some commands are handled locally by SquadDash (instant, no AI round-trip). Othe
 
 ## SquadDash UI Commands
 
-These commands are intercepted locally by SquadDash and execute immediately — no AI turn is consumed. Most can be used **even while a prompt is running**.
+These commands are intercepted locally by SquadDash. Most are UI actions with no AI turn; qualified legacy lifecycle actions delegate to AI. Dialogs, confirmation and capability admission still apply.
+
+Runtime/ownership admission still applies: table entries are not universal capabilities. Lifecycle commands use AI only for qualified legacy runtime **and** state; 2.x/managed/uncertain state blocks them. `/doctor` is unavailable for 2.x. Confirmed stable 2.0.0 Cast/roster operations use the selected host CLI, not direct AI edits; see [casting restrictions](../features/casting-agents.md#confirming-the-cast).
 
 | Command | Description | Opens dialog? |
 |---|---|---|
-| `/activate <name>` | Restore an inactive or retired agent to the active roster | No — delegates to AI |
+| `/activate <name>` | Qualified legacy only: restore an inactive or retired agent | No — delegates to AI |
 | `/agents` | List all team members in the transcript | No |
 | `/clear` | Clear the transcript (asks for confirmation) | Confirmation prompt |
-| `/deactivate <name>` | Remove an agent from the active roster without deleting them | No — delegates to AI |
-| `/doctor` | Run Squad Doctor diagnostics | No |
+| `/deactivate <name>` | Qualified legacy only: remove from active roster without deletion | No — delegates to AI |
+| `/doctor` | Run admitted legacy diagnostics/repair; unavailable for 2.x | No |
 | `/dropTasks` | Hide the live background-tasks popup | No |
 | `/help` | Show the built-in command reference in the transcript | No |
 | `/cast` | Open the visual cast-agent workflow | **Yes — Cast Agent dialog** |
+| `/cast list` | List casting through an admitted source-qualified 2.0.0 CLI | No |
+| `/roster add\|remove rai\|fact-checker\|all [--dry-run]` | Confirmed optional built-in operation on an admitted local 2.0.0 target | Confirmation prompt |
 | `/hire` | Compatibility alias for `/cast` (shows migration hint) | **Yes — Cast Agent dialog** |
 | `/maintenance` | Arm a one-shot "run-once-on-idle" flag; fires at the next true idle point regardless of the panel's mode setting | No |
 | `/model` | Show the active AI model in the transcript | No |
-| `/retire <name>` | Archive an agent and remove them from the active roster | No — delegates to AI |
+| `/retire <name>` | Qualified legacy only: archive and remove from active roster | No — delegates to AI |
 | `/screenshot` | Open the screenshot capture overlay | Yes — screenshot overlay |
 | `/session` | Manage SDK sessions (sub-commands available — type `/session` for details) | No |
 | `/sessions` | List saved sessions in the transcript | No |
@@ -76,7 +80,9 @@ These commands are forwarded to Squad's AI coordinator as natural-language instr
 | `/status` | Check your team and what is happening |
 | `/version` | Show Squad version |
 
-Additionally, the full IntelliSense list includes Squad CLI pass-through commands such as `/add-dir`, `/allow-all`, `/changelog`, `/context`, `/copy`, `/delegate`, `/diff`, `/experimental`, `/feedback`, `/fleet`, `/ide`, `/init`, `/instructions`, `/login`, `/logout`, `/lsp`, `/mcp`, `/new`, `/plan`, `/pr`, `/research`, `/restart`, `/resume`, `/review`, `/rewind`, `/rename`, `/share`, `/skills`, `/update`, `/usage`. These are forwarded directly to the Squad CLI layer.
+Additionally, the full IntelliSense catalog includes entries such as `/add-dir`, `/allow-all`, `/changelog`, `/context`, `/copy`, `/delegate`, `/diff`, `/experimental`, `/feedback`, `/fleet`, `/ide`, `/init`, `/instructions`, `/login`, `/logout`, `/lsp`, `/mcp`, `/new`, `/plan`, `/pr`, `/research`, `/restart`, `/resume`, `/review`, `/rewind`, `/rename`, `/share`, `/skills`, `/update`, `/usage`. Catalog presence alone does not establish a verified CLI operation.
+
+Autocomplete or forwarding is not operation qualification and does not bypass host/bridge guards. In particular, 2.x initialization and workspace upgrade remain unavailable; use the [explicit preview/apply and recovery flow](../getting-started/installation.md#workspace-upgrades-and-recovery) for admitted legacy updates, not force or migration.
 
 ---
 

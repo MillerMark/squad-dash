@@ -8,6 +8,8 @@ parent: Features
 
 **Casting** is how you add a new specialist to your workspace's Squad team. A cast agent gets a name, a role, a `charter.md` defining its responsibilities, and a `history.md` for accumulated context. Once added, the agent appears in the SquadDash sidebar and the coordinator can route prompts to it automatically.
 
+**Availability depends on runtime and ownership.** Legacy direct-edit workflows require an eligible 0.12/0.13/1.x runtime and safe observed legacy state. Squad 2.x has no Personal Squad; managed/uncertain state stays protected even if an older CLI is selected. Source-qualified stable **2.0.0** uses confirmed host CLI operations on admitted local targets, not a coordinator file-edit prompt. Other versions and linked/external targets remain unavailable for those operations. New default acquisition of 2.0.0 is acquired-only and does not initialize a new team. See [compatibility](../getting-started/installation.md#compatibility-and-evidence).
+
 ---
 
 ## Invoking `/cast`
@@ -68,7 +70,11 @@ Click **Advanced Options** to reveal two additional fields:
 
 ## Confirming the Cast
 
-Click **Cast Agent** to submit. SquadDash constructs a coordinator prompt from your inputs and sends it to the AI team:
+For admitted **2.0.0**, **Cast Agent** requires explicit confirmation and disclosure: the selected CLI can change casting, agent files, roster/routing, project configuration and configured client projections, and expose installed built-ins. SquadDash re-probes selected identity and passes separate name/role arguments. A failure may leave partial changes; it refreshes state without a direct-edit fallback or automatic rollback. Names reserved by inactive/retired agents cannot be reclaimed with force.
+
+`/cast list` lists casting. Optional built-ins use `/roster add|remove rai|fact-checker|all`; only roster supports `--dry-run`. `cast --dry-run` is not a safe addition preview, and `cast --force` is not restoration. Other built-ins and unsupported lifecycle operations remain disabled.
+
+For **qualified legacy state only**, SquadDash constructs a coordinator prompt from your inputs:
 
 ```
 Cast a new team member for this workspace.
@@ -86,7 +92,7 @@ Generate or refine a high-quality charter.md and history.md for the new agent.
 Update .squad/team.md, .squad/routing.md, and .squad/casting/registry.json.
 ```
 
-The coordinator (or a delegated agent) then:
+In that legacy workflow, the coordinator (or a guarded delegated agent) then:
 
 1. Creates `.squad/agents/<name>/charter.md` and `history.md`.
 2. Adds the agent to `.squad/team.md` and `.squad/routing.md`.
@@ -98,7 +104,7 @@ If the requested name conflicts with an existing team member, the coordinator st
 
 ## After Casting
 
-Once the coordinator confirms the cast, the new agent card appears in the SquadDash sidebar. The coordinator can begin routing prompts to the new specialist immediately.
+After a successful admitted cast and roster refresh, the new agent card appears in the SquadDash sidebar. The coordinator can route prompts to the specialist.
 
 > 📸 *Screenshot needed: The SquadDash main window after casting completes — show the new agent card in the sidebar with its name and role visible. If an avatar was set, show the card with the image.*
 
@@ -106,13 +112,13 @@ You can then:
 
 - **Send a prompt directly** — prefix with `@<name>` to address the new agent.
 - **Let the coordinator route** — just describe a task; Squad will route to the new specialist when appropriate.
-- **Edit the charter** — open `.squad/agents/<name>/charter.md` in your editor to refine responsibilities.
+- **Review the charter** — open `.squad/agents/<name>/charter.md`; protected sessions do not authorize direct charter/membership edits.
 
 ---
 
 ## Agent Lifecycle Commands
 
-After casting, you can manage an agent's status with slash commands:
+These are **qualified legacy-only** lifecycle commands. For 2.x, managed or uncertain state, restoration, deactivation and retirement have no verified lifecycle command and remain disabled:
 
 | Command | Effect |
 |---|---|
@@ -120,7 +126,9 @@ After casting, you can manage an agent's status with slash commands:
 | `/activate <name>` | Restores an inactive agent to the active roster |
 | `/retire <name>` | Archives the agent to `.squad/agents/_alumni/`; preserves name reservation |
 
-See **[Slash Commands](../reference/slash-commands.md#squadDash-ui-commands)** for full details on these lifecycle commands.
+See **[Slash Commands](../reference/slash-commands.md#squaddash-ui-commands)** for full details on these lifecycle commands.
+
+Targeted bridge guards reject direct protected edits and recognizable casting shell mutations, including through guarded children. Ordinary non-protected coding remains available. **This is not a sandbox:** scripts, aliases, symlinks and build steps remain indirect-write risks; no automatic after-turn revert exists. Workspace-upgrade backups are not a universal casting undo facility. Preserve existing edits and reconcile partial casting changes explicitly; never use force or migration as recovery. See the [host/bridge boundary and evidence](../concepts/squad-team.md#casting-ownership).
 
 ---
 

@@ -12,7 +12,7 @@ How to configure Squad workspaces and SquadDash application settings.
 
 ## Squad Workspace Configuration
 
-Each workspace has a `.squad/config.json` file:
+Workspace configuration depends on the resolved layout; it may be absent in legacy state. A minimal `.squad/config.json` example is:
 
 ```json
 {
@@ -20,10 +20,7 @@ Each workspace has a `.squad/config.json` file:
 }
 ```
 
-Currently, this file is minimal. Future versions may add:
-- Model preferences
-- API endpoint overrides
-- Logging levels
+Its `version` is a schema version, not the CLI version or evidence of migration. Layout pointers and ownership metadata must be interpreted rather than rewritten on opening. In particular, `teamRoot: "."` has a retained host/SDK resolution difference; see [known residuals](../getting-started/installation.md#known-residuals).
 
 ---
 
@@ -63,7 +60,7 @@ SquadDash does not require environment variables, but respects:
 
 | Variable | Purpose |
 |---|---|
-| `PATH` | Must include `node`, `npm`, and `npx` |
+| `PATH` | Compatible Node for the bridge; Node/npm for npm acquisition and source tooling. Standalone CLI execution does not require npm. |
 
 ---
 
@@ -84,15 +81,13 @@ These are auto-discovered when you open a workspace.
 
 ## Node.js and Squad CLI Installation
 
-When you open a workspace, SquadDash:
-1. Checks if `package.json` exists (creates one if not)
-2. Runs `npm install` to install Squad CLI locally
-3. Applies Windows compatibility fixes
-4. Verifies `.squad/team.md` exists (runs `squad init` if not)
+Opening a workspace performs local discovery and read-only assessment, not installation, repair or upgrade. Auto selection prefers native, then workspace npm, then global npm; existing selected installations are preserved.
 
-Installation state is tracked by:
-- Presence of `node_modules/.bin/squad.cmd`
-- Presence of `.squad/team.md`
+Explicit new acquisition uses exact npm **2.0.0**; native acquisition is blocked before WinGet. It can create a missing manifest and change npm dependencies, but reports **acquired-only** without vanilla 2.x init or host repair. CLI presence is not workspace readiness. 2.x initialization, doctor and workspace upgrade remain unavailable, including after refresh/reopen.
+
+The embedded SDK stays **0.9.5-insider.1**, independent of the acquisition default and legacy baseline/root tooling **0.12.0**. Bridge Node requires **22.13+ within 22.x, or 24+**; qualified npm CLI acquisition requires **>=22.12.0**. Existing npm selections use installed engine metadata.
+
+See [capabilities and evidence](../getting-started/installation.md#compatibility-and-evidence), [explicit workspace update/recovery](../getting-started/installation.md#workspace-upgrades-and-recovery), and [maintainer default rollback](../getting-started/installation.md#rolling-back-the-new-install-default). Changing a default or selecting a CLI does not restore workspace files.
 
 ---
 

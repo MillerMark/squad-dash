@@ -24,7 +24,7 @@ SquadDash is a desktop application for Windows that provides:
 - **Team configuration** — Define your AI team in `.squad/team.md` with routing rules in `.squad/routing.md`
 - **Integrated documentation** — Browse repo docs in a built-in panel with tree navigation and markdown rendering
 - **Voice input** — Push-to-talk (double-Ctrl) for hands-free prompt entry using Azure Speech
-- **Workspace-aware** — Automatically installs Squad CLI per-workspace, tracks installation state
+- **Workspace-aware** — Read-only discovery, explicit exact-version npm acquisition, and capability-qualified installation state; see [compatibility and recovery](getting-started/installation.md#compatibility-and-evidence)
 
 ---
 

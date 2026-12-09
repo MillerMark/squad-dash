@@ -8,6 +8,12 @@ parent: Concepts
 
 How the `.squad/team.md` and `.squad/routing.md` files define your AI team and work assignment.
 
+## Compatibility scope
+
+SquadDash supports capability-qualified **0.12/0.13/1.x/2.x** lanes, not every released or future version. New npm acquisition is exact **2.0.0** and reports **acquired-only**, without vanilla 2.x initialization or host repair; native acquisition is blocked. The legacy baseline/root CLI tooling stays **0.12.0**, and the independent embedded SDK stays **0.9.5-insider.1**. Existing CLI installations and workspace state are not automatically upgraded.
+
+**Personal Squad is an older-runtime feature (0.12/0.13/1.x), unavailable for 2.x.** Legacy capability alone does not authorize writes to managed or uncertain team state. 2.x initialization, doctor and workspace upgrade remain unavailable. See [exact combinations, current qualification and residuals](../getting-started/installation.md#compatibility-and-evidence), [conflict-safe recovery](../getting-started/installation.md#workspace-upgrades-and-recovery), and [default rollback to 0.12.0](../getting-started/installation.md#rolling-back-the-new-install-default).
+
 ## Casting ownership
 
 Opening a workspace only reads team state. SquadDash does not hand-edit casting
@@ -36,6 +42,8 @@ not current documentation. Disabling newly enabled CLI actions must retain the
 protected-state request and tool guards.
 
 ### Bridge inventory and evidence — SQUADCOMPAT-20261124-005
+
+The inventory below records Step 5's host/bridge boundary and its evidence limits, not a pending qualification assignment. Step 11's focused qualification adds exact npm candidate and final Release package evidence; Step 7's authenticated smoke remains tied to its older build/CLI. Neither expands targeted guards into a filesystem sandbox.
 
 #### Host mutation inventory
 
@@ -91,8 +99,9 @@ casting JSON to the flat `.squad` paths, and format guides to `.squad\templates`
 `dist\cli\core\upgrade.js` refreshes templates/coordinator and separately seeds
 missing nested casting state. These establish a generation mechanism, not that
 every current repository copy came from this installed version.
-`SquadDash\SquadCliCommands.cs` acquires/initializes a workspace-local CLI;
-`SquadInstallerService.cs` can seed missing nested casting files from templates.
+Current `SquadDash\SquadCliCommands.cs` acquires exact npm **2.0.0**, independently of root development tooling.
+`SquadInstallerService.cs` reports that new acquisition as acquired-only; initialization
+and missing nested casting seeding remain restricted to qualified legacy operations.
 `SquadDash\SquadDash.csproj` embeds the Assets above; no direct copy of the
 repository `.github\agents` / `.squad\templates` trees was found in the desktop
 packaging declarations. This does **not** exclude dependency-shipped coordinator
@@ -106,7 +115,10 @@ fresh patched production dependencies into the SDK payload with
 installs that payload into `{app}\Squad.SDK`, including dependency templates.
 The build validates separate pins **@bradygaster/squad-sdk 0.9.5-insider.1 /
 @github/copilot-sdk 0.1.32** (lines 105–117). This is packaging-source and installed
-dependency evidence, not inspection of a built installer or proof of live loading.
+dependency evidence, not by itself inspection of a built installer or proof of live loading.
+Separately, Step 11 inspected the actual Release installer inputs and retained these
+pins/patches in `SquadDash.Tests\Fixtures\SquadCompatibility\step011\continuation\final-package-inspection.json`;
+that package inspection does not prove template loading or installer execution.
 
 **Explicit injection versus automatic loading:** host mutation strings remain in
 `SquadDash\CastAgentWindow.cs` (cast), `PromptExecutionController.cs`
@@ -133,8 +145,10 @@ CLI-foundation behavior as the system-message default. Installed Copilot
 **1.0.45**'s `sdk\index.d.ts` declares repository/nested instruction discovery.
 **Automatic loading of coordinator files (including the production SDK template),
 repository instructions or skills in an actual bridge session remains unverified,
-not assumed absent.** SDK-internal loading remains downstream spike
-**SQUADCOMPAT-20261124-006**. Host source alone does not reveal the complete
+not assumed absent.** This Step 5 loading boundary is not a requirement for
+another qualification task. The retained Step 6 inspection/contract reports and
+bounded Step 7 smoke are indexed in the [evidence guide](../getting-started/installation.md#traceable-artifacts-and-commands).
+Host source alone does not reveal the complete
 effective CLI prompt; protected-session guards must block direct casting edits
 regardless of whether these instructions are loaded.
 
@@ -186,7 +200,9 @@ not durable protection across process restarts.
 
 This is **not a sandbox**. Indirect writes through scripts, aliases, symlinks and
 build steps are explicitly accepted residual risk. There is no after-turn revert
-and no protection setting; these files are git-tracked and recoverable.
+and no protection setting. Git recovery requires a retained tracked version; do
+not assume uncommitted or untracked state is recoverable. Upgrade backups cover
+only their approved scope, not every casting or indirect write.
 
 Evidence includes production-hook unit/mock coverage and an offline probe using
 the installed CLI's actual `LocalSession.createSubagentSession` and
@@ -194,9 +210,11 @@ the installed CLI's actual `LocalSession.createSubagentSession` and
 children and the parent runner denies native launches without a permission
 callback. Workspace-write autoapproval is modeled, not exercised through the
 real permission service. Guarded bridge child/grandchild creation and inheritance
-are covered with a fake client. No real casting mutations, authenticated model
-turns, or live CLI instruction-loading tests were exercised.
-SDK reconciliation (downstream006) and native UI observation (010) are excluded.
+are covered with a fake client. That Step 5 evidence exercised no real casting
+mutations, authenticated model turns or live CLI instruction-loading tests.
+Later deterministic composed coverage and Step 11 qualification do not turn it
+into those claims; historical authenticated smoke is reported separately in the
+[exact-combination table](../getting-started/installation.md#exact-combinations-and-results).
 
 ---
 

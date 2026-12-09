@@ -15,12 +15,12 @@ SquadDash ships as a standard Windows installer (`.exe`). The steps below walk y
 |---|---|
 | **OS** | Windows 10 (21H2) or Windows 11 |
 | **.NET Runtime** | [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) |
-| **Node.js** | 18 or later (required for Squad CLI) |
+| **Node.js** | Embedded bridge: 22.13+ within 22.x, or 24+ |
 | **Architecture** | x64 |
 
 > **Note:** The installer checks for the .NET 10 Desktop Runtime at launch and will warn you if it is missing. You can install the runtime from [https://dotnet.microsoft.com/download/dotnet/10.0](https://dotnet.microsoft.com/download/dotnet/10.0) before or after running the SquadDash installer — the app will not start without it.
 
-Node.js is required for the Squad CLI that SquadDash manages on your behalf. If Node.js is not installed, SquadDash can still launch but workspace initialisation and CLI features will be unavailable.
+The embedded SDK **0.9.5-insider.1** needs Node independently of the selected CLI. New npm CLI **2.0.0** acquisition requires Node **>=22.12.0** for its qualified closure and npm; an existing standalone CLI uses its bundled runtime. New native CLI acquisition is blocked. See [compatibility and prerequisites](installation.md).
 
 ---
 
@@ -103,3 +103,5 @@ When the final screen appears, click **Finish**. SquadDash will launch automatic
 To update to a newer version, download the latest installer from the [Releases page](https://github.com/MillerMark/squad-dash/releases) and run it over your existing installation. The installer detects the previous version and upgrades in place.
 
 **Your settings and workspaces are preserved.** The upgrade does not touch `%APPDATA%\SquadDash` (where preferences and session data are stored) or any `.squad/` directories inside your repositories.
+
+Updating SquadDash is not a CLI package upgrade or a workspace-file update. Its promoted new-install default is exact npm **2.0.0**, while the embedded SDK remains **0.9.5-insider.1**. New 2.x acquisition is **acquired-only**; initialization, doctor and workspace upgrade remain unavailable. Existing CLI selections are not automatically replaced. For explicit workspace updates, backups and conflict-safe restore, see [workspace recovery](installation.md#workspace-upgrades-and-recovery).

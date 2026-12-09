@@ -26,9 +26,9 @@ Or from Visual Studio: **F5**.
 
 ### 1. Node.js Check
 
-SquadDash verifies that `node`, `npm`, and `npx` are accessible on your `PATH`. If any are missing, you'll see an error dialog.
+SquadDash assesses the selected CLI and embedded bridge separately. npm acquisition needs Node/npm; the bridge needs Node **22.13+ within 22.x, or 24+**. Existing standalone CLI execution does not require npm.
 
-**Fix:** Install Node.js LTS and restart SquadDash.
+**Fix:** Install a compatible Node version and restart SquadDash. The [installation guide](installation.md#prerequisites) explains the separate CLI and bridge engine requirements.
 
 ---
 
@@ -37,26 +37,24 @@ SquadDash verifies that `node`, `npm`, and `npx` are accessible on your `PATH`. 
 You can specify a workspace folder via command line (in quotes) or you can open a workspace folder from the File menu. This is any directory where you want Squad to run — typically a Git repository.
 
 **What SquadDash Does:**
-1. Checks if `package.json` exists (creates one if not)
-2. Installs the Squad CLI locally via `npm install`
-3. Applies Windows compatibility fixes to the installed CLI
-4. Runs `squad init` if `.squad/team.md` doesn't exist
-5. **Updates `.gitignore`** to exclude Squad runtime files (see below)
+1. Discovers installed CLI selections locally and reads resolved team state.
+2. Assesses version, source, layout and available capabilities.
+3. Reports missing/unavailable operations without installing, repairing or upgrading workspace state.
+
+Opening/reopening is read-only with respect to Squad installation, casting and upgrade files. It does not query npm or imply consent to change them.
 
 ---
 
-### 3. Squad Initialization
+### 3. Explicit Acquisition and Initialization Limits
 
 If the workspace is not yet Squad-enabled, you'll see a message at the top with an option to **Install Squad**.
 
 ![Screenshot: Squad is not installed](images/need-to-install-squad-4c4637cd.png)
-If you choose to install Squad, SquadDash runs:
+If no usable CLI is selected and you choose installation, SquadDash acquires exact npm **@bradygaster/squad-cli@2.0.0**. Native acquisition is blocked; existing usable selections are preserved. The result is **acquired-only**, not a ready workspace, including after refresh/reopen.
 
-```bash
-squad init
-```
+**SquadDash does not run vanilla 2.x `init`.** Source inspection found writes to user configuration outside the workspace. Initialization, doctor/host repair and workspace upgrade remain unavailable for 2.x; do not bypass these limits using force, migration or manual host casting edits. Open an existing supported team workspace instead. See [new acquisition](installation.md#new-squad-acquisition).
 
-This creates:
+**Legacy initialization only:** an eligible older runtime (0.12/0.13/1.x) and safe observed legacy state can permit explicit initialization. The following examples/screenshots describe that legacy workflow, not new 2.x acquisition. Legacy team state includes:
 - `.squad/team.md` — Your AI team roster
 - `.squad/routing.md` — Routing rules for work assignment
 - `.squad/config.json` — Squad configuration
@@ -69,7 +67,7 @@ The blue quick-reply buttons at the bottom of the transcript let you choose the 
 
 #### What Gets Added to `.gitignore`
 
-During initialization, SquadDash automatically adds entries to your `.gitignore` to exclude Squad runtime and user-local data that should never be tracked by git:
+During qualified legacy initialization, SquadDash adds entries to `.gitignore` to exclude runtime and user-local data. Passive opening and acquired-only 2.x do not perform this initialization:
 
 ```
 .squad/inbox/              # User inbox messages (ephemeral, user-local)
@@ -101,7 +99,9 @@ You'll see:
 
 ## Setting Up Your First Team
 
-Edit `.squad/team.md` to define your agents. Example:
+This is a **legacy format example**, not a managed-state repair procedure. Host/AI direct team edits require both a qualified older runtime and safe legacy ownership; 2.x, managed and uncertain state stay protected. For existing 2.0.0 teams use only the explicitly confirmed, admitted [Cast workflow](../features/casting-agents.md). This does not enable fresh 2.x initialization.
+
+An older-runtime team roster can look like:
 
 ```markdown
 # Squad Team
@@ -114,7 +114,7 @@ Edit `.squad/team.md` to define your agents. Example:
 | Bob | Frontend Specialist | agents/bob/charter.md | active |
 ```
 
-Create charter files in `.squad/agents/{name}/charter.md`:
+A legacy charter in `.squad/agents/{name}/charter.md` can look like:
 
 ```markdown
 # Alice — Backend Specialist
@@ -126,7 +126,7 @@ You are Alice, the backend specialist. You handle API design, database schema, a
 
 ## Routing Configuration
 
-Edit `.squad/routing.md` to define who handles what:
+The corresponding legacy `.squad/routing.md` format defines who handles what (the same ownership restrictions apply):
 
 ```markdown
 # Work Routing
