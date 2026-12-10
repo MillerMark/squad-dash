@@ -1023,14 +1023,24 @@ internal sealed class TranscriptConversationManager {
         if (demandGeneration != _viewportDemandGeneration)
             return applied;
 
-        var adjacentIndices = fillForwardAtTop
-            ? _coordinatorMaterialization.GetForwardViewportFillIndices(index, _getViewportHeight())
-            : Enumerable.Range(1, 2)
-                .Select(distance => index + distance * direction)
-                .Where(candidate => candidate >= 0 && candidate < _coordinatorMaterialization.Count)
-                .Where(candidate => !_coordinatorMaterialization.IsMaterialized(candidate))
-                .ToArray();
-        if (adjacentIndices.Count > 0)
+        // The pointer is sampled at the top of the viewport, so visible content always
+        // extends forward in document order regardless of the gesture direction. Filling
+        // only in the wheel/thumb direction can strand newer placeholders after an upward
+        // correction: the user stops moving, no further ScrollChanged event arrives, and
+        // those visible slots remain static. Fill the viewport first, then prefetch the two
+        // directional neighbors that make continued scrolling feel immediate.
+        var viewportIndices = _coordinatorMaterialization.GetForwardViewportFillIndices(
+            index,
+            _getViewportHeight());
+        var directionalIndices = Enumerable.Range(1, 2)
+            .Select(distance => index + distance * direction)
+            .Where(candidate => candidate >= 0 && candidate < _coordinatorMaterialization.Count)
+            .Where(candidate => !_coordinatorMaterialization.IsMaterialized(candidate));
+        var adjacentIndices = viewportIndices
+            .Concat(directionalIndices)
+            .Distinct()
+            .ToArray();
+        if (adjacentIndices.Length > 0)
             applied |= await MaterializeCoordinatorIndicesAsync(
                 adjacentIndices,
                 DispatcherPriority.Background,
@@ -1038,7 +1048,7 @@ internal sealed class TranscriptConversationManager {
                 cancellationToken);
         SquadDashTrace.Write(TraceCategory.Performance,
             $"VIRTUAL_VIEWPORT_DEMAND index={index} direction={direction} topFill={fillForwardAtTop} " +
-            $"adjacent={adjacentIndices.Count} applied={applied}");
+            $"viewport={viewportIndices.Count} adjacent={adjacentIndices.Length} applied={applied}");
         return applied;
     }
 

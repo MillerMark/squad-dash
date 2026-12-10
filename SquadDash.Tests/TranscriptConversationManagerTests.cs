@@ -2484,6 +2484,45 @@ internal sealed class TranscriptConversationManagerTests {
     }
 
     [Test, Apartment(ApartmentState.STA)]
+    public void VirtualWindow_UpwardDemandStillFillsNewerVisiblePlaceholders()
+    {
+        var origin = new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.Zero);
+        var turns = Enumerable.Range(0, 12)
+            .Select(index => MakeTurn(index == 9 ? "boundary-9" : $"response-{index}") with
+            {
+                StartedAt = origin.AddMinutes(index),
+                IsSessionBoundary = index == 9,
+            })
+            .ToArray();
+        var rendered = new List<string>();
+        var manager = MakeManager(
+            renderPersistedTurn: (thread, turn, _) =>
+            {
+                rendered.Add(turn.ResponseText);
+                thread.Document.Blocks.Add(new Paragraph(new Run(turn.ResponseText)));
+            },
+            getViewportHeight: () => 120);
+        manager.ConversationState = manager.ConversationState with { Turns = turns };
+        manager.ResetCoordinatorWindowAroundAnchor(turns[8].StartedAt);
+        rendered.Clear();
+
+        var viewportTop = manager.GetCoordinatorTurnPointer(turns[8].StartedAt);
+        CompleteDispatcherTask(manager.MaterializeCoordinatorViewportAsync(
+            viewportTop,
+            verticalChange: -100));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(manager.IsTurnRendered(9), Is.True,
+                "The session boundary below the viewport top must render even during upward input.");
+            Assert.That(manager.IsTurnRendered(10), Is.True,
+                "A newer visible turn must not remain a static placeholder when upward input stops.");
+            Assert.That(manager.IsTurnRendered(5), Is.False,
+                "Directional prefetch must remain bounded instead of expanding distant history.");
+        });
+    }
+
+    [Test, Apartment(ApartmentState.STA)]
     public void VirtualWindow_BottomFollowPinsEveryPlaceholderReplacementToCurrentTail()
     {
         var origin = new DateTimeOffset(2026, 11, 19, 12, 0, 0, TimeSpan.Zero);
