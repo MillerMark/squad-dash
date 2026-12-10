@@ -918,8 +918,17 @@ internal sealed class TranscriptScrollController
             (pendingScrollToEnd ? "  [pendingScrollRequest — lock suppressed]" : "") +
             (wasScrolledAway != IsUserScrolledAway ? "  *** corrected ***" : ""));
 
-        if (IsUserScrolledAway && !wasScrolledAway)
+        // Activation is also the recovery point for an affordance that may have
+        // auto-hidden while the app was inactive.  A locked viewport must always
+        // make the button available again, even when the lock state itself did not
+        // change during this call.
+        if (IsUserScrolledAway)
+        {
             ShowScrollButton();
+            QueueViewportMaterialization(
+                verticalChange: 0,
+                fillForwardAtTop: sv.VerticalOffset <= 1);
+        }
         else if (!IsUserScrolledAway && wasScrolledAway)
             HideScrollButton(immediate: true);
     }
@@ -1055,8 +1064,8 @@ internal sealed class TranscriptScrollController
     /// subscribes to its <see cref="ScrollViewer.ScrollChanged"/> event.
     /// Safe to call multiple times: if the template produced a new ScrollViewer (e.g.
     /// after an RDP reconnect that rebuilt the visual tree), the old subscription is
-    /// removed and a new one is established.  Also corrects <see cref="IsUserScrolledAway"/>
-    /// to match the actual scroll position so the button shows immediately if needed.
+    /// removed and a new one is established. Replacements preserve the old viewer's
+    /// tail-follow or reading intent instead of treating their initial offset as input.
     /// </summary>
     private void WireScrollViewer()
     {
@@ -1075,11 +1084,20 @@ internal sealed class TranscriptScrollController
             return;
         }
 
+        // Capture semantic viewport ownership before detaching the old template part.
+        // A replacement ScrollViewer starts at offset zero even when the old viewer was
+        // following the tail.  Its initial geometry is therefore not evidence that the
+        // user intentionally scrolled away.
+        var oldSv = _sv;
+        var isReplacement = oldSv is not null;
+        var wasScrolledAway = IsUserScrolledAway;
+        var previousOffset = oldSv?.VerticalOffset ?? 0;
+
         // Unsubscribe from the old instance (if any) to avoid duplicate events.
-        if (_sv is not null)
+        if (oldSv is not null)
         {
-            _sv.ScrollChanged -= OnScrollChanged;
-            _sv.PreviewMouseDown -= OnScrollViewerPreviewMouseDown;
+            oldSv.ScrollChanged -= OnScrollChanged;
+            oldSv.PreviewMouseDown -= OnScrollViewerPreviewMouseDown;
             SquadDashTrace.Write(TraceCategory.Scroll, "WireScrollViewer: old ScrollViewer instance detached (template was re-applied).");
         }
 
@@ -1088,12 +1106,48 @@ internal sealed class TranscriptScrollController
         _sv.PreviewMouseDown += OnScrollViewerPreviewMouseDown;
         _inactiveSelectionAdorner.RefreshScrollViewerSubscription();
 
-        // After re-wiring, correct IsUserScrolledAway to match the actual scroll
-        // position. An RDP reconnect can leave the viewport at the top while our flag
-        // still reflects the pre-disconnect state (false = at bottom). Without this
-        // correction the button never appears on the reconnected session.
+        if (isReplacement)
+        {
+            CancelPendingViewportPreservation("scroll viewer replaced");
+            IsUserScrolledAway = wasScrolledAway;
+
+            SquadDashTrace.Write(TraceCategory.Scroll,
+                $"WireScrollViewer: replacement wired. previousOffset={previousOffset:0.#}px" +
+                $"  newScrollableH={newSv.ScrollableHeight:0.#}px  newVerticalOffset={newSv.VerticalOffset:0.#}px" +
+                $"  preservingLocked={wasScrolledAway}");
+
+            if (wasScrolledAway)
+            {
+                // Preserve a deliberate reading position across the new template and
+                // demand-load its virtualized turn. The old absolute offset is the best
+                // available fallback when WPF has discarded the old visual-tree anchor.
+                ShowScrollButton();
+                _ = _dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, () =>
+                {
+                    if (!ReferenceEquals(_sv, newSv))
+                        return;
+                    RestoreViewportAnchorOffset(previousOffset);
+                    QueueViewportMaterialization(
+                        verticalChange: 0,
+                        fillForwardAtTop: newSv.VerticalOffset <= 1);
+                });
+            }
+            else
+            {
+                // The old viewer was following the tail. Keep that intent and move the
+                // replacement viewer after its document has completed layout instead of
+                // converting its transient offset-zero state into a reading lock.
+                HideScrollButton(immediate: true);
+                RequestScrollToEnd();
+            }
+
+            return;
+        }
+
+        // On first wiring there is no prior semantic viewport state to preserve, so
+        // synchronize from the viewer's actual geometry.
         double distFromBottom = _sv.ScrollableHeight - _sv.VerticalOffset;
-        bool wasScrolledAway = IsUserScrolledAway;
+        wasScrolledAway = IsUserScrolledAway;
         IsUserScrolledAway = distFromBottom > NearBottomThreshold;
 
         SquadDashTrace.Write(TraceCategory.Scroll,

@@ -301,6 +301,94 @@ internal sealed class TranscriptScrollControllerTests
         });
     }
 
+    [Test]
+    public void ScrollViewerRewire_TailFollowing_RestoresReplacementToBottom()
+    {
+        WpfTestContext.Run(() =>
+        {
+            using var host = BuildHostWithTranscript();
+            var controller = new TranscriptScrollController(host.RichTextBox, Dispatcher.CurrentDispatcher);
+
+            controller.ScrollToBottom();
+            PumpDispatcher();
+            Assert.That(controller.IsUserScrolledAway, Is.False, "Test setup must be following the tail.");
+
+            var replacement = ReapplyTranscriptTemplate(host.RichTextBox);
+            Assert.That(replacement, Is.Not.SameAs(host.ScrollViewer),
+                "Test setup must replace the template-owned ScrollViewer.");
+            PumpDispatcher();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(controller.IsUserScrolledAway, Is.False,
+                    "A replacement viewer's transient offset zero must not become a reading lock.");
+                Assert.That(replacement.VerticalOffset, Is.EqualTo(replacement.ScrollableHeight).Within(2.0),
+                    "Tail-follow mode must restore the replacement viewer to the document end.");
+            });
+        });
+    }
+
+    [Test]
+    public void ScrollViewerRewire_ReadingLock_RestoresOffsetAndMaterializesViewport()
+    {
+        WpfTestContext.Run(() =>
+        {
+            using var host = BuildHostWithTranscript();
+            var controller = new TranscriptScrollController(host.RichTextBox, Dispatcher.CurrentDispatcher);
+            var materializationRequests = 0;
+            controller.RequestMaterializeViewport = (_, _, _) => materializationRequests++;
+
+            controller.ScrollToOffset(host.ScrollViewer.ScrollableHeight * 0.35);
+            PumpDispatcher();
+            var readingOffset = host.ScrollViewer.VerticalOffset;
+            Assert.That(controller.IsUserScrolledAway, Is.True, "Test setup must establish a reading lock.");
+            materializationRequests = 0;
+
+            var replacement = ReapplyTranscriptTemplate(host.RichTextBox);
+            PumpDispatcher();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(controller.IsUserScrolledAway, Is.True,
+                    "Template replacement must preserve an intentional reading lock.");
+                Assert.That(replacement.VerticalOffset, Is.EqualTo(readingOffset).Within(2.0),
+                    "The replacement viewer should recover the prior absolute reading offset.");
+                Assert.That(materializationRequests, Is.EqualTo(1),
+                    "A restored virtualized viewport must demand-load its visible turn.");
+            });
+        });
+    }
+
+    [Test]
+    public void SyncScrollState_LockedViewport_ReshowsAutoHiddenBottomButton()
+    {
+        WpfTestContext.Run(() =>
+        {
+            using var host = BuildHostWithTranscript();
+            var controller = new TranscriptScrollController(host.RichTextBox, Dispatcher.CurrentDispatcher);
+            var button = new Button { Visibility = Visibility.Collapsed, Opacity = 0 };
+            var materializationRequests = 0;
+            controller.SetScrollToBottomButton(button);
+            controller.RequestMaterializeViewport = (_, _, _) => materializationRequests++;
+
+            controller.ScrollToOffset(host.ScrollViewer.ScrollableHeight * 0.35);
+            PumpDispatcher();
+            Assert.That(controller.IsUserScrolledAway, Is.True, "Test setup must establish a reading lock.");
+            materializationRequests = 0;
+
+            controller.SyncScrollState();
+            PumpDispatcherThroughBackground();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(button.Visibility, Is.EqualTo(Visibility.Visible),
+                    "Activation must restore the bottom affordance after it auto-hid while inactive.");
+                Assert.That(materializationRequests, Is.EqualTo(1),
+                    "Activation must materialize a viewport that moved without a user-scroll event.");
+            });
+        });
+    }
+
     private static HostHandle BuildHostWithTranscript()
     {
         var rtb = new RichTextBox
@@ -322,6 +410,31 @@ internal sealed class TranscriptScrollControllerTests
             ?? throw new AssertionException("Failed to resolve transcript ScrollViewer.");
 
         return new HostHandle(rtb, scrollViewer);
+    }
+
+    private static ScrollViewer ReapplyTranscriptTemplate(RichTextBox richTextBox)
+    {
+        var originalTemplate = richTextBox.Template
+            ?? throw new AssertionException("Transcript template was not available for reapplication.");
+
+        // Force WPF to discard the original template-owned PART_ContentHost and create
+        // a distinct ScrollViewer from the same production template.
+        richTextBox.Template = new ControlTemplate(typeof(RichTextBox));
+        richTextBox.ApplyTemplate();
+        richTextBox.Template = originalTemplate;
+        richTextBox.ApplyTemplate();
+        richTextBox.Measure(new Size(640, 320));
+        richTextBox.Arrange(new Rect(0, 0, 640, 320));
+        richTextBox.UpdateLayout();
+
+        var replacement = richTextBox.Template?.FindName("PART_ContentHost", richTextBox) as ScrollViewer
+            ?? FindScrollViewer(richTextBox)
+            ?? throw new AssertionException("Replacement transcript ScrollViewer was not created.");
+
+        // A real template rebuild re-raises Loaded; reproduce that notification so the
+        // controller discovers and wires the replacement template part.
+        richTextBox.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent, richTextBox));
+        return replacement;
     }
 
     private static FlowDocument BuildDocument()
