@@ -51356,7 +51356,7 @@ public partial class MainWindow : Window
         if (string.Equals(routeMode, "start_coordinator", StringComparison.OrdinalIgnoreCase))
         {
             return new QuickReplyRoutingDecision(
-                "Keep this quick-reply follow-up with the Coordinator. Carry out the user's selected next step directly: " + trimmedOption,
+                "Keep this quick-reply follow-up with the Coordinator as orchestration owner. Carry out the user's selected next step, delegating when required by the host protocol or specialist routing instructions: " + trimmedOption,
                 null,
                 routeMode,
                 null,
@@ -52483,11 +52483,17 @@ public partial class MainWindow : Window
             var pendingLaunch = CreatePendingQuickReplyLaunch(payload);
             _pendingQuickReplyLaunch = pendingLaunch;
             var promptText = payload.Option.Trim();
-            var requiresNamedAgentDelegation = QuickReplyAgentLaunchPolicy.RequiresObservedNamedAgentLaunch(
+            var requiresObservedNamedAgentLaunch = QuickReplyAgentLaunchPolicy.RequiresObservedNamedAgentLaunch(
                 payload.RouteMode,
                 payload.TargetAgentHandle);
+            var requiresCoordinatorMediatedPlanningLaunch =
+                QuickReplyAgentLaunchPolicy.RequiresCoordinatorMediatedPlanningLaunch(
+                    payload.RouteMode,
+                    payload.TargetAgentHandle);
             _pendingSupplementalPromptInstruction = null;
-            _pendingQuickReplyRoutingInstruction = requiresNamedAgentDelegation || string.IsNullOrWhiteSpace(payload.RoutingInstruction)
+            _pendingQuickReplyRoutingInstruction =
+                requiresObservedNamedAgentLaunch && !requiresCoordinatorMediatedPlanningLaunch ||
+                string.IsNullOrWhiteSpace(payload.RoutingInstruction)
                 ? null
                 : payload.RoutingInstruction.Trim();
             SquadDashTrace.Write(
@@ -52496,7 +52502,7 @@ public partial class MainWindow : Window
                     ? $"Quick reply selected option='{payload.Option.Trim()}' routed=coordinator mode={payload.RouteMode ?? "(legacy)"}"
                     : $"Quick reply selected option='{payload.Option.Trim()}' routed={payload.ContinuationAgentLabel} mode={payload.RouteMode ?? "(legacy)"}");
             SquadDashTrace.Write("UI", "Prompt sent: quick reply button");
-            if (requiresNamedAgentDelegation)
+            if (requiresObservedNamedAgentLaunch && !requiresCoordinatorMediatedPlanningLaunch)
             {
                 SquadDashTrace.Write(
                     "Routing",
@@ -52517,6 +52523,12 @@ public partial class MainWindow : Window
             }
             else
             {
+                if (requiresCoordinatorMediatedPlanningLaunch)
+                {
+                    SquadDashTrace.Write(
+                        "Routing",
+                        $"Planning quick reply entering coordinator-mediated launch target={payload.TargetAgentHandle?.Trim().TrimStart('@') ?? "(unknown)"} option='{promptText}'");
+                }
                 await _pec.ExecutePromptAsync(promptText, addToHistory: true, clearPromptBox: false,
                     targetWorkstreamIdOverride: payload.WorkstreamStableId);
             }

@@ -29,6 +29,22 @@ internal sealed class QuickReplyAgentLaunchPolicyTests {
         Assert.That(result, Is.False);
     }
 
+    [TestCase("start_named_agent", "rory", true)]
+    [TestCase("start_named_agent", "@RORY", true)]
+    [TestCase("continue_current_agent", "rory", false)]
+    [TestCase("start_named_agent", "lyra-morn", false)]
+    [TestCase("start_coordinator", "rory", false)]
+    public void RequiresCoordinatorMediatedPlanningLaunch_OnlyInterceptsNewRoryRoutes(
+        string routeMode,
+        string targetAgentHandle,
+        bool expected) {
+        var result = QuickReplyAgentLaunchPolicy.RequiresCoordinatorMediatedPlanningLaunch(
+            routeMode,
+            targetAgentHandle);
+
+        Assert.That(result, Is.EqualTo(expected));
+    }
+
     [Test]
     public void MatchesExpectedAgent_AcceptsHandleAndDisplayNameMatches() {
         var byHandle = new SquadSdkEvent {

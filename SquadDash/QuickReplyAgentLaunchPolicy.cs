@@ -1,6 +1,15 @@
 namespace SquadDash;
 
 internal static class QuickReplyAgentLaunchPolicy {
+    public static bool RequiresCoordinatorMediatedPlanningLaunch(
+        string? routeMode,
+        string? targetAgentHandle) =>
+        string.Equals(routeMode?.Trim(), "start_named_agent", StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(
+            NormalizeHandle(targetAgentHandle),
+            SquadPlanningWorkspaceRepairService.AgentFolderName,
+            StringComparison.OrdinalIgnoreCase);
+
     public static bool RequiresObservedNamedAgentLaunch(string? routeMode, string? targetAgentHandle) =>
         IsDirectNamedAgentRoute(routeMode) &&
         !string.IsNullOrWhiteSpace(targetAgentHandle);

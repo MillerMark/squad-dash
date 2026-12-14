@@ -185,6 +185,8 @@ internal sealed class PlanningSpecialistInstructionsTests
             Assert.That(guidance, Does.Contain("`.squad/routing.md`"));
             Assert.That(guidance, Does.Contain("`delegate_roster_agent`"));
             Assert.That(guidance, Does.Contain("built-in named Planning Architect, `rory`"));
+            Assert.That(guidance, Does.Contain("`start_coordinator`, never `start_named_agent` for Rory"));
+            Assert.That(guidance, Does.Contain("direct quick-reply launch cannot establish"));
             Assert.That(guidance, Does.Contain("Do not author even a small or mechanical plan delta"));
             Assert.That(guidance, Does.Contain("do not\n   replace Rory with a generic `task` worker"));
             Assert.That(guidance, Does.Contain("STAGED_PLAN_REVISION_REQUEST_JSON routing"));

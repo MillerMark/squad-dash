@@ -51,6 +51,11 @@ internal static class PlanningSpecialistInstructions
                Do not author even a small or mechanical plan delta in the Coordinator voice, and do not
                replace Rory with a generic `task` worker. This keeps plan authorship on the configured
                spawned-named-agent model profile.
+               When offering a quick reply that creates, corrects, or revises a plan, use
+               `start_coordinator`, never `start_named_agent` for Rory. The Coordinator turn supplies the
+               live host protocol and then delegates to Rory; a direct quick-reply launch cannot establish
+               that plan transaction. Make the action label identify the concrete plan operation, not the
+               internal routing step.
             2. Read `.squad/team.md` and `.squad/routing.md` before delegating so Rory receives the current
                roster, ownership, and workspace customizations. Rory plans work for those specialists but
                must not be assigned implementation or verification merely because Rory authored the plan.
