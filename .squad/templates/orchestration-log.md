@@ -24,4 +24,4 @@
 2. **Log BEFORE spawning.** The entry must exist before the agent runs.
 3. **Update outcome AFTER the agent completes.** Fill in the Outcome field.
 4. **Never delete or edit past entries.** Append-only.
-5. **If a reviewer rejects work,** log the rejection as a new entry with the revision agent.
+5. **If a reviewer rejects work,** log the rejection evidence and the correction assignment. Route ordinary rework to the original author and name a different qualified verifier. If reassigned, record the qualifying exception and the complete context transferred to the replacement.

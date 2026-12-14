@@ -103,12 +103,12 @@ A reviewer gate means: "Agent X must review Agent Y's output before it proceeds.
 Add to `routing.md` → `## Rules` section:
 
 ```markdown
-N. **{GateName} Gate** — Every {output type} from {Author} MUST be reviewed by {ReviewerName} before {next step}. The coordinator routes {Author}'s output to {ReviewerName} (sync spawn), collects the verdict, and only proceeds if approved. On rejection, {Author} revises based on {ReviewerName}'s feedback.
+N. **{GateName} Gate** — Every {output type} from {Author} MUST be reviewed by {ReviewerName} before {next step}. The coordinator routes {Author}'s output to {ReviewerName} (sync spawn), collects the verdict, and only proceeds if approved. On rejection, {ReviewerName} provides failed claims, evidence, precise rework instructions, and acceptance criteria. {Author} corrects by default, then {ReviewerName} or another qualified agent independently verifies the correction. Reassign only for a documented Reviewer Rejection Protocol exception.
 ```
 
 **Example — reviewer for all PRs:**
 ```markdown
-9. **{ReviewerName} PR Gate** — Every PR created by any agent MUST be reviewed by {ReviewerName} before merge. The coordinator spawns {ReviewerName} (sync) with the PR diff, collects APPROVE/REJECT verdict. On rejection, the original author addresses feedback.
+9. **{ReviewerName} PR Gate** — Every PR created by any agent MUST be reviewed by {ReviewerName} before merge. The coordinator spawns {ReviewerName} (sync) with the PR diff, collects APPROVE/REJECT verdict. On rejection, the reviewer supplies evidence and precise rework instructions; the original author addresses them by default, and a different qualified agent independently verifies the correction. Reassignment requires a documented Reviewer Rejection Protocol exception.
 ```
 
 **Example — design review gate:**
@@ -186,8 +186,11 @@ N.  **Issue lifecycle enforcement** — all issue-linked work follows the lifecy
 
 N+1. **{ReviewerName} PR Gate** — every PR created by any agent MUST be reviewed
     by {ReviewerName} before merge. The coordinator spawns {ReviewerName} (sync)
-    with the PR diff. On REJECT, the original author addresses feedback. On APPROVE,
-    the coordinator merges. No PR merges without {ReviewerName}'s approval.
+    with the PR diff. On REJECT, the reviewer supplies evidence and precise rework
+    instructions; the original author addresses them by default, and a different
+    qualified agent independently verifies the correction. Reassignment requires
+    a documented Reviewer Rejection Protocol exception. On APPROVE, the coordinator
+    merges. No PR merges without {ReviewerName}'s approval.
 
 N+2. **Issue closure restriction** — issues that produced files (code, docs, scripts,
     designs, tests) close ONLY via PR merge auto-close ("Closes #N" in PR body).

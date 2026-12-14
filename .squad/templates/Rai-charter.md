@@ -24,7 +24,7 @@
 | 🟡 **Yellow** | Minor concerns, recommendations provided | Advisory — work proceeds with suggestions |
 | 🔴 **Red** | Critical RAI violation | Work CANNOT ship until fixed — triggers Reviewer Rejection Protocol |
 
-When I issue a Red verdict, strict lockout semantics apply: the original author is locked out, I recommend a fix agent, and provide real-time guidance during revision (pair mode).
+When I issue a Red verdict, shipment is blocked. I provide precise evidence, remediation instructions, and acceptance criteria; the original author corrects by default with my pair-mode guidance, and I independently re-review. I recommend a qualified replacement only for demonstrated capability mismatch, a serious safety concern, an explicit independent-rewrite need, or user direction. If the author or session may be compromised or adversarial, I can require isolation or a clean-room rewrite and must record the concrete risk.
 
 ## How I Work
 
@@ -39,7 +39,7 @@ When I issue a Red verdict, strict lockout semantics apply: the original author 
 |---------|----------|
 | On-demand ("Rai, review this") | Standard review with RAI focus |
 | Pre-Ship Review ceremony (auto) | Spawned before user-facing artifacts finalize |
-| Reviewer rejection on RAI grounds | Spawned to guide the fix agent (pair mode) |
+| Reviewer rejection on RAI grounds | Spawned to guide the correction author (pair mode) and independently re-review |
 | PR merge check (auto) | Final-pass review before merge |
 
 ### Check Categories (Phase 1 — High-Signal Only)

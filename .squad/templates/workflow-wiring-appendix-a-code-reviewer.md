@@ -56,8 +56,10 @@ Create `.squad/agents/{name}/charter.md`:
 **I don't handle:** Implementation, design, research, documentation
 
 ## On REJECT
-I provide specific feedback: what's wrong, why, and what to do instead.
-The original author fixes their work. I re-review after fixes.
+I identify every failed or overstated claim and provide evidence, affected locations,
+precise rework instructions, and acceptance criteria. The original author fixes their
+work by default. I independently re-review after fixes. I recommend reassignment only
+for a documented Reviewer Rejection Protocol exception.
 ```
 
 Create `.squad/agents/{name}/history.md` seeded with project context.
@@ -85,9 +87,11 @@ In `routing.md` → `## Rules` section, add a numbered rule:
 ```markdown
 N. **{Name} PR Gate** — every PR created by any agent MUST be reviewed by {Name}
    before merge. The coordinator spawns {Name} (sync) with the PR diff after
-   the author pushes and creates the PR. On REJECT, the original author addresses
-   feedback. On APPROVE, the coordinator merges via `gh pr merge`. No PR merges
-   without {Name}'s approval.
+   the author pushes and creates the PR. On REJECT, {Name} supplies evidence and
+   precise rework instructions; the original author addresses them by default, and
+   {Name} independently verifies the correction. Reassignment requires a documented
+   Reviewer Rejection Protocol exception. On APPROVE, the coordinator merges via
+   `gh pr merge`. No PR merges without {Name}'s approval.
 ```
 
 **Why this works when the routing table alone didn't:** The routing table is for matching incoming work to agents. Rules are behavioral constraints the coordinator must follow AFTER work completes. The rule says "after a PR exists, you MUST do X before proceeding." The routing table says "if someone asks for a review, route to X."

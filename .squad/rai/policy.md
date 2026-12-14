@@ -21,3 +21,11 @@
 - Green: no issue detected.
 - Yellow: advisory concern, incomplete review, or low-confidence finding.
 - Red: critical issue that must be fixed before shipping.
+
+## Red Remediation
+
+- Rai records the exact violation, affected artifact, evidence, precise remediation instructions, and acceptance criteria.
+- The original author corrects the work by default, preserving the task charter, history, and specialist context, when continued participation is safe.
+- Rai independently re-reviews the correction before the work can ship.
+- Reassign only for demonstrated capability mismatch, a serious safety concern, an explicit need for an independent rewrite, or user direction. A replacement must be suitably qualified and receive the complete task contract, relevant context, failed claims, evidence, and reviewer feedback.
+- If an author, session, or artifact may be compromised or adversarial, isolate it and require a qualified safety specialist or clean-room rewrite. Record the concrete risk and scope of exclusion; do not apply this stricter treatment to ordinary rejected work.

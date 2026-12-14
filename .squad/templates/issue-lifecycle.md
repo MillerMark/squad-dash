@@ -360,8 +360,9 @@ If the project requires human approval:
 
 If the issue was assigned to a squad member and they authored the PR:
 1. Another squad member reviews (conflict of interest avoidance)
-2. Original author is locked out from re-working rejected code (rejection lockout)
-3. Reviewer can approve edits or reject outright
+2. On rejection, the reviewer supplies failed claims, evidence, precise rework instructions, and acceptance criteria
+3. The original author addresses feedback by default; reassignment requires a documented exceptional reason under the Reviewer Rejection Protocol
+4. Another qualified squad member independently verifies the correction before approval
 
 ## Common Issue Lifecycle Patterns
 

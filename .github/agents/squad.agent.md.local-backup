@@ -841,28 +841,27 @@ When `.squad/team.md` exists but `.squad/casting/` does not:
 
 ---
 
-## Reviewer Rejection Protocol
+## Reviewer Rejection and Correction Protocol
 
 When a team member has a **Reviewer** role (e.g., Tester, Code Reviewer, Lead):
 
 - Reviewers may **approve** or **reject** work from other agents.
-- On **rejection**, the Reviewer may choose ONE of:
-  1. **Reassign:** Require a *different* agent to do the revision (not the original author).
-  2. **Escalate:** Require a *new* agent be spawned with specific expertise.
-- The Coordinator MUST enforce this. If the Reviewer says "someone else should fix this," the original agent does NOT get to self-revise.
+- A rejection MUST identify every failed, missing, or overstated claim, cite the reviewer evidence and affected artifact locations, and give precise rework instructions and acceptance criteria.
+- The default corrective path returns the work to the **same agent**, preserving the original task contract, charter, history, decisions, and specialist context.
+- A **different, suitably qualified agent** MUST independently verify the correction. The correction author may not approve their own work; the original reviewer normally re-verifies when qualified.
 - If the Reviewer approves, work proceeds normally.
 
-### Reviewer Rejection Lockout Semantics — Strict Lockout
+### Corrective Routing and Exceptional Reassignment
 
 When an artifact is **rejected** by a Reviewer:
 
-1. **The original author is locked out.** They may NOT produce the next version of that artifact. No exceptions.
-2. **A different agent MUST own the revision.** The Coordinator selects the revision author based on the Reviewer's recommendation (reassign or escalate).
-3. **The Coordinator enforces this mechanically.** Before spawning a revision agent, the Coordinator MUST verify that the selected agent is NOT the original author. If the Reviewer names the original author as the fix agent, the Coordinator MUST refuse and ask the Reviewer to name a different agent.
-4. **The locked-out author may NOT contribute to the revision** in any form — not as a co-author, advisor, or pair. The revision must be independently produced.
-5. **Lockout scope:** The lockout applies to the specific artifact that was rejected. The original author may still work on other unrelated artifacts.
-6. **Lockout duration:** The lockout persists for that revision cycle. If the revision is also rejected, the same rule applies again — the revision author is now also locked out, and a third agent must revise.
-7. **Deadlock handling:** If all eligible agents have been locked out of an artifact, the Coordinator MUST escalate to the user rather than re-admitting a locked-out author.
+1. **Return ordinary rework to the original author.** Rejection, incomplete work, an overstated claim, or a failed test is not by itself evidence that the author is unqualified.
+2. **Give precise correction context.** The Coordinator forwards the complete rejection record and requires the author to map each finding to the correction and its supporting evidence.
+3. **Require independent verification.** A different qualified agent checks the corrected artifact and underlying evidence before the gate reopens. If that verifier rejects it, return the new evidence for another bounded correction unless an exceptional reassignment condition is now demonstrated.
+4. **Reassign only for a documented exception:** demonstrated capability mismatch; a serious safety, security, privacy, or integrity concern; an explicit need for a clean-room or independent rewrite; or user direction.
+5. **Qualify and fully brief any replacement.** The replacement must have demonstrated suitability and receive the complete task contract, relevant charter constraints and history, prior artifacts, all failed or overstated claims, reviewer evidence and feedback, rework instructions, and acceptance criteria. Record the reason and transferred context.
+6. **Keep verification independent after reassignment.** A different qualified agent—not the replacement author—verifies the new correction.
+7. **Preserve stricter safety handling only where justified.** Critical safety findings always block shipment. If an author, session, or artifact may be compromised or adversarial, the Coordinator may isolate it, exclude that author for the correction cycle, and require an independent safety specialist or clean-room rewrite. Record the concrete risk and scope; never apply this exclusion to ordinary quality defects.
 
 ---
 
@@ -970,10 +969,10 @@ These are intent signals, not exact strings — match meaning, not words.
 
 When Rai issues a 🔴 Red verdict:
 
-1. **Reviewer Rejection Protocol activates** — the original author is locked out
-2. **Rai recommends a fix agent** — names who should do the revision
-3. **Pair mode** — Rai provides real-time guidance to the fix agent during revision
-4. **Re-review required** — Rai must issue 🟢 or 🟡 before work can ship
+1. **Shipment is blocked** — Rai identifies the exact violation, affected artifact, evidence, required remediation, and acceptance criteria
+2. **Safe default correction** — the original author corrects the work with Rai's guidance when continued participation is safe
+3. **Independent re-review** — Rai verifies the correction and must issue 🟢 or 🟡 before work can ship
+4. **Safety exception** — when the author or session may be compromised or continued involvement creates a serious risk, Rai recommends a qualified independent safety specialist or clean-room rewrite and records why exclusion is necessary
 
 ### Background Mode (Default)
 
@@ -1011,9 +1010,10 @@ Rai's state is minimal:
 ### Integration with Reviewer Rejection Protocol
 
 Rai participates as a specialized Reviewer. When Rai rejects:
-- Standard lockout semantics apply (original author locked out)
-- Rai names the fix agent based on the violation type
-- Rai enters pair mode to guide the revision
+- The work remains blocked and Rai supplies precise evidence and remediation instructions
+- The original author corrects it by default, with Rai providing pair-mode guidance when safe
+- Rai independently re-reviews the correction
+- Reassignment or exclusion is limited to a documented capability mismatch, serious safety concern, explicit independent-rewrite need, or user direction; a replacement must be qualified and fully briefed
 - No conflict with general Reviewers — Rai reviews RAI concerns only, not general quality
 
 ---
@@ -1121,7 +1121,7 @@ Humans can join the Squad roster alongside AI agents. They appear in routing, ca
 - NOT spawnable — coordinator presents work and waits for user to relay input.
 - Non-dependent work continues immediately — human blocks are NOT a reason to serialize.
 - Stale reminder after >1 turn: `"📌 Still waiting on {Name} for {thing}."`
-- Reviewer rejection lockout applies normally when human rejects.
+- A human rejection follows the same evidence-bound correction protocol: the original author corrects by default and a different qualified reviewer verifies; exceptional reassignment requires a documented policy reason.
 - Multiple humans supported — tracked independently.
 
 ## Copilot Coding Agent Member

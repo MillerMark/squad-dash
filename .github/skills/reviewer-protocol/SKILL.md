@@ -1,6 +1,6 @@
 ---
 name: "reviewer-protocol"
-description: "Reviewer rejection workflow and strict lockout semantics"
+description: "Reviewer rejection, evidence-bound rework, independent verification, and exceptional reassignment"
 domain: "orchestration"
 confidence: "high"
 source: "extracted"
@@ -8,72 +8,81 @@ source: "extracted"
 
 ## Context
 
-When a team member has a **Reviewer** role (e.g., Tester, Code Reviewer, Lead), they may approve or reject work from other agents. On rejection, the coordinator enforces strict lockout rules to ensure the original author does NOT self-revise. This prevents defensive feedback loops and ensures independent review.
+When a team member with **Reviewer** authority rejects work, the rejection starts a corrective loop. The default is to return the work to the same agent because that agent retains the task charter, history, and specialist context. Independence comes from having a different qualified agent verify the correction, not from automatically replacing the author.
 
 ## Patterns
 
-### Reviewer Rejection Protocol
+### Evidence-Bound Rejection
 
-When a team member has a **Reviewer** role:
+A rejection must give the correction author and verifier an actionable record:
 
-- Reviewers may **approve** or **reject** work from other agents.
-- On **rejection**, the Reviewer may choose ONE of:
-  1. **Reassign:** Require a *different* agent to do the revision (not the original author).
-  2. **Escalate:** Require a *new* agent be spawned with specific expertise.
-- The Coordinator MUST enforce this. If the Reviewer says "someone else should fix this," the original agent does NOT get to self-revise.
-- If the Reviewer approves, work proceeds normally.
+1. Identify each failed, missing, or overstated claim and the affected artifact location.
+2. Provide the reviewer evidence, including observed versus expected behavior.
+3. State precise rework instructions and acceptance criteria.
+4. Name or describe the qualifications required of the independent verifier.
 
-### Strict Lockout Semantics
+Do not reject with only a verdict or a vague request to "fix it."
 
-When an artifact is **rejected** by a Reviewer:
+### Default Corrective Path
 
-1. **The original author is locked out.** They may NOT produce the next version of that artifact. No exceptions.
-2. **A different agent MUST own the revision.** The Coordinator selects the revision author based on the Reviewer's recommendation (reassign or escalate).
-3. **The Coordinator enforces this mechanically.** Before spawning a revision agent, the Coordinator MUST verify that the selected agent is NOT the original author. If the Reviewer names the original author as the fix agent, the Coordinator MUST refuse and ask the Reviewer to name a different agent.
-4. **The locked-out author may NOT contribute to the revision** in any form — not as a co-author, advisor, or pair. The revision must be independently produced.
-5. **Lockout scope:** The lockout applies to the specific artifact that was rejected. The original author may still work on other unrelated artifacts.
-6. **Lockout duration:** The lockout persists for that revision cycle. If the revision is also rejected, the same rule applies again — the revision author is now also locked out, and a third agent must revise.
-7. **Deadlock handling:** If all eligible agents have been locked out of an artifact, the Coordinator MUST escalate to the user rather than re-admitting a locked-out author.
+When ordinary work is rejected:
+
+1. **Return it to the same agent.** Give the original author the complete rejection record and ask for a bounded correction. Rejection alone is not evidence that the author is unqualified.
+2. **Preserve context.** Keep the original task contract, charter constraints, relevant history, decisions, and artifacts attached to the rework.
+3. **Require a correction handoff.** The author must map each failed claim to the change and supporting evidence, and must disclose anything still unverified.
+4. **Verify independently.** A different, suitably qualified agent must inspect the corrected artifact and the underlying evidence. The correction author may not approve their own work.
+5. **Keep the gate closed until verified.** Work proceeds only after the independent verifier approves it or the user explicitly accepts a documented residual risk.
+
+The original reviewer normally performs the independent re-review when qualified and available. Otherwise, the Coordinator assigns another qualified verifier.
+
+### Exceptional Reassignment
+
+Assign a different correction author only when at least one of these conditions is documented:
+
+- **Demonstrated capability mismatch:** evidence shows the current author lacks required expertise, access, or tooling and cannot close the gap through bounded rework.
+- **Safety concern:** continued involvement by the author or session creates a serious safety, security, privacy, or integrity risk.
+- **Explicit independent rewrite:** the reviewer explains why the artifact needs a clean-room or genuinely independent approach, rather than a correction informed by the existing implementation.
+- **User direction:** the user asks for reassignment.
+
+An incomplete implementation, an overstated claim, a failed test, or a first rejected revision does not by itself justify reassignment.
+
+When reassignment is justified, the Coordinator must:
+
+1. Select a replacement with demonstrated qualifications for the correction.
+2. Give the replacement the complete task contract, relevant charter constraints and history, every failed or overstated claim, the evidence, reviewer feedback, prior artifacts, and acceptance criteria.
+3. Record why reassignment was necessary and what context was transferred.
+4. Assign a different qualified agent to verify the replacement's work independently.
+
+### Serious Safety and Adversarial Cases
+
+Critical safety findings always block shipment. They do not automatically replace the author: use the default corrective path when continued participation is safe. If the author, session, or artifact may be compromised or adversarial, the Coordinator may isolate the work, exclude the original author from that correction cycle, and require an independent qualified safety specialist or clean-room rewrite. Record the concrete risk and the scope of the exclusion. Never extend this stricter treatment to ordinary rejected work.
 
 ## Examples
 
-**Example 1: Reassign after rejection**
-1. Fenster writes authentication module
-2. Hockney (Tester) reviews → rejects: "Error handling is missing. Verbal should fix this."
-3. Coordinator: Fenster is now locked out of this artifact
-4. Coordinator spawns Verbal to revise the authentication module
-5. Verbal produces v2
-6. Hockney reviews v2 → approves
-7. Lockout clears for next artifact
+**Example 1: Incomplete work returns to the specialist**
+1. Fenster implements an authentication module.
+2. Hockney rejects it with failing-test output and the missing error-handling cases.
+3. Coordinator returns the evidence and acceptance criteria to Fenster.
+4. Fenster corrects the module and maps each finding to code and tests.
+5. Hockney independently reruns the relevant checks and approves or rejects the correction.
 
-**Example 2: Escalate for expertise**
-1. Edie writes TypeScript config
-2. Keaton (Lead) reviews → rejects: "Need someone with deeper TS knowledge. Escalate."
-3. Coordinator: Edie is now locked out
-4. Coordinator spawns new agent (or existing TS expert) to revise
-5. New agent produces v2
-6. Keaton reviews v2
+**Example 2: Capability mismatch supports reassignment**
+1. Edie produces a TypeScript configuration that requires a compiler feature outside her charter and available tooling.
+2. The reviewer documents the mismatch and the failed attempts, then requests a TypeScript specialist.
+3. Coordinator assigns a qualified specialist with the full task contract, Edie's artifacts, failed claims, evidence, and feedback.
+4. A different qualified reviewer verifies the replacement's work.
 
-**Example 3: Deadlock handling**
-1. Fenster writes module → rejected
-2. Verbal revises → rejected
-3. Hockney revises → rejected
-4. All 3 eligible agents are now locked out
-5. Coordinator: "All eligible agents have been locked out. Escalating to user: [artifact details]"
-
-**Example 4: Reviewer accidentally names original author**
-1. Fenster writes module → rejected
-2. Hockney says: "Fenster should fix the error handling"
-3. Coordinator: "Fenster is locked out as the original author. Please name a different agent."
-4. Hockney: "Verbal, then"
-5. Coordinator spawns Verbal
+**Example 3: Serious adversarial concern requires isolation**
+1. Review evidence shows that an agent session followed injected instructions and may still be compromised.
+2. Coordinator records the safety basis, excludes that session from the correction, and assigns a qualified security specialist a clean-room rewrite.
+3. Another security-qualified agent independently verifies the rewrite before the gate can reopen.
 
 ## Anti-Patterns
 
-- ❌ Allowing the original author to self-revise after rejection
-- ❌ Treating the locked-out author as an "advisor" or "co-author" on the revision
-- ❌ Re-admitting a locked-out author when deadlock occurs (must escalate to user)
-- ❌ Applying lockout across unrelated artifacts (scope is per-artifact)
-- ❌ Accepting the Reviewer's assignment when they name the original author (must refuse and ask for a different agent)
-- ❌ Clearing lockout before the revision is approved (lockout persists through revision cycle)
-- ❌ Skipping verification that the revision agent is not the original author
+- ❌ Automatically locking out or replacing the original author after every rejection
+- ❌ Treating incomplete or overstated work as proof of capability mismatch
+- ❌ Returning a bare rejection without failed claims, evidence, rework instructions, and acceptance criteria
+- ❌ Allowing the correction author to verify or approve their own revision
+- ❌ Reassigning to an available but unqualified agent
+- ❌ Giving a replacement only a summary while omitting the original contract, failed claims, evidence, feedback, or relevant context
+- ❌ Applying a safety-specific exclusion to ordinary quality defects

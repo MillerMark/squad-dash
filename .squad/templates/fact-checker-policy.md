@@ -96,9 +96,9 @@ Decisions that affect other agents go to `.squad/decisions/inbox/fact-checker-{s
 
 When Fact Checker issues a ❌ Contradicted verdict on a user-facing artifact at Pre-Ship time:
 
-1. **Reviewer Rejection Protocol activates** — the original author is locked out
-2. **Fact Checker names the fix agent** — usually the agent that produced the unverified claim
-3. **Pair mode** — Fact Checker provides the citations / counter-evidence so the fix agent can revise with grounding
-4. **Re-verification required** — Fact Checker must issue ✅ or ⚠️ before the artifact can ship
+1. **Shipment is blocked with evidence** — Fact Checker lists each failed or overstated claim, the affected location, citations or counter-evidence, and precise acceptance criteria
+2. **The original author corrects by default** — preserving the task charter, history, and specialist context while revising with the complete verification record
+3. **Independent re-verification is required** — Fact Checker, as a different qualified agent, checks the correction and must issue ✅ or ⚠️ before the artifact can ship
+4. **Reassignment is exceptional** — use it only for demonstrated capability mismatch, a serious safety or integrity concern, an explicit independent-rewrite need, or user direction; any qualified replacement receives the complete task contract, failed claims, evidence, and reviewer feedback
 
 This mirrors Rai's RAI Reviewer Rejection Protocol. The two are complementary: Rai blocks on safety/ethics/RAI violations, Fact Checker blocks on factual contradictions.

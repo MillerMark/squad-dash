@@ -90,10 +90,11 @@ These are recommendations. Work proceeds with suggestions attached.
 1. **🟢 Green** — No action needed. Work proceeds.
 2. **🟡 Yellow** — Suggestions attached to work output. Author decides.
 3. **🔴 Red** — Work blocked. Reviewer Rejection Protocol activates:
-   - Original author locked out of revision
-   - Rai recommends fix agent
-   - Rai provides pair-mode guidance during revision
-   - Re-review required before work can ship
+   - Rai identifies the exact violation, evidence, affected artifact, remediation instructions, and acceptance criteria
+   - Original author corrects by default, with Rai's pair-mode guidance, when continued participation is safe
+   - Rai independently re-reviews the correction before work can ship
+   - Reassignment is limited to demonstrated capability mismatch, serious safety concern, explicit independent-rewrite need, or user direction
+   - If the author or session may be compromised or adversarial, Rai may require isolation and a qualified safety specialist or clean-room rewrite; record the concrete risk and do not extend this exclusion to ordinary defects
 
 ## Policy Updates
 

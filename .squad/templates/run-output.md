@@ -30,9 +30,11 @@
 | Field | Value |
 |-------|-------|
 | **Verdict** | {Approved / Rejected} |
-| **What's wrong** | {Specific issue — not vague} |
-| **Why it matters** | {Impact if not fixed} |
-| **Who fixes it** | {Name of agent assigned to revise — MUST NOT be the original author} |
+| **Failed claims / locations** | {Each missing, failed, or overstated claim and affected artifact location} |
+| **Reviewer evidence** | {Observed versus expected behavior and supporting evidence} |
+| **Rework instructions** | {Precise correction steps and acceptance criteria} |
+| **Correction author** | {Original author by default; if reassigned, name the qualified replacement and documented exception} |
+| **Independent verifier** | {Different qualified agent who will verify the correction} |
 | **Revision budget** | 📊 {used} / {max} revision cycles remaining |
 
 ---
