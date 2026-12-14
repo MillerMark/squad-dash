@@ -1935,6 +1935,64 @@ internal sealed class DecomposePlanExecutionActionTests
     }
 
     [Test]
+    public void ExecutionSurface_CurrentPendingRevision_DoesNotBounceToOlderDurableRevision()
+    {
+        var displayed = MakePending();
+        var olderDurable = PendingDecomposePlanAdapter.ToPlan(
+            displayed with { Revision = "older-durable-revision" },
+            DateTimeOffset.Parse("2026-08-02T12:00:00Z")) with
+        {
+            LifecycleStatus = PlanLifecycleStatus.Approved,
+        };
+
+        var refresh = PendingDecomposeExecutionRevisionPolicy.ResolveRefreshCandidate(
+            displayed,
+            pendingPlan: displayed,
+            durablePlan: olderDurable);
+
+        Assert.That(refresh, Is.Null);
+    }
+
+    [Test]
+    public void ExecutionSurface_NewerPendingRevision_WinsOverDifferentDurableRevision()
+    {
+        var displayed = MakePending() with { Revision = "displayed-revision" };
+        var currentPending = MakePending() with { Revision = "current-pending-revision" };
+        var durable = PendingDecomposePlanAdapter.ToPlan(
+            displayed with { Revision = "durable-revision" },
+            DateTimeOffset.Parse("2026-08-02T12:00:00Z")) with
+        {
+            LifecycleStatus = PlanLifecycleStatus.Approved,
+        };
+
+        var refresh = PendingDecomposeExecutionRevisionPolicy.ResolveRefreshCandidate(
+            displayed,
+            currentPending,
+            durable);
+
+        Assert.That(refresh, Is.SameAs(currentPending));
+    }
+
+    [Test]
+    public void ExecutionSurface_UsesApprovedDurableRevisionAfterPendingStateIsRemoved()
+    {
+        var displayed = MakePending() with { Revision = "displayed-revision" };
+        var durable = PendingDecomposePlanAdapter.ToPlan(
+            displayed with { Revision = "durable-revision" },
+            DateTimeOffset.Parse("2026-08-02T12:00:00Z")) with
+        {
+            LifecycleStatus = PlanLifecycleStatus.Approved,
+        };
+
+        var refresh = PendingDecomposeExecutionRevisionPolicy.ResolveRefreshCandidate(
+            displayed,
+            pendingPlan: null,
+            durablePlan: durable);
+
+        Assert.That(refresh?.Revision, Is.EqualTo("durable-revision"));
+    }
+
+    [Test]
     public void DecomposeDecisionParser_RejectsRemovedAcceptanceActions()
     {
         Assert.Multiple(() =>

@@ -14392,24 +14392,17 @@ public partial class MainWindow : Window
         {
             var pendingPlan = new PendingDecomposePlanStore(_currentWorkspace.SquadFolderPath)
                 .Load(displayedPlan.Group.GroupId);
-            if (pendingPlan is not null &&
-                !string.Equals(pendingPlan.Revision, displayedPlan.Revision, StringComparison.Ordinal))
-            {
-                return AppendPendingDecomposeExecution(
-                    pendingPlan,
-                    ownerView,
-                    refreshExistingInPlace: true);
-            }
-
             var durablePlan = _planStore?.Load(displayedPlan.Group.GroupId)
                 ?? new PlanStore(_currentWorkspace.SquadFolderPath).Load(displayedPlan.Group.GroupId);
-            if (durablePlan is null ||
-                durablePlan.LifecycleStatus != PlanLifecycleStatus.Approved ||
-                string.Equals(durablePlan.Revision, displayedPlan.Revision, StringComparison.Ordinal))
+            var refreshCandidate = PendingDecomposeExecutionRevisionPolicy.ResolveRefreshCandidate(
+                displayedPlan,
+                pendingPlan,
+                durablePlan);
+            if (refreshCandidate is null)
                 return false;
 
             return AppendPendingDecomposeExecution(
-                PendingDecomposePlanAdapter.FromPlan(durablePlan),
+                refreshCandidate,
                 ownerView,
                 refreshExistingInPlace: true);
         }
