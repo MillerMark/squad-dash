@@ -938,7 +938,13 @@ internal static class PlanStoreUpdater
             Tasks = updatedTasks,
             Progress = RecalculateProgressAfterRecovery(plan, updatedTasks),
             InterruptionData = plan.InterruptionData is null ? null
-                : plan.InterruptionData with { RecoveryState = PlanRecoveryState.RecoveryInProgress },
+                : plan.InterruptionData with
+                {
+                    RecoveryState = PlanRecoveryState.RecoveryInProgress,
+                    RecoveryCorrection = null,
+                    RecoveryWorktreeBaseline = null,
+                    LastCorrectionError = null,
+                },
         };
 
         // Atomically invalidate dependent validations: any validation node whose
@@ -1582,6 +1588,110 @@ internal static class PlanStoreUpdater
             };
         }).ToArray();
         return changed ? existing with { Tasks = tasks } : existing;
+    }
+
+    /// <summary>
+    /// Starts a bounded correction at an interrupted task and durably captures the complete
+    /// non-host-owned worktree. Later completion checks compare against this baseline instead of
+    /// treating unrelated files that were already present as task output.
+    /// </summary>
+    internal static Plan ApplyRecoveryCorrectionStarted(
+        Plan existing,
+        string taskId,
+        string baselineCommit,
+        PlanRecoveryRepositorySnapshot repositorySnapshot,
+        DateTimeOffset requestedAt)
+    {
+        var interruption = existing.InterruptionData;
+        var evidence = interruption?.TaskCommitEvidence;
+        if (interruption is null || evidence is null ||
+            !string.Equals(interruption.InterruptedTaskId, taskId, StringComparison.Ordinal) ||
+            !string.Equals(evidence.TaskId, taskId, StringComparison.Ordinal) ||
+            string.IsNullOrWhiteSpace(baselineCommit))
+            return existing;
+
+        return existing with
+        {
+            InterruptionData = interruption with
+            {
+                RecoveryCorrection = new PlanRecoveryCorrectionContext(
+                    baselineCommit.Trim(), requestedAt),
+                RecoveryWorktreeBaseline = repositorySnapshot,
+                LastCorrectionError = null,
+            },
+        };
+    }
+
+    /// <summary>
+    /// Extends interrupted-task evidence after a bounded correction. An empty correction-commit
+    /// list is a valid, explicit no-repository-change outcome; the prior evidence commit remains
+    /// authoritative while deployment or other external work is recorded in the summary.
+    /// </summary>
+    internal static Plan ApplyRecoveryCorrectionEvidence(
+        Plan existing,
+        string taskId,
+        string summary,
+        string headCommit,
+        IReadOnlyList<string> correctionCommits)
+    {
+        var interruption = existing.InterruptionData;
+        var evidence = interruption?.TaskCommitEvidence;
+        if (interruption?.RecoveryCorrection is null || evidence is null ||
+            !string.Equals(interruption.InterruptedTaskId, taskId, StringComparison.Ordinal) ||
+            !string.Equals(evidence.TaskId, taskId, StringComparison.Ordinal) ||
+            string.IsNullOrWhiteSpace(summary))
+            return existing;
+
+        var normalizedCommits = correctionCommits
+            .Where(commit => !string.IsNullOrWhiteSpace(commit))
+            .Select(commit => commit.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var combinedCommits = (evidence.Commits ??
+                [new PlanEvidenceCommit(evidence.Commit, "task", "Original host-recorded task result.")])
+            .Concat(normalizedCommits.Select(commit => new PlanEvidenceCommit(
+                commit,
+                "task",
+                normalizedCommits.Length > 1
+                    ? "One of multiple commits produced by the bounded correction; history was preserved."
+                    : "Bounded correction requested from the recovery card.")))
+            .ToArray();
+        var terminalCommit = normalizedCommits.Length == 0
+            ? evidence.Commit
+            : headCommit.Trim();
+
+        return existing with
+        {
+            InterruptionData = interruption with
+            {
+                TaskCommitEvidence = evidence with
+                {
+                    Commit = terminalCommit,
+                    Summary = evidence.Summary + " Correction: " + summary.Trim(),
+                    Verification = null,
+                    Commits = combinedCommits,
+                },
+                RecoveryCorrection = null,
+                LastCorrectionError = null,
+            },
+        };
+    }
+
+    internal static Plan ApplyRecoveryCorrectionFailure(
+        Plan existing,
+        string taskId,
+        string error)
+    {
+        var interruption = existing.InterruptionData;
+        if (interruption is null ||
+            !string.Equals(interruption.InterruptedTaskId, taskId, StringComparison.Ordinal) ||
+            string.IsNullOrWhiteSpace(error))
+            return existing;
+
+        return existing with
+        {
+            InterruptionData = interruption with { LastCorrectionError = error.Trim() },
+        };
     }
 
     /// <summary>

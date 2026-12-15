@@ -76,6 +76,87 @@ internal sealed class PlanRecoveryAssessmentTests
     }
 
     [Test]
+    public void WorktreeFingerprint_IgnoresHeadButStillTracksLocalContent()
+    {
+        var worktree = PlanRecoveryAssessmentSnapshotPolicy.CreateWorktreeFingerprint(
+            "tracked diff",
+            [("SkeletonSam/line.wav", "audio-hash"), ("pi-diag.log", "log-hash")]);
+        var baseline = new PlanRecoveryRepositorySnapshot(
+            "head-1", "repository-1", "?? SkeletonSam/line.wav\n?? pi-diag.log", worktree);
+        var afterExternalWork = baseline with
+        {
+            HeadCommit = "head-2",
+            Fingerprint = "repository-2",
+        };
+        var changedLocalFile = afterExternalWork with { WorktreeFingerprint = "changed-worktree" };
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                PlanRecoveryAssessmentSnapshotPolicy.MatchesWorktree(
+                    baseline, afterExternalWork),
+                Is.True);
+            Assert.That(
+                PlanRecoveryAssessmentSnapshotPolicy.MatchesWorktree(
+                    baseline, changedLocalFile),
+                Is.False);
+        });
+    }
+
+    [Test]
+    public void CorrectionCompletion_NoCommitAndUnchangedCapturedWorktree_IsValid()
+    {
+        var baseline = new PlanRecoveryRepositorySnapshot(
+            "head-1", "repository-1", "?? SkeletonSam/line.wav", "worktree-1");
+        var current = baseline with { Fingerprint = "repository-2" };
+
+        var assessment = PlanRecoveryCorrectionCompletionPolicy.Assess(
+            baseline, current, correctionCommitCount: 0);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(assessment.CanRecord, Is.True);
+            Assert.That(assessment.Kind,
+                Is.EqualTo(PlanRecoveryCorrectionCompletionKind.NoRepositoryChanges));
+        });
+    }
+
+    [Test]
+    public void CorrectionCompletion_NoCommitWithoutCapturedBaseline_IsRejected()
+    {
+        var assessment = PlanRecoveryCorrectionCompletionPolicy.Assess(
+            baseline: null,
+            new PlanRecoveryRepositorySnapshot("head-1", "repository-1"),
+            correctionCommitCount: 0);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(assessment.CanRecord, Is.False);
+            Assert.That(assessment.Error, Does.Contain("no captured workspace baseline"));
+        });
+    }
+
+    [Test]
+    public void TaskRelativeDirtyPaths_ExcludeUnchangedPreExistingFiles()
+    {
+        var baseline = new PlanRecoveryRepositorySnapshot(
+            "head-1", "repository-1",
+            "?? SkeletonSam/line.wav\n?? pi-diag.log", "worktree-1");
+        var current = baseline with
+        {
+            HeadCommit = "head-2",
+            Fingerprint = "repository-2",
+        };
+
+        var paths = PlanRecoveryWorktreeBaselinePolicy.SelectTaskRelativeDirtyPaths(
+            baseline,
+            current,
+            ["SkeletonSam/line.wav", "pi-diag.log"]);
+
+        Assert.That(paths, Is.Empty);
+    }
+
+    [Test]
     public void SnapshotMatch_RequiresTheExactAssessedRepositoryState()
     {
         var expected = new PlanRecoveryRepositorySnapshot("head-1", "fingerprint-1", " M src/App.cs");

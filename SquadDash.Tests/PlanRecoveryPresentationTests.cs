@@ -1276,7 +1276,7 @@ internal sealed class PlanRecoveryPresentationTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(presentation.RetryLabel, Is.EqualTo("Resume With Uncommitted Files…"));
+            Assert.That(presentation.RetryLabel, Is.EqualTo("Let Task Agent Finish These Files…"));
             Assert.That(presentation.RetryIsWarning, Is.True);
         });
     }

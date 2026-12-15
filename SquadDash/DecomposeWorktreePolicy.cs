@@ -78,18 +78,51 @@ internal static class DecomposeWorktreePolicy
     /// <returns>Paths that have genuine content changes (not metadata-only).</returns>
     internal static async Task<IReadOnlyList<string>> FilterMetadataOnlyAsync(
         IReadOnlyList<string> candidatePaths,
+        Func<string, Task<string>> runGit) =>
+        await FilterMetadataOnlyAsync(candidatePaths, porcelainStatus: null, runGit);
+
+    internal static async Task<IReadOnlyList<string>> FilterMetadataOnlyAsync(
+        IReadOnlyList<string> candidatePaths,
+        string? porcelainStatus,
         Func<string, Task<string>> runGit)
     {
         if (candidatePaths.Count == 0) return [];
 
+        var alwaysGenuine = ParseAlwaysGenuinePaths(porcelainStatus);
         var genuine = new List<string>();
         foreach (var path in candidatePaths)
         {
+            if (alwaysGenuine.Contains(Normalize(path)))
+            {
+                genuine.Add(path);
+                continue;
+            }
+
             var diffOutput = await runGit($"diff-index HEAD -- \"{path}\"");
             if (!string.IsNullOrWhiteSpace(diffOutput))
                 genuine.Add(path);
         }
         return genuine;
+    }
+
+    private static HashSet<string> ParseAlwaysGenuinePaths(string? porcelainStatus)
+    {
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var rawLine in (porcelainStatus ?? string.Empty)
+                     .Replace("\r\n", "\n", StringComparison.Ordinal)
+                     .Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (rawLine.Length < 4) continue;
+            var indexStatus = rawLine[0];
+            var worktreeStatus = rawLine[1];
+            if (indexStatus == ' ' && worktreeStatus != '?') continue;
+
+            var path = rawLine[3..].Trim().Trim('"');
+            var renameSeparator = path.LastIndexOf(" -> ", StringComparison.Ordinal);
+            if (renameSeparator >= 0) path = path[(renameSeparator + 4)..];
+            paths.Add(Normalize(path));
+        }
+        return paths;
     }
 
     internal static bool MatchesConfirmedPaths(

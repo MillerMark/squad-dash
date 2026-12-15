@@ -43,7 +43,7 @@ internal static class WorkspaceOpeningPresentation
         if (DecomposeWorktreePolicy.HasOnlyAllowedChanges(status, allowedPaths, out var candidates))
             return [];
         return await DecomposeWorktreePolicy.FilterMetadataOnlyAsync(
-            candidates, command => query.RunRequiredAsync(workspace, command));
+            candidates, status, command => query.RunRequiredAsync(workspace, command));
     }
 
     internal static void ApplyRecoverySnapshot(

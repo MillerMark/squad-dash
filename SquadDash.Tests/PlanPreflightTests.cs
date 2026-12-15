@@ -185,11 +185,11 @@ internal sealed class PlanPreflightTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(content.Title, Is.EqualTo("Waiting for uncommitted changes"));
+            Assert.That(content.Title, Is.EqualTo("Waiting for task changes to be resolved"));
             Assert.That(content.Summary, Does.Contain("PLAN-005"));
             Assert.That(content.Summary, Does.Contain("plan remains stopped").IgnoreCase);
-            Assert.That(content.RecoveryGuidance, Does.Contain("resume the remaining work automatically"));
-            Assert.That(content.RecoveryGuidance, Does.Contain("Resume With Uncommitted Files"));
+            Assert.That(content.RecoveryGuidance, Does.Contain("saved workspace baseline"));
+            Assert.That(content.RecoveryGuidance, Does.Contain("Let Task Agent Finish These Files"));
             Assert.That(content.ChangedFilesSummary, Does.Contain("SquadDash/MainWindow.xaml.cs"));
             Assert.That(content.ClipboardText, Does.Contain("SquadDash.Tests/RecoveryTests.cs"));
         });
@@ -227,7 +227,7 @@ internal sealed class PlanPreflightTests
         Assert.Multiple(() =>
         {
             Assert.That(refreshed, Is.Not.Null);
-            Assert.That(refreshed!.Summary, Does.Contain("1 uncommitted file"));
+            Assert.That(refreshed!.Summary, Does.Contain("1 file changed"));
             Assert.That(refreshed.ChangedFilesSummary, Does.Contain("new/path.cs"));
             Assert.That(refreshed.ChangedFilesSummary, Does.Not.Contain("old/path.cs"));
             Assert.That(refreshed.TechnicalDetails, Does.Contain("Changed files: 1"));

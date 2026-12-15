@@ -1772,7 +1772,7 @@ internal static class PlanRecoveryPresentationBuilder
                 "SquadDash preserved the task's uncommitted files and will verify that they have not changed before continuing.",
                 CommitEvidence: null,
                 "Recommended: resume from the uncommitted files so the task agent can finish and commit them rather than starting over.",
-                "Resume With Uncommitted Files…",
+                "Let Task Agent Finish These Files…",
                 RetryIsWarning: true);
         }
 

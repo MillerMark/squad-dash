@@ -128,6 +128,30 @@ internal sealed partial class PlanExecutionEngine
         ApplyProjection(plan, new RecordManualReviewActivityProjection(
             taskIds, summary, recordedAt));
 
+    internal Plan ApplyRecoveryCorrectionStarted(
+        Plan plan,
+        string taskId,
+        string baselineCommit,
+        PlanRecoveryRepositorySnapshot repositorySnapshot,
+        DateTimeOffset requestedAt) =>
+        ApplyProjection(plan, new StartRecoveryCorrectionProjection(
+            taskId, baselineCommit, repositorySnapshot, requestedAt));
+
+    internal Plan ApplyRecoveryCorrectionEvidence(
+        Plan plan,
+        string taskId,
+        string summary,
+        string headCommit,
+        IReadOnlyList<string> correctionCommits) =>
+        ApplyProjection(plan, new RecordRecoveryCorrectionEvidenceProjection(
+            taskId, summary, headCommit, correctionCommits));
+
+    internal Plan ApplyRecoveryCorrectionFailure(
+        Plan plan,
+        string taskId,
+        string error) =>
+        ApplyProjection(plan, new RecordRecoveryCorrectionFailureProjection(taskId, error));
+
     internal Plan ApplyWaitingForCleanWorktree(Plan plan) =>
         ApplyProjection(plan, new WaitForCleanWorktreeProjection());
 

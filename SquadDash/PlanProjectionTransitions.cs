@@ -61,6 +61,19 @@ internal sealed record RecordManualReviewActivityProjection(
     IReadOnlyCollection<string> TaskIds,
     string Summary,
     DateTimeOffset? RecordedAt) : PlanProjectionTransition;
+internal sealed record StartRecoveryCorrectionProjection(
+    string TaskId,
+    string BaselineCommit,
+    PlanRecoveryRepositorySnapshot RepositorySnapshot,
+    DateTimeOffset RequestedAt) : PlanProjectionTransition;
+internal sealed record RecordRecoveryCorrectionEvidenceProjection(
+    string TaskId,
+    string Summary,
+    string HeadCommit,
+    IReadOnlyList<string> CorrectionCommits) : PlanProjectionTransition;
+internal sealed record RecordRecoveryCorrectionFailureProjection(
+    string TaskId,
+    string Error) : PlanProjectionTransition;
 internal sealed record RecordGateHumanReviewResponseProjection(
     string GateId,
     string ItemId,

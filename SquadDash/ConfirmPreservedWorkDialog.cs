@@ -19,7 +19,7 @@ internal sealed class ConfirmPreservedWorkDialog : ChromedWindow
         IReadOnlyList<string> preservedPaths,
         Window? owner = null) : base(captionHeight: 36, resizeMode: ResizeMode.NoResize)
     {
-        Title                  = "Resume With Uncommitted Files?";
+        Title                  = "Let Task Agent Finish These Files?";
         Width                  = 480;
         SizeToContent          = SizeToContent.Height;
         MinWidth               = 380;
@@ -35,7 +35,9 @@ internal sealed class ConfirmPreservedWorkDialog : ChromedWindow
         // Body text
         var body = new TextBlock
         {
-            Text = $"Task {taskId} left uncommitted changes. " +
+            Text = $"SquadDash found {preservedPaths.Count} file" +
+                   (preservedPaths.Count == 1 ? string.Empty : "s") +
+                   $" changed beyond the saved workspace baseline for task {taskId}. " +
                    "SquadDash will verify the files are unchanged before starting, " +
                    "and requires one clean commit before advancing the plan.",
             TextWrapping = TextWrapping.Wrap,
@@ -90,14 +92,14 @@ internal sealed class ConfirmPreservedWorkDialog : ChromedWindow
 
         var continueButton = new Button
         {
-            Content   = "Resume With Uncommitted Files…",
+            Content   = "Let Task Agent Finish These Files…",
             Height    = 32,
             Padding   = new Thickness(14, 0, 14, 0),
             IsDefault = true,
         };
         continueButton.SetResourceReference(Control.StyleProperty, "ThemedButtonStyle");
         continueButton.ToolTip = ToolTipHelper.MakeThemedToolTip(
-            "Resume this task from the listed uncommitted files so the task agent can finish and commit them.");
+            "Continue this task from the listed files so the task agent can finish and commit only its own work.");
         continueButton.Click += (_, _) => { Confirmed = true; Close(); };
         buttonRow.Children.Add(continueButton);
     }

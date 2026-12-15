@@ -359,6 +359,17 @@ internal sealed class PlanStateMachine
             RecordManualReviewActivityProjection transition =>
                 PlanStoreUpdater.ApplyManualReviewActivity(
                     plan, transition.TaskIds, transition.Summary, transition.RecordedAt),
+            StartRecoveryCorrectionProjection transition =>
+                PlanStoreUpdater.ApplyRecoveryCorrectionStarted(
+                    plan, transition.TaskId, transition.BaselineCommit,
+                    transition.RepositorySnapshot, transition.RequestedAt),
+            RecordRecoveryCorrectionEvidenceProjection transition =>
+                PlanStoreUpdater.ApplyRecoveryCorrectionEvidence(
+                    plan, transition.TaskId, transition.Summary, transition.HeadCommit,
+                    transition.CorrectionCommits),
+            RecordRecoveryCorrectionFailureProjection transition =>
+                PlanStoreUpdater.ApplyRecoveryCorrectionFailure(
+                    plan, transition.TaskId, transition.Error),
             RecordGateHumanReviewResponseProjection transition =>
                 PlanStoreUpdater.ApplyGateHumanReviewResponse(
                     plan, transition.GateId, transition.ItemId, transition.IsApproved,

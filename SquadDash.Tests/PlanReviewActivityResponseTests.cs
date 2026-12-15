@@ -273,6 +273,73 @@ internal sealed class PlanReviewActivityResponseTests
     }
 
     [Test]
+    public void RecoveryCorrection_NoRepositoryChanges_PreservesCommitAndClearsCorrection()
+    {
+        var evidence = new PlanTaskCommitEvidence(
+            "TASK-1", "attempt-1", "aaaaaaa", "bbbbbbb", "Original work.");
+        var plan = MakeInterruptedPlan() with
+        {
+            InterruptionData = MakeInterruptedPlan().InterruptionData! with
+            {
+                TaskCommitEvidence = evidence,
+            },
+        };
+        var snapshot = new PlanRecoveryRepositorySnapshot(
+            "bbbbbbb", "repository-1", "?? SkeletonSam/line.wav", "worktree-1");
+        var started = PlanStoreUpdater.ApplyRecoveryCorrectionStarted(
+            plan, "TASK-1", "bbbbbbb", snapshot, DateTimeOffset.UtcNow);
+
+        var updated = PlanStoreUpdater.ApplyRecoveryCorrectionEvidence(
+            started,
+            "TASK-1",
+            "Deployed the existing candidate; no product files changed.",
+            "bbbbbbb",
+            []);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(updated.InterruptionData!.TaskCommitEvidence!.Commit,
+                Is.EqualTo("bbbbbbb"));
+            Assert.That(updated.InterruptionData.TaskCommitEvidence.Summary,
+                Does.Contain("no product files changed"));
+            Assert.That(updated.InterruptionData.RecoveryCorrection, Is.Null);
+            Assert.That(updated.InterruptionData.RecoveryWorktreeBaseline, Is.EqualTo(snapshot));
+            Assert.That(updated.InterruptionData.LastCorrectionError, Is.Null);
+        });
+    }
+
+    [Test]
+    public void RecoveryCorrection_WithCommits_ExtendsEvidenceInStateTransition()
+    {
+        var evidence = new PlanTaskCommitEvidence(
+            "TASK-1", "attempt-1", "aaaaaaa", "bbbbbbb", "Original work.");
+        var plan = MakeInterruptedPlan() with
+        {
+            InterruptionData = MakeInterruptedPlan().InterruptionData! with
+            {
+                TaskCommitEvidence = evidence,
+            },
+        };
+        var snapshot = new PlanRecoveryRepositorySnapshot(
+            "bbbbbbb", "repository-1", "", "worktree-1");
+        var started = PlanStoreUpdater.ApplyRecoveryCorrectionStarted(
+            plan, "TASK-1", "bbbbbbb", snapshot, DateTimeOffset.UtcNow);
+
+        var updated = PlanStoreUpdater.ApplyRecoveryCorrectionEvidence(
+            started, "TASK-1", "Corrected the footer.", "ddddddd", ["ccccccc", "ddddddd"]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(updated.InterruptionData!.TaskCommitEvidence!.Commit,
+                Is.EqualTo("ddddddd"));
+            Assert.That(updated.InterruptionData.TaskCommitEvidence.Commits!
+                .Select(commit => commit.Commit),
+                Is.EqualTo(new[] { "bbbbbbb", "ccccccc", "ddddddd" }));
+            Assert.That(updated.InterruptionData.RecoveryCorrection, Is.Null);
+        });
+    }
+
+    [Test]
     public void ApplyManualReviewActivity_AwaitingGate_KeepsGateAwaitingApproval()
     {
         var plan = MakeInterruptedPlan() with

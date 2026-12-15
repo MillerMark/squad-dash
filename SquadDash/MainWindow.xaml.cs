@@ -15482,15 +15482,17 @@ public partial class MainWindow : Window
         }
         else
         {
-            var prepared = durable with
-            {
-                InterruptionData = durable.InterruptionData! with
-                {
-                    RecoveryCorrection = new PlanRecoveryCorrectionContext(
-                        correctionBaseline,
-                        DateTimeOffset.UtcNow),
-                },
-            };
+            var correctionSnapshot = await CapturePlanRecoveryRepositorySnapshotAsync(
+                _currentWorkspace.FolderPath);
+            var prepared = _planRuntimeCoordinator!.ApplyRecoveryCorrectionStarted(
+                durable,
+                taskId,
+                correctionBaseline,
+                correctionSnapshot,
+                DateTimeOffset.UtcNow);
+            if (ReferenceEquals(prepared, durable))
+                throw new InvalidOperationException(
+                    "SquadDash could not attach the correction baseline to the interrupted task.");
             if (!TryPublishPlanProgress(prepared, out var saveError))
                 throw new InvalidOperationException(
                     saveError ?? "SquadDash could not preserve the correction baseline.");
@@ -15511,7 +15513,9 @@ public partial class MainWindow : Window
                 : "A previously started correction was interrupted. Inspect and preserve all existing edits and commits since the correction baseline before doing more work. ") +
             "Implement only the requested correction on the current plan branch. Preserve the existing commit and accumulated work; " +
             "do not rerun the original task, continue downstream plan execution, revise the plan, or modify tasks.md. " +
-            "Create one or more meaningful correction commits and run focused verification. Preserve useful commit history. End with PLAN_REVIEW_ACTIVITY_JSON " +
+            "Commit only when the correction changes repository content, and never create an empty or unrelated commit merely to advance HEAD. " +
+            "Deployment, inspection, or other external task work may legitimately leave the repository unchanged; say so explicitly when that happens. " +
+            "Run focused verification and preserve useful commit history. End with PLAN_REVIEW_ACTIVITY_JSON " +
             "using activity manual-correction, the exact plan/revision/task identity above, and a concise summary of the correction.";
         var attachments = new List<FollowUpAttachment>
         {
@@ -15714,6 +15718,7 @@ public partial class MainWindow : Window
                 "The plan has already moved beyond this recovery point. SquadDash left its current state unchanged.");
         }
 
+        var recoveryWorktreeBaseline = durablePlan.InterruptionData?.RecoveryWorktreeBaseline;
         durablePlan = await ResumePlanForRecoveryExecutionAsync(durablePlan, taskId);
         if (durablePlan is null)
             return false;
@@ -15754,7 +15759,11 @@ public partial class MainWindow : Window
         DecomposeWorktreePolicy.HasOnlyAllowedChanges(
             confirmedSnapshot.StatusSnapshot,
             allowed,
-            out var preservedPaths);
+            out var currentDirtyPaths);
+        var preservedPaths = PlanRecoveryWorktreeBaselinePolicy.SelectTaskRelativeDirtyPaths(
+            recoveryWorktreeBaseline,
+            confirmedSnapshot,
+            currentDirtyPaths);
         if (PlanRecoveryCommitReadiness.RequiresCommit(
                 preservedPaths.Count,
                 allowUncommittedPreservedWork))
@@ -15778,8 +15787,8 @@ public partial class MainWindow : Window
                     allowUncommittedPreservedWork: true,
                     requiredPreservedSnapshot: requiredPreservedSnapshot),
                 contentFactory: exception => PlanPreflightRecoveryContent.FromPreservedWork(exception, taskId),
-                retryLabel: "Resume With Uncommitted Files…",
-                retryToolTip: "Resume this task immediately from the listed uncommitted files so the task agent can finish and commit them. SquadDash will not wait for you to commit first.",
+                retryLabel: "Let Task Agent Finish These Files…",
+                retryToolTip: "Continue this task immediately from the listed task-relative files so the task agent can finish and commit only its own work. SquadDash will not wait for you to commit first.",
                 retryTone: QuickReplyTone.Warning,
                 readinessOverride: async () =>
                 {
@@ -22995,51 +23004,50 @@ public partial class MainWindow : Window
                 var countText = (await RunGitAsync(
                     workspace,
                     $"rev-list --count \"{correctionContext.BaselineCommit}..{head}\"")).Trim();
-                if (!int.TryParse(countText, out var count) || count < 1)
-                    throw new InvalidOperationException(
-                        "The correction did not create a commit after the recorded task result.");
-                await EnsurePlanWorktreeReadyAsync(workspace, updated.PlanId);
-                var correctionCommits = (await RunGitAsync(
-                    workspace,
-                    $"rev-list --reverse \"{correctionContext.BaselineCommit}..{head}\"")).Split(
-                        '\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                var combinedCommits = (exactEvidence.Commits ??
-                        [new PlanEvidenceCommit(exactEvidence.Commit, "task", "Original host-recorded task result.")])
-                    .Concat(correctionCommits.Select(commit => new PlanEvidenceCommit(
-                        commit,
-                        "task",
-                        count > 1
-                            ? "One of multiple commits produced by the bounded correction; history was preserved."
-                            : "Bounded correction requested from the recovery card.")))
-                    .ToArray();
-                updated = updated with
+                if (!int.TryParse(countText, out var count))
+                    count = -1;
+                var currentSnapshot = await CapturePlanRecoveryRepositorySnapshotAsync(workspace);
+                var worktreeBaseline = updated.InterruptionData?.RecoveryWorktreeBaseline;
+                if (worktreeBaseline is null && count > 0)
                 {
-                    InterruptionData = updated.InterruptionData! with
-                    {
-                        TaskCommitEvidence = exactEvidence with
-                        {
-                            Commit = head,
-                            Summary = exactEvidence.Summary + " Correction: " + response.Summary,
-                            Verification = null,
-                            Commits = combinedCommits,
-                        },
-                        RecoveryCorrection = null,
-                        LastCorrectionError = null,
-                    },
-                };
+                    // Compatibility for corrections started by older builds, which did not
+                    // persist a task-relative worktree baseline.
+                    await EnsurePlanWorktreeReadyAsync(workspace, updated.PlanId);
+                }
+                var completion = PlanRecoveryCorrectionCompletionPolicy.Assess(
+                    worktreeBaseline,
+                    currentSnapshot,
+                    count);
+                if (!completion.CanRecord)
+                    throw new InvalidOperationException(
+                        completion.Error ?? "The correction repository outcome could not be verified.");
+
+                var correctionCommits = count == 0
+                    ? []
+                    : (await RunGitAsync(
+                        workspace,
+                        $"rev-list --reverse \"{correctionContext.BaselineCommit}..{head}\"")).Split(
+                            '\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                var withEvidence = _planRuntimeCoordinator.ApplyRecoveryCorrectionEvidence(
+                    updated,
+                    response.TaskIds[0],
+                    response.Summary,
+                    head,
+                    correctionCommits);
+                if (ReferenceEquals(withEvidence, updated))
+                    throw new InvalidOperationException(
+                        "SquadDash could not attach the correction outcome to the interrupted task.");
+                updated = withEvidence;
             }
             catch (Exception ex)
             {
                 SquadDashTrace.Write(
                     "PlanRecovery",
                     $"Could not extend correction evidence plan={updated.PlanId} task={response.TaskIds[0]}: {ex.Message}");
-                updated = updated with
-                {
-                    InterruptionData = updated.InterruptionData! with
-                    {
-                        LastCorrectionError = ex.Message,
-                    },
-                };
+                updated = _planRuntimeCoordinator.ApplyRecoveryCorrectionFailure(
+                    updated,
+                    response.TaskIds[0],
+                    ex.Message);
                 AppendLine(
                     "⚠ The correction completed, but SquadDash could not safely extend the task's commit evidence: " +
                     ex.Message + " The plan remains paused and no work will be rerun automatically.");
@@ -27308,7 +27316,8 @@ public partial class MainWindow : Window
         return new PlanRecoveryRepositorySnapshot(
             head,
             PlanRecoveryAssessmentSnapshotPolicy.CreateFingerprint(head, trackedDiff, untracked),
-            status);
+            status,
+            PlanRecoveryAssessmentSnapshotPolicy.CreateWorktreeFingerprint(trackedDiff, untracked));
     }
 
     private sealed record PendingRecoveryAnalysisContext(PendingDecomposePlan Plan, string TaskId);
@@ -69897,6 +69906,7 @@ public partial class MainWindow : Window
             {
                 var genuinelyDirty = await DecomposeWorktreePolicy.FilterMetadataOnlyAsync(
                     candidates,
+                    dirty,
                     command => RunGitAsync(workspace, command));
                 if (genuinelyDirty.Count > 0)
                     throw new PlanPreflightBlockedException("Uncommitted changes", genuinelyDirty, targetBranch);
@@ -69976,6 +69986,7 @@ public partial class MainWindow : Window
             {
                 var genuinelyDirty = await DecomposeWorktreePolicy.FilterMetadataOnlyAsync(
                     candidates,
+                    status,
                     command => RunGitAsync(workspace, command));
                 worktreeIsSafe = genuinelyDirty.Count == 0;
             }
@@ -70070,6 +70081,7 @@ public partial class MainWindow : Window
         {
             var genuinelyDirty = await DecomposeWorktreePolicy.FilterMetadataOnlyAsync(
                 candidates,
+                status,
                 cmd => RunGitAsync(workspace, cmd));
             if (genuinelyDirty.Count > 0)
             {

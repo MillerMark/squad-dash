@@ -211,14 +211,16 @@ internal sealed record PlanPreflightRecoveryContent(
             $"Changed files: {count}\n\n{allFiles}";
 
         return new PlanPreflightRecoveryContent(
-            "Waiting for uncommitted changes",
-            $"SquadDash preserved the recovery assessment for {taskId}, but {count} uncommitted " +
-            $"{(count == 1 ? "file must" : "files must")} be resolved before the remaining work can resume. " +
+            "Waiting for task changes to be resolved",
+            $"SquadDash saved the recovery state for {taskId}, but detected {count} " +
+            $"{(count == 1 ? "file changed" : "files changed")} beyond the saved workspace baseline. " +
+            $"{(count == 1 ? "It must" : "They must")} be resolved before the remaining work can resume. " +
             "The plan remains stopped.",
             files,
-            "Commit the preserved work. SquadDash is watching the repository and will resume the remaining work " +
-            "automatically after the workspace is clean and HEAD advances. Select Resume With Uncommitted Files only " +
-            "when these files are intentionally incomplete and you want the task agent to finish and commit them.",
+            "Commit only changes that belong to this task, or restore/stash newly introduced unrelated changes. " +
+            "Files already present in the saved workspace baseline do not need to be committed. SquadDash is watching " +
+            "the repository and will resume automatically after the task-relative changes are committed. Select Let Task Agent " +
+            "Finish These Files only when the listed files are intentionally incomplete task work.",
             details,
             clipboardDetails);
     }

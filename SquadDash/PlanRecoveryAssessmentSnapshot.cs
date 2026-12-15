@@ -6,7 +6,8 @@ namespace SquadDash;
 internal sealed record PlanRecoveryRepositorySnapshot(
     string HeadCommit,
     string Fingerprint,
-    string StatusSnapshot = "");
+    string StatusSnapshot = "",
+    string? WorktreeFingerprint = null);
 
 /// <summary>
 /// Signals an intentional safety pause when task-owned source changed after a recovery
@@ -89,6 +90,49 @@ internal static class PlanRecoveryAssessmentSnapshotPolicy
     {
         var payload = new StringBuilder();
         payload.AppendLine(headCommit.Trim());
+        AppendWorktreePayload(payload, trackedDiff, untrackedFiles);
+
+        return Hash(payload);
+    }
+
+    /// <summary>
+    /// Creates a repository-content identity that deliberately excludes HEAD. Recovery corrections
+    /// use it to prove that pre-existing local files are unchanged even when the correction itself
+    /// creates one or more commits.
+    /// </summary>
+    internal static string CreateWorktreeFingerprint(
+        string trackedDiff,
+        IEnumerable<(string Path, string ContentHash)> untrackedFiles)
+    {
+        var payload = new StringBuilder();
+        AppendWorktreePayload(payload, trackedDiff, untrackedFiles);
+        return Hash(payload);
+    }
+
+    internal static bool MatchesWorktree(
+        PlanRecoveryRepositorySnapshot expected,
+        PlanRecoveryRepositorySnapshot actual)
+    {
+        if (!string.IsNullOrWhiteSpace(expected.WorktreeFingerprint) &&
+            !string.IsNullOrWhiteSpace(actual.WorktreeFingerprint))
+        {
+            return string.Equals(
+                       expected.WorktreeFingerprint,
+                       actual.WorktreeFingerprint,
+                       StringComparison.OrdinalIgnoreCase) &&
+                   string.Equals(expected.StatusSnapshot, actual.StatusSnapshot, StringComparison.Ordinal);
+        }
+
+        // Older durable snapshots predate the HEAD-independent fingerprint. They can establish an
+        // unchanged worktree only while HEAD also remains at the exact captured repository state.
+        return Matches(expected, actual);
+    }
+
+    private static void AppendWorktreePayload(
+        StringBuilder payload,
+        string trackedDiff,
+        IEnumerable<(string Path, string ContentHash)> untrackedFiles)
+    {
         payload.AppendLine(trackedDiff.Replace("\r\n", "\n", StringComparison.Ordinal));
         foreach (var file in untrackedFiles
                      .OrderBy(item => item.Path, StringComparer.Ordinal))
@@ -97,10 +141,11 @@ internal static class PlanRecoveryAssessmentSnapshotPolicy
                 .Append('\0')
                 .AppendLine(file.ContentHash);
         }
-
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload.ToString())))
-            .ToLowerInvariant();
     }
+
+    private static string Hash(StringBuilder payload) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload.ToString())))
+            .ToLowerInvariant();
 
     internal static bool IsCurrent(
         PlanRecoveryDecisionEvidence? assessment,
@@ -120,4 +165,68 @@ internal static class PlanRecoveryAssessmentSnapshotPolicy
         string.Equals(expected.HeadCommit, actual.HeadCommit, StringComparison.OrdinalIgnoreCase) &&
         string.Equals(expected.Fingerprint, actual.Fingerprint, StringComparison.OrdinalIgnoreCase) &&
         string.Equals(expected.StatusSnapshot, actual.StatusSnapshot, StringComparison.Ordinal);
+}
+
+internal enum PlanRecoveryCorrectionCompletionKind
+{
+    Invalid,
+    NoRepositoryChanges,
+    CommittedChanges,
+}
+
+internal sealed record PlanRecoveryCorrectionCompletionAssessment(
+    PlanRecoveryCorrectionCompletionKind Kind,
+    string? Error = null)
+{
+    internal bool CanRecord => Kind is
+        PlanRecoveryCorrectionCompletionKind.NoRepositoryChanges or
+        PlanRecoveryCorrectionCompletionKind.CommittedChanges;
+}
+
+/// <summary>
+/// Classifies the repository outcome of a bounded correction. A correction can be meaningful
+/// without changing the checkout (for example, deployment or read-only validation), but any local
+/// files present before the correction must still match their captured content exactly.
+/// </summary>
+internal static class PlanRecoveryCorrectionCompletionPolicy
+{
+    internal static PlanRecoveryCorrectionCompletionAssessment Assess(
+        PlanRecoveryRepositorySnapshot? baseline,
+        PlanRecoveryRepositorySnapshot current,
+        int correctionCommitCount)
+    {
+        if (correctionCommitCount < 0)
+            return new(PlanRecoveryCorrectionCompletionKind.Invalid,
+                "Git did not return a valid correction commit count.");
+
+        if (baseline is null)
+        {
+            return correctionCommitCount > 0
+                ? new(PlanRecoveryCorrectionCompletionKind.CommittedChanges)
+                : new(PlanRecoveryCorrectionCompletionKind.Invalid,
+                    "This legacy correction has no captured workspace baseline, so a no-change result cannot be verified safely.");
+        }
+
+        if (!PlanRecoveryAssessmentSnapshotPolicy.MatchesWorktree(baseline, current))
+        {
+            return new(PlanRecoveryCorrectionCompletionKind.Invalid,
+                "The workspace changed relative to the correction baseline. Review only the new or modified task files before continuing.");
+        }
+
+        return correctionCommitCount == 0
+            ? new(PlanRecoveryCorrectionCompletionKind.NoRepositoryChanges)
+            : new(PlanRecoveryCorrectionCompletionKind.CommittedChanges);
+    }
+}
+
+internal static class PlanRecoveryWorktreeBaselinePolicy
+{
+    internal static IReadOnlyList<string> SelectTaskRelativeDirtyPaths(
+        PlanRecoveryRepositorySnapshot? baseline,
+        PlanRecoveryRepositorySnapshot current,
+        IReadOnlyList<string> currentDirtyPaths) =>
+        baseline is not null &&
+        PlanRecoveryAssessmentSnapshotPolicy.MatchesWorktree(baseline, current)
+            ? []
+            : currentDirtyPaths;
 }

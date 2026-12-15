@@ -616,6 +616,38 @@ internal sealed class DecomposeWorktreePolicyTests
         Assert.That(result, Has.Count.EqualTo(1));
         Assert.That(result[0], Is.EqualTo("src/Real.cs"));
     }
+
+    [Test]
+    public async Task FilterMetadataOnlyAsync_UntrackedFilesRemainGenuinelyDirty()
+    {
+        var gitCalls = 0;
+        var result = await DecomposeWorktreePolicy.FilterMetadataOnlyAsync(
+            ["SkeletonSam/line.wav"],
+            "?? SkeletonSam/line.wav\n",
+            _ =>
+            {
+                gitCalls++;
+                return Task.FromResult(string.Empty);
+            });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.EqualTo(new[] { "SkeletonSam/line.wav" }));
+            Assert.That(gitCalls, Is.Zero,
+                "git diff-index cannot see untracked files and must not be used to dismiss them");
+        });
+    }
+
+    [Test]
+    public async Task FilterMetadataOnlyAsync_StagedFilesRemainGenuinelyDirty()
+    {
+        var result = await DecomposeWorktreePolicy.FilterMetadataOnlyAsync(
+            ["src/App.cs"],
+            "M  src/App.cs\n",
+            _ => Task.FromResult(string.Empty));
+
+        Assert.That(result, Is.EqualTo(new[] { "src/App.cs" }));
+    }
 }
 
 [TestFixture]
