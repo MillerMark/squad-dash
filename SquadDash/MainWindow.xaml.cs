@@ -5151,13 +5151,14 @@ public partial class MainWindow : Window
                                       QueuedPlanStart.TryDecode(item.Text, out var decodedPlanStart)
                     ? decodedPlanStart
                     : null;
-                var label = !string.IsNullOrWhiteSpace(item.DisplayLabel)
+                var semanticLabel = !string.IsNullOrWhiteSpace(item.DisplayLabel)
                     ? item.DisplayLabel!
                     : isPlanContinuation
                     ? "Plan continuation"
                     : isQueuedPlanRuntimeCommand ? "Plan runtime command"
                     : queuedLoop is not null ? queuedLoop.DisplayLabel
                     : isNext ? $"Queue #{item.QueueNumber}" : $"#{item.QueueNumber}";
+                var label = PromptQueueAttentionPresentation.BuildTabLabel(item, semanticLabel);
                 var tooltip = isPlanContinuation
                     ? "The plan advances one step when this item reaches the front. Drag it to place queued prompts before or after the next plan step."
                     : queuedLoop is not null
@@ -5297,6 +5298,13 @@ public partial class MainWindow : Window
                 QueueStatusLabel.SetResourceReference(TextBlock.ForegroundProperty, "ToastText");
                 QueuePlayPauseButton.ToolTip = MakeThemedToolTip(
                     "Click to release the recovery hold and drain queued prompts. The interrupted plan remains preserved.");
+            }
+            else if (PromptQueueAttentionPresentation.BuildWaitingForEditsStatus(
+                         _promptQueue.WaitingItems) is { } waitingForEditsStatus)
+            {
+                QueueStatusLabel.Text = waitingForEditsStatus;
+                QueueStatusLabel.ClearValue(TextBlock.BackgroundProperty);
+                QueueStatusLabel.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
             }
             else if (IsRightmostQueueTabActive())
             {
@@ -25327,7 +25335,7 @@ public partial class MainWindow : Window
                     return await AcceptInterruptedStepAfterReviewAsync(latest);
                 });
             AddAsyncAction(
-                $"Continue Working on {assessmentStepLabel}",
+                PlanRecoveryActionLabels.ContinueWork(assessmentStepLabel),
                 $"Keep {assessmentStepLabel} incomplete and continue from the existing repository state.",
                 async () => await RetryDecomposeTaskAsync(plan, taskId));
             blocks.Add(TranscriptQuickReplyFactory.CreateContainer(panel, recoveryTag));
@@ -25469,14 +25477,14 @@ public partial class MainWindow : Window
             if (primaryRecoveryAction.Kind == PlanRecoveryPrimaryActionKind.AcceptStep)
             {
                 AddAsyncAction(
-                    $"✎ Continue Working on {stepLabel}…",
+                    PlanRecoveryActionLabels.Guide(stepLabel),
                     $"Open an editable, task-scoped correction prompt. Existing work is preserved and {stepLabel} is not rerun from scratch.",
                     async () => await QueuePlanRecoveryCorrectionAsync(plan, taskId));
             }
             else if (primaryRecoveryAction.Kind == PlanRecoveryPrimaryActionKind.AcceptUnattributedStep)
             {
                 AddAsyncAction(
-                    $"Continue Working on {stepLabel}",
+                    PlanRecoveryActionLabels.ContinueWork(stepLabel),
                     $"Keep {stepLabel} incomplete and continue from the preserved repository state.",
                     async () => await RetryDecomposeTaskAsync(plan, taskId));
             }
@@ -25492,7 +25500,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        var recoveryActionLabel = primaryRecoveryAction?.Label ?? $"Continue Working on {stepLabel}";
+        var recoveryActionLabel = primaryRecoveryAction?.Label ?? PlanRecoveryActionLabels.ContinueWork(stepLabel);
         var recoveryActionHint = primaryRecoveryAction?.Hint ??
             $"Keep {stepLabel} incomplete and continue from the preserved repository state. No preliminary AI assessment runs.";
         AddAsyncAction(

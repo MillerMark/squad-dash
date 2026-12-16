@@ -66,7 +66,7 @@ internal sealed class PlanHumanActionGuideReferenceTests
                 attachment.InboxMessageId == DurableApprovalRequestManager.BuildMessageId(PlanId)), Is.True);
             Assert.That(message.Actions.Select(action => action.Label), Is.EqualTo(new[]
             {
-                "Continue After Human Input",
+                "Continue Work on Step 16",
             }));
             Assert.That(message.Body, Does.Contain("Open the required instructions attachment"));
             Assert.That(message.Body, Does.Not.Contain("does not have exact task-owned commit attribution"));

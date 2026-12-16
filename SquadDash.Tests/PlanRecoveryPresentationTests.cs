@@ -4,6 +4,20 @@ namespace SquadDash.Tests;
 internal sealed class PlanRecoveryPresentationTests
 {
     [Test]
+    public void RecoveryActionLabels_DistinguishDirectExecutionFromEditableGuidance()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                PlanRecoveryActionLabels.ContinueWork("Step 10"),
+                Is.EqualTo("Continue Work on Step 10"));
+            Assert.That(
+                PlanRecoveryActionLabels.Guide("Step 10"),
+                Is.EqualTo("✎ Guide Step 10…"));
+        });
+    }
+
+    [Test]
     public void AssessmentCard_PartialWorkRecommendsContinuingOnlyRemainingWork()
     {
         var assessment = new PlanRecoveryDecisionEvidence(
@@ -681,7 +695,7 @@ internal sealed class PlanRecoveryPresentationTests
         Assert.Multiple(() =>
         {
             Assert.That(primary.Kind, Is.EqualTo(PlanRecoveryPrimaryActionKind.ContinueWorking));
-            Assert.That(primary.Label, Is.EqualTo("Continue Working on Step 2"));
+            Assert.That(primary.Label, Is.EqualTo("Continue Work on Step 2"));
             Assert.That(actions.Actions.Select(action => action.Kind),
                 Is.EqualTo(new[]
                 {
@@ -2363,7 +2377,7 @@ internal sealed class PlanRecoveryPresentationTests
         {
             Assert.That(presentation.Primary?.Kind,
                 Is.EqualTo(PlanRecoverySurfaceActionKind.ContinueWorking));
-            Assert.That(presentation.Primary?.Label, Is.EqualTo("Continue Existing Repair"));
+            Assert.That(presentation.Primary?.Label, Is.EqualTo("✎ Guide Step 14a…"));
             Assert.That(presentation.Primary?.ProtocolAction, Is.EqualTo("request-corrections"));
         });
     }
@@ -2375,7 +2389,7 @@ internal sealed class PlanRecoveryPresentationTests
 
         Assert.That(presentation.Actions.Select(action => (action.Kind, action.Label)), Is.EqualTo(new[]
         {
-            (PlanRecoverySurfaceActionKind.ContinueWorking, "Continue Working on Step 14a"),
+            (PlanRecoverySurfaceActionKind.ContinueWorking, "Continue Work on Step 14a"),
         }));
     }
 

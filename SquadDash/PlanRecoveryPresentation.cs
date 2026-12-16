@@ -8,6 +8,13 @@ internal sealed record PlanRecoveryPresentation(
     string RetryLabel,
     bool RetryIsWarning);
 
+internal static class PlanRecoveryActionLabels
+{
+    internal static string ContinueWork(string stepLabel) => $"Continue Work on {stepLabel}";
+
+    internal static string Guide(string stepLabel) => $"✎ Guide {stepLabel}…";
+}
+
 internal sealed record PlanHumanReviewCardPresentation(
     string Title,
     string? Question,
@@ -646,7 +653,7 @@ internal static class PlanRecoveryActionSetBuilder
             [
                 new PlanRecoverySurfaceActionPresentation(
                     PlanRecoverySurfaceActionKind.ContinueWorking,
-                    $"Continue Working on {stepLabel}",
+                    PlanRecoveryActionLabels.ContinueWork(stepLabel),
                     $"Continue {stepLabel} from the preserved work without redoing completed work.",
                     "continue-working",
                     PrimaryKind: PlanRecoveryPrimaryActionKind.ContinueWorking),
@@ -856,7 +863,7 @@ internal static class PlanRecoveryActionSetBuilder
         {
             actions.Add(new PlanRecoverySurfaceActionPresentation(
                 PlanRecoverySurfaceActionKind.ContinueWorking,
-                "Continue After Human Input",
+                PlanRecoveryActionLabels.ContinueWork(stepLabel),
                 $"After providing the requested decision or completing the requested action, check {stepLabel} again.",
                 "continue-working",
                 PrimaryKind: PlanRecoveryPrimaryActionKind.RetryVerification));
@@ -869,7 +876,7 @@ internal static class PlanRecoveryActionSetBuilder
         {
             actions.Add(new PlanRecoverySurfaceActionPresentation(
                 PlanRecoverySurfaceActionKind.ContinueWorking,
-                "Continue Existing Repair",
+                PlanRecoveryActionLabels.Guide(stepLabel),
                 $"Resume the correction already preserved for {stepLabel}; inspect and retain its existing edits before doing any additional work.",
                 "request-corrections",
                 PrimaryKind: PlanRecoveryPrimaryActionKind.ContinueWorking));
@@ -889,8 +896,8 @@ internal static class PlanRecoveryActionSetBuilder
             actions.Add(new PlanRecoverySurfaceActionPresentation(
                 PlanRecoverySurfaceActionKind.ContinueWorking,
                 primary.Kind == PlanRecoveryPrimaryActionKind.AcceptStep
-                    ? $"Continue Working on {stepLabel}…"
-                    : $"Continue Working on {stepLabel}",
+                    ? PlanRecoveryActionLabels.Guide(stepLabel)
+                    : PlanRecoveryActionLabels.ContinueWork(stepLabel),
                 $"Keep {stepLabel} incomplete and continue from its preserved repository state.",
                 primary.Kind == PlanRecoveryPrimaryActionKind.AcceptStep
                     ? "request-corrections"
@@ -911,7 +918,7 @@ internal static class PlanRecoveryActionSetBuilder
         {
             actions.Add(new PlanRecoverySurfaceActionPresentation(
                 PlanRecoverySurfaceActionKind.ContinueWorking,
-                $"Continue Working on {stepLabel}",
+                PlanRecoveryActionLabels.ContinueWork(stepLabel),
                 $"Start one bounded continuation from the preserved repository state for {stepLabel}.",
                 "continue-working",
                 PrimaryKind: PlanRecoveryPrimaryActionKind.ContinueWorking));
@@ -1096,7 +1103,7 @@ internal static class PlanRecoveryActionPresentationBuilder
         {
             return new PlanRecoveryPrimaryActionPresentation(
                 PlanRecoveryPrimaryActionKind.ContinueWorking,
-                $"Continue Working on {stepLabel}",
+                PlanRecoveryActionLabels.ContinueWork(stepLabel),
                 $"Continue {stepLabel} from the preserved work and address the remaining independently verified issues.",
                 "continue-working");
         }

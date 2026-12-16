@@ -364,7 +364,7 @@ internal static class DecomposePlanInbox
         {
             body += humanActionGuideReference is null
                 ? "\nThe required instructions are not available on this recovery message. Revise the remaining plan instead of retrying without them.\n"
-                : "\nOpen the required instructions attachment. After providing the requested input, choose **Continue After Human Input**.\n";
+                : $"\nOpen the required instructions attachment. After providing the requested input, choose **{PlanRecoveryActionLabels.ContinueWork(stepLabel)}**.\n";
         }
         else if (hasCommitEvidence)
         {
