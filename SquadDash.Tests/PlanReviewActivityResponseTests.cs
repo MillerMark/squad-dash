@@ -205,6 +205,69 @@ internal sealed class PlanReviewActivityResponseTests
     }
 
     [Test]
+    public void CorrectionDraftResolver_RebindsExplicitPlanScope()
+    {
+        var plan = WithRecoveryCorrection(MakeInterruptedPlan());
+        var item = CorrectionDraft("queue-1", planScopeId: plan.PlanId);
+
+        var resolution = PlanTaskCorrectionDraftResolver.Resolve(
+            [item],
+            planId => string.Equals(planId, plan.PlanId, StringComparison.Ordinal) ? plan : null,
+            _ => []);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(resolution, Is.Not.Null);
+            Assert.That(resolution!.Context,
+                Is.EqualTo(new PendingPlanTaskCorrectionContext("queue-1", "PLAN-1", "TASK-1")));
+            Assert.That(resolution.RequiresPlanScopeRepair, Is.False);
+            Assert.That(resolution.DisplayLabel, Does.StartWith("Guide "));
+        });
+    }
+
+    [Test]
+    public void CorrectionDraftResolver_RepairsLegacyDraftFromPlanAttachment()
+    {
+        var plan = WithRecoveryCorrection(MakeInterruptedPlan());
+        var item = CorrectionDraft("queue-legacy");
+        IReadOnlyList<FollowUpAttachment> Attachments(string itemId) =>
+            string.Equals(itemId, item.Id, StringComparison.Ordinal)
+                ? [new FollowUpAttachment(
+                    string.Empty,
+                    "Plan",
+                    null,
+                    FileReferencePath: ".squad/plans/PLAN-1.json")]
+                : [];
+
+        var resolution = PlanTaskCorrectionDraftResolver.Resolve(
+            [item],
+            planId => string.Equals(planId, plan.PlanId, StringComparison.Ordinal) ? plan : null,
+            Attachments);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(resolution, Is.Not.Null);
+            Assert.That(resolution!.Context.PlanId, Is.EqualTo("PLAN-1"));
+            Assert.That(resolution.Context.TaskId, Is.EqualTo("TASK-1"));
+            Assert.That(resolution.RequiresPlanScopeRepair, Is.True);
+        });
+    }
+
+    [Test]
+    public void CorrectionDraftResolver_IgnoresPlanWithoutDurableCorrection()
+    {
+        var plan = MakeInterruptedPlan();
+        var item = CorrectionDraft("queue-1", planScopeId: plan.PlanId);
+
+        var resolution = PlanTaskCorrectionDraftResolver.Resolve(
+            [item],
+            _ => plan,
+            _ => []);
+
+        Assert.That(resolution, Is.Null);
+    }
+
+    [Test]
     public void ProtocolContext_InterruptedHumanReview_AllowsManualCorrectionWithoutPlanResume()
     {
         var plan = MakeInterruptedPlan();
@@ -671,4 +734,25 @@ internal sealed class PlanReviewActivityResponseTests
                 1,
                 InterruptedTaskId: "TASK-1"));
     }
+
+    private static Plan WithRecoveryCorrection(Plan plan) =>
+        plan with
+        {
+            InterruptionData = plan.InterruptionData! with
+            {
+                RecoveryCorrection = new PlanRecoveryCorrectionContext(
+                    "baseline-1",
+                    DateTimeOffset.Parse("2026-08-13T11:01:00Z")),
+            },
+        };
+
+    private static PromptQueueItem CorrectionDraft(string id, string? planScopeId = null) =>
+        new()
+        {
+            Id = id,
+            Text = "Guide this correction",
+            IsEditing = true,
+            SourceTag = PromptQueueDraftAttentionCoordinator.CorrectionDraftSourceTag,
+            PlanScopeId = planScopeId,
+        };
 }

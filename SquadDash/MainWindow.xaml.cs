@@ -15273,7 +15273,8 @@ public partial class MainWindow : Window
         string selectedPlaceholder,
         string displayLabel,
         string sourceTag,
-        IReadOnlyList<FollowUpAttachment> attachments)
+        IReadOnlyList<FollowUpAttachment> attachments,
+        string? planScopeId = null)
     {
         // Normalize line endings to LF before calculating selection indices.
         // The AvalonEdit control normalizes CRLF→LF, so selection indices must match that.
@@ -15288,6 +15289,7 @@ public partial class MainWindow : Window
             IsEditing = true,
             SourceTag = sourceTag,
             DisplayLabel = displayLabel,
+            PlanScopeId = planScopeId,
             CaretIndex = selectionStart < 0 ? text.Length : selectionStart,
             SelectionStart = selectionStart < 0 ? text.Length : selectionStart,
             SelectionLength = selectionStart < 0 ? 0 : normalizedPlaceholder.Length,
@@ -15543,6 +15545,9 @@ public partial class MainWindow : Window
         string taskId,
         string? userNote = null)
     {
+        if (TryActivateExistingPlanTaskCorrectionDraft(plan.Group.GroupId, taskId))
+            return;
+
         if (IsPlanRecoveryActionBusy(plan.Group.GroupId))
             throw new InvalidOperationException(
                 "Wait for the current prompt, loop, or active plan task to finish before preparing recovery work.");
@@ -15657,16 +15662,71 @@ public partial class MainWindow : Window
             "[Describe the bounded correction]",
             $"Guide {stepLabel}",
             PromptQueueDraftAttentionCoordinator.CorrectionDraftSourceTag,
-            attachments);
+            attachments,
+            planScopeId: durable.PlanId);
         _pendingPlanTaskCorrectionContext = new PendingPlanTaskCorrectionContext(
             queueItemId,
             durable.PlanId,
             taskId);
-        TranscriptQuickReplyFactory.RemoveDecomposeRecoveryActions(
-            CoordinatorThread.Document.Blocks,
-            durable.PlanId);
         RetireRecoveryInboxActions(plan, taskId);
         SyncPlanTaskCorrectionActivity(isPromptRunning: false);
+    }
+
+    private PlanTaskCorrectionDraftResolution? ReconcilePendingPlanTaskCorrectionDraft(
+        bool persistMetadata)
+    {
+        var resolution = PlanTaskCorrectionDraftResolver.Resolve(
+            _promptQueue.Items,
+            planId => _planStore?.Load(planId),
+            itemId => _followUpAttachments.TryGetValue(itemId, out var attachments)
+                ? attachments
+                : []);
+        if (resolution is null)
+            return null;
+
+        var metadataChanged = resolution.RequiresPlanScopeRepair ||
+            !string.Equals(
+                resolution.Item.DisplayLabel,
+                resolution.DisplayLabel,
+                StringComparison.Ordinal);
+        resolution.Item.PlanScopeId = resolution.Context.PlanId;
+        resolution.Item.DisplayLabel = resolution.DisplayLabel;
+        _pendingPlanTaskCorrectionContext = resolution.Context;
+        SyncPlanTaskCorrectionActivity(isPromptRunning: false);
+        if (metadataChanged && persistMetadata)
+            SyncQueuePanel();
+        return resolution;
+    }
+
+    private bool TryActivateExistingPlanTaskCorrectionDraft(string planId, string taskId)
+    {
+        var resolution = ReconcilePendingPlanTaskCorrectionDraft(persistMetadata: true);
+        if (resolution is null)
+            return false;
+
+        if (!string.Equals(resolution.Context.PlanId, planId, StringComparison.Ordinal) ||
+            !string.Equals(resolution.Context.TaskId, taskId, StringComparison.Ordinal))
+        {
+            ReportPlanActionIssue(
+                planId,
+                "Guide plan step",
+                "Another plan-step correction is already prepared or running. Submit or remove that queued correction before preparing another one.");
+            return true;
+        }
+
+        if (resolution.Item.IsClaimed)
+        {
+            ReportPlanActionIssue(
+                planId,
+                "Guide plan step",
+                "The correction for this step is already running.");
+            return true;
+        }
+
+        OnQueueTabClicked(resolution.Item.Id);
+        PromptTextBox.Focus();
+        SyncSendButton();
+        return true;
     }
 
     private void RetireRecoveryInboxActions(PendingDecomposePlan plan, string taskId)
@@ -25219,7 +25279,8 @@ public partial class MainWindow : Window
                                 async () => await QueuePlanRecoveryCorrectionAsync(
                                     plan,
                                     taskId,
-                                    exhaustedReviewNoteBox?.Text));
+                                    exhaustedReviewNoteBox?.Text),
+                                preparesExecution: false);
                             break;
                         case PlanRecoveryExecutionRoute.RetryPlanTask:
                             AddAsyncAction(
@@ -25579,7 +25640,8 @@ public partial class MainWindow : Window
                 AddAsyncAction(
                     PlanRecoveryActionLabels.Guide(stepLabel),
                     $"Open an editable, task-scoped correction prompt. Existing work is preserved and {stepLabel} is not rerun from scratch.",
-                    async () => await QueuePlanRecoveryCorrectionAsync(plan, taskId));
+                    async () => await QueuePlanRecoveryCorrectionAsync(plan, taskId),
+                    preparesExecution: false);
             }
             else if (primaryRecoveryAction.Kind == PlanRecoveryPrimaryActionKind.AcceptUnattributedStep)
             {
@@ -25765,7 +25827,7 @@ public partial class MainWindow : Window
             string label,
             string hint,
             Func<Task> action,
-            bool removeAfterAction = true,
+            bool preparesExecution = true,
             QuickReplyTone tone = QuickReplyTone.Default)
         {
             var button = TranscriptQuickReplyFactory.CreateButton(
@@ -25776,13 +25838,21 @@ public partial class MainWindow : Window
             button.Click += async (_, _) =>
             {
                 cardTag.SetActionsEnabled(false);
-                if (removeAfterAction) panel.Visibility = Visibility.Collapsed;
-                PrepareForHostRecoveryAction();
-                try { await action(); }
+                if (preparesExecution)
+                {
+                    panel.Visibility = Visibility.Collapsed;
+                    PrepareForHostRecoveryAction();
+                }
+                try
+                {
+                    await action();
+                    if (!preparesExecution)
+                        cardTag.SetActionsEnabled(true);
+                }
                 catch (Exception ex)
                 {
                     cardTag.SetActionsEnabled(true);
-                    if (removeAfterAction) panel.Visibility = Visibility.Visible;
+                    if (preparesExecution) panel.Visibility = Visibility.Visible;
                     HandleUiCallbackException($"Plan recovery: {label}", ex);
                 }
             };
@@ -45819,6 +45889,7 @@ public partial class MainWindow : Window
             // Approval cards are restored before queue hydration so their transcript controls
             // survive workspace loading. Reconcile again now that persisted queue records exist,
             // and before any restored item can drain. The host owns plan/queue eligibility rules.
+            ReconcilePendingPlanTaskCorrectionDraft(persistMetadata: false);
             GetPlanExecutionWpfHost().ReconcileRestoredApprovalQueues(
                 _planStore?.LoadAll() ?? []);
             SyncQueuePanel();

@@ -41,6 +41,93 @@ internal sealed record PendingPlanTaskCorrectionContext(
     string PlanId,
     string TaskId);
 
+internal sealed record PlanTaskCorrectionDraftResolution(
+    PromptQueueItem Item,
+    PendingPlanTaskCorrectionContext Context,
+    string DisplayLabel,
+    bool RequiresPlanScopeRepair);
+
+/// <summary>
+/// Rebinds a durable interrupted-task correction to its editable queue item. New items carry an
+/// explicit plan scope; the attachment fallback repairs drafts written by builds that predate it.
+/// </summary>
+internal static class PlanTaskCorrectionDraftResolver
+{
+    internal static PlanTaskCorrectionDraftResolution? Resolve(
+        IReadOnlyList<PromptQueueItem> items,
+        Func<string, Plan?> loadPlan,
+        Func<string, IReadOnlyList<FollowUpAttachment>> getAttachments)
+    {
+        foreach (var item in items)
+        {
+            if (!item.IsEditing || item.IsLocked ||
+                !string.Equals(
+                    item.SourceTag,
+                    PromptQueueDraftAttentionCoordinator.CorrectionDraftSourceTag,
+                    StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var planId = string.IsNullOrWhiteSpace(item.PlanScopeId)
+                ? ResolveLegacyPlanId(getAttachments(item.Id))
+                : item.PlanScopeId.Trim();
+            if (string.IsNullOrWhiteSpace(planId) || loadPlan(planId) is not { } plan ||
+                plan.LifecycleStatus is not (PlanLifecycleStatus.Interrupted or PlanLifecycleStatus.Blocked) ||
+                plan.InterruptionData?.RecoveryCorrection is null ||
+                string.IsNullOrWhiteSpace(plan.InterruptionData.InterruptedTaskId))
+            {
+                continue;
+            }
+
+            var taskId = plan.InterruptionData.InterruptedTaskId;
+            var task = plan.Tasks.FirstOrDefault(candidate =>
+                string.Equals(candidate.TaskId, taskId, StringComparison.Ordinal));
+            if (task is null)
+                continue;
+
+            var stepLabel = PlanRecoveryPresentationBuilder.FormatStepLabel(
+                task.DisplayStepLabel,
+                task.Title ?? task.Description);
+            return new PlanTaskCorrectionDraftResolution(
+                item,
+                new PendingPlanTaskCorrectionContext(item.Id, plan.PlanId, taskId),
+                $"Guide {stepLabel}",
+                !string.Equals(item.PlanScopeId, plan.PlanId, StringComparison.Ordinal));
+        }
+
+        return null;
+    }
+
+    private static string? ResolveLegacyPlanId(IReadOnlyList<FollowUpAttachment> attachments)
+    {
+        const string prefix = ".squad/plans/";
+        foreach (var attachment in attachments)
+        {
+            var path = attachment.FileReferencePath?.Replace('\\', '/').Trim();
+            if (string.IsNullOrWhiteSpace(path))
+                continue;
+
+            var prefixIndex = path.IndexOf(prefix, StringComparison.OrdinalIgnoreCase);
+            if (prefixIndex < 0)
+                continue;
+
+            var fileName = path[(prefixIndex + prefix.Length)..];
+            if (fileName.Contains('/') ||
+                !fileName.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var planId = fileName[..^".json".Length];
+            if (!string.IsNullOrWhiteSpace(planId))
+                return planId;
+        }
+
+        return null;
+    }
+}
+
 internal static class PlanTaskCorrectionActivityPolicy
 {
     internal static PlanTaskCorrectionActivityState Resolve(
