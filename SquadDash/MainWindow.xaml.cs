@@ -15636,7 +15636,7 @@ public partial class MainWindow : Window
             "What is incomplete or needs correction?\r\n\r\n" +
             (PlanTaskReviewNotes.Normalize(userNote) ?? "[Describe the bounded correction]") + "\r\n",
             "[Describe the bounded correction]",
-            $"Correct {stepLabel}",
+            $"Guide {stepLabel}",
             PromptQueueDraftAttentionCoordinator.CorrectionDraftSourceTag,
             attachments);
         _pendingPlanTaskCorrectionContext = new PendingPlanTaskCorrectionContext(

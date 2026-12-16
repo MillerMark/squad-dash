@@ -22,13 +22,13 @@ internal sealed class PromptQueueAttentionPresentationTests
         var item = new PromptQueueItem
         {
             IsEditing = true,
-            DisplayLabel = "Correct Step 10",
+            DisplayLabel = "Guide Step 10",
         };
 
         // Selection state deliberately is not an input: selecting a tab must not rename it.
         var label = PromptQueueAttentionPresentation.BuildTabLabel(item, item.DisplayLabel);
 
-        Assert.That(label, Is.EqualTo("✎ Correct Step 10"));
+        Assert.That(label, Is.EqualTo("✎ Guide Step 10"));
     }
 
     [Test]
@@ -39,14 +39,14 @@ internal sealed class PromptQueueAttentionPresentationTests
             new PromptQueueItem
             {
                 IsEditing = true,
-                DisplayLabel = "Correct Step 10",
+                DisplayLabel = "Guide Step 10",
                 QueueNumber = 3,
             },
         };
 
         Assert.That(
             PromptQueueAttentionPresentation.BuildWaitingForEditsStatus(items),
-            Is.EqualTo("Waiting for edits on \"Correct Step 10\""));
+            Is.EqualTo("Waiting for edits on \"Guide Step 10\""));
     }
 
     [Test]
@@ -75,7 +75,7 @@ internal sealed class PromptQueueAttentionPresentationTests
             new PromptQueueItem
             {
                 IsEditing = true,
-                DisplayLabel = "Correct Step 10",
+                DisplayLabel = "Guide Step 10",
                 QueueNumber = 4,
             },
         };
@@ -201,6 +201,6 @@ internal sealed class PromptQueueAttentionPresentationTests
         Id = id,
         IsEditing = true,
         SourceTag = PromptQueueDraftAttentionCoordinator.CorrectionDraftSourceTag,
-        DisplayLabel = "Correct Step 10",
+        DisplayLabel = "Guide Step 10",
     };
 }
