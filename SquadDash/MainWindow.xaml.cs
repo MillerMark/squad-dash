@@ -531,6 +531,7 @@ public partial class MainWindow : Window
     private PromptQueue _promptQueue => _promptQueueCoordinator.Queue;
     private bool _queueManuallyPaused;
     private readonly QueueStopPauseState _queueStopPauseState = new();
+    private readonly PromptQueueDraftAttentionCoordinator _promptQueueDraftAttentionCoordinator = new();
     private bool _queuePausePending;
     // True until the durable queue, selected tab, editor selection, pause, and
     // loop handoff have all been restored for the active workspace.
@@ -547,6 +548,7 @@ public partial class MainWindow : Window
     private string? _activeTabId;   // null = Active Draft; otherwise a queued item Id
     private FrmUltimateCallout? _categorizationCallout;
     private FrmUltimateCallout? _queuePauseCallout;
+    private FrmUltimateCallout? _correctionDraftCallout;
     private FrmUltimateCallout? _globalInstallTipCallout;
     private string? _priorityFeedbackId;        // Id of the recently-prioritized queue item
     private DispatcherTimer? _priorityFeedbackTimer;
@@ -4856,6 +4858,13 @@ public partial class MainWindow : Window
 
     private void HandleRightmostTabHold()
     {
+        // Correction drafts have their own durable status and losing-focus callout. The generic
+        // hold message incorrectly implies that switching tabs will submit or drain this draft.
+        if (PromptQueueDraftAttentionCoordinator.IsCorrectionDraftActive(
+                _activeTabId,
+                _promptQueue.WaitingItems))
+            return;
+
         if (_rightmostTabHoldNotificationFired) return;
         _rightmostTabHoldNotificationFired = true;
 
@@ -5113,6 +5122,8 @@ public partial class MainWindow : Window
             _queuePreEditDraft = null;
             ApplyPromptEditorLockState();
         }
+        if (_promptQueueDraftAttentionCoordinator.Reconcile(_activeTabId, items))
+            CloseCorrectionDraftCallout();
         // Drop undo/redo timelines for tabs that no longer exist (dispatched/removed), keeping the
         // Active Draft and every live queue item (PROMPTUNDO-20261015-004).
         PrunePromptUndoHistories();
@@ -5529,14 +5540,79 @@ public partial class MainWindow : Window
     private void EditPauseQueueDrainMenuItem_Click(object sender, RoutedEventArgs e) => ToggleQueueDrain();
     private void EditResumeQueueDrainMenuItem_Click(object sender, RoutedEventArgs e) => ToggleQueueDrain();
 
-    /// <summary>Returns the Border in QueueTabStrip whose Tag matches _activeTabId, or null.</summary>
-    private Border? GetActiveQueueTabBorder()
+    /// <summary>Returns the queue-tab Border whose Tag matches <paramref name="id"/>, or null.</summary>
+    private Border? GetQueueTabBorder(string id)
     {
-        if (_activeTabId is null) return null;
         foreach (UIElement child in QueueTabStrip.Children)
-            if (child is Border b && b.Tag as string == _activeTabId)
+            if (child is Border b && string.Equals(b.Tag as string, id, StringComparison.Ordinal))
                 return b;
         return null;
+    }
+
+    /// <summary>Returns the Border for the active queued item, or null for Active Draft.</summary>
+    private Border? GetActiveQueueTabBorder() =>
+        _activeTabId is null ? null : GetQueueTabBorder(_activeTabId);
+
+    private void ApplyPromptQueueDraftAttentionCommand(
+        PromptQueueDraftAttentionCommand command)
+    {
+        switch (command.Kind)
+        {
+            case PromptQueueDraftAttentionCommandKind.CloseCorrectionDraftCallout:
+                CloseCorrectionDraftCallout();
+                return;
+
+            case PromptQueueDraftAttentionCommandKind.ShowCorrectionDraftCallout
+                when command.QueueItemId is { } queueItemId:
+                ScheduleCorrectionDraftCallout(queueItemId, command.Version);
+                return;
+        }
+    }
+
+    private void ScheduleCorrectionDraftCallout(string queueItemId, long version)
+    {
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (!_promptQueueDraftAttentionCoordinator.ShouldShow(
+                    queueItemId,
+                    version,
+                    _activeTabId,
+                    _promptQueue.WaitingItems))
+                return;
+
+            var target = GetQueueTabBorder(queueItemId);
+            if (target is null)
+                return;
+
+            CloseCorrectionDraftCallout();
+            var isDark = Resources.Contains("IsDarkTheme") && (bool)Resources["IsDarkTheme"];
+            var theme = isDark ? CalloutTheme.Dark : CalloutTheme.Light;
+            var fontSize = Resources.Contains("FontSizeBody")
+                ? Convert.ToDouble(Resources["FontSizeBody"])
+                : 13.0;
+            var callout = FrmUltimateCallout.ShowCalloutBesideTarget(
+                PromptQueueAttentionPresentation.CorrectionDraftCalloutMarkdown,
+                target,
+                width: 360,
+                theme: theme,
+                fontSize: fontSize,
+                placement: CalloutPlacement.North);
+            _correctionDraftCallout = callout;
+            if (callout is not null)
+            {
+                callout.Closed += (_, _) =>
+                {
+                    if (ReferenceEquals(_correctionDraftCallout, callout))
+                        _correctionDraftCallout = null;
+                };
+            }
+        }, System.Windows.Threading.DispatcherPriority.Loaded);
+    }
+
+    private void CloseCorrectionDraftCallout()
+    {
+        _correctionDraftCallout?.Close();
+        _correctionDraftCallout = null;
     }
 
     /// <summary>
@@ -6103,6 +6179,10 @@ public partial class MainWindow : Window
         }
 
         _activeTabId = id;
+        var draftAttentionCommand = _promptQueueDraftAttentionCoordinator.OnActiveTabChanged(
+            previousId,
+            id,
+            _promptQueue.WaitingItems);
 
         if (id is null)
         {
@@ -6142,6 +6222,7 @@ public partial class MainWindow : Window
         FastSyncQueueTabActiveState(previousId, id);
         ApplyPromptEditorLockState();
         SetQueuePaused(_queueManuallyPaused);
+        ApplyPromptQueueDraftAttentionCommand(draftAttentionCommand);
         long msAfterTabSync = sw.ElapsedMilliseconds;
 
         PromptTextBox.Focus();
@@ -15556,7 +15637,7 @@ public partial class MainWindow : Window
             (PlanTaskReviewNotes.Normalize(userNote) ?? "[Describe the bounded correction]") + "\r\n",
             "[Describe the bounded correction]",
             $"Correct {stepLabel}",
-            "plan-recovery-correction-draft",
+            PromptQueueDraftAttentionCoordinator.CorrectionDraftSourceTag,
             attachments);
         _pendingPlanTaskCorrectionContext = new PendingPlanTaskCorrectionContext(
             queueItemId,

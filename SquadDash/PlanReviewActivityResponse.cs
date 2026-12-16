@@ -60,7 +60,7 @@ internal static class PlanTaskCorrectionActivityPolicy
             (string.Equals(dispatchedItemId, context.QueueItemId, StringComparison.Ordinal) ||
              string.Equals(
                  dispatchedSourceTag,
-                 "plan-recovery-correction-draft",
+                 PromptQueueDraftAttentionCoordinator.CorrectionDraftSourceTag,
                  StringComparison.Ordinal));
         return isMatchingDispatch
             ? PlanTaskCorrectionActivityState.Running

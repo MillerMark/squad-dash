@@ -5,6 +5,11 @@ namespace SquadDash;
 /// </summary>
 internal static class PromptQueueAttentionPresentation
 {
+    internal const string CorrectionDraftCalloutMarkdown =
+        "**This correction is still a draft**\n\n" +
+        "Select this prompt, confirm the guidance, then press **Enter** or click **Send**.\n\n" +
+        "It will not be sent automatically.";
+
     internal static string BuildTabLabel(PromptQueueItem item, string label) =>
         item.IsEditing && !item.IsLocked
             ? $"✎ {label}"
