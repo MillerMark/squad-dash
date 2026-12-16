@@ -7,7 +7,12 @@ internal sealed record PlanRecoveryRepositorySnapshot(
     string HeadCommit,
     string Fingerprint,
     string StatusSnapshot = "",
-    string? WorktreeFingerprint = null);
+    string? WorktreeFingerprint = null,
+    IReadOnlyList<PlanRecoveryWorktreeEntry>? WorktreeEntries = null);
+
+internal sealed record PlanRecoveryWorktreeEntry(
+    string Path,
+    string Fingerprint);
 
 /// <summary>
 /// Signals an intentional safety pause when task-owned source changed after a recovery
@@ -29,6 +34,14 @@ internal enum PlanRecoveryContinuationDisposition
 /// </summary>
 internal static class PlanRecoveryContinuationPolicy
 {
+    internal static bool IsConfirmedRequest(
+        string? taskId,
+        IReadOnlyList<string>? preservedPaths,
+        PlanRecoveryRepositorySnapshot? repositorySnapshot) =>
+        !string.IsNullOrWhiteSpace(taskId) &&
+        preservedPaths is not null &&
+        repositorySnapshot is not null;
+
     internal static PlanRecoveryContinuationDisposition Evaluate(
         PlanRecoveryContinuationState continuation,
         string planId,
@@ -106,6 +119,15 @@ internal static class PlanRecoveryAssessmentSnapshotPolicy
     {
         var payload = new StringBuilder();
         AppendWorktreePayload(payload, trackedDiff, untrackedFiles);
+        return Hash(payload);
+    }
+
+    internal static string CreateWorktreeEntryFingerprint(
+        string statusCode,
+        string contentIdentity)
+    {
+        var payload = new StringBuilder();
+        payload.Append(statusCode).Append('\0').Append(contentIdentity);
         return Hash(payload);
     }
 
@@ -193,11 +215,18 @@ internal static class PlanRecoveryCorrectionCompletionPolicy
     internal static PlanRecoveryCorrectionCompletionAssessment Assess(
         PlanRecoveryRepositorySnapshot? baseline,
         PlanRecoveryRepositorySnapshot current,
-        int correctionCommitCount)
+        int correctionCommitCount,
+        bool hasCommittedContentChanges = true)
     {
         if (correctionCommitCount < 0)
             return new(PlanRecoveryCorrectionCompletionKind.Invalid,
                 "Git did not return a valid correction commit count.");
+
+        if (correctionCommitCount > 0 && !hasCommittedContentChanges)
+        {
+            return new(PlanRecoveryCorrectionCompletionKind.Invalid,
+                "The correction advanced HEAD without changing repository content. Do not create an empty or unrelated commit to satisfy recovery.");
+        }
 
         if (baseline is null)
         {
@@ -224,9 +253,44 @@ internal static class PlanRecoveryWorktreeBaselinePolicy
     internal static IReadOnlyList<string> SelectTaskRelativeDirtyPaths(
         PlanRecoveryRepositorySnapshot? baseline,
         PlanRecoveryRepositorySnapshot current,
-        IReadOnlyList<string> currentDirtyPaths) =>
-        baseline is not null &&
-        PlanRecoveryAssessmentSnapshotPolicy.MatchesWorktree(baseline, current)
-            ? []
-            : currentDirtyPaths;
+        IReadOnlyList<string> currentDirtyPaths)
+    {
+        if (baseline is not null &&
+            PlanRecoveryAssessmentSnapshotPolicy.MatchesWorktree(baseline, current))
+            return [];
+
+        if (baseline?.WorktreeEntries is null || current.WorktreeEntries is null)
+            return currentDirtyPaths;
+
+        var baselineEntries = baseline.WorktreeEntries
+            .Where(entry => !string.IsNullOrWhiteSpace(entry.Path))
+            .GroupBy(entry => Normalize(entry.Path), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(
+                group => group.Key,
+                group => group.Last().Fingerprint,
+                StringComparer.OrdinalIgnoreCase);
+        var currentEntries = current.WorktreeEntries
+            .Where(entry => !string.IsNullOrWhiteSpace(entry.Path))
+            .GroupBy(entry => Normalize(entry.Path), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(
+                group => group.Key,
+                group => group.Last().Fingerprint,
+                StringComparer.OrdinalIgnoreCase);
+
+        return currentDirtyPaths
+            .Where(path =>
+            {
+                var normalized = Normalize(path);
+                return !baselineEntries.TryGetValue(normalized, out var baselineFingerprint) ||
+                       !currentEntries.TryGetValue(normalized, out var currentFingerprint) ||
+                       !string.Equals(
+                           baselineFingerprint,
+                           currentFingerprint,
+                           StringComparison.OrdinalIgnoreCase);
+            })
+            .ToArray();
+    }
+
+    private static string Normalize(string path) =>
+        path.Trim().Replace('\\', '/').TrimStart('.', '/');
 }

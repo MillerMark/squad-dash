@@ -340,6 +340,62 @@ internal sealed class PlanReviewActivityResponseTests
     }
 
     [Test]
+    public void RecoveryCorrection_WithCommitListThatDoesNotEndAtHead_IsRejected()
+    {
+        var evidence = new PlanTaskCommitEvidence(
+            "TASK-1", "attempt-1", "aaaaaaa", "bbbbbbb", "Original work.");
+        var plan = MakeInterruptedPlan() with
+        {
+            InterruptionData = MakeInterruptedPlan().InterruptionData! with
+            {
+                TaskCommitEvidence = evidence,
+            },
+        };
+        var started = PlanStoreUpdater.ApplyRecoveryCorrectionStarted(
+            plan,
+            "TASK-1",
+            "bbbbbbb",
+            new PlanRecoveryRepositorySnapshot("bbbbbbb", "repository-1"),
+            DateTimeOffset.UtcNow);
+
+        var updated = PlanStoreUpdater.ApplyRecoveryCorrectionEvidence(
+            started,
+            "TASK-1",
+            "Corrected the footer.",
+            "ddddddd",
+            ["ccccccc"]);
+
+        Assert.That(updated, Is.SameAs(started));
+    }
+
+    [Test]
+    public void RecoveryStart_PreservesCapturedWorktreeBaselineUntilContinuationStarts()
+    {
+        var baseline = new PlanRecoveryRepositorySnapshot(
+            "bbbbbbb", "repository-1", "?? SkeletonSam/line.wav", "worktree-1");
+        var plan = MakeInterruptedPlan() with
+        {
+            InterruptionData = MakeInterruptedPlan().InterruptionData! with
+            {
+                RecoveryWorktreeBaseline = baseline,
+            },
+        };
+
+        var recovered = PlanStoreUpdater.ApplyRecoveryWithProvenance(
+            plan,
+            "TASK-1",
+            previousAttemptCommit: "bbbbbbb",
+            recoveryKind: "continue-working");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(recovered.InterruptionData?.RecoveryState,
+                Is.EqualTo(PlanRecoveryState.RecoveryInProgress));
+            Assert.That(recovered.InterruptionData?.RecoveryWorktreeBaseline, Is.EqualTo(baseline));
+        });
+    }
+
+    [Test]
     public void ApplyManualReviewActivity_AwaitingGate_KeepsGateAwaitingApproval()
     {
         var plan = MakeInterruptedPlan() with

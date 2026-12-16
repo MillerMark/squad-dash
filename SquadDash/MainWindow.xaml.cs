@@ -11479,9 +11479,10 @@ public partial class MainWindow : Window
         }
         var requestedContinuationRevision = group?.HostRevision ?? expectedRevision;
         var hasRequestedRecoveryContinuation =
-            !string.IsNullOrWhiteSpace(continuationTaskId) &&
-            continuationPaths is { Count: > 0 } &&
-            continuationSnapshot is not null &&
+            PlanRecoveryContinuationPolicy.IsConfirmedRequest(
+                continuationTaskId,
+                continuationPaths,
+                continuationSnapshot) &&
             !string.IsNullOrWhiteSpace(durableRevisionAtStart) &&
             string.Equals(
                 requestedContinuationRevision,
@@ -11682,7 +11683,8 @@ public partial class MainWindow : Window
                     revision,
                     continuationTaskId!,
                     continuationSnapshot!,
-                    continuationPaths!)
+                    continuationPaths!,
+                    BaselineOnly: continuationPaths!.Count == 0)
                 : null;
             // A restart/manual start may reclaim a durable recovery transaction without rebuilding
             // it from UI state. Never skip mutation preflight because of the persisted lease and then
@@ -15825,10 +15827,10 @@ public partial class MainWindow : Window
         LoadTasksPanel();
         await StartBackloggedDecomposeGroupAsync(
             currentGroup with { HostRevision = currentRevision },
-            preservedPaths.Count > 0 ? taskId : null,
+            taskId,
             preservedPaths,
             assessedRecoveryContinuation,
-            preservedPaths.Count > 0 ? confirmedSnapshot : null);
+            confirmedSnapshot);
         var durableTask = _planStore?.Load(plan.Group.GroupId)?.Tasks.FirstOrDefault(task =>
             string.Equals(task.TaskId, taskId, StringComparison.Ordinal));
         var stepLabel = PlanRecoveryPresentationBuilder.FormatStepLabel(
@@ -17845,11 +17847,15 @@ public partial class MainWindow : Window
 
             var taskId = recoveryContinuation.TaskId;
             var paths = recoveryContinuation.PreservedPaths;
-            continuationContext =
-                $"RECOVERY CONTEXT (host-owned): Continue task {taskId} from the existing uncommitted work in these paths:\n" +
-                string.Join("\n", paths.Select(path => $"- {path}")) +
-                "\nInspect the existing diff and repository build configuration, finish the task without discarding valid work, " +
-                "and commit the validated task changes in one or more meaningful commits. Do not rewrite useful commit history and do not commit tasks.md.";
+            continuationContext = paths.Count == 0
+                ? $"RECOVERY CONTEXT (host-owned): Continue task {taskId} from the saved recovery point. " +
+                  "The non-host workspace exactly matches the confirmed baseline. Files already present before this continuation " +
+                  "are not task work; do not stage or commit them. Complete only the remaining task work, and create a meaningful " +
+                  "commit only if that work changes the repository. Do not create an empty commit and do not commit tasks.md."
+                : $"RECOVERY CONTEXT (host-owned): Continue task {taskId} from the existing uncommitted work in these paths:\n" +
+                  string.Join("\n", paths.Select(path => $"- {path}")) +
+                  "\nInspect the existing diff and repository build configuration, finish the task without discarding valid work, " +
+                  "and commit the validated task changes in one or more meaningful commits. Do not rewrite useful commit history and do not commit tasks.md.";
         }
         else
         {
@@ -23006,6 +23012,11 @@ public partial class MainWindow : Window
                     $"rev-list --count \"{correctionContext.BaselineCommit}..{head}\"")).Trim();
                 if (!int.TryParse(countText, out var count))
                     count = -1;
+                var committedPaths = count > 0
+                    ? await RunGitAsync(
+                        workspace,
+                        $"diff --name-only \"{correctionContext.BaselineCommit}\" \"{head}\"")
+                    : string.Empty;
                 var currentSnapshot = await CapturePlanRecoveryRepositorySnapshotAsync(workspace);
                 var worktreeBaseline = updated.InterruptionData?.RecoveryWorktreeBaseline;
                 if (worktreeBaseline is null && count > 0)
@@ -23017,7 +23028,8 @@ public partial class MainWindow : Window
                 var completion = PlanRecoveryCorrectionCompletionPolicy.Assess(
                     worktreeBaseline,
                     currentSnapshot,
-                    count);
+                    count,
+                    hasCommittedContentChanges: !string.IsNullOrWhiteSpace(committedPaths));
                 if (!completion.CanRecord)
                     throw new InvalidOperationException(
                         completion.Error ?? "The correction repository outcome could not be verified.");
@@ -27289,18 +27301,13 @@ public partial class MainWindow : Window
         var workspaceRoot = Path.GetFullPath(workspace)
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) +
             Path.DirectorySeparatorChar;
-        var untracked = new List<(string Path, string ContentHash)>();
-        foreach (var relativePath in untrackedOutput.Split(
-                     '\0',
-                     StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        async Task<string> HashWorktreeFileAsync(string relativePath)
         {
             var fullPath = Path.GetFullPath(Path.Combine(workspace, relativePath));
-            if (!fullPath.StartsWith(workspaceRoot, StringComparison.OrdinalIgnoreCase) ||
-                !File.Exists(fullPath))
-            {
-                untracked.Add((relativePath, "unavailable"));
-                continue;
-            }
+            if (!fullPath.StartsWith(workspaceRoot, StringComparison.OrdinalIgnoreCase))
+                return "unavailable";
+            if (!File.Exists(fullPath))
+                return "missing";
 
             await using var stream = new FileStream(
                 fullPath,
@@ -27309,15 +27316,51 @@ public partial class MainWindow : Window
                 FileShare.ReadWrite | FileShare.Delete,
                 bufferSize: 81920,
                 useAsync: true);
-            var hash = Convert.ToHexString(await SHA256.HashDataAsync(stream)).ToLowerInvariant();
-            untracked.Add((relativePath, hash));
+            return Convert.ToHexString(await SHA256.HashDataAsync(stream)).ToLowerInvariant();
+        }
+
+        var untracked = new List<(string Path, string ContentHash)>();
+        foreach (var relativePath in untrackedOutput.Split(
+                     '\0',
+                     StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            untracked.Add((relativePath, await HashWorktreeFileAsync(relativePath)));
+        }
+
+        var untrackedHashes = untracked
+            .GroupBy(item => item.Path.Replace('\\', '/'), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(
+                group => group.Key,
+                group => group.Last().ContentHash,
+                StringComparer.OrdinalIgnoreCase);
+        var worktreeEntries = new List<PlanRecoveryWorktreeEntry>();
+        foreach (var entry in DecomposeWorktreePolicy.ParseStatusEntries(status))
+        {
+            string contentIdentity;
+            if (untrackedHashes.TryGetValue(entry.Path, out var untrackedHash))
+            {
+                contentIdentity = untrackedHash;
+            }
+            else
+            {
+                var escapedPath = entry.Path.Replace("\"", "\\\"", StringComparison.Ordinal);
+                contentIdentity = await RunGitAsync(
+                    workspace,
+                    $"diff --binary --no-ext-diff HEAD -- \"{escapedPath}\"");
+            }
+            worktreeEntries.Add(new PlanRecoveryWorktreeEntry(
+                entry.Path,
+                PlanRecoveryAssessmentSnapshotPolicy.CreateWorktreeEntryFingerprint(
+                    entry.StatusCode,
+                    contentIdentity)));
         }
 
         return new PlanRecoveryRepositorySnapshot(
             head,
             PlanRecoveryAssessmentSnapshotPolicy.CreateFingerprint(head, trackedDiff, untracked),
             status,
-            PlanRecoveryAssessmentSnapshotPolicy.CreateWorktreeFingerprint(trackedDiff, untracked));
+            PlanRecoveryAssessmentSnapshotPolicy.CreateWorktreeFingerprint(trackedDiff, untracked),
+            worktreeEntries);
     }
 
     private sealed record PendingRecoveryAnalysisContext(PendingDecomposePlan Plan, string TaskId);
@@ -69837,9 +69880,10 @@ public partial class MainWindow : Window
 
         var workspace = _currentWorkspace.FolderPath;
         var targetBranch = group.Branch.Trim();
-        var isConfirmedContinuation = !string.IsNullOrWhiteSpace(continuationTaskId) &&
-                                      continuationPaths is { Count: > 0 } &&
-                                      continuationSnapshot is not null;
+        var isConfirmedContinuation = PlanRecoveryContinuationPolicy.IsConfirmedRequest(
+            continuationTaskId,
+            continuationPaths,
+            continuationSnapshot);
         if (isConfirmedContinuation)
         {
             var activeBranch = ReadGitBranch(workspace);

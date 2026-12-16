@@ -2,6 +2,10 @@ using System.IO;
 
 namespace SquadDash;
 
+internal sealed record DecomposeWorktreeStatusEntry(
+    string Path,
+    string StatusCode);
+
 internal static class DecomposeWorktreePolicy
 {
     private static readonly string[] HostOwnedRuntimeDirectories =
@@ -123,6 +127,26 @@ internal static class DecomposeWorktreePolicy
             paths.Add(Normalize(path));
         }
         return paths;
+    }
+
+    internal static IReadOnlyList<DecomposeWorktreeStatusEntry> ParseStatusEntries(
+        string? porcelainStatus)
+    {
+        var entries = new List<DecomposeWorktreeStatusEntry>();
+        foreach (var rawLine in (porcelainStatus ?? string.Empty)
+                     .Replace("\r\n", "\n", StringComparison.Ordinal)
+                     .Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (rawLine.Length < 4) continue;
+            var path = rawLine[3..].Trim().Trim('"');
+            var renameSeparator = path.LastIndexOf(" -> ", StringComparison.Ordinal);
+            if (renameSeparator >= 0) path = path[(renameSeparator + 4)..];
+            entries.Add(new DecomposeWorktreeStatusEntry(
+                Normalize(path),
+                rawLine[..2]));
+        }
+
+        return entries;
     }
 
     internal static bool MatchesConfirmedPaths(

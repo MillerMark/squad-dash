@@ -648,6 +648,24 @@ internal sealed class DecomposeWorktreePolicyTests
 
         Assert.That(result, Is.EqualTo(new[] { "src/App.cs" }));
     }
+
+    [Test]
+    public void ParseStatusEntries_PreservesPathsWithSpacesAndStatusCodes()
+    {
+        var entries = DecomposeWorktreePolicy.ParseStatusEntries(
+            "?? SkeletonSam/Dance & Music/Crank it up.wav\n M src/App.cs\n");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(entries.Select(entry => entry.Path), Is.EqualTo(new[]
+            {
+                "SkeletonSam/Dance & Music/Crank it up.wav",
+                "src/App.cs",
+            }));
+            Assert.That(entries.Select(entry => entry.StatusCode),
+                Is.EqualTo(new[] { "??", " M" }));
+        });
+    }
 }
 
 [TestFixture]

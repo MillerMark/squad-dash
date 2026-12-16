@@ -119,6 +119,58 @@ internal sealed class PlanExecutionResumeEnvelopeTests
     }
 
     [Test]
+    public void BaselineOnlyRecovery_RoundTripsAndSurvivesRestartReclaim()
+    {
+        var snapshot = new PlanRecoveryRepositorySnapshot(
+            "abc1234",
+            "fingerprint-1",
+            "?? pre-existing.wav",
+            "worktree-1");
+        var continuation = new PlanRecoveryContinuationState(
+            "PLAN-1",
+            "revision-1",
+            "PLAN-1-001",
+            snapshot,
+            [],
+            BaselineOnly: true);
+
+        var started = PlanExecutionResumeEnvelope.Create(
+            "loop.md", "PLAN-1", "revision-1", 0, null, false,
+            recoveryContinuation: continuation);
+        var json = System.Text.Json.JsonSerializer.Serialize(started);
+        var reloaded = ActiveLoopExecutionState.Normalize(
+            System.Text.Json.JsonSerializer.Deserialize<ActiveLoopExecutionState>(json));
+        var resumed = PlanExecutionResumeEnvelope.Create(
+            "loop.md", "PLAN-1", "revision-1", 0, reloaded, true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(resumed.RecoveryContinuation?.TaskId, Is.EqualTo("PLAN-1-001"));
+            Assert.That(resumed.RecoveryContinuation?.RepositorySnapshot, Is.EqualTo(snapshot));
+            Assert.That(resumed.RecoveryContinuation?.PreservedPaths, Is.Empty);
+            Assert.That(resumed.RecoveryContinuation?.BaselineOnly, Is.True);
+        });
+    }
+
+    [Test]
+    public void EmptyPreservedPaths_WithoutBaselineOnlyLease_AreRejected()
+    {
+        var continuation = new PlanRecoveryContinuationState(
+            "PLAN-1",
+            "revision-1",
+            "PLAN-1-001",
+            new PlanRecoveryRepositorySnapshot("abc1234", "fingerprint-1"),
+            []);
+
+        var normalized = PlanRecoveryContinuationState.Normalize(
+            continuation,
+            "PLAN-1",
+            "revision-1");
+
+        Assert.That(normalized, Is.Null);
+    }
+
+    [Test]
     public void PreservedWorkRecovery_IsNotReusedForAnotherPlanRevision()
     {
         var continuation = new PlanRecoveryContinuationState(

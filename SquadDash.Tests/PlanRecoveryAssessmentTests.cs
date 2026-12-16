@@ -27,6 +27,24 @@ internal sealed class PlanRecoveryAssessmentTests
     }
 
     [Test]
+    public void ContinuationRequest_EmptyTaskPathsStillConfirmExactBaseline()
+    {
+        var snapshot = new PlanRecoveryRepositorySnapshot("head-1", "fingerprint-1");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                PlanRecoveryContinuationPolicy.IsConfirmedRequest(
+                    "PLAN-1-001", [], snapshot),
+                Is.True);
+            Assert.That(
+                PlanRecoveryContinuationPolicy.IsConfirmedRequest(
+                    "PLAN-1-001", null, snapshot),
+                Is.False);
+        });
+    }
+
+    [Test]
     public void SnapshotFingerprint_IsStableForSameRepositoryContent()
     {
         var untracked = new[] { (Path: "new.txt", ContentHash: "abc123") };
@@ -137,6 +155,30 @@ internal sealed class PlanRecoveryAssessmentTests
     }
 
     [Test]
+    public void CorrectionCompletion_EmptyCommit_IsRejected()
+    {
+        var baseline = new PlanRecoveryRepositorySnapshot(
+            "head-1", "repository-1", "?? SkeletonSam/line.wav", "worktree-1");
+        var current = baseline with
+        {
+            HeadCommit = "head-2",
+            Fingerprint = "repository-2",
+        };
+
+        var assessment = PlanRecoveryCorrectionCompletionPolicy.Assess(
+            baseline,
+            current,
+            correctionCommitCount: 1,
+            hasCommittedContentChanges: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(assessment.CanRecord, Is.False);
+            Assert.That(assessment.Error, Does.Contain("empty or unrelated commit"));
+        });
+    }
+
+    [Test]
     public void TaskRelativeDirtyPaths_ExcludeUnchangedPreExistingFiles()
     {
         var baseline = new PlanRecoveryRepositorySnapshot(
@@ -154,6 +196,36 @@ internal sealed class PlanRecoveryAssessmentTests
             ["SkeletonSam/line.wav", "pi-diag.log"]);
 
         Assert.That(paths, Is.Empty);
+    }
+
+    [Test]
+    public void TaskRelativeDirtyPaths_IncludeOnlyPathsChangedAfterBaseline()
+    {
+        var oldEntry = new PlanRecoveryWorktreeEntry(
+            "SkeletonSam/old line.wav",
+            "old-file-fingerprint");
+        var baseline = new PlanRecoveryRepositorySnapshot(
+            "head-1",
+            "repository-1",
+            "?? SkeletonSam/old line.wav",
+            "worktree-1",
+            [oldEntry]);
+        var current = new PlanRecoveryRepositorySnapshot(
+            "head-1",
+            "repository-2",
+            "?? SkeletonSam/old line.wav\n?? src/new.cs",
+            "worktree-2",
+            [
+                oldEntry,
+                new PlanRecoveryWorktreeEntry("src/new.cs", "new-file-fingerprint"),
+            ]);
+
+        var paths = PlanRecoveryWorktreeBaselinePolicy.SelectTaskRelativeDirtyPaths(
+            baseline,
+            current,
+            ["SkeletonSam/old line.wav", "src/new.cs"]);
+
+        Assert.That(paths, Is.EqualTo(new[] { "src/new.cs" }));
     }
 
     [Test]

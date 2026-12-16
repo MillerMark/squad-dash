@@ -2327,16 +2327,18 @@ internal sealed record AssessedRecoveryContinuationState(
     IReadOnlyList<string> RemainingWork);
 
 /// <summary>
-/// Durable, workspace-scoped lease for dispatching preserved uncommitted work. The exact
-/// repository snapshot that was accepted for recovery is retained until its focused task
-/// context is journaled, so application restarts cannot silently discard or reinterpret it.
+/// Durable, workspace-scoped lease for dispatching recovery against an exact repository
+/// snapshot. It can carry task-owned uncommitted paths or a baseline-only assertion that all
+/// dirty paths predate the task. The lease remains until its focused task context is journaled,
+/// so application restarts cannot silently discard or reinterpret it.
 /// </summary>
 internal sealed record PlanRecoveryContinuationState(
     string PlanId,
     string Revision,
     string TaskId,
     PlanRecoveryRepositorySnapshot RepositorySnapshot,
-    IReadOnlyList<string> PreservedPaths)
+    IReadOnlyList<string> PreservedPaths,
+    bool BaselineOnly = false)
 {
     internal static PlanRecoveryContinuationState? Normalize(
         PlanRecoveryContinuationState? state,
@@ -2357,7 +2359,7 @@ internal sealed record PlanRecoveryContinuationState(
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
             .ToArray();
-        if (paths.Length == 0)
+        if (paths.Length == 0 && !state.BaselineOnly)
             return null;
 
         return state with
@@ -2371,6 +2373,7 @@ internal sealed record PlanRecoveryContinuationState(
                 Fingerprint = state.RepositorySnapshot.Fingerprint.Trim(),
             },
             PreservedPaths = paths,
+            BaselineOnly = paths.Length == 0,
         };
     }
 }

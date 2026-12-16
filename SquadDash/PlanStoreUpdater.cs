@@ -941,9 +941,6 @@ internal static class PlanStoreUpdater
                 : plan.InterruptionData with
                 {
                     RecoveryState = PlanRecoveryState.RecoveryInProgress,
-                    RecoveryCorrection = null,
-                    RecoveryWorktreeBaseline = null,
-                    LastCorrectionError = null,
                 },
         };
 
@@ -1604,7 +1601,8 @@ internal static class PlanStoreUpdater
     {
         var interruption = existing.InterruptionData;
         var evidence = interruption?.TaskCommitEvidence;
-        if (interruption is null || evidence is null ||
+        if (existing.LifecycleStatus is not (PlanLifecycleStatus.Interrupted or PlanLifecycleStatus.Blocked) ||
+            interruption is null || evidence is null ||
             !string.Equals(interruption.InterruptedTaskId, taskId, StringComparison.Ordinal) ||
             !string.Equals(evidence.TaskId, taskId, StringComparison.Ordinal) ||
             string.IsNullOrWhiteSpace(baselineCommit))
@@ -1647,6 +1645,11 @@ internal static class PlanStoreUpdater
             .Select(commit => commit.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
+        if (normalizedCommits.Length > 0 &&
+            (string.IsNullOrWhiteSpace(headCommit) ||
+             !string.Equals(normalizedCommits[^1], headCommit.Trim(), StringComparison.OrdinalIgnoreCase)))
+            return existing;
+
         var combinedCommits = (evidence.Commits ??
                 [new PlanEvidenceCommit(evidence.Commit, "task", "Original host-recorded task result.")])
             .Concat(normalizedCommits.Select(commit => new PlanEvidenceCommit(
@@ -1683,8 +1686,10 @@ internal static class PlanStoreUpdater
         string error)
     {
         var interruption = existing.InterruptionData;
-        if (interruption is null ||
+        if (interruption?.RecoveryCorrection is null ||
+            interruption.TaskCommitEvidence is not { } evidence ||
             !string.Equals(interruption.InterruptedTaskId, taskId, StringComparison.Ordinal) ||
+            !string.Equals(evidence.TaskId, taskId, StringComparison.Ordinal) ||
             string.IsNullOrWhiteSpace(error))
             return existing;
 
