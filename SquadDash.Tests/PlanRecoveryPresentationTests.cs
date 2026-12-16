@@ -1285,12 +1285,19 @@ internal sealed class PlanRecoveryPresentationTests
     [Test]
     public void Build_WithPreservedFiles_ExplainsUncommittedResumeAsWarning()
     {
+        var task = new PlanTask(
+            "PLAN-001", "Resume work", "Resume work", [], "high",
+            PlanTaskStatus.Partial,
+            DisplayStepLabel: "4");
         var presentation = PlanRecoveryPresentationBuilder.Build(
-            TestPlan(null), "PLAN-001", hasPreservedWork: true);
+            TestPlan(null) with { Tasks = [task] },
+            task.TaskId,
+            hasPreservedWork: true);
 
         Assert.Multiple(() =>
         {
-            Assert.That(presentation.RetryLabel, Is.EqualTo("Let Task Agent Finish These Files…"));
+            Assert.That(presentation.RetryLabel,
+                Is.EqualTo("Continue Step 4 with these Uncommitted Files…"));
             Assert.That(presentation.RetryIsWarning, Is.True);
         });
     }
@@ -2380,6 +2387,78 @@ internal sealed class PlanRecoveryPresentationTests
             Assert.That(presentation.Primary?.Label, Is.EqualTo("✎ Guide Step 14a…"));
             Assert.That(presentation.Primary?.ProtocolAction, Is.EqualTo("request-corrections"));
         });
+    }
+
+    [Test]
+    public void HumanInputRecovery_WithDurableCorrection_OffersAcceptanceOrGuidance()
+    {
+        const string baseline = "300baebabd377af8f47d10fa02c35512323b53ca";
+        const string commit = "ba178610112bf6d7cbc8237eabbaad21465bdfd3";
+        var task = new PlanTask(
+            "PLAN-001", "Deploy candidate", "Deploy candidate", [], "high",
+            PlanTaskStatus.Partial,
+            Commit: commit,
+            DisplayStepLabel: "10");
+        var evidence = new PlanTaskCommitEvidence(
+            task.TaskId,
+            "attempt-1",
+            baseline,
+            commit,
+            "Prepared the candidate.",
+            new DecomposeStepVerification("passed", "dotnet test", "Tests passed."));
+        var plan = TestPlan(evidence) with
+        {
+            Tasks = [task],
+            InterruptionData = TestPlan(evidence).InterruptionData! with
+            {
+                AttentionCategory = PlanAttentionCategory.HumanInputRequired,
+                RecoveryCorrection = new PlanRecoveryCorrectionContext(
+                    commit,
+                    DateTimeOffset.UtcNow),
+            },
+        };
+
+        var presentation = PlanRecoveryActionSetBuilder.Build(
+            plan,
+            task.TaskId,
+            currentHead: commit,
+            isAncestor: (_, _) => true,
+            correctionActivity: PlanTaskCorrectionActivityState.Drafting);
+
+        Assert.That(
+            presentation.Actions.Select(action =>
+                (action.Kind, action.Label, action.ProtocolAction)),
+            Is.EqualTo(new[]
+            {
+                (PlanRecoverySurfaceActionKind.AcceptStep,
+                    "Step 10 Is Complete",
+                    "accept-step-complete"),
+                (PlanRecoverySurfaceActionKind.ContinueWorking,
+                    "✎ Guide Step 10…",
+                    "request-corrections"),
+            }));
+    }
+
+    [Test]
+    public void DraftingCorrection_KeepsGuideActionAvailable()
+    {
+        var task = new PlanTask(
+            "PLAN-001", "Deploy candidate", "Deploy candidate", [], "high",
+            PlanTaskStatus.Partial,
+            DisplayStepLabel: "10");
+        var plan = TestPlan(null) with { Tasks = [task] };
+
+        var presentation = PlanRecoveryActionSetBuilder.Build(
+            plan,
+            task.TaskId,
+            correctionActivity: PlanTaskCorrectionActivityState.Drafting);
+
+        Assert.That(presentation.Actions.Select(action =>
+                (action.Label, action.ProtocolAction)),
+            Is.EqualTo(new[]
+            {
+                ("✎ Guide Step 10…", "request-corrections"),
+            }));
     }
 
     [Test]

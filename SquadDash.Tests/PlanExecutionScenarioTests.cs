@@ -408,7 +408,7 @@ internal sealed class PlanExecutionScenarioTests
         Assert.That(message.Actions.Select(action => action.Label), Is.EqualTo(new[]
         {
             "View workspace changes for PLAN-20260728-003",
-            "Continue Working on PLAN-20260728-003",
+            "Continue Work on PLAN-20260728-003",
         }));
     }
 

@@ -181,7 +181,10 @@ internal sealed class PlanPreflightTests
             ["SquadDash/MainWindow.xaml.cs", "SquadDash.Tests/RecoveryTests.cs"],
             "feature/recovery");
 
-        var content = PlanPreflightRecoveryContent.FromPreservedWork(exception, "PLAN-005");
+        var content = PlanPreflightRecoveryContent.FromPreservedWork(
+            exception,
+            "PLAN-005",
+            "Step 10");
 
         Assert.Multiple(() =>
         {
@@ -189,7 +192,12 @@ internal sealed class PlanPreflightTests
             Assert.That(content.Summary, Does.Contain("PLAN-005"));
             Assert.That(content.Summary, Does.Contain("plan remains stopped").IgnoreCase);
             Assert.That(content.RecoveryGuidance, Does.Contain("saved workspace baseline"));
-            Assert.That(content.RecoveryGuidance, Does.Contain("Let Task Agent Finish These Files"));
+            Assert.That(content.RecoveryGuidance,
+                Does.Contain("Continue Step 10 with these Uncommitted Files"));
+            Assert.That(content.RecoveryGuidance,
+                Does.Contain("resume Step 10 using these files"));
+            Assert.That(content.RecoveryGuidance,
+                Does.Contain("commit only changes that belong to that step"));
             Assert.That(content.ChangedFilesSummary, Does.Contain("SquadDash/MainWindow.xaml.cs"));
             Assert.That(content.ClipboardText, Does.Contain("SquadDash.Tests/RecoveryTests.cs"));
         });

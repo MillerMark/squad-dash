@@ -15888,6 +15888,17 @@ public partial class MainWindow : Window
                 "The plan has already moved beyond this recovery point. SquadDash left its current state unchanged.");
         }
 
+        var directContinuationRoute =
+            PlanRecoveryExecutionRoutingPolicy.ResolveDirectTaskContinuation(durablePlan, taskId);
+        if (directContinuationRoute == PlanRecoveryExecutionRoute.RequestCorrections)
+        {
+            SquadDashTrace.Write(
+                "PlanRecovery",
+                $"Redirected direct task continuation to guided correction plan={durablePlan.PlanId} task={taskId}.");
+            await QueuePlanRecoveryCorrectionAsync(plan, taskId);
+            return true;
+        }
+
         var recoveryWorktreeBaseline = durablePlan.InterruptionData?.RecoveryWorktreeBaseline;
         durablePlan = await ResumePlanForRecoveryExecutionAsync(durablePlan, taskId);
         if (durablePlan is null)
@@ -15898,6 +15909,17 @@ public partial class MainWindow : Window
         {
             HostRevision = currentRevision,
         };
+        var recoveryTask = durablePlan.Tasks.FirstOrDefault(task =>
+            string.Equals(task.TaskId, taskId, StringComparison.Ordinal));
+        var recoveryTaskIndex = durablePlan.Tasks.ToList().FindIndex(task =>
+            string.Equals(task.TaskId, taskId, StringComparison.Ordinal));
+        var recoveryStepLabel = PlanRecoveryPresentationBuilder.FormatStepLabel(
+            recoveryTask?.DisplayStepLabel ??
+            (recoveryTaskIndex >= 0 ? (recoveryTaskIndex + 1).ToString() : null),
+            recoveryTask?.Title ?? recoveryTask?.Description ?? taskId);
+        var continueFromUncommittedFilesLabel =
+            PlanPreflightRecoveryContent.ContinueFromUncommittedFilesLabel(
+                recoveryStepLabel);
 
         var workspace = _currentWorkspace.FolderPath;
         var activeBranch = ReadGitBranch(workspace);
@@ -15956,9 +15978,12 @@ public partial class MainWindow : Window
                     assessedRecoveryContinuation,
                     allowUncommittedPreservedWork: true,
                     requiredPreservedSnapshot: requiredPreservedSnapshot),
-                contentFactory: exception => PlanPreflightRecoveryContent.FromPreservedWork(exception, taskId),
-                retryLabel: "Let Task Agent Finish These Files…",
-                retryToolTip: "Continue this task immediately from the listed task-relative files so the task agent can finish and commit only its own work. SquadDash will not wait for you to commit first.",
+                contentFactory: exception => PlanPreflightRecoveryContent.FromPreservedWork(
+                    exception,
+                    taskId,
+                    recoveryStepLabel),
+                retryLabel: continueFromUncommittedFilesLabel,
+                retryToolTip: $"Resume {recoveryStepLabel} using the listed uncommitted files and commit only changes that belong to that step. SquadDash will not wait for you to commit first.",
                 retryTone: QuickReplyTone.Warning,
                 readinessOverride: async () =>
                 {
@@ -25238,13 +25263,17 @@ public partial class MainWindow : Window
                         async () => await AcceptInterruptedStepAfterReviewAsync(
                             _planStore?.Load(durablePlan.PlanId) ?? durablePlan,
                             PlanTaskReviewNoteDisposition.AcceptedRisk,
-                            exhaustedReviewNoteBox?.Text));
+                            exhaustedReviewNoteBox?.Text),
+                        protocolAction: action.ProtocolAction,
+                        route: PlanRecoveryExecutionRoutingPolicy.Resolve(action));
                     break;
                 case PlanRecoverySurfaceActionKind.ResumePlan when durablePlan is not null:
                     AddAsyncAction(
                         action.Label,
                         action.Hint,
-                        async () => await ResumeSafelyResumablePlanAsync(durablePlan));
+                        async () => await ResumeSafelyResumablePlanAsync(durablePlan),
+                        protocolAction: action.ProtocolAction,
+                        route: PlanRecoveryExecutionRoutingPolicy.Resolve(action));
                     break;
                 case PlanRecoverySurfaceActionKind.ResumeVerification:
                     AddAsyncAction(
@@ -25267,7 +25296,9 @@ public partial class MainWindow : Window
                                     throw new InvalidOperationException(
                                         "The verification recovery action no longer has a valid execution route.");
                             }
-                        });
+                        },
+                        protocolAction: action.ProtocolAction,
+                        route: PlanRecoveryExecutionRoutingPolicy.Resolve(action));
                     break;
                 case PlanRecoverySurfaceActionKind.ContinueWorking:
                     switch (PlanRecoveryExecutionRoutingPolicy.Resolve(action))
@@ -25280,13 +25311,17 @@ public partial class MainWindow : Window
                                     plan,
                                     taskId,
                                     exhaustedReviewNoteBox?.Text),
-                                preparesExecution: false);
+                                preparesExecution: false,
+                                protocolAction: action.ProtocolAction,
+                                route: PlanRecoveryExecutionRoutingPolicy.Resolve(action));
                             break;
                         case PlanRecoveryExecutionRoute.RetryPlanTask:
                             AddAsyncAction(
                                 action.Label,
                                 action.Hint,
-                                async () => await RetryDecomposeTaskAsync(plan, taskId));
+                                async () => await RetryDecomposeTaskAsync(plan, taskId),
+                                protocolAction: action.ProtocolAction,
+                                route: PlanRecoveryExecutionRoutingPolicy.Resolve(action));
                             break;
                     }
                     break;
@@ -25299,7 +25334,9 @@ public partial class MainWindow : Window
                             taskId,
                             userNote: exhaustedReviewNoteBox?.Text),
                         removeAfterAction: false,
-                        tone: action.Tone);
+                        tone: action.Tone,
+                        protocolAction: action.ProtocolAction,
+                        route: PlanRecoveryExecutionRoutingPolicy.Resolve(action));
                     break;
                 case PlanRecoverySurfaceActionKind.ResolveDecision
                     when durablePlan is not null &&
@@ -25312,7 +25349,9 @@ public partial class MainWindow : Window
                             durablePlan.PlanId,
                             durablePlan.Revision,
                             action.DecisionId,
-                            action.DecisionChoiceId));
+                            action.DecisionChoiceId),
+                        protocolAction: action.ProtocolAction,
+                        route: PlanRecoveryExecutionRoutingPolicy.Resolve(action));
                     break;
             }
         }
@@ -25494,11 +25533,15 @@ public partial class MainWindow : Window
                 {
                     var latest = _planStore?.Load(durablePlan.PlanId) ?? durablePlan;
                     return await AcceptInterruptedStepAfterReviewAsync(latest);
-                });
+                },
+                protocolAction: "accept-step-complete",
+                route: PlanRecoveryExecutionRoute.OpenEvidence);
             AddAsyncAction(
                 PlanRecoveryActionLabels.ContinueWork(assessmentStepLabel),
                 $"Keep {assessmentStepLabel} incomplete and continue from the existing repository state.",
-                async () => await RetryDecomposeTaskAsync(plan, taskId));
+                async () => await RetryDecomposeTaskAsync(plan, taskId),
+                protocolAction: "continue-working",
+                route: PlanRecoveryExecutionRoute.RetryPlanTask);
             blocks.Add(TranscriptQuickReplyFactory.CreateContainer(panel, recoveryTag));
             ScrollToEndIfAtBottom(CoordinatorThread);
             return;
@@ -25627,36 +25670,8 @@ public partial class MainWindow : Window
                         durablePlan.InterruptionData?.LastCommit),
                     () => _ = OpenInterruptedTaskReviewAsync(durablePlan.PlanId, durablePlan.Revision));
             }
-            AddAsyncResultAction(
-                primaryRecoveryAction.Label,
-                primaryRecoveryAction.Hint,
-                async () =>
-                {
-                    var latest = _planStore?.Load(durablePlan.PlanId) ?? durablePlan;
-                    return await AcceptInterruptedStepAfterReviewAsync(latest);
-                });
-            if (primaryRecoveryAction.Kind == PlanRecoveryPrimaryActionKind.AcceptStep)
-            {
-                AddAsyncAction(
-                    PlanRecoveryActionLabels.Guide(stepLabel),
-                    $"Open an editable, task-scoped correction prompt. Existing work is preserved and {stepLabel} is not rerun from scratch.",
-                    async () => await QueuePlanRecoveryCorrectionAsync(plan, taskId),
-                    preparesExecution: false);
-            }
-            else if (primaryRecoveryAction.Kind == PlanRecoveryPrimaryActionKind.AcceptUnattributedStep)
-            {
-                AddAsyncAction(
-                    PlanRecoveryActionLabels.ContinueWork(stepLabel),
-                    $"Keep {stepLabel} incomplete and continue from the preserved repository state.",
-                    async () => await RetryDecomposeTaskAsync(plan, taskId));
-            }
-            else if (primaryRecoveryAction.Kind == PlanRecoveryPrimaryActionKind.AcceptRejectedNoOp)
-            {
-                AddAsyncAction(
-                    "Retry Verification",
-                    $"Run the non-mutating checks for {stepLabel} again instead of accepting the prior reported result.",
-                    async () => await RetryDecomposeTaskAsync(plan, taskId));
-            }
+            foreach (var action in recoveryActionSet?.Actions ?? [])
+                AddCanonicalRecoveryAction(action);
             blocks.Add(TranscriptQuickReplyFactory.CreateContainer(panel, recoveryTag));
             ScrollToEndIfAtBottom(CoordinatorThread);
             return;
@@ -25665,6 +25680,9 @@ public partial class MainWindow : Window
         var recoveryActionLabel = primaryRecoveryAction?.Label ?? PlanRecoveryActionLabels.ContinueWork(stepLabel);
         var recoveryActionHint = primaryRecoveryAction?.Hint ??
             $"Keep {stepLabel} incomplete and continue from the preserved repository state. No preliminary AI assessment runs.";
+        var recoveryActionRoute = primaryRecoveryAction is null
+            ? PlanRecoveryExecutionRoute.RetryPlanTask
+            : PlanRecoveryExecutionRoutingPolicy.Resolve(primaryRecoveryAction);
         AddAsyncAction(
             recoveryActionLabel,
             recoveryActionHint,
@@ -25686,7 +25704,9 @@ public partial class MainWindow : Window
                         throw new InvalidOperationException(
                             "The plan recovery action no longer has a valid execution route.");
                 }
-            });
+            },
+            protocolAction: primaryRecoveryAction?.ProtocolAction ?? "continue-working",
+            route: recoveryActionRoute);
         blocks.Add(TranscriptQuickReplyFactory.CreateContainer(
             panel,
             recoveryTag));
@@ -25805,7 +25825,9 @@ public partial class MainWindow : Window
             string hint,
             Action action,
             bool removeAfterAction = true,
-            QuickReplyTone tone = QuickReplyTone.Default)
+            QuickReplyTone tone = QuickReplyTone.Default,
+            string? protocolAction = null,
+            PlanRecoveryExecutionRoute route = PlanRecoveryExecutionRoute.Unknown)
         {
             var button = TranscriptQuickReplyFactory.CreateButton(
                 label,
@@ -25814,6 +25836,7 @@ public partial class MainWindow : Window
                 tone: tone);
             button.Click += (_, _) =>
             {
+                TraceSelectedRecoveryAction(label, protocolAction, route);
                 cardTag.SetActionsEnabled(false);
                 if (removeAfterAction) panel.Visibility = Visibility.Collapsed;
                 PrepareForHostRecoveryAction();
@@ -25828,7 +25851,9 @@ public partial class MainWindow : Window
             string hint,
             Func<Task> action,
             bool preparesExecution = true,
-            QuickReplyTone tone = QuickReplyTone.Default)
+            QuickReplyTone tone = QuickReplyTone.Default,
+            string? protocolAction = null,
+            PlanRecoveryExecutionRoute route = PlanRecoveryExecutionRoute.Unknown)
         {
             var button = TranscriptQuickReplyFactory.CreateButton(
                 label,
@@ -25837,6 +25862,7 @@ public partial class MainWindow : Window
                 tone: tone);
             button.Click += async (_, _) =>
             {
+                TraceSelectedRecoveryAction(label, protocolAction, route);
                 cardTag.SetActionsEnabled(false);
                 if (preparesExecution)
                 {
@@ -25864,7 +25890,9 @@ public partial class MainWindow : Window
             string hint,
             Func<Task<bool>> action,
             bool removeAfterAction = true,
-            QuickReplyTone tone = QuickReplyTone.Default)
+            QuickReplyTone tone = QuickReplyTone.Default,
+            string? protocolAction = null,
+            PlanRecoveryExecutionRoute route = PlanRecoveryExecutionRoute.Unknown)
         {
             var actionStatus = new TextBlock
             {
@@ -25881,6 +25909,7 @@ public partial class MainWindow : Window
                 tone: tone);
             button.Click += async (_, _) =>
             {
+                TraceSelectedRecoveryAction(label, protocolAction, route);
                 actionStatus.Visibility = Visibility.Collapsed;
                 cardTag.SetActionsEnabled(false);
                 try
@@ -25926,6 +25955,15 @@ public partial class MainWindow : Window
             panel.Children.Add(actionStatus);
             return button;
         }
+
+        void TraceSelectedRecoveryAction(
+            string label,
+            string? protocolAction,
+            PlanRecoveryExecutionRoute route) =>
+            SquadDashTrace.Write(
+                "PlanRecovery",
+                $"Selected recovery action plan={plan.Group.GroupId} task={taskId} " +
+                $"label=\"{label}\" protocol={protocolAction ?? "none"} route={route}.");
     }
 
     private async Task ShowRecoveryReassessmentWhenStaleAsync(
@@ -45719,10 +45757,9 @@ public partial class MainWindow : Window
         await TraceWorkspaceLoadPhaseAsync(
             "waiting-for-clean-worktree-recovery",
             () => RestoreWaitingForCleanWorktreeRecoverySurfaceAsync());
-        // Interrupted-plan actions are live WPF controls and are not serialized with the
-        // narrative. Reconstruct them only after hydration (and stale-state repair), or the
-        // document replacement above will silently erase them during every restart.
-        TraceWorkspaceLoadPhase("interrupted-plan-recovery-surfaces", () => RestoreInterruptedPlanRecoverySurfaces(readOnly: true));
+        // Interrupted-plan actions also depend on the persisted prompt queue. Reconstruct them
+        // after queue hydration below so an editable correction cannot briefly expose an older
+        // direct-execution action during startup.
         TraceWorkspaceLoadPhase("failed-plan-validation-recovery", () => RestoreFailedPlanValidationRecoverySurface());
         TraceWorkspaceLoadPhase("rejected-plan-revision-recovery", () => RestoreRejectedPlanRevisionRecoverySurface());
         TraceWorkspaceLoadPhase("interrupted-prompt-recovery", () => RestoreInterruptedPromptRecoverySurface());
@@ -45889,7 +45926,6 @@ public partial class MainWindow : Window
             // Approval cards are restored before queue hydration so their transcript controls
             // survive workspace loading. Reconcile again now that persisted queue records exist,
             // and before any restored item can drain. The host owns plan/queue eligibility rules.
-            ReconcilePendingPlanTaskCorrectionDraft(persistMetadata: false);
             GetPlanExecutionWpfHost().ReconcileRestoredApprovalQueues(
                 _planStore?.LoadAll() ?? []);
             SyncQueuePanel();
@@ -46040,6 +46076,16 @@ public partial class MainWindow : Window
             }
             SyncLoopPanel();
         }
+
+        // The interrupted-plan card depends on correction drafts as well as durable plan state.
+        // Reconstruct it once, after every persisted queue format has been hydrated, so startup
+        // never exposes a stale direct-continuation action. This deliberately moves the existing
+        // reconstruction later without adding another repository probe.
+        PlanRecoveryStartupRestorationCoordinator.RestoreAfterQueueHydration(
+            () => ReconcilePendingPlanTaskCorrectionDraft(persistMetadata: false),
+            () => TraceWorkspaceLoadPhase(
+                "interrupted-plan-recovery-surfaces",
+                () => RestoreInterruptedPlanRecoverySurfaces(readOnly: true)));
 
         // The queue snapshot can be written just before or just after the preflight transaction.
         // Reconcile both durable halves before releasing queue hydration: keep the matching item,

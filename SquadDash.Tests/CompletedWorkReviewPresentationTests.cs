@@ -240,7 +240,7 @@ internal sealed class CompletedWorkReviewPresentationTests
             Is.EqualTo(new[]
             {
                 "View committed changes (baselin → abc1234)",
-                "Continue Working on Step 1",
+                "Continue Work on Step 1",
             }));
     }
 
@@ -303,7 +303,7 @@ internal sealed class CompletedWorkReviewPresentationTests
             Is.EqualTo(new[]
             {
                 "View workspace changes for Step 1",
-                "Continue Working on Step 1",
+                "Continue Work on Step 1",
             }));
     }
 
@@ -470,7 +470,7 @@ internal sealed class CompletedWorkReviewPresentationTests
                 {
                     "View committed changes (baselin → abc1234)",
                     "Step 1 Is Complete",
-                    "Continue Working on Step 1",
+                    "Continue Work on Step 1",
                 }));
         });
     }

@@ -28,7 +28,7 @@ internal sealed class DecomposeRecoveryInboxReconcilerTests
                 {
                     "View workspace changes for Step 1",
                     "Step 1 Is Complete",
-                    "Continue Working on Step 1",
+                    "Continue Work on Step 1",
                 }));
             Assert.That(result.Message.Actions[0].RouteMode,
                 Is.EqualTo(DecomposePlanInbox.RecoveryEvidenceRouteMode));

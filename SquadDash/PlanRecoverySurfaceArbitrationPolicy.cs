@@ -15,6 +15,15 @@ internal enum PlanRecoverySurfaceOwner
 /// </summary>
 internal static class PlanRecoverySurfaceArbitrationPolicy
 {
+    internal static bool HasGuidedCorrectionForTask(Plan? plan, string? taskId) =>
+        plan is not null &&
+        plan.LifecycleStatus is PlanLifecycleStatus.Interrupted or PlanLifecycleStatus.Blocked &&
+        plan.InterruptionData?.RecoveryCorrection is not null &&
+        string.Equals(
+            plan.InterruptionData.InterruptedTaskId,
+            taskId,
+            StringComparison.Ordinal);
+
     internal static bool IsSupersededByGuidedCorrection(Plan? plan, string? action) =>
         plan?.InterruptionData?.RecoveryCorrection is not null &&
         string.Equals(action, "continue-working", StringComparison.Ordinal);

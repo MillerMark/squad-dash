@@ -4,6 +4,34 @@
 
 ---
 
+### 2026-12-16 — Tests verify behavior, not production-source text (TESTING-20261216-001)
+
+**Status:** Application-wide testing policy. All agents that create, modify, plan, or review tests
+must follow this decision.
+
+**Decision:** Tests MUST NOT open production implementation files such as `.cs`, `.xaml`, project,
+or script files and use substring, regular-expression, line-order, symbol-name, or similar textual
+checks as evidence that runtime behavior or architecture is correct. Tests that inspect
+`MainWindow.xaml.cs` for the presence, absence, or ordering of particular statements are explicitly
+prohibited. These tests are brittle under harmless refactoring and admit both false positives and
+false negatives.
+
+Tests MUST exercise stable contracts instead: policy and coordinator APIs, state transitions,
+presentation models, emitted events, persisted results, or collaborator calls through fakes and
+recording seams. If important behavior is reachable only through a large UI class, extract a narrow
+internal seam and test that seam. Enforce genuine compile-time architecture constraints with the
+compiler or a purpose-built static analyzer, not raw source-text matching.
+
+Reading files remains valid when the file itself is the product contract, including persisted
+state, migrations, configuration, reports, generated artifacts, fixtures, and user-visible
+serialization. The prohibition is specifically against treating implementation source text as the
+system under test.
+
+Existing source-inspection tests must be migrated to behavioral coverage when touched. Do not add
+new source-inspection tests.
+
+---
+
 ### 2026-10-15 — Single-authority prompt undo/redo across embedded code regions (PROMPTUNDO-20261015-001)
 
 **Status:** Architecture contract. Lead Architect: Orion Vale. This is the authoritative design

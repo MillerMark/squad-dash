@@ -196,8 +196,11 @@ internal sealed record PlanPreflightRecoveryContent(
 
     internal static PlanPreflightRecoveryContent FromPreservedWork(
         PlanPreflightBlockedException exception,
-        string taskId)
+        string taskId,
+        string? stepLabel = null)
     {
+        stepLabel = string.IsNullOrWhiteSpace(stepLabel) ? "this task" : stepLabel.Trim();
+        var continueLabel = ContinueFromUncommittedFilesLabel(stepLabel);
         var count = exception.ChangedPaths.Count;
         var files = FormatChangedPaths(exception.ChangedPaths, capForDisplay: true);
         var allFiles = FormatChangedPaths(exception.ChangedPaths, capForDisplay: false);
@@ -219,11 +222,15 @@ internal sealed record PlanPreflightRecoveryContent(
             files,
             "Commit only changes that belong to this task, or restore/stash newly introduced unrelated changes. " +
             "Files already present in the saved workspace baseline do not need to be committed. SquadDash is watching " +
-            "the repository and will resume automatically after the task-relative changes are committed. Select Let Task Agent " +
-            "Finish These Files only when the listed files are intentionally incomplete task work.",
+            $"the repository and will resume automatically after the task-relative changes are committed. Select {continueLabel.TrimEnd('…')} " +
+            $"only when the listed files are intentionally incomplete work for {stepLabel}. The task agent will resume " +
+            $"{stepLabel} using these files and commit only changes that belong to that step.",
             details,
             clipboardDetails);
     }
+
+    internal static string ContinueFromUncommittedFilesLabel(string stepLabel) =>
+        $"Continue {stepLabel} with these Uncommitted Files…";
 
     internal static PlanPreflightRecoveryContent? TryRefreshFromDirtyPaths(
         PlanPreflightBlockedException exception,

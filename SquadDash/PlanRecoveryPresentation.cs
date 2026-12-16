@@ -720,6 +720,26 @@ internal static class PlanRecoveryActionSetBuilder
 
         if (correctionActivity != PlanTaskCorrectionActivityState.None)
         {
+            if (correctionActivity == PlanTaskCorrectionActivityState.Drafting)
+            {
+                var draftingPrimary = PlanRecoveryActionPresentationBuilder.Build(
+                    plan, taskId, currentHead, isAncestor);
+                if (draftingPrimary.Kind == PlanRecoveryPrimaryActionKind.AcceptStep)
+                {
+                    actions.Add(new PlanRecoverySurfaceActionPresentation(
+                        PlanRecoverySurfaceActionKind.AcceptStep,
+                        draftingPrimary.Label,
+                        draftingPrimary.Hint,
+                        draftingPrimary.ProtocolAction,
+                        PrimaryKind: draftingPrimary.Kind));
+                }
+                actions.Add(new PlanRecoverySurfaceActionPresentation(
+                    PlanRecoverySurfaceActionKind.ContinueWorking,
+                    PlanRecoveryActionLabels.Guide(stepLabel),
+                    $"Return to the prepared correction for {stepLabel}; review or edit its guidance, then send it manually.",
+                    "request-corrections",
+                    PrimaryKind: PlanRecoveryPrimaryActionKind.ContinueWorking));
+            }
             return new PlanRecoveryActionSetPresentation(
                 correctionActivity switch
                 {
@@ -859,7 +879,25 @@ internal static class PlanRecoveryActionSetBuilder
                 actions);
         }
 
-        if (category == PlanAttentionCategory.HumanInputRequired)
+        if (hasDurableCorrection)
+        {
+            if (primary.Kind == PlanRecoveryPrimaryActionKind.AcceptStep)
+            {
+                actions.Add(new PlanRecoverySurfaceActionPresentation(
+                    PlanRecoverySurfaceActionKind.AcceptStep,
+                    primary.Label,
+                    primary.Hint,
+                    primary.ProtocolAction,
+                    PrimaryKind: primary.Kind));
+            }
+            actions.Add(new PlanRecoverySurfaceActionPresentation(
+                PlanRecoverySurfaceActionKind.ContinueWorking,
+                PlanRecoveryActionLabels.Guide(stepLabel),
+                $"Resume the correction already preserved for {stepLabel}; inspect and retain its existing edits before doing any additional work.",
+                "request-corrections",
+                PrimaryKind: PlanRecoveryPrimaryActionKind.ContinueWorking));
+        }
+        else if (category == PlanAttentionCategory.HumanInputRequired)
         {
             actions.Add(new PlanRecoverySurfaceActionPresentation(
                 PlanRecoverySurfaceActionKind.ContinueWorking,
@@ -870,16 +908,6 @@ internal static class PlanRecoveryActionSetBuilder
             return new PlanRecoveryActionSetPresentation(
                 "Provide the requested human input, then check this step again.",
                 actions);
-        }
-
-        if (hasDurableCorrection)
-        {
-            actions.Add(new PlanRecoverySurfaceActionPresentation(
-                PlanRecoverySurfaceActionKind.ContinueWorking,
-                PlanRecoveryActionLabels.Guide(stepLabel),
-                $"Resume the correction already preserved for {stepLabel}; inspect and retain its existing edits before doing any additional work.",
-                "request-corrections",
-                PrimaryKind: PlanRecoveryPrimaryActionKind.ContinueWorking));
         }
         else if (primary.Kind is
                      PlanRecoveryPrimaryActionKind.AcceptStep or
@@ -1779,7 +1807,7 @@ internal static class PlanRecoveryPresentationBuilder
                 "SquadDash preserved the task's uncommitted files and will verify that they have not changed before continuing.",
                 CommitEvidence: null,
                 "Recommended: resume from the uncommitted files so the task agent can finish and commit them rather than starting over.",
-                "Let Task Agent Finish These Files…",
+                PlanPreflightRecoveryContent.ContinueFromUncommittedFilesLabel(stepLabel),
                 RetryIsWarning: true);
         }
 

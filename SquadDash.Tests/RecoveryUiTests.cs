@@ -69,7 +69,7 @@ internal sealed class RecoveryUiTests
         var message = BuildMessage();
         Assert.That(
             message.Actions.Select(a => a.Label),
-            Has.Member("Continue Working on PLAN-20260728-003"),
+            Has.Member("Continue Work on PLAN-20260728-003"),
             "Recovery must continue from preserved state without a redundant assessment call.");
     }
 

@@ -103,4 +103,55 @@ internal sealed class PlanRecoveryExecutionRoutingPolicyTests
                 Is.EqualTo(PlanRecoveryExecutionRoute.RetryPlanTask));
         });
     }
+
+    [Test]
+    public void DirectTaskContinuation_DefersToMatchingGuidedCorrection()
+    {
+        var plan = TestPlan() with
+        {
+            InterruptionData = TestPlan().InterruptionData! with
+            {
+                RecoveryCorrection = new PlanRecoveryCorrectionContext(
+                    "abc123",
+                    DateTimeOffset.UtcNow),
+            },
+        };
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                PlanRecoveryExecutionRoutingPolicy.ResolveDirectTaskContinuation(
+                    plan,
+                    "PLAN-001"),
+                Is.EqualTo(PlanRecoveryExecutionRoute.RequestCorrections));
+            Assert.That(
+                PlanRecoveryExecutionRoutingPolicy.ResolveDirectTaskContinuation(
+                    plan,
+                    "PLAN-002"),
+                Is.EqualTo(PlanRecoveryExecutionRoute.RetryPlanTask));
+            Assert.That(
+                PlanRecoveryExecutionRoutingPolicy.ResolveDirectTaskContinuation(
+                    TestPlan(),
+                    "PLAN-001"),
+                Is.EqualTo(PlanRecoveryExecutionRoute.RetryPlanTask));
+        });
+    }
+
+    private static Plan TestPlan() => new(
+        PlanId: "PLAN",
+        Revision: "revision",
+        Source: PlanSource.DecomposeDecision,
+        LifecycleStatus: PlanLifecycleStatus.Interrupted,
+        Title: "Plan",
+        Branch: "feature/plan",
+        Summary: "Summary",
+        Tasks: [],
+        ApprovalGates: [],
+        Progress: new PlanProgress(0, 1, "PLAN-001"),
+        Timestamps: new PlanTimestamps(DateTimeOffset.UtcNow),
+        InterruptionData: new PlanInterruptionData(
+            "Interrupted",
+            PlanRecoveryState.PendingRecovery,
+            1,
+            InterruptedTaskId: "PLAN-001"));
 }

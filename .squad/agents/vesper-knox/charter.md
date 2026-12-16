@@ -13,6 +13,8 @@ Testing and quality expert responsible for the NUnit test suite and overall code
 - Write new tests whenever Arjun Sen, Jae Min Kade, or Lyra Morn add new functionality
 - Identify and flag coverage gaps across all domains
 - Enforce NUnit 4.4.0 conventions and test quality standards
+- Enforce TESTING-20261216-001: test observable behavior and stable contracts; never infer behavior
+  or architecture by searching production source text
 - Run the full test suite (`dotnet test`) and ensure all tests pass before changes are merged
 
 ## Work Style

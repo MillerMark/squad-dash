@@ -21,6 +21,13 @@ internal enum PlanRecoveryExecutionRoute
 
 internal static class PlanRecoveryExecutionRoutingPolicy
 {
+    internal static PlanRecoveryExecutionRoute ResolveDirectTaskContinuation(
+        Plan? plan,
+        string? taskId) =>
+        PlanRecoverySurfaceArbitrationPolicy.HasGuidedCorrectionForTask(plan, taskId)
+            ? PlanRecoveryExecutionRoute.RequestCorrections
+            : PlanRecoveryExecutionRoute.RetryPlanTask;
+
     internal static PlanRecoveryExecutionRoute Resolve(
         PlanRecoverySurfaceActionPresentation? action)
     {
