@@ -14752,6 +14752,21 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (pendingDecision is not null && pendingPlan is not null &&
+            string.Equals(pendingPlan.Revision, pendingDecision.Revision, StringComparison.Ordinal) &&
+            PlanRecoverySurfaceArbitrationPolicy.IsSupersededByGuidedCorrection(
+                pendingPlan,
+                pendingDecision.Action))
+        {
+            if (hasMatchingContinuationClaim)
+                ReconcilePersistedPlanRecoveryClaims();
+            SquadDashTrace.Write(
+                "PlanRecovery",
+                $"Ignored superseded continuation for guided correction plan={pendingDecision.GroupId} " +
+                $"action={pendingDecision.Action}.");
+            return;
+        }
+
         if (pendingDecision is not null &&
             DecomposeRecoveryDispatchPolicy.RequiresDurableContinuationClaim(
                 pendingDecision.Action))
@@ -15589,6 +15604,10 @@ public partial class MainWindow : Window
                     saveError ?? "SquadDash could not preserve the correction baseline.");
             durable = prepared;
         }
+
+        // The durable correction now owns this recovery path. Reconcile any older direct
+        // continuation claim before exposing the editable draft; startup runs the same repair.
+        ReconcilePersistedPlanRecoveryClaims();
 
         var stepLabel = PlanRecoveryPresentationBuilder.FormatStepLabel(
             task.DisplayStepLabel,

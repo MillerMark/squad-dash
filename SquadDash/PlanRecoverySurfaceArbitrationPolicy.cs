@@ -15,6 +15,10 @@ internal enum PlanRecoverySurfaceOwner
 /// </summary>
 internal static class PlanRecoverySurfaceArbitrationPolicy
 {
+    internal static bool IsSupersededByGuidedCorrection(Plan? plan, string? action) =>
+        plan?.InterruptionData?.RecoveryCorrection is not null &&
+        string.Equals(action, "continue-working", StringComparison.Ordinal);
+
     internal static bool HasExplicitDirectWorkIntent(string? prompt)
     {
         if (string.IsNullOrWhiteSpace(prompt))
@@ -55,6 +59,9 @@ internal static class PlanRecoverySurfaceArbitrationPolicy
             PlanLifecycleStatus.IsTerminal(plan.LifecycleStatus) ||
             !string.Equals(plan.Revision, continuation.Revision, StringComparison.Ordinal) ||
             plan.IsPaused && !continuation.ExplicitPausedResumeAuthorized)
+            return true;
+
+        if (IsSupersededByGuidedCorrection(plan, continuation.Action))
             return true;
 
         var operation = plan.RuntimeState?.CurrentOperation;

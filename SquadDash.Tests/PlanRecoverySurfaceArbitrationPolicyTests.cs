@@ -66,6 +66,39 @@ internal sealed class PlanRecoverySurfaceArbitrationPolicyTests
     }
 
     [Test]
+    public void GuidedCorrectionSupersedesContinueWorkingClaim()
+    {
+        var continuation = Continuation(Now);
+        var plan = WithRecoveryCorrection(TestPlan(), Now.AddSeconds(1));
+
+        Assert.That(
+            PlanRecoverySurfaceArbitrationPolicy.ShouldClearContinuation(plan, continuation),
+            Is.True);
+    }
+
+    [Test]
+    public void GuidedCorrectionAlsoSupersedesLaterContinueWorkingClaim()
+    {
+        var continuation = Continuation(Now.AddSeconds(1));
+        var plan = WithRecoveryCorrection(TestPlan(), Now);
+
+        Assert.That(
+            PlanRecoverySurfaceArbitrationPolicy.ShouldClearContinuation(plan, continuation),
+            Is.True);
+    }
+
+    [Test]
+    public void GuidedCorrectionDoesNotDiscardDifferentContinuationAction()
+    {
+        var continuation = Continuation(Now) with { Action = "resume-verification" };
+        var plan = WithRecoveryCorrection(TestPlan(), Now.AddSeconds(1));
+
+        Assert.That(
+            PlanRecoverySurfaceArbitrationPolicy.ShouldClearContinuation(plan, continuation),
+            Is.False);
+    }
+
+    [Test]
     public void ConflictedRestartSnapshotRepairsToOneInterruptedPlanOwner()
     {
         var rejected = RejectedRecovery(Now);
@@ -150,6 +183,15 @@ internal sealed class PlanRecoverySurfaceArbitrationPolicyTests
             "Rejected",
             2,
             rejectedAt);
+
+    private static Plan WithRecoveryCorrection(Plan plan, DateTimeOffset requestedAt) =>
+        plan with
+        {
+            InterruptionData = plan.InterruptionData! with
+            {
+                RecoveryCorrection = new PlanRecoveryCorrectionContext("abc123", requestedAt),
+            },
+        };
 
     private static Plan TestPlan() => new(
         PlanId: "PLAN",
