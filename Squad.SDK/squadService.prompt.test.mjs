@@ -178,13 +178,22 @@ test("casting guard leaves reads and guarded host delegation exposed", () => {
     assert.equal(checkProtectedCastingTool(true, undefined, null), undefined);
 });
 
-test("explicit host legacy assessment preserves the existing unrestricted tool path", async () => {
+test("explicit host legacy assessment preserves normal tools but routes every native task through the guarded path", async () => {
     const { service, configs, cwd } = createCastingGuardHarness();
     await service.runPrompt("Legacy workspace", {}, { cwd, protectCasting: false });
     for (const [toolName, toolArgs] of castingWriteAttempts) {
         assert.equal(checkProtectedCastingTool(false, toolName, toolArgs, { cwd }), undefined);
-        if (typeof toolName === "string")
-            assert.equal(configs[0].hooks.onPreToolUse({ toolName, toolArgs }), undefined, toolName);
+        if (typeof toolName === "string") {
+            const decision = configs[0].hooks.onPreToolUse({ toolName, toolArgs });
+            const containsTask = /(?:^|\.|__)task$/.test(toolName) ||
+                toolArgs?.tool_uses?.some(call => /(?:^|\.|__)task$/.test(call.recipient_name));
+            if (containsTask) {
+                assert.equal(decision?.permissionDecision, "deny", toolName);
+                assert.match(decision.permissionDecisionReason, /delegate_temporary_agent/);
+            } else {
+                assert.equal(decision, undefined, toolName);
+            }
+        }
     }
     assert.equal(configs[0].availableTools, undefined);
     assert.equal(configs[0].hooks.onUserPromptSubmitted(), undefined);
@@ -1516,6 +1525,29 @@ test("plan delegation authorization validates the active phase, branch, worktree
         { ...validArgs, agent_handle: "lyra-morn" },
         guard,
         "D:\\Drive\\Source\\SquadDash-public").reason, /roster agent/);
+
+    const allMismatches = evaluatePlanDelegationLaunch({
+        agent_handle: "lyra-morn",
+        prompt: "Complete the task.",
+        plan_execution_request: {
+            planId: "WRONG",
+            revision: "wrong",
+            workItemId: "wrong",
+            phase: "verification",
+            attemptId: "wrong",
+            branch: "wrong"
+        }
+    }, guard, "D:\\Drive\\Source\\Other");
+    assert.deepEqual(allMismatches.reasons, [
+        "plan ID does not match host authorization",
+        "plan revision does not match host authorization",
+        "plan work item does not match host authorization",
+        "plan phase does not match host authorization",
+        "execution attempt does not match host authorization",
+        "plan branch does not match host authorization",
+        "plan worktree does not match host authorization",
+        "roster agent does not match host authorization"
+    ]);
 });
 
 test("known plan task references do not turn ordinary roster delegation into plan execution", () => {
@@ -1758,7 +1790,7 @@ test("a failed plan delegation is retained for its host request and can launch n
 });
 
 for (const toolName of ["delegate_roster_agent", "delegate_temporary_agent"]) {
-test(`${toolName} problematic plan launch receives one correction before requiring human approval`, async () => {
+test(`${toolName} problematic plan launch uses bounded recovery without starting unauthorized work`, async () => {
     const decisions = [];
     const service = new SquadBridgeService();
     service.clientCwd = "D:\\Drive\\Source\\SquadDash-public";
@@ -1778,6 +1810,7 @@ test(`${toolName} problematic plan launch receives one correction before requiri
                 };
                 decisions.push(config.hooks.onPreToolUse(input));
                 decisions.push(config.hooks.onPreToolUse(input));
+                decisions.push(config.hooks.onPreToolUse(input));
                 return { content: "Coordinator stopped for approval" };
             }
         })
@@ -1795,11 +1828,14 @@ test(`${toolName} problematic plan launch receives one correction before requiri
         }
     });
 
-    assert.equal(decisions[0].permissionDecision, "deny");
-    assert.match(decisions[0].permissionDecisionReason, /DECOMPOSE_RECOVERY_JSON/);
-    assert.equal(decisions[1].permissionDecision, "deny");
-    assert.match(decisions[1].permissionDecisionReason, /explicit human approval/);
-    assert.doesNotMatch(decisions[1].permissionDecisionReason, /Retry with/);
+    assert.ok(decisions.every(decision => decision.permissionDecision === "deny"));
+    if (toolName === "delegate_roster_agent") {
+        assert.match(decisions[0].permissionDecisionReason, /DECOMPOSE_RECOVERY_JSON/);
+        assert.match(decisions[1].permissionDecisionReason, /final correction attempt/);
+        assert.match(decisions[2].permissionDecisionReason, /Explicit human approval/);
+    } else {
+        assert.ok(decisions.every(decision => /SquadDash rejected/.test(decision.permissionDecisionReason)));
+    }
 });
 }
 
@@ -1844,7 +1880,7 @@ test("temporary delegation rejects counterfeit and host-owned launches at both h
                         assert.equal(decision.permissionDecision, "deny");
                         await assert.rejects(tool.handler(toolArgs, {
                             sessionId: "guard-session", toolCallId: "rejected-temporary"
-                        }), /SquadDash rejected/);
+                        }), /SquadDash (?:rejected|found)/);
                     }
                     assert.equal(config.hooks.onPreToolUse({
                         toolName: "delegate_temporary_agent",
@@ -2782,6 +2818,68 @@ test("temporary task tool uses the separately assigned profile without limiting 
     assert.match(nativeTaskDecision.permissionDecisionReason, /delegate_temporary_agent/);
 });
 
+test("temporary task tries a child model suggestion then falls back to the configured model", async () => {
+    const configs = [];
+    const fallbacks = [];
+    let sessionNumber = 0;
+    const service = new SquadBridgeService({
+        onSubagentRouteFallback(_sessionId, agent) {
+            fallbacks.push(agent);
+        }
+    });
+    service.clientCwd = "D:\\Drive\\Source\\SquadDash-public";
+    service.client = {
+        createSession: async config => {
+            configs.push(config);
+            if (config.model === "missing-lightweight-model")
+                throw new Error("model_not_found: missing-lightweight-model is unavailable");
+            sessionNumber++;
+            return {
+                sessionId: `session-${sessionNumber}`,
+                on() {},
+                getBackgroundTasks: async () => [],
+                sendAndWait: async () => ({
+                    content: sessionNumber === 1 ? "Coordinator done" : "Fallback review report"
+                })
+            };
+        }
+    };
+
+    await service.runPrompt("Review with a lightweight model if available", {}, {
+        cwd: service.clientCwd,
+        protectCasting: false,
+        model: "coordinator-model",
+        temporaryAgentRoute: {
+            handle: "temporary-agent",
+            displayName: "Temporary Agent",
+            model: "known-working-model",
+            profileId: "shared-provider"
+        }
+    });
+    const temporaryTool = configs[0].tools.find(tool => tool.name === "delegate_temporary_agent");
+    const report = await temporaryTool.handler({
+        name: "light-review",
+        prompt: "Review one small file.",
+        model: "missing-lightweight-model"
+    }, {
+        sessionId: "session-1",
+        toolCallId: "tool-light-review",
+        toolName: "delegate_temporary_agent",
+        arguments: {}
+    });
+
+    assert.equal(report, "Fallback review report");
+    assert.deepEqual(configs.map(config => config.model), [
+        "coordinator-model",
+        "missing-lightweight-model",
+        "known-working-model"
+    ]);
+    assert.equal(fallbacks.length, 1);
+    assert.equal(fallbacks[0].requestedModel, "missing-lightweight-model");
+    assert.equal(fallbacks[0].model, "known-working-model");
+    assert.match(fallbacks[0].error, /Continuing with configured model/);
+});
+
 test("provider throttling distinguishes transient rate limits from terminal quota failures", () => {
     const transient = analyzeProviderThrottle(Object.assign(
         new Error("HTTP 429: tokens per minute rate limit exceeded"),
@@ -2859,7 +2957,7 @@ test(`${entryPoint} parent ${namedProfileId} compares temporary A against itself
     assert.equal(configs[0].tools.some(tool => tool.name === "delegate_temporary_agent"), true);
     assert.equal(configs[0].hooks.onPreToolUse({
         toolName: "task", toolArgs: { prompt: "Generic work." }
-    }), undefined, "coordinator A keeps the existing native same-profile path");
+    })?.permissionDecision, "deny", "coordinator tasks use the guarded path even on the same profile");
 
     if (entryPoint === "roster") {
         await configs[0].tools.find(tool => tool.name === "delegate_roster_agent").handler({
@@ -2875,17 +2973,12 @@ test(`${entryPoint} parent ${namedProfileId} compares temporary A against itself
     const nativeDecision = configs[1].hooks.onPreToolUse({
         toolName: "task", toolArgs: { name: "scratch-review", prompt: "Generic work." }
     });
-    if (namedProfileId === "PROFILE-A") {
-        assert.ok(temporaryTool, "same-profile parents also retain a guarded path for later tightening");
-        assert.equal(nativeDecision, undefined, "named A also keeps native same-profile delegation");
-        return;
-    }
-    assert.ok(temporaryTool, "named B must receive the retained temporary assignment A");
+    assert.ok(temporaryTool, "every parent receives the guarded temporary assignment route");
     assert.equal(nativeDecision.permissionDecision, "deny");
     await temporaryTool.handler({ name: "scratch-review", prompt: "Generic work." }, {
         sessionId: "profile-session-2", toolCallId: "temporary-review"
     });
-    assert.equal(configs[1].model, "model-b");
+    assert.equal(configs[1].model, namedProfileId === "profile-b" ? "model-b" : "model-a");
     assert.equal(configs[2].model, "model-a");
     assert.equal(configs[2].reasoningEffort, "high");
     assert.equal(configs[2].provider, undefined, "temporary A must not inherit parent B's BYOK provider");
@@ -2895,7 +2988,7 @@ test(`${entryPoint} parent ${namedProfileId} compares temporary A against itself
 }
 }
 
-test("successful workers release only their reservations without shortening sibling backoff", async t => {
+test("one successful probe releases throttled workers progressively on the shared provider lane", async t => {
     t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000_000 });
     const configs = [];
     const throttled = [];
@@ -2939,32 +3032,20 @@ test("successful workers release only their reservations without shortening sibl
     const flush = () => new Promise(resolve => setImmediate(resolve));
     await flush();
     assert.equal(throttled.length, 2);
-    const key = service.buildProviderRetryKey(routes[0]);
     const firstAt = Date.parse(throttled[0].retryAt);
     const secondAt = Date.parse(throttled[1].retryAt);
+    assert.equal(secondAt, firstAt, "workers on one quota lane share one cooldown window");
 
     success.resolve();
     await launches[0];
-    assert.deepEqual(service.providerRetryAttempts.get(key), [firstAt, secondAt],
-        "success without a retry must not delete either waiting worker's reservation");
     t.mock.timers.tick(250);
     await flush();
     assert.deepEqual(resumed, [], "a sibling's success must not resume throttled workers early");
 
     t.mock.timers.tick(firstAt - Date.now());
     await flush();
-    await launches[1];
-    assert.deepEqual(resumed, ["first-waiter"]);
-    assert.deepEqual(service.providerRetryAttempts.get(key), [secondAt],
-        "a recovered worker releases only its own reservation");
-    t.mock.timers.tick(secondAt - Date.now() - 1);
-    await flush();
-    assert.deepEqual(resumed, ["first-waiter"], "the last worker must wait its entire reserved delay");
-    t.mock.timers.tick(1);
-    await flush();
-    await launches[2];
+    await Promise.all(launches.slice(1));
     assert.deepEqual(resumed, ["first-waiter", "second-waiter"]);
-    assert.equal(service.providerRetryAttempts.has(key), false);
 });
 
 test("named roster tool waits and resumes the same session after transient throttling", async () => {

@@ -56,7 +56,8 @@ internal sealed class WorkspaceConversationStore {
     public WorkspaceConversationState Save(
         string workspaceFolder,
         WorkspaceConversationState state,
-        CancellationToken ct = default) {
+        CancellationToken ct = default,
+        string reason = "unspecified") {
         var normalizedWorkspace = NormalizeWorkspaceFolder(workspaceFolder);
         var mutexSw = Stopwatch.StartNew();
         using var mutex = AcquireMutex(normalizedWorkspace);
@@ -68,12 +69,18 @@ internal sealed class WorkspaceConversationStore {
         ct.ThrowIfCancellationRequested();
 
         var index = EnsureWorkstreamIndex(normalizedWorkspace);
-        return SaveWorkstreamCore(normalizedWorkspace, index, state.WorkstreamStableId ?? index.DefaultWorkstreamId, state, ct);
+        return SaveWorkstreamCore(
+            normalizedWorkspace,
+            index,
+            state.WorkstreamStableId ?? index.DefaultWorkstreamId,
+            state,
+            ct,
+            reason);
     }
 
     private WorkspaceConversationState SaveWorkstreamCore(
         string normalizedWorkspace, WorkstreamIndexState index, string workstreamId,
-        WorkspaceConversationState state, CancellationToken ct) {
+        WorkspaceConversationState state, CancellationToken ct, string reason = "unspecified") {
         ValidateWorkstreamId(workstreamId);
         if (state.SchemaVersion != 0)
             ValidateSchema(state.SchemaVersion);
@@ -88,6 +95,16 @@ internal sealed class WorkspaceConversationStore {
                 (string.IsNullOrWhiteSpace(state.WorkstreamDisplayName)
                     ? DefaultWorkstreamName : state.WorkstreamDisplayName.Trim())
         };
+        if (TryAppendLiveAmendment(
+                normalizedWorkspace,
+                index,
+                descriptor,
+                workstreamId,
+                normalized,
+                reason,
+                ct,
+                out var amended))
+            return amended;
         var existing = descriptor is null ? WorkspaceConversationState.Empty
             : LoadCore(normalizedWorkspace, workstreamId) with { WorkstreamDisplayName = descriptor.DisplayName };
         var normalizedSessionIdentity = NormalizeSingleLine(normalized.SessionId);
@@ -179,6 +196,7 @@ internal sealed class WorkspaceConversationStore {
             clearPreparationMs = phaseSw.ElapsedMilliseconds;
             phaseSw.Restart();
             SaveCore(normalizedWorkspace, workstreamId, normalized);
+            DeleteOwnedFile(GetConversationChangesPath(normalizedWorkspace, workstreamId));
             primaryMs = phaseSw.ElapsedMilliseconds;
             SaveTransactionCheckpoint?.Invoke("primary-written");
             phaseSw.Restart();
@@ -953,6 +971,259 @@ internal sealed class WorkspaceConversationStore {
             File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
     }
 
+    private sealed record ConversationAmendment(
+        int Version,
+        DateTimeOffset RecordedAt,
+        WorkspaceConversationState Metadata,
+        IReadOnlyList<TranscriptTurnRecord> CoordinatorTurns,
+        IReadOnlyList<TranscriptThreadRecord> Threads);
+
+    private bool TryAppendLiveAmendment(
+        string normalizedWorkspace,
+        WorkstreamIndexState index,
+        WorkstreamDescriptor? descriptor,
+        string workstreamId,
+        WorkspaceConversationState normalized,
+        string reason,
+        CancellationToken ct,
+        out WorkspaceConversationState result) {
+        result = normalized;
+        if (descriptor is null ||
+            !File.Exists(GetConversationPath(normalizedWorkspace, workstreamId)) ||
+            !TryGetLiveAmendmentTargets(
+                reason,
+                out var coordinatorTurnIds,
+                out var coordinatorTurnStarts,
+                out var threadIds))
+            return false;
+
+        ct.ThrowIfCancellationRequested();
+        var queue = RecoverQueueTargets(
+            ExtractQueue(normalized, workstreamId, migrateLegacy: false),
+            index.Workstreams.Select(stream => stream.StableId));
+        var persisted = ApplyQueue(normalized, WorkspaceQueueState.Empty);
+        var coordinatorTurns = persisted.Turns
+            .Where(turn =>
+                turn.MaterializationId is { } materializationId && coordinatorTurnIds.Contains(materializationId) ||
+                turn.MaterializationId is null && coordinatorTurnStarts.Contains(turn.StartedAt.UtcTicks))
+            .ToArray();
+        var threads = persisted.GetThreads()
+            .Where(thread => threadIds.Contains(thread.ThreadId))
+            .ToArray();
+        var amendment = new ConversationAmendment(
+            Version: 1,
+            RecordedAt: DateTimeOffset.UtcNow,
+            Metadata: persisted with {
+                Turns = Array.Empty<TranscriptTurnRecord>(),
+                Threads = Array.Empty<TranscriptThreadRecord>()
+            },
+            CoordinatorTurns: coordinatorTurns,
+            Threads: threads);
+
+        AppendConversationAmendment(normalizedWorkspace, workstreamId, amendment, ct);
+        TouchWorkstreamIndex(
+            normalizedWorkspace,
+            index with { Queue = queue },
+            workstreamId,
+            persisted.WorkstreamDisplayName ?? descriptor.DisplayName,
+            persisted);
+        result = ApplyQueue(persisted, queue);
+        SquadDashTrace.Write(
+            "Persistence",
+            $"ConversationStore.Save: appended live amendment reason={reason} coordinatorTurns={coordinatorTurns.Length} threads={threads.Length} workstream={workstreamId}");
+        return true;
+    }
+
+    private static bool TryGetLiveAmendmentTargets(
+        string reason,
+        out HashSet<Guid> coordinatorTurnIds,
+        out HashSet<long> coordinatorTurnStarts,
+        out HashSet<string> threadIds) {
+        coordinatorTurnIds = [];
+        coordinatorTurnStarts = [];
+        threadIds = new HashSet<string>(StringComparer.Ordinal);
+        var parts = reason.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 0)
+            return false;
+
+        foreach (var part in parts) {
+            const string agentPrefix = "PersistAgentThreadSnapshot:";
+            const string timerPrefix = "AgentThreadSnapshotTimer:";
+            const string turnPrefix = "PersistTranscriptTurnSnapshot:";
+            if (part.StartsWith(agentPrefix, StringComparison.Ordinal)) {
+                var threadId = part[agentPrefix.Length..].Trim();
+                if (threadId.Length > 0)
+                    threadIds.Add(threadId);
+                continue;
+            }
+            if (part.StartsWith(timerPrefix, StringComparison.Ordinal)) {
+                foreach (var threadId in part[timerPrefix.Length..]
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    threadIds.Add(threadId);
+                continue;
+            }
+            if (part.StartsWith(turnPrefix, StringComparison.Ordinal)) {
+                var fields = part[turnPrefix.Length..].Split(':', 5);
+                if (fields.Length < 4)
+                    return false;
+                if (string.Equals(fields[0], "Coordinator", StringComparison.Ordinal)) {
+                    if (Guid.TryParse(fields[2], out var materializationId)) {
+                        coordinatorTurnIds.Add(materializationId);
+                    }
+                    else if (long.TryParse(fields[3], out var startedAtTicks)) {
+                        coordinatorTurnStarts.Add(startedAtTicks);
+                    }
+                    if (coordinatorTurnIds.Count == 0 && coordinatorTurnStarts.Count == 0)
+                        return false;
+                }
+                else if (string.Equals(fields[0], "Agent", StringComparison.Ordinal) &&
+                         !string.IsNullOrWhiteSpace(fields[1])) {
+                    threadIds.Add(fields[1].Trim());
+                }
+                else
+                    return false;
+                continue;
+            }
+            return false;
+        }
+
+        return coordinatorTurnIds.Count > 0 || coordinatorTurnStarts.Count > 0 || threadIds.Count > 0;
+    }
+
+    private void AppendConversationAmendment(
+        string normalizedWorkspace,
+        string stableWorkstreamId,
+        ConversationAmendment amendment,
+        CancellationToken ct) {
+        var path = GetConversationChangesPath(normalizedWorkspace, stableWorkstreamId);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var json = JsonSerializer.Serialize(amendment);
+        using var stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
+        TruncateIncompleteAmendmentTail(stream);
+        stream.Position = stream.Length;
+        using var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), leaveOpen: true);
+        writer.WriteLine(json);
+        writer.Flush();
+        ct.ThrowIfCancellationRequested();
+        stream.Flush(flushToDisk: true);
+    }
+
+    private static void TruncateIncompleteAmendmentTail(FileStream stream) {
+        if (stream.Length == 0)
+            return;
+        stream.Position = stream.Length - 1;
+        if (stream.ReadByte() == (byte)'\n')
+            return;
+
+        var buffer = new byte[4096];
+        var cursor = stream.Length;
+        long tailStart = 0;
+        while (cursor > 0) {
+            var start = Math.Max(0, cursor - buffer.Length);
+            var count = checked((int)(cursor - start));
+            stream.Position = start;
+            stream.ReadExactly(buffer.AsSpan(0, count));
+            for (var index = count - 1; index >= 0; index--) {
+                if (buffer[index] != (byte)'\n')
+                    continue;
+                tailStart = start + index + 1;
+                cursor = 0;
+                break;
+            }
+            if (cursor > 0)
+                cursor = start;
+        }
+
+        stream.Position = tailStart;
+        using var reader = new StreamReader(
+            stream,
+            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true),
+            detectEncodingFromByteOrderMarks: false,
+            leaveOpen: true);
+        var tail = reader.ReadToEnd();
+        try {
+            var complete = JsonSerializer.Deserialize<ConversationAmendment>(tail);
+            if (complete?.Version == 1) {
+                stream.Position = stream.Length;
+                stream.WriteByte((byte)'\n');
+                return;
+            }
+        }
+        catch (JsonException) {
+            // The final record was interrupted; retain every earlier complete line.
+        }
+        catch (DecoderFallbackException) {
+            // A torn UTF-8 code point is another form of interrupted final record.
+        }
+
+        stream.SetLength(tailStart);
+    }
+
+    private WorkspaceConversationState ApplyConversationAmendments(
+        string normalizedWorkspace,
+        string stableWorkstreamId,
+        WorkspaceConversationState state) {
+        var path = GetConversationChangesPath(normalizedWorkspace, stableWorkstreamId);
+        if (!File.Exists(path))
+            return state;
+
+        var text = File.ReadAllText(path, Encoding.UTF8);
+        var hasTerminatingNewline = text.EndsWith('\n');
+        var lines = text.Split('\n');
+        var lastContentLine = Array.FindLastIndex(lines, line => !string.IsNullOrWhiteSpace(line));
+        var current = state;
+        for (var index = 0; index <= lastContentLine; index++) {
+            var line = lines[index].TrimEnd('\r');
+            if (string.IsNullOrWhiteSpace(line))
+                continue;
+            ConversationAmendment? amendment;
+            try {
+                amendment = JsonSerializer.Deserialize<ConversationAmendment>(line);
+            }
+            catch (JsonException ex) when (index == lastContentLine && !hasTerminatingNewline) {
+                SquadDashTrace.Write(
+                    "Persistence",
+                    $"ConversationStore.Load: ignored incomplete final amendment for workstream={stableWorkstreamId}: {ex.Message}");
+                break;
+            }
+            catch (JsonException ex) {
+                throw new InvalidDataException(
+                    $"Conversation amendment {index + 1} is unreadable: {path}", ex);
+            }
+            if (amendment is null || amendment.Version != 1)
+                throw new InvalidDataException($"Conversation amendment {index + 1} has an unsupported format: {path}");
+
+            var turns = current.Turns.ToList();
+            foreach (var turn in amendment.CoordinatorTurns ?? Array.Empty<TranscriptTurnRecord>())
+                UpsertTurn(turns, turn);
+            var threads = current.GetThreads().ToList();
+            foreach (var thread in amendment.Threads ?? Array.Empty<TranscriptThreadRecord>()) {
+                var existing = threads.FindIndex(candidate =>
+                    string.Equals(candidate.ThreadId, thread.ThreadId, StringComparison.Ordinal));
+                if (existing >= 0)
+                    threads[existing] = thread;
+                else
+                    threads.Add(thread);
+            }
+            current = amendment.Metadata with { Turns = turns, Threads = threads };
+        }
+
+        return NormalizeState(current);
+    }
+
+    private static void UpsertTurn(List<TranscriptTurnRecord> turns, TranscriptTurnRecord turn) {
+        var existing = turns.FindIndex(candidate =>
+            turn.MaterializationId is { } materializationId && candidate.MaterializationId == materializationId ||
+            turn.MaterializationId is null && candidate.MaterializationId is null &&
+            candidate.StartedAt == turn.StartedAt &&
+            candidate.IsSessionBoundary == turn.IsSessionBoundary &&
+            string.Equals(candidate.Prompt, turn.Prompt, StringComparison.Ordinal));
+        if (existing >= 0)
+            turns[existing] = turn;
+        else
+            turns.Add(turn);
+    }
+
     private void SaveCore(string normalizedWorkspace, string stableWorkstreamId, WorkspaceConversationState state) {
         var path = GetConversationPath(normalizedWorkspace, stableWorkstreamId);
         if (File.Exists(path))
@@ -977,9 +1248,15 @@ internal sealed class WorkspaceConversationStore {
                 throw;
             }
         }
+        DeleteOwnedFile(GetConversationChangesPath(normalizedWorkspace, stableWorkstreamId));
     }
 
     private WorkspaceConversationState LoadStateWithRecovery(string normalizedWorkspace, string stableWorkstreamId, bool repairPrimary) {
+        var state = LoadBaseStateWithRecovery(normalizedWorkspace, stableWorkstreamId, repairPrimary);
+        return ApplyConversationAmendments(normalizedWorkspace, stableWorkstreamId, state);
+    }
+
+    private WorkspaceConversationState LoadBaseStateWithRecovery(string normalizedWorkspace, string stableWorkstreamId, bool repairPrimary) {
         var transaction = ReadSaveTransaction(normalizedWorkspace);
         if (transaction is not null) {
             if (transaction.WorkstreamId == stableWorkstreamId)
@@ -2049,6 +2326,10 @@ internal sealed class WorkspaceConversationStore {
 
     private string GetConversationPath(string normalizedWorkspace, string stableWorkstreamId) {
         return Path.Combine(GetWorkstreamDirectory(normalizedWorkspace, stableWorkstreamId), "conversation.json");
+    }
+
+    private string GetConversationChangesPath(string normalizedWorkspace, string stableWorkstreamId) {
+        return Path.Combine(GetWorkstreamDirectory(normalizedWorkspace, stableWorkstreamId), "conversation.changes.jsonl");
     }
 
     private string GetLegacyConversationPath(string normalizedWorkspace) {

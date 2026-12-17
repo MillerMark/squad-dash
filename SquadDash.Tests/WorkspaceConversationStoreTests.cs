@@ -1774,6 +1774,134 @@ internal sealed class WorkspaceConversationStoreTests {
         });
     }
 
+    [Test]
+    public void LiveSnapshot_AppendsAmendmentWithoutRewritingBase_ThenFullSaveCompactsIt() {
+        var turnId = Guid.NewGuid();
+        var originalTurn = MakeDurableTurn() with {
+            MaterializationId = turnId,
+            ResponseText = "partial response",
+            CompletedAt = null
+        };
+        var original = _store.Save(
+            _workspacePath,
+            new WorkspaceConversationState(
+                "session-live",
+                DateTimeOffset.UtcNow,
+                null,
+                Array.Empty<string>(),
+                [originalTurn]));
+        var directory = GetDefaultWorkstreamDirectory();
+        var basePath = Path.Combine(directory, "conversation.json");
+        var changesPath = Path.Combine(directory, "conversation.changes.jsonl");
+        var baseBefore = File.ReadAllText(basePath);
+        var updatedTurn = original.Turns.Single() with { ResponseText = "streamed response" };
+        var updated = original with { Turns = [updatedTurn] };
+
+        _store.Save(
+            _workspacePath,
+            updated,
+            default,
+            $"PersistTranscriptTurnSnapshot:Coordinator:coordinator:{turnId:D}:{updatedTurn.StartedAt.UtcTicks}:stream");
+
+        Assert.Multiple(() => {
+            Assert.That(File.ReadAllText(basePath), Is.EqualTo(baseBefore));
+            Assert.That(File.Exists(changesPath), Is.True);
+            Assert.That(_store.Load(_workspacePath).Turns.Single().ResponseText, Is.EqualTo("streamed response"));
+        });
+
+        _store.Save(_workspacePath, updated);
+
+        Assert.Multiple(() => {
+            Assert.That(File.Exists(changesPath), Is.False);
+            Assert.That(_store.Load(_workspacePath).Turns.Single().ResponseText, Is.EqualTo("streamed response"));
+        });
+    }
+
+    [Test]
+    public void Load_IgnoresOnlyAnIncompleteFinalAmendmentLine() {
+        var turnId = Guid.NewGuid();
+        var original = _store.Save(
+            _workspacePath,
+            new WorkspaceConversationState(
+                "session-live",
+                DateTimeOffset.UtcNow,
+                null,
+                Array.Empty<string>(),
+                [MakeDurableTurn() with { MaterializationId = turnId }]));
+        var updated = original with {
+            Turns = [original.Turns.Single() with { ResponseText = "durable amendment" }]
+        };
+        _store.Save(
+            _workspacePath,
+            updated,
+            default,
+            $"PersistTranscriptTurnSnapshot:Coordinator:coordinator:{turnId:D}:{updated.Turns.Single().StartedAt.UtcTicks}:stream");
+        var changesPath = Path.Combine(GetDefaultWorkstreamDirectory(), "conversation.changes.jsonl");
+        File.AppendAllText(changesPath, "{\"Version\":1");
+
+        var loaded = _store.Load(_workspacePath);
+
+        Assert.That(loaded.Turns.Single().ResponseText, Is.EqualTo("durable amendment"));
+
+        var next = loaded with {
+            Turns = [loaded.Turns.Single() with { ResponseText = "amendment after recovery" }]
+        };
+        _store.Save(
+            _workspacePath,
+            next,
+            default,
+            $"PersistTranscriptTurnSnapshot:Coordinator:coordinator:{turnId:D}:{next.Turns.Single().StartedAt.UtcTicks}:stream");
+
+        Assert.That(_store.Load(_workspacePath).Turns.Single().ResponseText,
+            Is.EqualTo("amendment after recovery"));
+    }
+
+    [Test]
+    public void LiveSnapshot_UpdatesTheIdentifiedOlderCoordinatorTurn() {
+        var olderId = Guid.NewGuid();
+        var newerId = Guid.NewGuid();
+        var older = MakeDurableTurn() with {
+            MaterializationId = olderId,
+            StartedAt = DateTimeOffset.UtcNow.AddMinutes(-10),
+            ResponseText = "older original"
+        };
+        var newer = MakeDurableTurn() with {
+            MaterializationId = newerId,
+            StartedAt = DateTimeOffset.UtcNow.AddMinutes(-5),
+            ResponseText = "newer unchanged"
+        };
+        var original = _store.Save(
+            _workspacePath,
+            new WorkspaceConversationState(
+                "session-live",
+                DateTimeOffset.UtcNow,
+                null,
+                Array.Empty<string>(),
+                [older, newer]));
+        var updatedOlder = original.Turns.Single(turn => turn.MaterializationId == olderId) with {
+            ResponseText = "older amended"
+        };
+        var updated = original with {
+            Turns = original.Turns
+                .Select(turn => turn.MaterializationId == olderId ? updatedOlder : turn)
+                .ToArray()
+        };
+
+        _store.Save(
+            _workspacePath,
+            updated,
+            default,
+            $"PersistTranscriptTurnSnapshot:Coordinator:coordinator:{olderId:D}:{updatedOlder.StartedAt.UtcTicks}:late-notice");
+
+        var loaded = _store.Load(_workspacePath);
+        Assert.Multiple(() => {
+            Assert.That(loaded.Turns.Single(turn => turn.MaterializationId == olderId).ResponseText,
+                Is.EqualTo("older amended"));
+            Assert.That(loaded.Turns.Single(turn => turn.MaterializationId == newerId).ResponseText,
+                Is.EqualTo("newer unchanged"));
+        });
+    }
+
     private static TranscriptTurnRecord MakeDurableTurn() =>
         new(
             DateTimeOffset.UtcNow.AddMinutes(-1),

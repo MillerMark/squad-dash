@@ -67,7 +67,7 @@ internal sealed class TranscriptConversationManager {
     private (string FolderPath, WorkspaceConversationState State)? _pendingConversationSave;
     private readonly object _backgroundSaveGate = new();
     private readonly object _conversationStoreSaveGate = new();
-    private (string FolderPath, WorkspaceConversationState State, long Version)? _queuedConversationSave;
+    private (string FolderPath, WorkspaceConversationState State, long Version, string Reason)? _queuedConversationSave;
     private bool _backgroundSaveLoopRunning;
     private int _backgroundSaveWorkers;
     private Exception? _backgroundSaveFailure;
@@ -76,6 +76,7 @@ internal sealed class TranscriptConversationManager {
     private long _latestRequestedConversationSaveVersion;
     private readonly DispatcherTimer _agentThreadSnapshotPersistTimer;
     private bool _hasPendingAgentThreadSnapshotPersist;
+    private readonly HashSet<string> _pendingAgentThreadSnapshotIds = new(StringComparer.Ordinal);
     // MainWindow closes this gate before startup/workspace hydration. Queue UI
     // callbacks may render in that period, but cannot replace the durable queue.
     private bool _queuedPromptsStateHydrated = true;
@@ -1986,7 +1987,8 @@ internal sealed class TranscriptConversationManager {
             PromptDraft = _getPromptText(),
             PromptHistory = _promptHistory.Select(entry => entry.Text).ToArray(),
             Threads = BuildPersistedAgentThreadRecords(includeCurrentTurns: true)
-        }, $"PersistTranscriptTurnSnapshot:{reason}");
+        }, $"PersistTranscriptTurnSnapshot:{thread.Kind}:{thread.ThreadId}:" +
+           $"{turn.CompletionId:D}:{turn.StartedAt.UtcTicks}:{reason}");
     }
 
     internal void SchedulePersistAgentThreadSnapshot(TranscriptThreadState thread) {
@@ -1994,6 +1996,7 @@ internal sealed class TranscriptConversationManager {
             return;
 
         _hasPendingAgentThreadSnapshotPersist = true;
+        _pendingAgentThreadSnapshotIds.Add(thread.ThreadId);
         _agentThreadSnapshotPersistTimer.Stop();
         _agentThreadSnapshotPersistTimer.Start();
     }
@@ -3194,6 +3197,7 @@ internal sealed class TranscriptConversationManager {
 
     private void CancelScheduledAgentThreadSnapshotPersist() {
         _hasPendingAgentThreadSnapshotPersist = false;
+        _pendingAgentThreadSnapshotIds.Clear();
         _agentThreadSnapshotPersistTimer.Stop();
     }
 
@@ -3203,6 +3207,8 @@ internal sealed class TranscriptConversationManager {
             return;
 
         _hasPendingAgentThreadSnapshotPersist = false;
+        var threadIds = _pendingAgentThreadSnapshotIds.ToArray();
+        _pendingAgentThreadSnapshotIds.Clear();
         PersistConversationStateInBackground(_conversationState with {
             SessionId = _currentSessionId,
             SessionUpdatedAt = _currentSessionId is null
@@ -3211,7 +3217,7 @@ internal sealed class TranscriptConversationManager {
             PromptDraft = _getPromptText(),
             PromptHistory = _promptHistory.Select(e => e.Text).ToArray(),
             Threads = BuildPersistedAgentThreadRecords(includeCurrentTurns: true)
-        }, "AgentThreadSnapshotTimer");
+        }, $"AgentThreadSnapshotTimer:{string.Join(',', threadIds)}");
     }
 
     private void PersistConversationStateInBackground(
@@ -3228,16 +3234,19 @@ internal sealed class TranscriptConversationManager {
         }
 
         _conversationState = state;
-        QueueConversationSave(workspace.FolderPath, state, version);
+        QueueConversationSave(workspace.FolderPath, state, version, reason);
     }
 
-    private void QueueConversationSave(string folderPath, WorkspaceConversationState state, long version) {
+    private void QueueConversationSave(string folderPath, WorkspaceConversationState state, long version, string reason) {
         var shouldStartWorker = false;
         var workerToken = CancellationToken.None;
         var replacedPendingSave = false;
         lock (_backgroundSaveGate) {
             replacedPendingSave = _queuedConversationSave is not null;
-            _queuedConversationSave = (folderPath, state, version);
+            var combinedReason = _queuedConversationSave is { } pending
+                ? pending.Reason + "|" + reason
+                : reason;
+            _queuedConversationSave = (folderPath, state, version, combinedReason);
             if (!_backgroundSaveLoopRunning) {
                 _backgroundSaveLoopRunning = true;
                 if (_backgroundSaveWorkers == 0)
@@ -3275,7 +3284,7 @@ internal sealed class TranscriptConversationManager {
     private Task ProcessQueuedConversationSavesAsync(CancellationToken ct) {
         try {
             while (true) {
-                (string FolderPath, WorkspaceConversationState State, long Version)? nextSave;
+                (string FolderPath, WorkspaceConversationState State, long Version, string Reason)? nextSave;
                 lock (_backgroundSaveGate) {
                     nextSave = _queuedConversationSave;
                     _queuedConversationSave = null;
@@ -3303,6 +3312,7 @@ internal sealed class TranscriptConversationManager {
                         nextSave.Value.State,
                         nextSave.Value.Version,
                         skipIfStale: true,
+                        reason: nextSave.Value.Reason,
                         ct: ct);
                     saveSw.Stop();
                     ApplySavedConversationStateIfCurrent(nextSave.Value.Version, savedState);
@@ -3392,6 +3402,7 @@ internal sealed class TranscriptConversationManager {
         WorkspaceConversationState state,
         long version,
         bool skipIfStale,
+        string reason = "unspecified",
         CancellationToken ct = default) {
         lock (_conversationStoreSaveGate) {
             if (skipIfStale && HasNewerConversationSaveRequest(version)) {
@@ -3401,7 +3412,7 @@ internal sealed class TranscriptConversationManager {
                 return state;
             }
 
-            return _conversationStore.Save(folderPath, state, ct);
+            return _conversationStore.Save(folderPath, state, ct, reason);
         }
     }
 

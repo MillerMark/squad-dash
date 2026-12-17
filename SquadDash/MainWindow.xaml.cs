@@ -7144,6 +7144,15 @@ public partial class MainWindow : Window
                 HandleSubagentResumed(evt);
                 break;
 
+            case "subagent_route_fallback":
+                HandleSubagentRouteFallback(evt);
+                break;
+
+            case "delegation_repaired":
+                if (!string.IsNullOrWhiteSpace(evt.Message))
+                    ScheduleDecomposeSystemEntry(evt.Message);
+                break;
+
             case "subagent_cancelled":
                 HandleSubagentCancelled(evt);
                 break;
@@ -8613,6 +8622,18 @@ public partial class MainWindow : Window
         SquadDashTrace.Write(
             "UI",
             $"Subagent resumed after throttling agent={evt.AgentDisplayName ?? evt.AgentName ?? evt.AgentId ?? "(unknown)"} retry={evt.RetryCount?.ToString() ?? "(unknown)"}");
+    }
+
+    private void HandleSubagentRouteFallback(SquadSdkEvent evt)
+    {
+        var agent = evt.AgentDisplayName ?? evt.AgentName ?? "Temporary Agent";
+        var requested = evt.RequestedModel ?? "the requested model";
+        var configured = evt.Model ?? "the configured automatic model";
+        ScheduleDecomposeSystemEntry(
+            $"SquadDash could not start {agent} with model '{requested}' and continued with configured model '{configured}'.");
+        SquadDashTrace.Write(
+            "Bridge",
+            $"Subagent model fallback agent={agent} requested={requested} configured={configured} profile={evt.ProfileAlias ?? evt.ProfileId ?? "(unknown)"}");
     }
 
     private void StopRequiredPlanWorkAfterProviderFailure(

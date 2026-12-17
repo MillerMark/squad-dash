@@ -358,6 +358,7 @@ function emitSubagentLifecycle(
         agentDescription: subagent.agentDescription,
         prompt: subagent.prompt,
         model: subagent.model,
+        requestedModel: subagent.requestedModel,
         profileId: subagent.profileId,
         profileAlias: subagent.profileAlias,
         providerBaseUrl: subagent.providerBaseUrl,
@@ -459,6 +460,19 @@ const bridge = new SquadBridgeService({
     onSubagentResumed(sessionId, subagent) {
         emitSubagentLifecycle("subagent_resumed", sessionId, subagent, {
             status: "running"
+        });
+    },
+    onSubagentRouteFallback(sessionId, subagent) {
+        emitSubagentLifecycle("subagent_route_fallback", sessionId, subagent, {
+            message: subagent.error,
+            status: "running"
+        });
+    },
+    onDelegationRepaired(sessionId, message) {
+        emit({
+            type: "delegation_repaired",
+            sessionId,
+            message
         });
     },
     onSubagentMessageDelta(sessionId, subagent) {

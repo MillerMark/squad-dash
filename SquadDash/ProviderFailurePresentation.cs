@@ -43,7 +43,11 @@ internal sealed record ProviderFailureContext(
     {
         var profile = profiles?.FirstOrDefault(candidate =>
             string.Equals(candidate.Id, evt.ProfileId, StringComparison.OrdinalIgnoreCase));
+        var isSubagentEvent = evt.Type?.StartsWith("subagent_", StringComparison.Ordinal) == true ||
+                              !string.IsNullOrWhiteSpace(evt.AgentId) ||
+                              !string.IsNullOrWhiteSpace(evt.AgentName);
         if (profile is null &&
+            !isSubagentEvent &&
             (string.IsNullOrWhiteSpace(evt.ProfileId) ||
              string.Equals(evt.ProfileId, activeProfile?.Id, StringComparison.OrdinalIgnoreCase)))
             profile = activeProfile;

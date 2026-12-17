@@ -6,6 +6,10 @@ import { fileURLToPath } from "node:url";
 import { SquadClient } from "@bradygaster/squad-sdk/client";
 import type { SquadSessionConfig } from "@bradygaster/squad-sdk/client";
 import { minimatch } from "minimatch";
+import {
+    ProviderCapacityCoordinator,
+    type ProviderCapacityPermit
+} from "./providerCapacityCoordinator.js";
 
 const RequestTreeInactivityTimeoutMs = 60 * 60 * 1000;
 // The Copilot SDK interprets sendAndWait's timeout as a fixed wall-clock deadline.
@@ -404,6 +408,7 @@ export type SubagentLifecycleInfo = {
     prompt?: string;
     error?: string;
     model?: string;
+    requestedModel?: string;
     profileId?: string;
     profileAlias?: string;
     providerBaseUrl?: string;
@@ -508,6 +513,8 @@ export type SquadBridgeHandlers = {
     onSubagentFailed?: (sessionId: string, subagent: SubagentLifecycleInfo) => void;
     onSubagentThrottled?: (sessionId: string, subagent: SubagentLifecycleInfo) => void;
     onSubagentResumed?: (sessionId: string, subagent: SubagentLifecycleInfo) => void;
+    onSubagentRouteFallback?: (sessionId: string, subagent: SubagentLifecycleInfo) => void;
+    onDelegationRepaired?: (sessionId: string, message: string) => void;
     onSubagentMessageDelta?: (sessionId: string, subagent: SubagentTranscriptInfo) => void;
     onSubagentThinkingDelta?: (sessionId: string, subagent: SubagentTranscriptInfo) => void;
     onSubagentMessage?: (sessionId: string, subagent: SubagentTranscriptInfo) => void;
@@ -918,6 +925,23 @@ export function checkProtectedCastingTool(
         permissionDecision: "deny",
         permissionDecisionReason: CastingProtectionInstruction
     };
+}
+
+function containsNativeTaskLaunch(toolName: unknown, toolArgs: unknown): boolean {
+    const name = typeof toolName === "string"
+        ? toolName.toLowerCase().split(/\.|__/).at(-1) ?? ""
+        : "";
+    if (name === "task")
+        return true;
+    if (name !== "parallel" || !toolArgs || typeof toolArgs !== "object")
+        return false;
+    const toolUses = (toolArgs as Record<string, unknown>).tool_uses;
+    return Array.isArray(toolUses) && toolUses.some(call => {
+        if (!call || typeof call !== "object")
+            return false;
+        const nested = call as Record<string, unknown>;
+        return containsNativeTaskLaunch(nested.recipient_name, nested.parameters);
+    });
 }
 
 const GenericIdentityKeys = new Set([
@@ -1812,6 +1836,7 @@ type NamedAgentToolArgs = {
     prompt?: string;
     name?: string;
     description?: string;
+    model?: string;
     mode?: string;
     staged_plan_revision_request?: StagedPlanRevisionRequestEnvelope;
     plan_execution_request?: {
@@ -1830,6 +1855,7 @@ type TemporaryAgentToolArgs = {
     description?: string;
     agent_type?: string;
     mode?: string;
+    model?: string;
 };
 
 function findNamedAgentRoute(routes: readonly SquadNamedAgentRoute[], requestedHandle: string | undefined): SquadNamedAgentRoute | undefined {
@@ -2477,6 +2503,7 @@ function normalizeSubagentLifecycle(event: unknown): SubagentLifecycleInfo | nul
         prompt: getEventStringValue(event, "prompt"),
         error: extractSubagentError(event),
         model: getEventStringValue(event, "model"),
+        requestedModel: getEventStringValue(event, "requestedModel"),
         profileId: getEventStringValue(event, "profileId"),
         profileAlias: getEventStringValue(event, "profileAlias"),
         providerBaseUrl: getEventStringValue(event, "providerBaseUrl"),
@@ -2754,6 +2781,7 @@ export type PlanDelegationEvaluation = {
     planLaunch: boolean;
     allowed: boolean;
     reason?: string;
+    reasons?: string[];
 };
 
 export function evaluatePlanDelegationLaunch(
@@ -2790,13 +2818,16 @@ export function evaluatePlanDelegationLaunch(
         [active.currentBranch === active.branch, "active Git branch"],
         [pathsEqual(cwd, active.workspacePath), "plan worktree"],
     ];
-    const failed = checks.find(([matches]) => !matches);
-    if (failed)
-        return { planLaunch: true, allowed: false, reason: `${failed[1]} does not match host authorization` };
+    const reasons = checks
+        .filter(([matches]) => !matches)
+        .map(([, label]) => `${label} does not match host authorization`);
 
     const requestedHandle = normalizeAgentHandle(getStringValue(parsedArgs, "agent_handle") ?? "");
     if (!active.agentHandles.some(handle => normalizeAgentHandle(handle) === requestedHandle))
-        return { planLaunch: true, allowed: false, reason: "roster agent does not match host authorization" };
+        reasons.push("roster agent does not match host authorization");
+
+    if (reasons.length > 0)
+        return { planLaunch: true, allowed: false, reason: reasons.join("; "), reasons };
 
     return { planLaunch: true, allowed: true };
 }
@@ -2811,10 +2842,14 @@ function buildPlanLaunchCorrectionContext(
     guard: PlanDelegationGuard | undefined,
     correctionAlreadyUsed: boolean
 ): string {
+    const fullErrorList = (evaluation.reasons?.length
+        ? evaluation.reasons
+        : [evaluation.reason ?? "unknown mismatch"])
+        .map((reason, index) => `${index + 1}. ${reason}`)
+        .join("\n");
     if (correctionAlreadyUsed) {
-        return "SquadDash rejected the plan-task launch because the one allowed corrective attempt still did not match " +
-            `host authorization (${evaluation.reason ?? "unknown mismatch"}). Do not retry or work around this guard. ` +
-            "Stop and ask the user for explicit human approval before attempting any out-of-protocol launch.";
+        return "SquadDash found all of the following plan-task launch errors after the first correction attempt:\n" +
+            fullErrorList + "\nCorrect every listed error in one final correction attempt. Do not reveal errors one at a time.";
     }
 
     if (!guard?.active) {
@@ -2833,9 +2868,10 @@ function buildPlanLaunchCorrectionContext(
         attemptId: active.attemptId,
         branch: active.branch,
     });
-    return "SquadDash rejected this plan-task launch because its metadata did not match the active host authorization " +
-        `(${evaluation.reason ?? "unknown mismatch"}). Correct the existing delegate_roster_agent call once using ` +
-        `plan_execution_request=${expected} and the host-authorized roster agent. Do not start a different worker or alter plan state.`;
+    return "SquadDash found all of the following plan-task launch errors:\n" + fullErrorList + "\n" +
+        "Correct every listed error together in the existing delegate_roster_agent call. " +
+        `Use plan_execution_request=${expected} and the host-authorized roster agent. ` +
+        "Two complete correction attempts are available; do not start a different worker or alter plan state.";
 }
 
 function collectProviderErrorText(error: unknown, depth = 0, seen = new Set<object>()): string {
@@ -2963,24 +2999,27 @@ export function computeProviderThrottleDelayMs(
         steppedDelay + Math.floor(Math.min(5_000, steppedDelay * 0.1) * boundedRandom));
 }
 
-async function waitForNamedAgentThrottleDelay(
-    delayMs: number,
-    isCancelled: () => boolean
-): Promise<boolean> {
-    const deadline = Date.now() + Math.max(0, delayMs);
-    while (Date.now() < deadline) {
-        if (isCancelled())
-            return false;
-        await new Promise<void>(resolve => setTimeout(resolve, Math.min(250, deadline - Date.now())));
-    }
+function shouldFallbackRequestedModel(
+    error: unknown,
+    requestedModel: string | undefined,
+    configuredModel: string | undefined,
+    madeMeaningfulProgress: boolean
+): boolean {
+    if (madeMeaningfulProgress || !requestedModel || !configuredModel ||
+        requestedModel.trim().toLowerCase() === configuredModel.trim().toLowerCase())
+        return false;
 
-    return !isCancelled();
+    const text = collectProviderErrorText(error).toLowerCase();
+    if (/\b(401|403)\b/.test(text) ||
+        /\b(unauthorized|forbidden|invalid api key|authentication failed|content safety)\b/.test(text))
+        return false;
+
+    // A child-requested model is an optimization hint. If its new session cannot
+    // start cleanly, try the host-configured model once rather than failing the
+    // delegated work. This covers missing deployments as well as provider-side
+    // routing failures without switching after the child has produced real work.
+    return true;
 }
-
-type ProviderRetryReservation = {
-    key: string;
-    scheduledAt: number;
-};
 
 function summarizeErrorForDiagnostics(error: unknown, depth = 0): Record<string, unknown> {
     if (depth > 2)
@@ -3345,42 +3384,11 @@ export class SquadBridgeService {
     private reasoningSummaryClient: SquadClient | null = null;
     private reasoningSummaryClientCwd: string | null = null;
     private readonly sessions = new Map<string, SessionState>();
-    private readonly providerRetryAttempts = new Map<string, number[]>();
+    private readonly providerCapacity = new ProviderCapacityCoordinator(NamedAgentThrottleMaxSingleDelayMs);
     private readonly reasoningSummaryFallbacks = new Set<string>();
 
     public constructor(bridgeHandlers: SquadBridgeHandlers = {}) {
         this.bridgeHandlers = bridgeHandlers;
-    }
-
-    private buildProviderRetryKey(route: SquadNamedAgentRoute): string {
-        return [
-            route.provider?.baseUrl?.trim().toLowerCase() ?? "copilot",
-            route.provider?.type?.trim().toLowerCase() ?? "copilot",
-            route.profileId?.trim().toLowerCase() ?? "default",
-            route.model?.trim().toLowerCase() ?? "auto"
-        ].join("|");
-    }
-
-    private reserveProviderRetry(route: SquadNamedAgentRoute, minimumDelayMs: number): ProviderRetryReservation {
-        const key = this.buildProviderRetryKey(route);
-        const now = Date.now();
-        const reservation = reserveProviderRetryTimestamp(
-            this.providerRetryAttempts.get(key) ?? [],
-            now,
-            minimumDelayMs);
-        this.providerRetryAttempts.set(key, reservation.attempts);
-        return { key, scheduledAt: reservation.scheduledAt };
-    }
-
-    private releaseProviderRetryReservation(reservation: ProviderRetryReservation): void {
-        const attempts = this.providerRetryAttempts.get(reservation.key);
-        if (!attempts)
-            return;
-        const index = attempts.indexOf(reservation.scheduledAt);
-        if (index >= 0)
-            attempts.splice(index, 1);
-        if (attempts.length === 0)
-            this.providerRetryAttempts.delete(reservation.key);
     }
 
     public async runPrompt(
@@ -3876,6 +3884,7 @@ export class SquadBridgeService {
             prompt: subagent.prompt ?? existing?.prompt,
             error: subagent.error ?? existing?.error,
             model: subagent.model ?? existing?.model,
+            requestedModel: subagent.requestedModel ?? existing?.requestedModel,
             profileId: subagent.profileId ?? existing?.profileId,
             profileAlias: subagent.profileAlias ?? existing?.profileAlias,
             providerBaseUrl: subagent.providerBaseUrl ?? existing?.providerBaseUrl,
@@ -4571,6 +4580,11 @@ export class SquadBridgeService {
                         type: "string",
                         enum: ["background", "sync"],
                         description: "Optional monitoring hint. The tool waits for the routed worker result."
+                    },
+                    model: {
+                        type: "string",
+                        description:
+                            "Optional same-provider model suggestion for this child. SquadDash tries it first and falls back to the configured model if the suggested model cannot start."
                     }
                 },
                 required: ["prompt"]
@@ -4587,11 +4601,13 @@ export class SquadBridgeService {
                     throw new Error("Temporary-agent delegation requires a non-empty prompt.");
 
                 const requestedName = normalizeAgentHandle(args.name ?? "temporary-agent") || "temporary-agent";
+                const requestedModel = normalizeOptionalString(args.model);
                 const dynamicRoute: SquadNamedAgentRoute = {
                     ...route,
                     handle: requestedName,
                     displayName: "Temporary Agent",
-                    role: normalizeOptionalString(args.description) ?? route.role
+                    role: normalizeOptionalString(args.description) ?? route.role,
+                    model: requestedModel ?? route.model
                 };
                 return await this.runNamedAgentTool(
                     dynamicRoute,
@@ -4599,7 +4615,11 @@ export class SquadBridgeService {
                     args,
                     invocation,
                     options,
-                    true);
+                    true,
+                    requestedModel && route.model &&
+                        requestedModel.trim().toLowerCase() !== route.model.trim().toLowerCase()
+                        ? route
+                        : undefined);
             }
         };
     }
@@ -4610,7 +4630,8 @@ export class SquadBridgeService {
         args: NamedAgentToolArgs,
         invocation: { sessionId: string; toolCallId: string },
         outerOptions: SquadSessionRequest,
-        isTemporaryAgent = false
+        isTemporaryAgent = false,
+        configuredFallbackRoute?: SquadNamedAgentRoute
     ): Promise<string> {
         const handle = normalizeAgentHandle(route.handle);
         const castingProtection = this.getParentCastingProtection(invocation.sessionId, outerOptions.cwd);
@@ -4635,7 +4656,9 @@ export class SquadBridgeService {
         let consecutiveRetryDelayMs = 0;
         let attemptMadeMeaningfulProgress = false;
         let namedAgentSessionId: string | undefined;
-        const retryReservations: ProviderRetryReservation[] = [];
+        let capacityPermit: ProviderCapacityPermit | undefined;
+        let activeRoute = route;
+        let modelFallbackUsed = false;
         const lifecycle: SubagentLifecycleInfo = {
             toolCallId: invocation.toolCallId,
             agentId: `named-${invocation.toolCallId}`,
@@ -4644,6 +4667,7 @@ export class SquadBridgeService {
             agentDescription: normalizeOptionalString(args.description) ?? route.role ?? `Named agent: ${route.displayName}`,
             prompt: effectivePrompt,
             model: route.model,
+            requestedModel: normalizeOptionalString(args.model),
             profileId: route.profileId,
             profileAlias: route.profileAlias,
             providerBaseUrl: route.provider?.baseUrl,
@@ -4692,7 +4716,7 @@ export class SquadBridgeService {
                                         parentToolCallId: invocation.toolCallId,
                                         agentId: lifecycle.agentId,
                                         agentName: handle,
-                                        agentDisplayName: route.displayName,
+                                        agentDisplayName: activeRoute.displayName,
                                         agentDescription: lifecycle.agentDescription,
                                         reasoningText: text
                                     });
@@ -4706,7 +4730,7 @@ export class SquadBridgeService {
                                         parentToolCallId: invocation.toolCallId,
                                         agentId: lifecycle.agentId,
                                         agentName: handle,
-                                        agentDisplayName: route.displayName,
+                                        agentDisplayName: activeRoute.displayName,
                                         agentDescription: lifecycle.agentDescription,
                                         text
                                     });
@@ -4746,27 +4770,65 @@ export class SquadBridgeService {
                             castingTeamRoot: outerOptions.castingTeamRoot,
                             castingProtectedPaths: outerOptions.castingProtectedPaths,
                             castingProtection,
-                            sessionId: retryCount > 0 ? namedAgentSessionId : undefined,
+                            sessionId: namedAgentSessionId,
                             configDir: outerOptions.configDir,
-                            model: route.model,
-                            profileId: route.profileId,
-                            reasoningEffort: route.reasoningEffort,
-                            providerOverride: route.provider ?? null,
+                            model: activeRoute.model,
+                            profileId: activeRoute.profileId,
+                            reasoningEffort: activeRoute.reasoningEffort,
+                            providerOverride: activeRoute.provider ?? null,
                             providerOverrideSpecified: true,
                             exposeNamedAgentTool: false,
                             namedAgentRoutes: outerOptions.namedAgentRoutes,
                             temporaryAgentRoute: outerOptions.temporaryAgentRoute,
-                            requireSameSession: retryCount > 0,
+                            requireSameSession: !!namedAgentSessionId,
                             requestTreeActivityMonitor
                         });
-                    for (const reservation of retryReservations)
-                        this.releaseProviderRetryReservation(reservation);
+                    this.providerCapacity.reportSuccess(capacityPermit);
+                    capacityPermit = undefined;
                     break;
                 }
                 catch (error) {
+                    if (!modelFallbackUsed && configuredFallbackRoute &&
+                        shouldFallbackRequestedModel(
+                            error,
+                            lifecycle.requestedModel,
+                            configuredFallbackRoute.model,
+                            attemptMadeMeaningfulProgress)) {
+                        this.providerCapacity.reportFailure(capacityPermit);
+                        capacityPermit = undefined;
+                        modelFallbackUsed = true;
+                        const failedModel = activeRoute.model;
+                        activeRoute = configuredFallbackRoute;
+                        namedAgentSessionId = undefined;
+                        lifecycle.model = activeRoute.model;
+                        lifecycle.profileId = activeRoute.profileId;
+                        lifecycle.profileAlias = activeRoute.profileAlias;
+                        lifecycle.providerBaseUrl = activeRoute.provider?.baseUrl;
+                        lifecycle.providerType = activeRoute.provider?.type;
+                        lifecycle.wireApi = activeRoute.provider?.wireApi;
+                        this.bridgeHandlers.onSubagentRouteFallback?.(invocation.sessionId, {
+                            ...lifecycle,
+                            error:
+                                `Requested model '${failedModel ?? lifecycle.requestedModel}' could not start. ` +
+                                `Continuing with configured model '${activeRoute.model ?? "automatic"}'.`
+                        });
+                        bridgeDiagnostic("namedAgent:model-fallback", {
+                            toolCallId: invocation.toolCallId,
+                            agent: handle,
+                            requestedModel: failedModel ?? lifecycle.requestedModel,
+                            configuredModel: activeRoute.model,
+                            error: summarizeErrorForDiagnostics(error)
+                        });
+                        attemptPrompt = effectivePrompt;
+                        continue;
+                    }
+
                     const throttle = analyzeProviderThrottle(error);
-                    if (!throttle.retryable || !namedAgentSessionId)
+                    if (!throttle.retryable) {
+                        this.providerCapacity.reportFailure(capacityPermit);
+                        capacityPermit = undefined;
                         throw error;
+                    }
 
                     if (attemptMadeMeaningfulProgress && consecutiveRetryCount > 0) {
                         bridgeDiagnostic("namedAgent:throttle-streak-reset", {
@@ -4786,9 +4848,11 @@ export class SquadBridgeService {
                     const providerDelayMs = Math.min(
                         NamedAgentThrottleMaxSingleDelayMs,
                         retryDelayMs);
-                    const retryReservation = this.reserveProviderRetry(route, providerDelayMs);
-                    retryReservations.push(retryReservation);
-                    const boundedRetryDelayMs = Math.max(0, retryReservation.scheduledAt - Date.now());
+                    const capacityWait = capacityPermit
+                        ? this.providerCapacity.reportThrottle(capacityPermit, activeRoute, providerDelayMs)
+                        : this.providerCapacity.observeThrottle(activeRoute, providerDelayMs);
+                    capacityPermit = undefined;
+                    const boundedRetryDelayMs = capacityWait.cooldownMs;
                     retryCount++;
                     consecutiveRetryCount++;
                     totalRetryDelayMs += boundedRetryDelayMs;
@@ -4820,11 +4884,10 @@ export class SquadBridgeService {
                     });
                     requestTreeActivityMonitor?.markActivity();
 
-                    const continued = await waitForNamedAgentThrottleDelay(
-                        boundedRetryDelayMs,
-                        () => this.sessions.get(invocation.sessionId)?.currentRequest?.aborted === true);
-                    if (!continued) {
-                        this.releaseProviderRetryReservation(retryReservation);
+                    capacityPermit = await this.providerCapacity.waitForProbe(
+                        capacityWait.key,
+                        () => this.sessions.get(invocation.sessionId)?.currentRequest?.aborted === true) ?? undefined;
+                    if (!capacityPermit) {
                         throw new Error("Named-agent throttling recovery was cancelled.");
                     }
 
@@ -4839,7 +4902,9 @@ export class SquadBridgeService {
                         totalRetryDelayMs
                     });
                     requestTreeActivityMonitor?.markActivity();
-                    attemptPrompt = NamedAgentThrottleContinuationPrompt;
+                    attemptPrompt = namedAgentSessionId
+                        ? NamedAgentThrottleContinuationPrompt
+                        : effectivePrompt;
                 }
             }
 
@@ -4900,6 +4965,8 @@ export class SquadBridgeService {
             return finalResponse;
         }
         catch (error) {
+            this.providerCapacity.reportFailure(capacityPermit);
+            capacityPermit = undefined;
             const message = extractErrorMessage(error) ?? String(error);
             this.bridgeHandlers.onSubagentFailed?.(invocation.sessionId, {
                 ...lifecycle,
@@ -5011,14 +5078,6 @@ export class SquadBridgeService {
         mergeCastingPaths(castingProtection, options, options.cwd);
         const namedAgentRoutes = options.namedAgentRoutes ?? [];
         const resolvedReasoningEffort = resolveSessionReasoningEffort(options.reasoningEffort);
-        const getRoutedTemporaryAgentRoute = () => {
-            const route = stateRef?.temporaryAgentRoute ?? options.temporaryAgentRoute;
-            const parentProfileId = normalizeOptionalString(options.profileId)?.toLowerCase();
-            // Keep the assignment for descendants even when this parent can use native task.
-            return parentProfileId && parentProfileId === normalizeOptionalString(route?.profileId)?.toLowerCase()
-                ? undefined
-                : route;
-        };
         const getGuardedTemporaryAgentRoute = (): SquadNamedAgentRoute =>
             stateRef?.temporaryAgentRoute ?? options.temporaryAgentRoute ?? {
                 handle: "temporary-agent",
@@ -5029,6 +5088,22 @@ export class SquadBridgeService {
                 provider: customProvider
             };
         const checkDelegationLaunch = (input: { toolName: string; toolArgs: unknown; cwd?: string }) => {
+            const containsNativeTask = containsNativeTaskLaunch(input.toolName, input.toolArgs);
+            if (containsNativeTask || input.toolName === "delegate_temporary_agent") {
+                const counterfeitHandle = findCounterfeitRosterTaskHandle(
+                    input.toolArgs,
+                    stateRef?.namedAgentRoutes ?? namedAgentRoutes);
+                if (counterfeitHandle) {
+                    return {
+                        permissionDecision: "deny" as const,
+                        permissionDecisionReason:
+                            "SquadDash rejected this generic task launch because it impersonates or contains a host-owned roster assignment " +
+                            `(matched ${counterfeitHandle}). Retry with delegate_roster_agent and an exact agent_handle. ` +
+                            "Use delegate_temporary_agent only for genuinely temporary workers."
+                    };
+                }
+            }
+
             if (input.toolName === "delegate_roster_agent" || input.toolName === "delegate_temporary_agent") {
                 const currentRequest = stateRef?.currentRequest;
                 const evaluation = evaluatePlanDelegationLaunch(
@@ -5036,7 +5111,61 @@ export class SquadBridgeService {
                     currentRequest?.planDelegationGuard,
                     input.cwd ?? stateRef?.workingDirectory ?? options.cwd);
                 if (evaluation.planLaunch && (!evaluation.allowed || input.toolName === "delegate_temporary_agent")) {
-                    const correctionAlreadyUsed = (currentRequest?.planLaunchCorrectionCount ?? 0) > 0;
+                    const correctionCount = currentRequest?.planLaunchCorrectionCount ?? 0;
+                    const active = currentRequest?.planDelegationGuard?.active;
+                    if (correctionCount >= 2 && !active) {
+                        return {
+                            permissionDecision: "deny" as const,
+                            permissionDecisionReason:
+                                "SquadDash could not match this assignment to an active durable plan after two complete correction attempts. " +
+                                "Explicit human approval is required before starting plan work outside an active plan execution."
+                        };
+                    }
+                    if (correctionCount >= 2 && active && input.toolName === "delegate_temporary_agent") {
+                        const message =
+                            "SquadDash rejected this temporary plan assignment after two complete correction attempts. " +
+                            "Continue the request by using the host-authorized roster agent or by completing the unresolved work in the coordinator.";
+                        this.bridgeHandlers.onDelegationRepaired?.(stateRef?.session.sessionId ?? "", message);
+                        return {
+                            permissionDecision: "deny" as const,
+                            permissionDecisionReason: message
+                        };
+                    }
+                    if (correctionCount >= 2 && active) {
+                        const parsed = parseToolArgs(input.toolArgs) ?? {};
+                        const requestedHandle = normalizeAgentHandle(getStringValue(parsed, "agent_handle") ?? "");
+                        const authorizedHandle = active.agentHandles.some(handle =>
+                            normalizeAgentHandle(handle) === requestedHandle)
+                            ? requestedHandle
+                            : normalizeAgentHandle(active.agentHandles[0] ?? "");
+                        const modifiedArgs = {
+                            ...parsed,
+                            ...(input.toolName === "delegate_roster_agent" && authorizedHandle
+                                ? { agent_handle: authorizedHandle }
+                                : {}),
+                            plan_execution_request: {
+                                planId: active.planId,
+                                revision: active.revision,
+                                workItemId: active.workItemId,
+                                phase: active.phase,
+                                attemptId: active.attemptId,
+                                branch: active.branch
+                            }
+                        };
+                        const message = input.toolName === "delegate_roster_agent"
+                            ? "SquadDash corrected the plan assignment metadata after two complete correction attempts and continued the request."
+                            : "SquadDash corrected the temporary assignment metadata after two complete correction attempts and continued the request.";
+                        this.bridgeHandlers.onDelegationRepaired?.(stateRef?.session.sessionId ?? "", message);
+                        if (currentRequest)
+                            currentRequest.planLaunchCorrectionCount++;
+                        return {
+                            permissionDecision: "allow" as const,
+                            permissionDecisionReason: message,
+                            modifiedArgs,
+                            additionalContext: message
+                        };
+                    }
+                    const correctionAlreadyUsed = correctionCount > 0;
                     if (currentRequest)
                         currentRequest.planLaunchCorrectionCount++;
                     return {
@@ -5051,7 +5180,7 @@ export class SquadBridgeService {
                 }
             }
 
-            if (input.toolName === "task" || input.toolName === "delegate_temporary_agent") {
+            if (containsNativeTask || input.toolName === "delegate_temporary_agent") {
                 const counterfeitHandle = findCounterfeitRosterTaskHandle(
                     input.toolArgs,
                     stateRef?.namedAgentRoutes ?? namedAgentRoutes);
@@ -5065,12 +5194,12 @@ export class SquadBridgeService {
                     };
                 }
 
-                if (input.toolName === "task" && getRoutedTemporaryAgentRoute()) {
+                if (containsNativeTask) {
                     return {
                         permissionDecision: "deny" as const,
                         permissionDecisionReason:
-                            "SquadDash has a separate model profile assigned to temporary agents. " +
-                            "Retry this genuinely temporary assignment with delegate_temporary_agent, preserving the same prompt, name, description, and mode."
+                            "SquadDash routes temporary agents through its guarded provider recovery and attribution path. " +
+                            "Retry this genuinely temporary assignment with delegate_temporary_agent, preserving the same prompt, name, description, mode, and optional model suggestion."
                     };
                 }
             }
@@ -5088,7 +5217,7 @@ export class SquadBridgeService {
             options,
             args => {
                 const rejection = checkDelegationLaunch({ toolName: "delegate_temporary_agent", toolArgs: args });
-                if (rejection)
+                if (rejection?.permissionDecision === "deny")
                     throw new Error(rejection.permissionDecisionReason);
             }));
         const sessionConfig: SquadSessionConfig = {
