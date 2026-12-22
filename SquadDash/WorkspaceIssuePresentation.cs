@@ -61,12 +61,24 @@ internal static class WorkspaceIssueFactory {
             return null;
 
         if (installationState.RequiresReadOnly) {
+            var castingOnly = installationState.WorkspaceLayout?.RequiresReadOnly != true &&
+                              installationState.MutationSafety?.ProtectCasting == true;
+            var diagnostic = installationState.MutationSafety?.Diagnostic ??
+                             installationState.WorkspaceLayout?.Config.Diagnostic ??
+                             installationState.SquadResolutionReason ??
+                             "Workspace state could not be safely resolved.";
             return new WorkspaceIssuePresentation(
-                Title: "Squad workspace is read-only",
-                Message: installationState.SquadResolutionReason ?? "Workspace state could not be safely resolved.",
-                DetailText: "Inspect the configuration and resolved state before choosing an explicit, compatible repair. Opening has not initialized or migrated any files.",
-                HelpButtonLabel: "View Diagnostics",
-                HelpWindowTitle: "Squad Workspace Diagnostics",
+                Title: castingOnly
+                    ? "Squad casting changes are disabled"
+                    : "Squad workspace state is read-only",
+                Message: diagnostic,
+                DetailText: castingOnly
+                    ? "Normal prompts, non-protected file edits, builds, Git, and delegation remain available. SquadDash will not change casting, roster, membership, or agent charter files. Opening changed no files."
+                    : "SquadDash can inspect this workspace but will not change its Squad state. No automatic repair is available for this condition. Opening did not initialize, migrate, or repair any files.",
+                HelpButtonLabel: "View Details",
+                HelpWindowTitle: castingOnly
+                    ? "Squad Casting Protection Details"
+                    : "Squad Workspace State Details",
                 HelpWindowContent: SquadInstallDiagnosticsFormatter.Build(installationState));
         }
 

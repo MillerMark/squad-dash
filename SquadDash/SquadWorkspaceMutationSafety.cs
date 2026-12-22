@@ -12,6 +12,7 @@ internal sealed record SquadWorkspaceMutationSafety(bool ProtectCasting, string 
                 return new(false, "No existing Squad state.");
             if (!layout.IsTeamStateResolved || !layout.Config.IsBackendSupported)
                 return Protected(layout.ResolutionReason);
+            string? qualifiedLegacyDiagnostic = null;
             foreach (var root in new[] { layout.ProjectSquadFolderPath, layout.TeamSquadFolderPath }.Distinct(StringComparer.OrdinalIgnoreCase)) {
                 var config = string.Equals(root, layout.ProjectSquadFolderPath, StringComparison.OrdinalIgnoreCase)
                     ? layout.Config
@@ -41,9 +42,12 @@ internal sealed record SquadWorkspaceMutationSafety(bool ProtectCasting, string 
                     var castingSafety = ObserveCastingFile(path, name);
                     if (castingSafety.ProtectCasting)
                         return castingSafety;
+                    if (castingSafety.Diagnostic.StartsWith("Observed qualified legacy", StringComparison.Ordinal))
+                        qualifiedLegacyDiagnostic = castingSafety.Diagnostic;
                 }
             }
-            return new(false, "Observed legacy workspace metadata; no managed ownership inferred from CLI selection.");
+            return new(false, qualifiedLegacyDiagnostic ??
+                "Observed legacy workspace metadata; no managed ownership inferred from CLI selection.");
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or NotSupportedException or System.Security.SecurityException) {
             return Protected($"Workspace state cannot be safely interpreted: {ex.Message}");
@@ -59,6 +63,8 @@ internal sealed record SquadWorkspaceMutationSafety(bool ProtectCasting, string 
                 return Protected("Casting metadata is not a recognized legacy object.");
             if (HasDuplicateProperties(document.RootElement))
                 return Protected("Casting metadata contains duplicate properties; ownership and membership are ambiguous.");
+            if (name == "policy.json" && HasLegacy08PolicyMarker(document.RootElement))
+                return ObserveLegacy08Policy(document.RootElement);
             // Do not invent a 2.x schema. Unrecognized ownership/schema markers protect state
             // until the managed-casting task qualifies the exact producer format.
             var allowed = name switch {
@@ -81,6 +87,30 @@ internal sealed record SquadWorkspaceMutationSafety(bool ProtectCasting, string 
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or NotSupportedException or System.Security.SecurityException) {
             return Protected($"Casting state cannot be safely interpreted: {ex.Message}");
         }
+    }
+
+    private static bool HasLegacy08PolicyMarker(JsonElement root) =>
+        root.TryGetProperty("universe_allowlist", out _) || root.TryGetProperty("max_capacity", out _);
+
+    private static SquadWorkspaceMutationSafety ObserveLegacy08Policy(JsonElement root) {
+        var properties = root.EnumerateObject().ToArray();
+        if (properties.Length != 2 ||
+            properties.Any(property => property.Name is not ("universe_allowlist" or "max_capacity")) ||
+            !root.TryGetProperty("universe_allowlist", out var allowlist) ||
+            !root.TryGetProperty("max_capacity", out var capacity))
+            return Protected("Legacy casting policy metadata is incomplete or mixed with an unqualified schema.");
+
+        if (allowlist.ValueKind != JsonValueKind.Array ||
+            allowlist.EnumerateArray().Any(item =>
+                item.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(item.GetString())))
+            return Protected("Legacy casting policy universe allowlist is invalid.");
+
+        if (capacity.ValueKind != JsonValueKind.Number ||
+            !capacity.TryGetInt32(out var maximum) || maximum <= 0)
+            return Protected("Legacy casting policy maximum capacity is invalid.");
+
+        return new(false,
+            "Observed qualified legacy casting policy metadata (universe_allowlist/max_capacity).");
     }
 
     internal static bool HasDuplicateProperties(JsonElement element) {

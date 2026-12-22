@@ -350,6 +350,62 @@ internal sealed class WorkspaceIssueFactoryTests {
     // ── CreateStartupIssue (real, with explicit installationState) ─────────
 
     [Test]
+    public void CreateStartupIssue_WhenOnlyCastingIsProtected_ExplainsScopeWithoutPromisingRepair() {
+        using var workspace = new TestWorkspace();
+        var state = new SquadInstallationState(
+            ActiveDirectory: workspace.RootPath,
+            SquadFolderPath: workspace.GetPath(".squad"),
+            TeamFilePath: workspace.GetPath(".squad", "team.md"),
+            PackageJsonPath: workspace.GetPath("package.json"),
+            LocalSquadCommandPath: workspace.GetPath("global", "squad.cmd"),
+            IsWorkspaceInitialized: true,
+            HasPackageManifest: false,
+            HasLocalCliCommand: true,
+            IsSquadInstalledForActiveDirectory: false,
+            SquadResolutionReason: "Found .squad in repository tree",
+            MutationSafety: new SquadWorkspaceMutationSafety(
+                true,
+                "Casting state contains managed or unqualified metadata. Casting writes are blocked; inspect state without repairing it."));
+
+        var issue = WorkspaceIssueFactory.CreateStartupIssue(state);
+
+        Assert.Multiple(() => {
+            Assert.That(issue, Is.Not.Null);
+            Assert.That(issue!.Title, Is.EqualTo("Squad casting changes are disabled"));
+            Assert.That(issue.Message, Does.StartWith("Casting state contains"));
+            Assert.That(issue.Message, Does.Not.Contain("Found .squad"));
+            Assert.That(issue.DetailText, Does.Contain("Normal prompts"));
+            Assert.That(issue.DetailText, Does.Contain("Opening changed no files"));
+            Assert.That(issue.DetailText, Does.Not.Contain("compatible repair"));
+            Assert.That(issue.HelpButtonLabel, Is.EqualTo("View Details"));
+            Assert.That(issue.Action, Is.Null);
+            Assert.That(issue.ShowInstallButton, Is.False);
+        });
+    }
+
+    [Test]
+    public void CreateStartupIssue_WhenWorkspaceConfigIsInvalid_StatesThatNoAutomaticRepairExists() {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(Path.Combine(".squad", "config.json"), "{");
+        workspace.CreateFile(Path.Combine(".squad", "team.md"), "# Inspect only");
+        var state = new SquadInstallationStateService().GetState(
+            workspace.RootPath,
+            CreateAvailableCandidate(workspace.GetPath("global", "squad.cmd")));
+
+        var issue = WorkspaceIssueFactory.CreateStartupIssue(state);
+
+        Assert.Multiple(() => {
+            Assert.That(issue, Is.Not.Null);
+            Assert.That(issue!.Title, Is.EqualTo("Squad workspace state is read-only"));
+            Assert.That(issue.Message, Does.Contain("Malformed"));
+            Assert.That(issue.DetailText, Does.Contain("No automatic repair is available"));
+            Assert.That(issue.DetailText, Does.Not.Contain("compatible repair"));
+            Assert.That(issue.HelpButtonLabel, Is.EqualTo("View Details"));
+            Assert.That(issue.Action, Is.Null);
+        });
+    }
+
+    [Test]
     public void CreateStartupIssue_WhenFullyInstalled_ReturnsNullWhenToolsPresent() {
         using var workspace = new TestWorkspace();
         Directory.CreateDirectory(workspace.GetPath(".squad"));

@@ -101,11 +101,11 @@ internal sealed class SquadInstallationStateServiceTests {
         Assert.Multiple(() => {
             Assert.That(diagnostics, Does.Contain($"Workspace: {workspace.RootPath}"));
             Assert.That(diagnostics, Does.Contain(".squad/team.md: found"));
-            Assert.That(diagnostics, Does.Contain("package.json: found"));
-            Assert.That(diagnostics, Does.Contain("local Squad CLI shim: missing"));
-            Assert.That(diagnostics, Does.Contain("local Squad CLI entry: missing"));
+            Assert.That(diagnostics, Does.Contain("workspace package.json: found"));
+            Assert.That(diagnostics, Does.Contain("workspace-local Squad CLI shim: missing"));
+            Assert.That(diagnostics, Does.Contain("workspace-local Squad CLI entry: missing"));
             Assert.That(diagnostics, Does.Contain($"resolved .squad path: {workspace.GetPath(".squad")}"));
-            Assert.That(diagnostics, Does.Contain("SquadDash considers this folder installed: no"));
+            Assert.That(diagnostics, Does.Contain("SquadDash workspace status: selected CLI unavailable"));
         });
     }
 
@@ -126,9 +126,45 @@ internal sealed class SquadInstallationStateServiceTests {
         var diagnostics = SquadInstallDiagnosticsFormatter.Build(state);
 
         Assert.Multiple(() => {
-            Assert.That(diagnostics, Does.Contain("local Squad CLI shim: missing"));
-            Assert.That(diagnostics, Does.Contain("local Squad CLI entry: found"));
-            Assert.That(diagnostics, Does.Contain("SquadDash considers this folder installed: yes"));
+            Assert.That(diagnostics, Does.Contain("workspace-local Squad CLI shim: missing"));
+            Assert.That(diagnostics, Does.Contain("workspace-local Squad CLI entry: found"));
+            Assert.That(diagnostics, Does.Contain("SquadDash workspace status: ready"));
+        });
+    }
+
+    [Test]
+    public void DiagnosticsFormatter_DistinguishesSelectedGlobalCliFromQualifiedLegacyLocalCli() {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(Path.Combine(".squad", "team.md"), "# Team");
+        workspace.CreateFile(Path.Combine(".squad", "casting", "policy.json"),
+            """{"universe_allowlist":["*"],"max_capacity":25}""");
+        workspace.CreateFile(Path.Combine("node_modules", ".bin", "squad.cmd"), "@echo off");
+        workspace.CreateFile(SquadCliCommands.LocalCliEntryPath, "console.log('legacy squad');");
+        workspace.CreateFile(SquadCliCommands.LocalCliPackagePath,
+            """{"name":"@bradygaster/squad-cli","version":"0.8.25"}""");
+        var selectedCommand = workspace.GetPath("global-npm", "squad.cmd");
+        var candidate = CreateResolvedCandidate(
+            workspace.RootPath, isAvailable: true, executablePath: selectedCommand) with {
+            SelectionMode = CliSelectionMode.GlobalNpm,
+            DetectedSource = CliInstallSource.GlobalNpm,
+            Version = "0.13.0"
+        };
+
+        var state = new SquadInstallationStateService().GetState(workspace.RootPath, candidate);
+        var diagnostics = SquadInstallDiagnosticsFormatter.Build(state);
+
+        Assert.Multiple(() => {
+            Assert.That(state.MutationSafety!.ProtectCasting, Is.False);
+            Assert.That(state.IsSquadInstalledForActiveDirectory, Is.True);
+            Assert.That(diagnostics, Does.Contain("workspace package.json: missing"));
+            Assert.That(diagnostics, Does.Contain($"selected CLI command: {selectedCommand}"));
+            Assert.That(diagnostics, Does.Contain("selected CLI available: yes"));
+            Assert.That(diagnostics, Does.Contain("selected CLI source: global npm"));
+            Assert.That(diagnostics, Does.Contain("selected CLI version: 0.13.0"));
+            Assert.That(diagnostics, Does.Contain("workspace-local CLI files: shim and entry found"));
+            Assert.That(diagnostics, Does.Contain("workspace-local CLI version: 0.8.25"));
+            Assert.That(diagnostics, Does.Contain("SquadDash workspace status: ready"));
+            Assert.That(diagnostics, Does.Contain("casting state access: normal"));
         });
     }
 
@@ -362,7 +398,7 @@ internal sealed class SquadInstallationStateServiceTests {
             Assert.That(state.MutationSafety!.ProtectCasting, Is.False);
             Assert.That(state.MutationSafety.Diagnostic, Does.Contain("legacy"));
             Assert.That(state.RuntimeAssessment!.Lane, Is.EqualTo(lane));
-            Assert.That(diagnostics, Does.Contain($"CLI version: {cliVersion}"));
+            Assert.That(diagnostics, Does.Contain($"selected CLI version: {cliVersion}"));
             Assert.That(diagnostics, Does.Contain("config schema version (not CLI version): 1"));
             Assert.That(diagnostics, Does.Contain("project config: Valid"));
         });

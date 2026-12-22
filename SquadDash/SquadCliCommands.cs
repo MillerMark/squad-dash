@@ -7,6 +7,7 @@ namespace SquadDash;
 
 internal static class SquadCliCommands {
     public const string LocalCliEntryPath = "node_modules\\@bradygaster\\squad-cli\\dist\\cli-entry.js";
+    public const string LocalCliPackagePath = "node_modules\\@bradygaster\\squad-cli\\package.json";
     public const string WingetPackageId = "bradygaster.Squad";
     public const string LegacyWingetPackageId = "BradyGaster.SquadCLI";
     public const string WingetUpgradeCommand = "winget upgrade --id bradygaster.Squad --exact";

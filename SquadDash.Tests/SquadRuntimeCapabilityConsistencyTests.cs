@@ -243,6 +243,38 @@ internal sealed class SquadRuntimeCapabilityConsistencyTests {
     }
 
     [Test]
+    public void QualifiedLegacy08CastingPolicy_RemainsWritableWithSelected013Cli() {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(Path.Combine(".squad", "team.md"), "# Team");
+        workspace.CreateFile(Path.Combine(".squad", "casting", "policy.json"),
+            """{"universe_allowlist":["*","Custom Universe"],"max_capacity":25}""");
+        var candidate = Candidate("0.13.0");
+
+        var state = new SquadInstallationStateService().GetState(workspace.RootPath, candidate);
+
+        Assert.Multiple(() => {
+            Assert.That(state.MutationSafety!.ProtectCasting, Is.False);
+            Assert.That(state.MutationSafety.Diagnostic, Does.Contain("qualified legacy casting policy"));
+            Assert.That(state.RequiresReadOnly, Is.False);
+            Assert.That(state.IsSquadInstalledForActiveDirectory, Is.True);
+        });
+    }
+
+    [TestCase("""{"universe_allowlist":["*"]}""")]
+    [TestCase("""{"max_capacity":25}""")]
+    [TestCase("""{"universe_allowlist":["*"],"max_capacity":25,"casting_policy_version":"1.1"}""")]
+    [TestCase("""{"universe_allowlist":[7],"max_capacity":25}""")]
+    [TestCase("""{"universe_allowlist":["*"],"max_capacity":0}""")]
+    public void MalformedOrMixedLegacy08CastingPolicy_RemainsProtected(string policy) {
+        using var workspace = new TestWorkspace();
+        workspace.CreateFile(Path.Combine(".squad", "casting", "policy.json"), policy);
+
+        var safety = SquadWorkspaceMutationSafety.Observe(workspace.RootPath);
+
+        Assert.That(safety.ProtectCasting, Is.True);
+    }
+
+    [Test]
     public void ObservationRefresh_PreservesIdentityUnlessRuntimeOrSafetyChanges() {
         using var workspace = new TestWorkspace();
         var candidate = Candidate("0.13.0");

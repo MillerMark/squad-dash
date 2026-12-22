@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text;
+using System.Text.Json;
 
 namespace SquadDash;
 
@@ -82,30 +83,42 @@ internal static class SquadInstallDiagnosticsFormatter {
         var localSquadCliEntryPath = ResolveWorkspaceRelativePath(
             state.ActiveDirectory,
             SquadCliCommands.LocalCliEntryPath);
+        var localSquadCliPackagePath = ResolveWorkspaceRelativePath(
+            state.ActiveDirectory,
+            SquadCliCommands.LocalCliPackagePath);
+        var localShimFound = File.Exists(localSquadShimPath);
+        var localEntryFound = File.Exists(localSquadCliEntryPath);
+        var localPackageFound = File.Exists(localSquadCliPackagePath);
 
         var builder = new StringBuilder();
         builder.AppendLine($"Workspace: {state.ActiveDirectory}");
         builder.AppendLine($".squad/team.md: {FoundOrMissing(File.Exists(state.TeamFilePath))}");
-        builder.AppendLine($"package.json: {FoundOrMissing(File.Exists(state.PackageJsonPath))}");
-        builder.AppendLine($"local Squad CLI shim: {FoundOrMissing(File.Exists(localSquadShimPath))}");
-        builder.AppendLine($"local Squad CLI entry: {FoundOrMissing(File.Exists(localSquadCliEntryPath))}");
+        builder.AppendLine($"workspace package.json: {FoundOrMissing(File.Exists(state.PackageJsonPath))}");
+        builder.AppendLine($"workspace-local Squad CLI shim: {FoundOrMissing(localShimFound)}");
+        builder.AppendLine($"workspace-local Squad CLI entry: {FoundOrMissing(localEntryFound)}");
+        builder.AppendLine($"workspace-local Squad CLI package metadata: {FoundOrMissing(localPackageFound)}");
         builder.AppendLine($"resolved .squad path: {state.SquadFolderPath}");
         builder.AppendLine();
         builder.AppendLine("Paths");
         builder.AppendLine($"team.md: {state.TeamFilePath}");
-        builder.AppendLine($"package.json: {state.PackageJsonPath}");
-        builder.AppendLine($"local Squad CLI shim: {localSquadShimPath}");
-        builder.AppendLine($"local Squad CLI entry: {localSquadCliEntryPath}");
+        builder.AppendLine($"workspace package.json: {state.PackageJsonPath}");
+        builder.AppendLine($"selected CLI command: {ValueOrNone(state.LocalSquadCommandPath)}");
+        builder.AppendLine($"workspace-local Squad CLI shim: {localSquadShimPath}");
+        builder.AppendLine($"workspace-local Squad CLI entry: {localSquadCliEntryPath}");
+        builder.AppendLine($"workspace-local Squad CLI package metadata: {localSquadCliPackagePath}");
         builder.AppendLine();
         builder.AppendLine("State");
         builder.AppendLine($"workspace initialized: {YesOrNo(state.IsWorkspaceInitialized)}");
-        builder.AppendLine($"local CLI available: {YesOrNo(state.HasLocalCliCommand)}");
-        builder.AppendLine($"SquadDash considers this folder installed: {YesOrNo(state.IsSquadInstalledForActiveDirectory)}");
-        builder.AppendLine($"CLI source: {DescribeCliSource(state.DetectedCliSource)}");
-        builder.AppendLine($"CLI version: {state.RuntimeAssessment?.FullVersion ?? "(unknown)"}");
+        builder.AppendLine($"SquadDash workspace status: {DescribeWorkspaceStatus(state)}");
+        builder.AppendLine($"selected CLI available: {YesOrNo(state.HasLocalCliCommand)}");
+        builder.AppendLine($"selected CLI source: {DescribeCliSource(state.DetectedCliSource)}");
+        builder.AppendLine($"selected CLI version: {state.RuntimeAssessment?.FullVersion ?? "(unknown)"}");
+        builder.AppendLine($"workspace-local CLI files: {DescribeLocalCliFiles(localShimFound, localEntryFound)}");
+        builder.AppendLine($"workspace-local CLI version: {ReadLocalCliVersion(localSquadCliPackagePath)}");
         builder.AppendLine($"runtime assessment: {state.RuntimeAssessment?.Diagnostic ?? "Not yet assessed."}");
         builder.AppendLine($"workspace mutation safety: {state.MutationSafety?.Diagnostic ?? "Not yet observed."}");
-        builder.AppendLine($"workspace requires read-only observation: {YesOrNo(state.RequiresReadOnly)}");
+        builder.AppendLine($"workspace state access: {(state.WorkspaceLayout?.RequiresReadOnly == true ? "read-only" : "normal")}");
+        builder.AppendLine($"casting state access: {(state.MutationSafety?.ProtectCasting == true ? "protected" : "normal")}");
         if (state.WorkspaceLayout is { } layout) {
             builder.AppendLine($"project config: {layout.Config.Status} ({layout.ProjectConfigPath})");
             builder.AppendLine($"config schema version (not CLI version): {layout.Config.SchemaVersion ?? "(none)"}");
@@ -142,6 +155,47 @@ internal static class SquadInstallDiagnosticsFormatter {
     private static string FoundOrMissing(bool exists) => exists ? "found" : "missing";
 
     private static string YesOrNo(bool value) => value ? "yes" : "no";
+
+    private static string ValueOrNone(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? "(none)" : value;
+
+    private static string DescribeWorkspaceStatus(SquadInstallationState state) {
+        if (state.WorkspaceLayout?.RequiresReadOnly == true)
+            return "workspace state is read-only";
+        if (state.MutationSafety?.ProtectCasting == true)
+            return "casting changes are protected";
+        if (!state.IsWorkspaceInitialized)
+            return "not initialized";
+        if (!state.HasLocalCliCommand)
+            return "selected CLI unavailable";
+        return "ready";
+    }
+
+    private static string DescribeLocalCliFiles(bool shimFound, bool entryFound) =>
+        (shimFound, entryFound) switch {
+            (true, true) => "shim and entry found",
+            (true, false) => "shim found; entry missing",
+            (false, true) => "entry found; shim missing",
+            _ => "not found"
+        };
+
+    private static string ReadLocalCliVersion(string packagePath) {
+        if (!File.Exists(packagePath))
+            return "(unknown; package metadata missing)";
+        try {
+            using var document = JsonDocument.Parse(File.ReadAllText(packagePath));
+            if (document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("version", out var version) &&
+                version.ValueKind == JsonValueKind.String &&
+                !string.IsNullOrWhiteSpace(version.GetString()))
+                return version.GetString()!;
+            return "(unknown; package version missing)";
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or
+                                   NotSupportedException or System.Security.SecurityException) {
+            return $"(unreadable: {ex.Message})";
+        }
+    }
 
     private static string DescribeCliSource(CliInstallSource source) =>
         source switch {
