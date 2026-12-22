@@ -202,6 +202,9 @@ internal sealed class PushToTalkController : IDisposable {
             await _speechService.StartAsync(key, region, phraseHints, settings.SpeechLanguage).ConfigureAwait(false);
         }
         catch (Exception ex) {
+            SquadDashTrace.Write(
+                TraceCategory.UI,
+                $"PTT_START failed surface=legacy-prompt provider={settings.SpeechProvider} {ExceptionTraceFormatter.Format(ex)}");
             _dispatcher.Invoke(() => {
                 _pttState = PttState.Idle;
                 _pushToTalkPanel.Visibility = Visibility.Collapsed;

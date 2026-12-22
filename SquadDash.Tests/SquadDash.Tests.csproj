@@ -374,6 +374,7 @@
     <Compile Include="..\SquadDash\SpeechRecognitionService.cs" Link="Source\SpeechRecognitionService.cs" />
     <Compile Include="..\SquadDash\WhisperSpeechRecognitionService.cs" Link="Source\WhisperSpeechRecognitionService.cs" />
     <Compile Include="..\SquadDash\PushToTalkWindow.cs" Link="Source\PushToTalkWindow.cs" />
+    <Compile Include="..\SquadDash\ExceptionTraceFormatter.cs" Link="Source\ExceptionTraceFormatter.cs" />
     <Compile Include="..\SquadDash\PttTextBoxAttachment.cs" Link="Source\PttTextBoxAttachment.cs" />
     <Compile Include="..\SquadDash\PttRichTextBoxAttachment.cs" Link="Source\PttRichTextBoxAttachment.cs" />
     <Compile Include="..\SquadDash\CamelCaseNavigator.cs" Link="Source\CamelCaseNavigator.cs" />

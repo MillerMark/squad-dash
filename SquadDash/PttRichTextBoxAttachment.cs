@@ -144,7 +144,10 @@ internal sealed class PttRichTextBoxAttachment : IDisposable {
 
             await _service.StartAsync(key, region, language: settings.SpeechLanguage).ConfigureAwait(false);
         }
-        catch {
+        catch (Exception ex) {
+            SquadDashTrace.Write(
+                TraceCategory.UI,
+                $"PTT_START failed surface=rich-textbox provider={settings.SpeechProvider} {ExceptionTraceFormatter.Format(ex)}");
             await _dispatcher.InvokeAsync(() => {
                 _pttWindow?.Close();
                 _pttWindow = null;

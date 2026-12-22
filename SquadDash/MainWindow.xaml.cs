@@ -33795,7 +33795,9 @@ public partial class MainWindow : Window
                 ClosePttWindow();
                 try { _speechService?.Dispose(); } catch { }
                 _speechService = null;
-                SquadDashTrace.Write(TraceCategory.UI, $"PTT_START failed provider={_settingsSnapshot.SpeechProvider}: {ex.Message}");
+                SquadDashTrace.Write(
+                    TraceCategory.UI,
+                    $"PTT_START failed provider={_settingsSnapshot.SpeechProvider} {ExceptionTraceFormatter.Format(ex)}");
                 AppendLine("[voice error] " + ex.Message, System.Windows.Media.Brushes.Red);
             });
         }
